@@ -86,6 +86,11 @@ what each account sees.
 - **Hibernate** is parked until the real PC (whole-machine, and it
   would write frozen sessions to swap in plaintext).
 - **Real hardware**: all of this has run only in QEMU.
+- **App settings are not kept.** A session's `HOME` is `/users/<name>`,
+  which lives only in the VFS; the rootfs has no such directory. Settings
+  an app writes through `B_USER_SETTINGS` (Deskbar's position, for one)
+  fail to save and are gone at the next sign-in. They are kept once apps
+  reach the home folder through the file service.
 
 ## VFS status
 
