@@ -35,6 +35,8 @@ if(KANSO_BUILD_TESTS)
 		tests/HW_HardwareTest.cpp
 	)
 	target_link_libraries(kanso_hw_tests PRIVATE kanso_hw GTest::gtest_main)
+	# DRMImportTest includes the libdrm headers itself.
+	target_include_directories(kanso_hw_tests PRIVATE ${LIBDRM_INCLUDE_DIRS})
 	target_compile_definitions(kanso_hw_tests PRIVATE
 		KANSO_FIRST_NIC="${CMAKE_SOURCE_DIR}/scripts/kanso-first-nic.sh"
 		KANSO_INSTALL="${CMAKE_SOURCE_DIR}/scripts/kanso-install.sh")
