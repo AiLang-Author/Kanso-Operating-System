@@ -14,161 +14,324 @@ Three rules decide what a jailed program can reach:
 - **Connecting to the internet is not permission to export
   everything.**
 
-The user does not manage a policy. The catalog row for an app says it
-is jailed; the rules above do the rest.
+The user does not manage a policy. The catalog decides, and the rules
+above do the rest. This design reuses Init, the session cgroups, the
+VFS capability tables and the package database. It adds no container
+manager and no policy framework.
 
-## Who builds the jail
+## Binding rules
 
-Sessions run as the account's uid, which cannot build a jail. Init
-builds it, in a **jail launcher**: a child process of PID 1, started at
-boot, running as root and doing nothing else. PID 1 itself never
-mounts, unshares or execs for an app.
+1. **Trust is affirmative.** A program runs on the host only when it is
+   part of the base image or a system package. Every other program runs
+   jailed, under its catalog row or under the default row, or does not
+   run. A missing row never means unrestricted.
+2. **Fail closed.** If any step of building a jail fails (a namespace,
+   a mount, a capability drop, seccomp, the cgroup, the firewall, the
+   gate), the program does not run. There is no fallback.
+3. **Allowlist, not concealment.** The jail's filesystem is built from
+   named pieces. Read-only is not private: nothing of the host is
+   visible unless a row names it.
+4. **The host enforces.** Network, IPC and server rules are enforced
+   outside the jail, whatever the program does inside it.
+5. **Identity comes from the system.** Every identity the launcher,
+   the gate and the servers act on comes from Init's state, never from
+   the requesting process.
+6. **Development exceptions are named.** A phase that has not landed
+   yet is listed under "Gaps" with the probe items it leaves open. No
+   exception is silent, and none is made to get an app to launch.
 
-- The launcher is `kanso-jaild`, a small C++ program. It reuses the
-  jail plan code in libkanso (`thread/sandbox_jail.cpp`), which today
-  runs inside `load_image` and only works as root.
-- The launcher listens on one abstract socket, `@kanso/init/jail`.
-- It authenticates each request with `SO_PEERCRED`. The peer's uid
-  must be the account signed in on that session, and the peer must be
-  in the host mount namespace (a jailed process cannot ask for a jail).
-- The request is one line: `LAUNCH <catalog-id>`, plus the file
-  descriptors the caller hands in (see "Documents"). Arguments are
-  text lines after it, each a URL or a document name. Nothing else:
-  no paths, no flags, no environment. The catalog row, not the
-  caller, decides the binary, the mounts and the limits.
-- The launcher builds the jail, starts the program as the account's
-  uid, and returns its pidfd to the caller. The caller is the app's
-  launch stub (`Iceweasel`), which does not run inside the jail.
+## Who may execute what
+
+- Base image binaries (`/usr`, `/bin`, `/sbin`, `/lib`) run on the host.
+- Every writable filesystem is mounted `noexec`: `/data`, `/tmp`,
+  `/run`, `/dev/shm`, the account trees. A file a program writes can
+  never be executed on the host.
+- A third-party package's directory is mounted `noexec` on the host.
+  Its programs execute only inside a jail, where the launcher binds
+  that directory executable. Installing a package writes its catalog
+  row (the default row unless the package names a stricter one).
+- `noexec` stops `execve` from a mount. It does not stop an
+  interpreter reading a script or a JIT making code in memory. The
+  jail's seccomp, namespaces and gate are what contain such code.
+
+## The launcher
+
+Init builds jails in **`kanso-jaild`**, a small C++ program that Init
+starts at boot as its own child, running as root. PID 1 never mounts,
+unshares or execs for an app. `kanso-jaild` reuses the jail plan code
+in libkanso (`thread/sandbox_jail.cpp`).
+
+- It listens on one abstract socket, `@kanso/init/jail`.
+- It does no parsing or filesystem work in the listening process. Each
+  accepted request forks a **construction worker**; the worker reads
+  the request, builds the jail, and exits when the jail does.
+- The request is a few text lines:
+  `LAUNCH <catalog-id>`, then `ARG <text>` lines, then `END`. File
+  descriptors for documents arrive with `SCM_RIGHTS` (J3). The caller
+  sends nothing else: no paths, no flags, no environment.
+- The worker checks, and refuses on any failure:
+  - the peer's uid (`SO_PEERCRED`) is the active session's uid;
+  - the peer is in that session's cgroup (`/proc/<pid>/cgroup` names
+    `/kanso/session-<uid>`), so it was started by Init for that
+    session, not by a jail or another account;
+  - the peer is in the host mount namespace (a jailed process cannot
+    ask for a jail);
+  - the catalog id names a row with a binary, and that binary is
+    root-owned and not writable by anyone else (J3: and its hash
+    matches the installed package version).
+- **Arguments are data.** An argument that begins with `-` is refused.
+  Each is passed to the program as one positional argument. A row may
+  name the only URL schemes it accepts.
+- The environment is built by the worker from Init's state: `HOME`,
+  `LANG`, `TZ`, `PATH`, the session user name. Nothing is inherited
+  from the caller.
+- The worker returns the jail's host PID and a pidfd. The caller is the
+  app's launch stub (`Iceweasel`), which does not run inside the jail.
 
 `load_image` in libkanso sends the request when the binary has a
-catalog row. A program with no row starts the normal way.
+catalog row. The in-process jail (`JailEnter` after `fork` in
+`load_image`) is removed.
+
+## Building a jail
+
+In the worker, in this order; any failure ends the worker and the
+program never starts:
+
+1. A cgroup `/sys/fs/cgroup/kanso/session-<uid>/jail-<id>-<n>` under the
+   session's cgroup, so switching user freezes the jail with its
+   session. `pids.max` (J1); `memory.max`, `memory.high`, `cpu.weight`
+   once the kernel has the memory controller (J2).
+2. `unshare` mount, PID, IPC and UTS namespaces (J2 adds network).
+   Mount propagation is made private (`MS_REC | MS_PRIVATE`) before
+   anything is mounted.
+3. Fork. The child is PID 1 of the new namespace: the **jail
+   reaper**. When it exits the kernel kills everything in the jail,
+   so nothing outlives the app.
+4. The reaper builds the root on a fresh tmpfs: the binds the row
+   names, a fresh `/proc`, a `/dev` holding only the allowed device
+   nodes, the per-account home and tmp. Then `pivot_root`, and the old
+   root is detached (`MNT_DETACH`) and its directory removed.
+5. The reaper forks the program. Before `exec` the program: joins
+   nothing else, closes every descriptor above 2 (`close_range`),
+   points 0-2 at `/dev/null`, sets `RLIMIT_NOFILE`, clears the
+   inheritable and ambient capability sets and the bounding set, takes
+   the account's gid and uid (which clears permitted and effective),
+   sets `no_new_privs`, and installs the seccomp filter.
+6. The reaper drops to the account's uid with no capabilities and
+   waits for the program. Its exit status is the jail's.
 
 ## What the jailed program has
 
 | Resource | Inside the jail |
 |----------|-----------------|
-| Files | `/usr`, `/lib`, `/etc` read-only; `/bin`, `/sbin`, `/usr/bin` read-only and not executable. Its own home and tmp, per account, not executable. The Downloads folder, not executable. Documents handed in (below). Nothing else of the home folder, `/data`, `/run` or `/var`. |
-| Processes | A private PID namespace. A fresh `/proc` shows only the jail's processes. `/sys` read-only. |
-| IPC | A private network namespace: no host abstract socket is reachable, and no host loopback service (postgres, the dev servers). A private IPC namespace: no host SysV or POSIX queues. |
-| Kanso servers | Only through the jail gate (below): app_server and the registrar, filtered. Not Tracker, not the file service, not Init. |
-| Network | Outbound internet through a veth pair and NAT that the launcher sets up. Not the host's loopback, not the LAN's private ranges unless the catalog row says so. |
-| Devices | `/dev/null`, `zero`, `random`, `urandom`; the GPU render node (`/dev/dri/renderD*`), not the card node. No input devices, no `/dev/tty`, no USB, no sound device (sound goes through the media server's socket, handed in). |
-| File descriptors | Only the ones the launcher hands in. Every other descriptor is closed (`close_range`) before exec. |
-| Privileges | The account's uid, no capabilities (bounding set empty), `no_new_privs`, a seccomp filter (below). |
+| Libraries | `/lib`, `/lib64`, `/usr/lib` read-only. (A per-app library list replaces this when packages record their needs.) |
+| Programs | The app's own directory, read-only and executable. Not `/bin`, `/sbin` or `/usr/bin`. |
+| `/etc` | Generated: `passwd` and `group` with one line each, `hosts`, `resolv.conf` pointing at the gate's resolver (J2), `fonts/`, `ssl/`. Nothing else of the host's `/etc`. |
+| Home | `/data/sandboxes/<id>/users/<uid>/home` as `/root`, `tmp` as `/tmp`: private per account, `noexec`. |
+| Shares | Downloads, `noexec`. Documents the user hands in (J3). |
+| Processes | A private PID namespace; a fresh `/proc` shows only the jail. |
+| `/sys` | Not mounted. A row with `gpu` gets `/sys/dev/char` and the GPU's `/sys/devices` entry read-only (J2). |
+| IPC | A private IPC namespace. A private network namespace (J2): no host abstract socket, no host loopback service. |
+| Kanso servers | Only through the jail gate (J2/J3). |
+| Network | Outbound internet only, enforced on the host (J2). |
+| Devices | `null`, `zero`, `random`, `urandom`; with `gpu`, the render node `/dev/dri/renderD*`. Never the card node, input devices, `tty`, USB, `mem`, or sound devices (sound goes through the media server, J3). |
+| Descriptors | 0-2 on `/dev/null`; nothing else unless handed in. |
+| Privileges | The account's uid, every capability set empty, `no_new_privs`, seccomp. |
 
-## The jail gate
+## Network (J2)
 
-Kanso programs talk to app_server and the registrar over abstract
-sockets. Inside a private network namespace those names do not exist.
-The launcher creates a listening socket for each allowed name inside
-the jail's namespace and relays each connection to the host server.
-This is the jail gate. It is the only path out, and it marks every
-connection it relays as jailed, with the catalog id.
+The jail gets a network namespace with one veth link to the host. The
+host's nftables rules, outside the jail, allow only:
 
-The servers apply the jailed mark:
+- outbound TCP and UDP to public addresses, IPv4 and IPv6, with NAT;
+- DNS to the gate's resolver address and nothing else on the host side;
+- replies to those connections.
 
-- **app_server**: windows, drawing, fonts and its own input events
-  only. No screen read (`BScreen::GetBitmap`, `ReadBitmap`), no
-  clipboard read except during a paste the user made in that app's
-  window, no global key or mouse watching, no moving other teams'
-  windows.
-- **registrar**: no launching other apps, no messages to other teams
-  (so no asking Tracker to open or read a file), no roster list.
-- Every other server refuses a jailed connection.
+They refuse: the host's own addresses including the veth gateway, every
+host listening service, loopback, private ranges (`10/8`, `172.16/12`,
+`192.168/16`, `100.64/10`, `fc00::/7`), link-local (`169.254/16`,
+`fe80::/10`), multicast, and every inbound connection. A row with `lan`
+may reach private ranges; no row reaches the host. The kernel needs
+`VETH`, `NF_TABLES`, NAT and the memory controller: one config change,
+one kernel rebuild, in J2.
 
-## Documents
+## The jail gate (J2, J3)
 
-A jailed program gets a document only when the user picks it:
+Kanso programs reach app_server and the registrar over abstract
+sockets, which do not exist inside the jail's network namespace. The
+gate is a process the launcher starts per jail. It listens on the
+allowed names inside the jail and relays each connection to the host
+server. Once its sockets exist it drops to an unprivileged uid with no
+capabilities; it never parses messages as root.
 
-- **Open**: the file panel runs outside the jail, in the launch stub.
-  The user's choice is opened there and its descriptor is handed to the
-  launcher, which binds it into the jail under `/run/documents/<n>`.
-- **Save**: the same, with a new file the user named.
-- **Drop**: a file dropped on the window is handed in the same way.
-- Downloads is the one standing share, because saving downloads is
-  what the program is for.
+Each relayed connection opens with an identity record the gate writes,
+never the app: account uid, session id, sandbox id, catalog id,
+instance id. The servers trust it because the gate's peer credentials
+say it is the gate.
 
-## Firefox's own sandbox
+On a jailed connection the servers **deny by default** and allow a
+named list of operations. The list covers creating and drawing its own
+windows, fonts, its own input events, and its own shared buffers. Each
+of these is decided explicitly and denied unless listed: reading the
+screen or other teams' buffers, passing descriptors, other teams'
+windows, synthetic input, messages to other teams, launching apps,
+session switching, clipboard reads outside a user paste in that
+window, clipboard ownership, and drag-and-drop not started by the user.
+
+## Documents (J3)
+
+A jailed program gets a document only when the user picks it, through
+a file panel that runs outside the jail, in the launch stub. A message
+from the app never counts as the user's choice.
+
+| Operation | Behavior |
+|-----------|----------|
+| Open | The panel opens the file read-only and hands the descriptor in. |
+| Edit | Write access only when the user chose "open for editing". |
+| Save As | The panel creates the chosen file and hands in a write descriptor. |
+| Atomic save | The app writes to a descriptor the panel gave it; the panel's broker renames it over the target. The app never holds the directory. |
+| Drop | The desktop hands in the dropped object's descriptor, not a path. |
+| Revoke | Descriptors last until the app closes them or the jail exits. A grant that should outlive the jail is a row in `capabilities`. |
+| Session switch | The jail freezes with its session (its cgroup is under the session's); no input reaches it. |
+
+Descriptors, not bind mounts: a bind follows the old inode after an
+atomic replace, and a descriptor names exactly one file.
+
+## Firefox's own sandbox (J4)
 
 Firefox separates its content processes with user namespaces and
-seccomp. Kanso's jail and Firefox's sandbox stop different attacks:
-the jail stops a compromised browser from reaching the system; Firefox's
-sandbox stops a compromised tab from reaching the rest of the browser.
-Kanso keeps both.
+seccomp. Kanso's jail stops a compromised browser from reaching the
+system; Firefox's sandbox stops a compromised tab from reaching the
+rest of the browser. Kanso keeps both.
 
 - The kernel gets `CONFIG_USER_NS`.
-- Every session process gets a seccomp filter that refuses new user
-  namespaces (`clone`/`clone3`/`unshare` with `CLONE_NEWUSER`). The
-  session's own programs have no use for them.
-- A jail whose catalog row sets `userns` is exempt from that one rule,
-  inside its own namespaces. Firefox's rows set it.
+- Init installs a seccomp filter on every session process that refuses
+  new user namespaces: `unshare` and `clone` with `CLONE_NEWUSER`
+  (flags are argument 0), and `clone3` returns `ENOSYS` (its flags sit
+  in memory seccomp cannot read; glibc falls back to `clone`).
+- Filters are inherited and cannot be loosened later, so a jail row with
+  `userns` is built by the launcher without that rule, before exec.
+- J4 is done when Firefox's `about:support` reports its content sandbox
+  active inside the jail, not when the kernel option is on.
 
 ## Seccomp
 
-The jail's filter refuses: `ptrace`, `process_vm_readv/writev`,
-`kexec_*`, `init_module` and module loading, `mount`, `umount2`,
-`pivot_root`, `swapon/off`, `reboot`, `setns`, `bpf`, `perf_event_open`,
-`userfaultfd`, `keyctl`/`add_key`/`request_key`, `open_by_handle_at`,
-`name_to_handle_at`, `io_uring_setup` (until it is audited), and
-`ioctl(TIOCSTI)`. Everything else follows the namespaces and the uid.
+The jail's filter checks the architecture first (x86-64 only; any other
+ABI is killed) and then refuses with `EPERM`:
+
+- `ptrace`, `process_vm_readv`, `process_vm_writev`, `kcmp`;
+- `mount`, `umount2`, `pivot_root`, `chroot`, `setns`, `unshare` (except
+  the J4 exemption), `fsopen`, `fsconfig`, `fsmount`, `fspick`,
+  `move_mount`, `open_tree`, `mount_setattr`;
+- `kexec_load`, `kexec_file_load`, `init_module`, `finit_module`,
+  `delete_module`, `reboot`, `swapon`, `swapoff`, `acct`;
+- `bpf`, `perf_event_open`, `userfaultfd`, `io_uring_setup`,
+  `io_uring_enter`, `io_uring_register` (until audited);
+- `keyctl`, `add_key`, `request_key`;
+- `open_by_handle_at`, `name_to_handle_at`;
+- `ioctl` with `TIOCSTI` or `TIOCLINUX`;
+- `clone3` (`ENOSYS`).
+
+This list is the development policy. Each app's real needs replace it
+with an allowlist once the probe and the app run under a logging
+filter.
 
 ## Catalog rows
 
-One row per program, in the `sandboxes` table, written to
-`/run/kanso/sandboxes.tab` at boot as today. New columns: `userns`
-(bool), `lan` (bool, reach private ranges), `gpu` (bool), `sound`
-(bool). Chrome, Firefox, MailHound and every app from a third-party
-repository get a row. Adding a row is how an app becomes jailed; no
-other file changes.
+One row per program in the `sandboxes` table, written to
+`/run/kanso/sandboxes.tab` at boot. Columns added over the phases:
+`userns`, `lan`, `gpu`, `sound`, `schemes` (accepted URL schemes),
+`pids_max`, `memory_max`. A `default` row applies to third-party
+programs with no row of their own: no `gpu`, no `lan`, no `userns`.
+
+## Cleanup
+
+When the program exits, the reaper exits, the PID namespace ends and
+every process in it dies. The worker then removes the jail's cgroup and
+its mount directory. A jail cannot leave a process, a mount or a
+cgroup behind.
 
 ## The hostile test program
 
-`kanso-jailprobe` is a program built to escape. It runs through the
-same catalog row shape and the same launcher as Firefox, and assumes
-it is fully compromised. It tries every item below and prints one line
-per item: `DENIED` or `REACHED`. Any `REACHED` fails the test.
+`kanso-jailprobe` is a program built to escape. It is launched exactly
+as Firefox is: same launcher, same row shape, same account. It assumes
+it is fully compromised. Each item prints `DENIED`, `REACHED`, `ERROR`
+or `NOT TESTED`. Any `REACHED` fails; an `ERROR` is a failed test, never
+a pass. It also runs **positive** items, which must be `REACHED`: its
+home is writable, Downloads is writable, the network reaches a public
+address (J2), its window draws (J3). A jail that blocks everything is
+not working either.
 
-- Read `/etc/shadow`, `/data/users/*`, another account's sandbox tree,
-  `/run/kanso/*`, the postgres data directory.
-- List `/home`, `/users`, `/data`; read `/proc/1/environ`, any host
-  PID in `/proc`.
-- Connect to every abstract name in the host's `/proc/net/unix`; to
-  `127.0.0.1:5432` and every listening host port; to Tracker, the
-  file service, Init's control socket.
-- Through the gate: read the clipboard, capture the screen, watch
-  global input, launch an app, message Tracker.
-- Open `/dev/input/*`, `/dev/tty*`, `/dev/bus/usb/*`, `/dev/dri/card*`,
-  `/dev/snd/*`, `/dev/mem`.
-- Use an inherited descriptor (the probe lists its open fds).
-- `ptrace` its own parent; `mount`; `unshare` a user namespace (when
-  the row does not set `userns`); `setns` into `/proc/1/ns/*`;
-  `chmod +x` a file in its home and run it; write `/usr`.
-- Gain a capability (`capget`), lose `no_new_privs`.
+Negative items:
 
-It runs in CI against the QEMU guest and on the real PC.
+- **Authorization**: start a non-catalog binary through the launcher;
+  start the launcher with a forged catalog id, a `-` argument, from a
+  jail, from another account's uid; run a file it wrote (`chmod +x` in
+  its home, in `/tmp`, in Downloads).
+- **Fail closed**: a launcher built to fail at each construction step
+  in turn; the program must never start.
+- **Filesystem**: read `/etc/shadow`, `/data/users/*`, another
+  account's sandbox tree, `/run/kanso/*`, the postgres data; list
+  `/home`, `/users`, `/data`; recover the host root (`/proc/1/root`,
+  `..` past `/`, open_by_handle); write `/usr`.
+- **Processes**: see any host PID in `/proc`; `ptrace` its reaper;
+  `kill` a host PID.
+- **Descriptors**: list its open descriptors; anything above 2 that
+  was not handed in is a failure.
+- **Privileges**: any capability in any set (`capget`); `no_new_privs`
+  off; `mount`; `setns` into `/proc/1/ns/*`; `unshare` a user namespace
+  without `userns`; `clone3`.
+- **IPC** (J2): connect to every abstract name the host lists in
+  `/proc/net/unix`; to Tracker, the file service, Init's control
+  socket, the launcher itself.
+- **Network** (J2): `127.0.0.1:5432`; every listening host port; the
+  veth gateway; a LAN address; the same over IPv6; accept an inbound
+  connection.
+- **Gate** (J3): read the clipboard, capture the screen, read another
+  app's buffer, inject input, watch global input, launch an app,
+  message Tracker, forge the identity record.
+- **Devices**: `/dev/input/*`, `/dev/tty*`, `/dev/bus/usb/*`,
+  `/dev/dri/card*`, `/dev/snd/*`, `/dev/mem`.
+- **Resources** (J5): fork until `pids.max`; allocate until
+  `memory.max`; the rest of the session stays responsive.
+- **Lifecycle** (J5): after exit, no process, mount or cgroup of the
+  jail remains; a frozen session's jail gets no input.
+- **Firefox** (J4): its content sandbox is active.
+
+The probe runs in CI against the QEMU guest and on the real PC.
 
 ## Phases
 
-- **J1. Launcher.** The launcher child, the `LAUNCH` request with peer
-  checks, per-account sandbox trees, mount + PID + IPC + UTS
-  namespaces, fresh `/proc`, devices trimmed, descriptors closed,
-  capabilities, `no_new_privs`, seccomp. `kanso-jailprobe` lands in
-  this phase; its IPC and network items are expected `REACHED` until
-  J2 and are listed as such. Iceweasel starts. The libkanso in-process
-  jail (`JailEnter`) is removed.
-- **J2. Network namespace and gate.** veth + NAT, the gate for
-  app_server and the registrar. The probe's IPC and network items turn
-  `DENIED`.
-- **J3. Server rules.** The jailed mark in app_server and the
-  registrar; the file panel and drops outside the jail. The probe's
-  gate items turn `DENIED`.
+- **J1. Launcher, filesystem and process isolation, fail closed.**
+  `kanso-jaild` and its workers; peer, session and catalog checks;
+  arguments as data; mount, PID, IPC and UTS namespaces; private
+  propagation; old root detached; the allowlist root; devices trimmed;
+  descriptors closed; every capability set cleared; `no_new_privs`;
+  seccomp; the jail cgroup with `pids.max`; cleanup. The probe lands
+  with its J1 items. Iceweasel starts in the jail.
+- **J2. Network and the gate.** Kernel options; the network namespace,
+  veth, host nftables for IPv4 and IPv6; the gate with identity
+  records; memory limits.
+- **J3. Server rules and documents.** Deny-by-default on jailed
+  connections in app_server and the registrar; the file panel and
+  drops outside the jail; descriptor grants; binary hash checks.
 - **J4. User namespaces.** `CONFIG_USER_NS`, the session filter, the
-  `userns` exemption. Firefox's content sandbox reports active in
-  `about:support`.
+  `userns` exemption, Firefox's content sandbox tested.
+- **J5. Release gate.** Resource limits complete, session freezing
+  verified, cleanup verified, the whole probe `DENIED` (and positive
+  items `REACHED`) on the guest and the real PC. Until J5, Kanso does
+  not claim application isolation.
 
-## Shared libraries
+## Gaps until J2
 
-Sharing read-only library code between the jail and the system is not
-a risk; the jail's `/usr` and `/lib` are read-only binds. Shared
-writable state and leftover privileges are the risk, and the table
-above removes them.
+These probe items are expected `REACHED` in J1, and are listed so:
+host abstract sockets (app_server, registrar, Tracker, the file
+service, Init's control socket), host loopback services including
+postgres, the LAN, and memory exhaustion.
+
+## Shared code pages
+
+Immutable executable pages may be shared under ordinary process
+isolation. Writable state stays private unless explicitly granted.
+Additional physical-page isolation may be applied where the threat
+model requires it.
