@@ -220,7 +220,7 @@ Login screen, AccountGate, Sessions, and Passwd just landed. Current work:
 
 46 apps and 19 preference panels ported. Ongoing:
 
-- **MailHound** — Thunderbird-based native mail client (directory exists, in development)
+- **MailHound** — Thunderbird-based mail client. It lives in Kanso-Ports (`src/kanso/apps/mailhound`) and runs jailed like Iceweasel (JAIL-001)
 - **KansoPorts** — forked from HaikuPorts, pruning redundant packages
 - **libnetapi** — network kit exists but not fully ported (kits/network/)
 - Additional app ports from the Haiku catalog
