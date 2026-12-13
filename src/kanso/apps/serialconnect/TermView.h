@@ -40,6 +40,7 @@ class TermView: public BView
 				BRect		_GlyphsToPixels(const int width, const int height)
 								const;
 				void		_GetCell(VTermPos pos, VTermScreenCell& cell);
+				void		_FetchCell(VTermPos pos, VTermScreenCell& cell);
 
 				void		_Damage(VTermRect rect);
 				void		_MoveCursor(VTermPos pos, VTermPos oldPos,

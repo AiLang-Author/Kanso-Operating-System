@@ -80,6 +80,8 @@ if(KANSO_BUILD_KITS)
     add_subdirectory(src/kanso/libs/icon)
     add_subdirectory(src/kanso/libs/mapm)
     target_link_libraries(kanso_interface PUBLIC kanso_icon)
+    # libvterm, shared by Terminal and SerialConnect.
+    add_subdirectory(src/kanso/libs/libvterm)
 
     # --- Network Kit (placeholder; another task fills it) ---
     add_subdirectory(src/kanso/kits/network)

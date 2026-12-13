@@ -16,7 +16,6 @@
 #include <ScrollBar.h>
 
 #include "SerialApp.h"
-#include "libvterm/src/vterm_internal.h"
 
 
 struct ScrollBufferItem {
@@ -94,21 +93,21 @@ TermView::Draw(BRect updateRect)
 			// - The end of line is reached
 			// - The current cell is under the cursor
 			// - The current cell is right of the cursor
-			if (*(uint32_t*)&cell.attrs != *(uint32_t*)&newCell.attrs
-				|| !vterm_color_equal(cell.fg, newCell.fg)
-				|| !vterm_color_equal(cell.bg, newCell.bg)
+			if (memcmp(&cell.attrs, &newCell.attrs, sizeof(cell.attrs)) != 0
+				|| !vterm_color_is_equal(&cell.fg, &newCell.fg)
+				|| !vterm_color_is_equal(&cell.bg, &newCell.bg)
 				|| pos.col >= updatedChars.end_col
 				|| (pos.col == cursorPos.col && pos.row == cursorPos.row)
 				|| (pos.col == cursorPos.col + 1 && pos.row == cursorPos.row)) {
 
 				rgb_color foreground, background;
-				foreground.red = cell.fg.red;
-				foreground.green = cell.fg.green;
-				foreground.blue = cell.fg.blue;
+				foreground.red = cell.fg.rgb.red;
+				foreground.green = cell.fg.rgb.green;
+				foreground.blue = cell.fg.rgb.blue;
 				foreground.alpha = 255;
-				background.red = cell.bg.red;
-				background.green = cell.bg.green;
-				background.blue = cell.bg.blue;
+				background.red = cell.bg.rgb.red;
+				background.green = cell.bg.rgb.green;
+				background.blue = cell.bg.rgb.blue;
 				background.alpha = 255;
 
 				// Draw the cursor by swapping foreground and background colors
@@ -282,7 +281,7 @@ TermView::SetLineTerminator(BString terminator)
 void
 TermView::PushBytes(const char* bytes, size_t length)
 {
-	vterm_push_bytes(fTerm, bytes, length);
+	vterm_input_write(fTerm, bytes, length);
 }
 
 
@@ -339,7 +338,7 @@ TermView::_Init()
 	vterm_screen_set_callbacks(fTermScreen, &sScreenCallbacks, this);
 	vterm_screen_reset(fTermScreen, 1);
 
-	vterm_parser_set_utf8(fTerm, 1);
+	vterm_set_utf8(fTerm, 1);
 
 	VTermScreenCell cell;
 	VTermPos firstPos;
@@ -348,9 +347,9 @@ TermView::_Init()
 	_GetCell(firstPos, cell);
 
 	rgb_color background;
-	background.red = cell.bg.red;
-	background.green = cell.bg.green;
-	background.blue = cell.bg.blue;
+	background.red = cell.bg.rgb.red;
+	background.green = cell.bg.rgb.green;
+	background.blue = cell.bg.rgb.blue;
 	background.alpha = 255;
 
 	SetViewColor(background);
@@ -423,6 +422,16 @@ TermView::_GlyphsToPixels(const int width, const int height) const
 
 void
 TermView::_GetCell(VTermPos pos, VTermScreenCell& cell)
+{
+	_FetchCell(pos, cell);
+	// libvterm 0.3 keeps palette colours as indexes. Drawing reads RGB.
+	vterm_screen_convert_color_to_rgb(fTermScreen, &cell.fg);
+	vterm_screen_convert_color_to_rgb(fTermScreen, &cell.bg);
+}
+
+
+void
+TermView::_FetchCell(VTermPos pos, VTermScreenCell& cell)
 {
 	// First handle cells from the normal screen
 	if (vterm_screen_get_cell(fTermScreen, pos, &cell) != 0)
@@ -589,9 +598,9 @@ VTermScreenCallbacks TermView::sScreenCallbacks = {
 	/*.moverect =*/ NULL,
 	&TermView::_MoveCursor,
 	/*.settermprop =*/ NULL,
-	/*.setmousefunc =*/ NULL,
 	/*.bell =*/ NULL,
 	/*.resize =*/ NULL,
 	&TermView::_PushLine,
 	&TermView::_PopLine,
+	/*.sb_clear =*/ NULL,
 };
