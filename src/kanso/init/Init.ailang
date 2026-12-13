@@ -1656,6 +1656,49 @@ Function.Init_SandboxDirs {
         Rk_Mkdir(cfg)
         sett = StringConcat(cfg, "/kanso")
         Rk_Mkdir(sett)
+        // Each account's jail tree is users/<uid>, made by the account.
+        // Sticky and not listable, like /tmp: 01733.
+        users = StringConcat(root, "/users")
+        Rk_Mkdir(users)
+        SystemCall(RkSys.SYS_CHMOD, users, 987, 0)
+    }
+}
+
+// The account name in "/users/<name>/Downloads/", or 0.
+Function.Init_DownloadName {
+    Input: object: Address
+    Output: Address
+    Body: {
+        ok = Init_DownloadUser(object)
+        IfCondition EqualTo(ok, 0) ThenBlock: { ReturnValue(0) }
+        n = StringLength(object)
+        mid = Subtract(n, 18)
+        buf = Allocate(Add(mid, 1))
+        i = 0
+        WhileLoop LessThan(i, mid) {
+            b = RDMEM_8(object, Add(7, i))
+            WRMEM_8(buf, i, b)
+            i = Add(i, 1)
+        }
+        WRMEM_8(buf, mid, 0)
+        ReturnValue(buf)
+    }
+}
+
+// The account owns its Downloads folder; no other account reads it.
+Function.Init_OwnDownload {
+    Input: conn: Integer
+    Input: object: Address
+    Input: kernel: Address
+    Body: {
+        name = Init_DownloadName(object)
+        IfCondition EqualTo(name, 0) ThenBlock: { ReturnValue(0) }
+        uid = Pw_SessionUid(conn, name)
+        nlen = StringLength(name)
+        Deallocate(name, Add(nlen, 1))
+        IfCondition LessEqual(uid, 0) ThenBlock: { ReturnValue(0) }
+        SystemCall(RkSys.SYS_CHOWN, kernel, uid, uid)
+        SystemCall(RkSys.SYS_CHMOD, kernel, 448, 0)
     }
 }
 
@@ -1846,6 +1889,7 @@ Function.Init_AppendDownloadMounts {
                 IfCondition NotEqual(kernel, 0) ThenBlock: {
                     Init_MkdirTree(kernel)
                     Init_NoexecTree(kernel)
+                    Init_OwnDownload(conn, object, kernel)
                     line = StringConcat(id, tab)
                     line = StringConcat(line, "@")
                     line = StringConcat(line, tab)
