@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include "core/CurrentTid.h"
 #include "core/IdTable.h"
 #include "thread/team.h"
 #include "thread/Futex.h"
@@ -1591,8 +1592,14 @@ thread_id
 find_thread(const char* name)
 {
 	if (name == nullptr) {
-		AdoptTid(gettid(), true);
-		return gettid();
+		// BLocker and BLooper ask this on every lock. The TID is cached per
+		// thread, and the thread table is consulted once per thread. After
+		// fork the cached TID changes, so the child's thread adopts again.
+		static thread_local pid_t tAdopted = 0;
+		pid_t tid = kanso::CurrentTid();
+		if (tAdopted != tid && AdoptTid(tid, true) != nullptr)
+			tAdopted = tid;
+		return tid;
 	}
 
 	AdoptAllTasks();
