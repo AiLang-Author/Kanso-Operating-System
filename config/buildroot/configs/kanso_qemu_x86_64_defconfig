@@ -263,3 +263,33 @@ BR2_PACKAGE_NFTABLES=y
 BR2_PACKAGE_BASH=y
 BR2_PACKAGE_GIT=y
 BR2_PACKAGE_NCURSES=y
+# What command-line agents reach for, from Grok's probe of this image:
+# GNU coreutils (stat, timeout), findutils, grep and gawk where scripts
+# want GNU flags; curl, jq and ripgrep; file, ldd/getconf/iconv (glibc
+# utilities), readelf/objdump/nm (binutils); python3; nano and vim;
+# tmux; rsync, zip, the sqlite3 shell and the openssl program.
+BR2_PACKAGE_COREUTILS=y
+BR2_PACKAGE_FINDUTILS=y
+BR2_PACKAGE_GREP=y
+BR2_PACKAGE_GAWK=y
+BR2_PACKAGE_LIBCURL=y
+BR2_PACKAGE_LIBCURL_CURL=y
+BR2_PACKAGE_JQ=y
+BR2_PACKAGE_RIPGREP=y
+BR2_PACKAGE_FILE=y
+BR2_PACKAGE_GLIBC_UTILS=y
+BR2_PACKAGE_BINUTILS=y
+BR2_PACKAGE_BINUTILS_TARGET=y
+BR2_PACKAGE_PYTHON3=y
+BR2_PACKAGE_PYTHON3_SSL=y
+BR2_PACKAGE_PYTHON3_SQLITE=y
+BR2_PACKAGE_NANO=y
+BR2_PACKAGE_VIM=y
+BR2_PACKAGE_TMUX=y
+BR2_PACKAGE_RSYNC=y
+BR2_PACKAGE_ZIP=y
+BR2_PACKAGE_SQLITE=y
+BR2_PACKAGE_LIBOPENSSL_BIN=y
+# A UTF-8 locale: tmux refuses to start without one, and CLI tools
+# print box drawing and emoji only under UTF-8.
+BR2_GENERATE_LOCALE="C.UTF-8"

@@ -19,6 +19,10 @@ if [ -L "$TARGET_DIR/etc/dropbear" ]; then
 fi
 install -d -m 0700 "$TARGET_DIR/etc/dropbear"
 
+# Scratch that outlives a reboot (vim swap files, git, python). /tmp is a
+# tmpfs; /var/tmp is a sticky folder on the root filesystem.
+install -d -m 1777 "$TARGET_DIR/var/tmp"
+
 if [ -n "$keys" ]; then
 	install -d -m 0700 "$TARGET_DIR/root/.ssh"
 	# shellcheck disable=SC2086
