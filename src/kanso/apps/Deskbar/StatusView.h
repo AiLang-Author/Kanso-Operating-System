@@ -80,6 +80,7 @@ public:
 		virtual	void				MouseDown(BPoint point);
 		virtual	void				MessageReceived(BMessage*);
 		virtual	void				GetPreferredSize(float*, float*);
+		virtual	void				FrameResized(float width, float height);
 
 				void				AdjustPlacement();
 				void				ShowReplicantMenu(BPoint);
@@ -153,6 +154,8 @@ private:
 
 				BPoint				TrayOrigin();
 				void				PlaceUser();
+				void				PlaceClock();
+				float				ReplicantsRight();
 				BPoint				LocationForReplicant(int32 index,
 										float replicantWidth);
 				BShelf*				Shelf() const;

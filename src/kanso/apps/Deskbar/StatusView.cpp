@@ -258,13 +258,14 @@ TReplicantTray::GetPreferredSize(float* preferredWidth, float* preferredHeight)
 	} else {
 		// if last replicant overruns clock then resize to accomodate
 		if (ReplicantCount() > 0) {
+			float right = ReplicantsRight();
 			if (!fTime->IsHidden(fTime) && Bounds().right - fTrayPadding - 2
 						- fTime->Frame().Width() - fClockMargin
-					< fRightBottomReplicant.right + fClockMargin) {
-				width = fRightBottomReplicant.right + fClockMargin
+					< right + fClockMargin) {
+				width = right + fClockMargin
 					+ fTime->Frame().Width() + fTrayPadding + 2;
 			} else
-				width = fRightBottomReplicant.right + sIconGap + kGutter;
+				width = right + sIconGap + kGutter;
 		}
 
 		// The account name and the clock fit even with no replicants.
@@ -1223,16 +1224,50 @@ TReplicantTray::PlaceUser()
 }
 
 
+// The clock sits at the right edge of the first row, vertically centered.
+void
+TReplicantTray::PlaceClock()
+{
+	BPoint loc = TrayOrigin();
+	fTime->MoveTo(Bounds().right - fTime->Bounds().Width() - fTrayPadding,
+		loc.y + floorf((fMaxReplicantHeight - fTime->fHeight) / 2));
+}
+
+
+// The right edge of the rightmost replicant as it is drawn now. Replicants
+// resize themselves after placement, so this reads their frames.
+float
+TReplicantTray::ReplicantsRight()
+{
+	float right = fRightBottomReplicant.right;
+	int32 count = ReplicantCount();
+	for (int32 i = 0; i < count; i++) {
+		BView* view = NULL;
+		fShelf->ReplicantAt(i, &view);
+		if (view != NULL)
+			right = std::max(right, view->Frame().right);
+	}
+	return right;
+}
+
+
+// The tray grows after its replicants are placed: the clock follows the
+// new right edge.
+void
+TReplicantTray::FrameResized(float width, float height)
+{
+	BView::FrameResized(width, height);
+	PlaceClock();
+}
+
+
 BPoint
 TReplicantTray::LocationForReplicant(int32 index, float replicantWidth)
 {
 	BPoint loc = TrayOrigin();
 	PlaceUser();
+	PlaceClock();
 	float afterUser = fUser->Frame().right + sIconGap + 1;
-
-	// move clock vertically centered in first row next to replicants
-	fTime->MoveTo(Bounds().right - fTime->Bounds().Width() - fTrayPadding,
-		loc.y + floorf((fMaxReplicantHeight - fTime->fHeight) / 2));
 
 	if (fBarView->Vertical()) {
 		// try to find free space in every row
