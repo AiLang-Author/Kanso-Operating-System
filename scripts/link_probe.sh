@@ -43,7 +43,10 @@ cmake --build "$BUILD" -j"$(nproc)" >"$OUT/build.log" 2>&1 || {
 # agg, icon, servers, app_server). kanso_hw is not whole-archived with them,
 # but input_server and app_server call it, so it is linked afterwards and
 # its definitions count. Third-party test deps live under _deps/.
-mapfile -t ARCHIVES < <(find "$BUILD/src/kanso" -name '*.a' -not -path '*/libs/hw/*' | sort)
+# kanso_netservices2 is left out: it defines BHttpRequest and BHttpResult
+# like the services kit in kanso_network, and an app links one or the other.
+mapfile -t ARCHIVES < <(find "$BUILD/src/kanso" -name '*.a' -not -path '*/libs/hw/*' \
+	-not -path '*/kits/netservices2/*' | sort)
 HW_ARCHIVE=$(find "$BUILD/src/kanso/libs/hw" -name 'libkanso_hw.a' -print -quit)
 LIBKANSO="$BUILD/src/kanso/libs/libkanso/libkanso.so"
 # Plugin bases moved out of kanso_media.a. The probe whole-archives that
