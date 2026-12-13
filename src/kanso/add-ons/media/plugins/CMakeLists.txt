@@ -157,7 +157,7 @@ if(KANSO_BUILD_TESTS AND TARGET GTest::gtest_main)
 		"${CMAKE_BINARY_DIR}/src/kanso/libs/libkanso")
 	kanso_configure_kit(codec_plugin_test)
 	target_link_options(codec_plugin_test PRIVATE "-Wl,-z,defs")
-	add_dependencies(codec_plugin_test ${KANSO_MEDIA_PLUGINS})
+	add_dependencies(codec_plugin_test ${KANSO_MEDIA_PLUGINS} kanso_media kanso_locale)
 	gtest_discover_tests(codec_plugin_test
 		DISCOVERY_MODE PRE_TEST
 		PROPERTIES LABELS "media")

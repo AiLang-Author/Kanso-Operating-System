@@ -262,9 +262,11 @@ the 413 does not need `fixPkgconfig` for a thousand libraries.
   Kanso sysroot. `makefile_engine` maps to a Kanso make include that
   compiles with the same flags as `cmake/KansoApps.cmake`.
 - Run `BUILD()` / `INSTALL()` with the Buildroot toolchain and
-  `PREFIX` set to the package's extract prefix (section 3). The
-  deskbar symlink uses the relative path G19 already documented
-  (`../../../apps` from `/usr/share/kanso/deskbar/menu/<category>`).
+  `PREFIX` set to a staging directory. The package records paths
+  relative to it (PKG-002). The recipe's deskbar symlink is not
+  packaged: it points outside the package, which PKG-002 refuses.
+  The converter turns it into a `kanso:category` attribute, and the
+  installer creates the Deskbar entry.
 - Patch filter, per file, on the native ports only. Those 413 ports
   have 132 patch files: 346 hunks that add Kanso GUI, 772 that match
   the POSIX patterns (`__KANSO__`, libroot, `/boot/system`,
@@ -317,16 +319,27 @@ does not have `CONFIG_USER_NS`, `CONFIG_OVERLAY_FS`, `CONFIG_FUSE_FS`,
 
 **Recommendation.** Extract, and record the row. This is the same
 decision as section 5: the catalog is the activation record, not a
-kernel mount. System packages land in `B_SYSTEM_PACKAGES_DIRECTORY`
-(`/usr/share/kanso/packages`, `paths.cpp`). User packages land in
-`B_USER_PACKAGES_DIRECTORY` (`~/.local/share/kanso/packages`). The
-activated tree is a directory per package under
-`B_PACKAGE_LINKS_DIRECTORY` (`/usr/lib/kanso/package-links/<name>/`),
-which `find_directory` already returns. Symlinks from
-`/usr/share/kanso/apps`, `preferences`, `add-ons` and `/usr/bin`
-point into that prefix, so Deskbar's menu scan and `find_directory`
-keep working. The symlink list is a column on the package row (or a
-`package_files` table) so uninstall can remove them.
+kernel mount.
+
+**Settled by PKG-002 (`PACKAGES.md`).** Activation is extract plus
+rows, as recommended here, but the layout described in earlier drafts
+of this section (one prefix per package under `/usr/lib/kanso`,
+`prefix.new` / `prefix.prev`, symlinks into `/usr`) is replaced:
+
+- Files are stored once, in a blob cache keyed by content, mode and
+  xattrs.
+- Each version is an immutable directory of hard links to blobs, at
+  `/var/kanso/packages/<system|home/uid>/<name>/<version>/`. A
+  `current` symlink selects the active version, and switching it is
+  one `rename()`.
+- Entry points are symlinks in `/var/kanso/packages/bin` and
+  `/var/kanso/packages/apps` that point through `current`.
+- Everything lives on the persistent filesystem, so packages survive
+  an A/B image switch. Nothing is written under `/usr`.
+
+`find_directory(B_PACKAGE_LINKS_DIRECTORY)` returns
+`/var/kanso/packages/system`. The file list is `package_files`, so
+uninstall knows what to remove.
 
 `pkgman` becomes a Kanso tool on top of the ported reader and writer.
 It reads an hpkr, checks `repo.minisig` against a key shipped in
@@ -334,7 +347,8 @@ It reads an hpkr, checks `repo.minisig` against a key shipped in
 libsolv (the package exists; it is not selected). The solver sees
 KansoPorts packages only. Buildroot packages are the base system and
 are not solvable units. There is no `package_daemon` and no packagefs
-mount. Installing a package is a database transaction plus the rename.
+mount. Installing a package is a database transaction plus the rename
+of the package's `current` symlink (PKG-002).
 
 G32's kernel fragment does not need FUSE, squashfs or erofs for this.
 Section 5 does ask G32 for `CONFIG_USER_NS` and `CONFIG_OVERLAY_FS`.
@@ -495,7 +509,8 @@ back to the app. On Kanso that selection becomes `B_REFS_RECEIVED`.
 system data `/usr/share/kanso`, apps `/usr/share/kanso/apps`,
 packages `/usr/share/kanso/packages`, package-links
 `/usr/lib/kanso/package-links`, user data `~/.local/share/kanso`,
-user config `~/.config/kanso`.
+user config `~/.config/kanso`. PKG-002 moves package-links to
+`/var/kanso/packages/system`, off the image.
 
 ### What Kanso keeps from AOS, and what it does not
 
@@ -519,9 +534,10 @@ does not turn on.
 
 ### Install locations
 
-An activated hpkg's prefix is the package-links directory from
-section 3. The `packages` row records the name, version, `system` or
-`home`, the prefix, the hpkg path, and the symlink manifest.
+An activated hpkg's prefix is its active version directory, reached
+through `current` (section 3 and PKG-002). The `packages` row records
+the name, version, `system` or `home`, the owner, and the state.
+`package_files` records every file, and the entry symlinks.
 `applets` records each user-facing binary: package, Deskbar name,
 path inside the prefix. Deskbar and `BRoster::_ResolveApp` read
 `applets` first and the directory scan second, so a package that is
@@ -530,9 +546,12 @@ still resolves.
 
 Home and system are the two Kanso locations
 (`B_PACKAGE_INSTALLATION_LOCATION_SYSTEM` and `_HOME`). System is
-the image and the administrator. Home is `~/.local/share/kanso`.
-The sandbox of an app sees both prefixes read-only. It does not see
-the other user's home packages.
+the administrator's location, `/var/kanso/packages/system`. Home is
+`/var/kanso/packages/home/<uid>`, readable only by that account. It
+sits beside the blob cache, not under `~`, because hard links need one
+filesystem and because blobs stay root-owned (PKG-002). The sandbox of
+an app sees both locations read-only. It does not see another user's
+home packages.
 
 ### One sandbox per launch
 
@@ -545,9 +564,11 @@ child:
   setup as host root and then `setuid` works without it, and it
   leaves a window where the child is host root. The user namespace
   closes that window.
-- Bind-mounts the app's package prefix and its dependency prefixes
-  read-only, plus the symlink farm those packages published (apps,
-  add-ons, fonts, the minimal `/etc` a glibc program reads:
+- Bind-mounts the app's version directory and its dependencies'
+  version directories read-only, resolved through `current` when the
+  app launches, so a running app is pinned to one version. Also
+  bind-mounts the entry links those packages published (apps,
+  add-ons, fonts) and the minimal `/etc` a glibc program reads:
   `nsswitch.conf`, `passwd`, `hosts`, `resolv.conf`, `machine-id`).
 - Bind-mounts `/data/sandboxes/<id>/home` on `$HOME` and a tmpfs on
   `/tmp`.
@@ -649,10 +670,11 @@ namespace is built.
    output in a `kanso/` overlay. The driver is a small reader plus
    the Kanso makefile-engine include. KansoPorter is not ported.
 3. hpkg stays the file format. Activation is extract, xattrs in
-   `user.kanso.*`, and `packages` / `applets` rows. Symlinks fill the
-   directories `find_directory` already returns. `pkgman` checks
-   minisign and sha256 and solves with libsolv. No packagefs, no
-   package daemon.
+   `user.kanso.*`, and `packages` / `applets` rows. PKG-002 sets the
+   layout: a content-addressed blob cache, immutable versioned
+   directories, and a `current` symlink, all on the persistent
+   filesystem. `pkgman` checks minisign and sha256 and solves with
+   libsolv. No packagefs, no package daemon.
 4. Apps statically link the kits they reference. glibc, libstdc++,
    ICU and libkanso stay dynamic. A kit change rebuilds the image's
    apps. Translators and media plugins become programs. Replicants
@@ -667,10 +689,9 @@ namespace is built.
 
 ## Decisions to pick
 
-1. **Activation.** Extract plus catalog rows, as above, or a FUSE
-   packagefs. Extract matches the AOS tables and needs no new
-   filesystem. FUSE packagefs preserves Kanso's union mount and adds
-   a boot daemon.
+1. **Activation.** Settled by PKG-002: extract plus catalog rows,
+   stored as blobs and activated as versioned directories. FUSE
+   packagefs is not built.
 2. **libstdc++.** Dynamic, so one runtime with ICU, or static
    together with ICU at about 41 MB per app. The recommendation is
    dynamic. Static kits are not in question.

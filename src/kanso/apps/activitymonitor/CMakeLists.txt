@@ -8,4 +8,6 @@ if(TARGET ActivityMonitor)
 	target_link_libraries(ActivityMonitor PRIVATE
 		$<TARGET_FILE:kanso_media>
 		kanso_media_plugin)
+	# Linked by file path, so the build needs the order spelled out.
+	add_dependencies(ActivityMonitor kanso_media)
 endif()
