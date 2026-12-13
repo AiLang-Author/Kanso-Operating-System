@@ -1,0 +1,332 @@
+// Sessions.ailang
+// PID 1's session table and the two kinds of kanso-svc.
+//
+// The machine daemon (KANSO_SVC_SCOPE=machine) starts once, at the first
+// sign-in, and runs the services that are not '@session': network, sound,
+// media, mounts. Each signed-in account gets a session daemon
+// (KANSO_SVC_SCOPE=session) that runs the desktop as that account.
+//
+// One row per signed-in account, 64 bytes:
+//   0 uid, 8 name, 16 console (VT), 24 daemon pid, 32 daemon restarts,
+//   40 state (Sess.ACTIVE on the glass, Sess.FROZEN set aside)
+// At most Sess.MAX rows. One row is active at a time.
+// Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
+
+LibraryImport.Arena
+LibraryImport.Env
+
+Import.Syscalls
+Import.Util
+Import.Control
+
+FixedPool.Sess {
+    "table":            Initialize=0, CanChange=True
+    "count":            Initialize=0, CanChange=True
+    "machine_pid":      Initialize=0, CanChange=True
+    "machine_restarts": Initialize=0, CanChange=True
+}
+
+FixedPool.SessConst {
+    "MAX":     Initialize=8
+    "ROW":     Initialize=64
+    "ACTIVE":  Initialize=1
+    "FROZEN":  Initialize=2
+    "RESTARTS": Initialize=10
+}
+
+Function.Sess_Init {
+    Body: {
+        IfCondition NotEqual(Sess.table, 0) ThenBlock: { ReturnValue(0) }
+        size = Multiply(SessConst.MAX, SessConst.ROW)
+        Sess.table = Allocate(size)
+        MemorySet(Sess.table, 0, size)
+    }
+}
+
+Function.Sess_Row {
+    Input: i: Integer
+    Output: Address
+    Body: {
+        off = Multiply(i, SessConst.ROW)
+        ReturnValue(Add(Sess.table, off))
+    }
+}
+
+Function.Sess_Count {
+    Output: Integer
+    Body: { ReturnValue(Sess.count) }
+}
+
+Function.Sess_Uid {
+    Input: i: Integer
+    Output: Integer
+    Body: {
+        row = Sess_Row(i)
+        ReturnValue(RDMEM_64(row, 0))
+    }
+}
+
+Function.Sess_Name {
+    Input: i: Integer
+    Output: Address
+    Body: {
+        row = Sess_Row(i)
+        ReturnValue(RDMEM_64(row, 8))
+    }
+}
+
+Function.Sess_DaemonPid {
+    Input: i: Integer
+    Output: Integer
+    Body: {
+        row = Sess_Row(i)
+        ReturnValue(RDMEM_64(row, 24))
+    }
+}
+
+Function.Sess_ClearDaemon {
+    Input: i: Integer
+    Body: {
+        row = Sess_Row(i)
+        WRMEM_64(row, 24, 0)
+    }
+}
+
+// The row for uid, or -1.
+Function.Sess_FindUid {
+    Input: uid: Integer
+    Output: Integer
+    Body: {
+        i = 0
+        WhileLoop LessThan(i, Sess.count) {
+            row = Sess_Row(i)
+            IfCondition EqualTo(RDMEM_64(row, 0), uid) ThenBlock: { ReturnValue(i) }
+            i = Add(i, 1)
+        }
+        ReturnValue(-1)
+    }
+}
+
+// The row whose session daemon is pid, or -1.
+Function.Sess_FindDaemon {
+    Input: pid: Integer
+    Output: Integer
+    Body: {
+        IfCondition LessEqual(pid, 0) ThenBlock: { ReturnValue(-1) }
+        i = 0
+        WhileLoop LessThan(i, Sess.count) {
+            row = Sess_Row(i)
+            IfCondition EqualTo(RDMEM_64(row, 24), pid) ThenBlock: { ReturnValue(i) }
+            i = Add(i, 1)
+        }
+        ReturnValue(-1)
+    }
+}
+
+// The control socket of a session's daemon.
+Function.Sess_CtlName {
+    Input: uid: Integer
+    Output: Address
+    Body: {
+        us = NumberToString(uid)
+        name = StringConcat("@kanso/init/svcctl/", us)
+        ReturnValue(name)
+    }
+}
+
+Function.Sess_Push {
+    Input: envp: Address
+    Input: idx: Integer
+    Input: s: Address
+    Output: Integer
+    Body: {
+        off = Multiply(idx, 8)
+        WRMEM_64(envp, off, s)
+        ReturnValue(Add(idx, 1))
+    }
+}
+
+// Copies key=value from PID 1's own environment when it is set.
+Function.Sess_PushIf {
+    Input: envp: Address
+    Input: idx: Integer
+    Input: key: Address
+    Output: Integer
+    Body: {
+        v = Env.Get(key)
+        IfCondition EqualTo(v, 0) ThenBlock: { ReturnValue(idx) }
+        c0 = RDMEM_8(v, 0)
+        IfCondition EqualTo(c0, 0) ThenBlock: { ReturnValue(idx) }
+        a = StringConcat(key, "=")
+        line = StringConcat(a, v)
+        next = Sess_Push(envp, idx, line)
+        ReturnValue(next)
+    }
+}
+
+// The environment of a kanso-svc. scope is "machine" or "session"; uid and
+// name are the account for a session daemon, ignored for the machine one.
+Function.Sess_DaemonEnv {
+    Input: scope: Address
+    Input: uid: Integer
+    Input: name: Address
+    Output: Address
+    Body: {
+        envp = Allocate(160)
+        MemorySet(envp, 0, 160)
+        idx = 0
+        idx = Sess_Push(envp, idx, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        idx = Sess_Push(envp, idx, "HOME=/root")
+        host = Rk_PgHost()
+        db = Rk_EnvOr("KANSO_PG_DB", "kanso")
+        portn = Rk_EnvInt("KANSO_PG_PORT", 5432)
+        ports = NumberToString(portn)
+        line1 = StringConcat("KANSO_PG_HOST=", host)
+        idx = Sess_Push(envp, idx, line1)
+        // The daemon never receives the bootstrap superuser or its password.
+        // display_server is LOGIN and a member of ailang_system_role.
+        idx = Sess_Push(envp, idx, "KANSO_PG_USER=display_server")
+        idx = Sess_Push(envp, idx, "KANSO_PG_ROLE=ailang_system_role")
+        line2 = StringConcat("KANSO_PG_DB=", db)
+        idx = Sess_Push(envp, idx, line2)
+        line3 = StringConcat("KANSO_PG_PORT=", ports)
+        idx = Sess_Push(envp, idx, line3)
+        secs = Rk_EnvOr("KANSO_READY_SECS", "30")
+        line4 = StringConcat("KANSO_READY_SECS=", secs)
+        idx = Sess_Push(envp, idx, line4)
+        line5 = StringConcat("KANSO_SVC_SCOPE=", scope)
+        idx = Sess_Push(envp, idx, line5)
+        session = Rk_StrEq(scope, "session")
+        IfCondition EqualTo(session, 1) ThenBlock: {
+            us = NumberToString(uid)
+            line6 = StringConcat("KANSO_SESSION_UID=", us)
+            idx = Sess_Push(envp, idx, line6)
+            line7 = StringConcat("KANSO_SESSION_USER=", name)
+            idx = Sess_Push(envp, idx, line7)
+        }
+        idx = Sess_PushIf(envp, idx, "KANSO_STUB_LOG")
+        idx = Sess_PushIf(envp, idx, "KANSO_SVC_LOG")
+        idx = Sess_PushIf(envp, idx, "KANSO_INIT_TEST")
+        ReturnValue(envp)
+    }
+}
+
+// fork and exec one kanso-svc as root in its own session. Returns the pid,
+// or 0 when the binary is missing or fork failed.
+Function.Sess_SpawnDaemon {
+    Input: envp: Address
+    Output: Integer
+    Body: {
+        path = Rk_EnvOr("KANSO_SVC_BIN", "/usr/sbin/kanso-svc")
+        acc = Rk_Access(path)
+        IfCondition EqualTo(acc, 0) ThenBlock: {
+            PrintMessage("[INIT] missing kanso-svc\n")
+            ReturnValue(0)
+        }
+        argv = Allocate(16)
+        MemorySet(argv, 0, 16)
+        WRMEM_64(argv, 0, path)
+        pid = SystemCall(RkSys.SYS_FORK, 0, 0, 0)
+        IfCondition EqualTo(pid, 0) ThenBlock: {
+            SystemCall(RkSys.SYS_SETSID, 0, 0, 0)
+            SystemCall(RkSys.SYS_EXECVE, path, argv, envp)
+            SystemCall(RkSys.SYS_EXIT, RkConst.EXIT_EXEC, 0, 0)
+        }
+        IfCondition LessThan(pid, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(pid)
+    }
+}
+
+Function.Sess_StartMachine {
+    Output: Integer
+    Body: {
+        envp = Sess_DaemonEnv("machine", 0, "")
+        pid = Sess_SpawnDaemon(envp)
+        IfCondition GreaterThan(pid, 0) ThenBlock: {
+            PrintMessage("[INIT] machine kanso-svc PID=")
+            PrintNumber(pid)
+            PrintMessage("\n")
+        }
+        Sess.machine_pid = pid
+        ReturnValue(pid)
+    }
+}
+
+Function.Sess_StartDaemon {
+    Input: i: Integer
+    Output: Integer
+    Body: {
+        row = Sess_Row(i)
+        uid = RDMEM_64(row, 0)
+        name = RDMEM_64(row, 8)
+        envp = Sess_DaemonEnv("session", uid, name)
+        pid = Sess_SpawnDaemon(envp)
+        IfCondition GreaterThan(pid, 0) ThenBlock: {
+            PrintMessage("[INIT] session kanso-svc for ")
+            PrintString(name)
+            PrintMessage(" PID=")
+            PrintNumber(pid)
+            PrintMessage("\n")
+        }
+        WRMEM_64(row, 24, pid)
+        ReturnValue(pid)
+    }
+}
+
+// Add the account as the active session on console vt and start its
+// desktop. The machine daemon starts with the first session. Returns the
+// row, or -1 when the table is full.
+Function.Sess_Begin {
+    Input: name: Address
+    Input: uid: Integer
+    Input: vt: Integer
+    Output: Integer
+    Body: {
+        Sess_Init()
+        IfCondition GreaterEqual(Sess.count, SessConst.MAX) ThenBlock: {
+            PrintMessage("[INIT] session table full\n")
+            ReturnValue(-1)
+        }
+        i = Sess.count
+        row = Sess_Row(i)
+        MemorySet(row, 0, SessConst.ROW)
+        WRMEM_64(row, 0, uid)
+        WRMEM_64(row, 8, name)
+        WRMEM_64(row, 16, vt)
+        WRMEM_64(row, 40, SessConst.ACTIVE)
+        Sess.count = Add(i, 1)
+        Sess_StartDaemon(i)
+        IfCondition EqualTo(Sess.machine_pid, 0) ThenBlock: {
+            Sess_StartMachine()
+        }
+        ReturnValue(i)
+    }
+}
+
+// A kanso-svc exited. Starts it again, up to SessConst.RESTARTS times per
+// daemon. Returns 1 when pid was one of the daemons.
+Function.Sess_DaemonExited {
+    Input: pid: Integer
+    Output: Integer
+    Body: {
+        IfCondition LessEqual(pid, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(pid, Sess.machine_pid) ThenBlock: {
+            Sess.machine_pid = 0
+            IfCondition LessThan(Sess.machine_restarts, SessConst.RESTARTS) ThenBlock: {
+                Sess.machine_restarts = Add(Sess.machine_restarts, 1)
+                Sess_StartMachine()
+            }
+            ReturnValue(1)
+        }
+        i = Sess_FindDaemon(pid)
+        IfCondition LessThan(i, 0) ThenBlock: { ReturnValue(0) }
+        row = Sess_Row(i)
+        WRMEM_64(row, 24, 0)
+        tries = RDMEM_64(row, 32)
+        IfCondition LessThan(tries, SessConst.RESTARTS) ThenBlock: {
+            WRMEM_64(row, 32, Add(tries, 1))
+            Sess_StartDaemon(i)
+        }
+        ReturnValue(1)
+    }
+}

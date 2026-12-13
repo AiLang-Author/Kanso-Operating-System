@@ -23,7 +23,6 @@ constexpr uint32 kSendMemfdPayload = 0x40000000u;
 
 // team == this process (or < 0) writes the local queue. Otherwise one
 // SEQPACKET to \0kanso/<owner-uid>/<team>/<port>, cached LRU 64.
-// A connect that the kernel refuses is retried at the old \0renku/ prefix.
 // ECONNREFUSED / ENOENT / a dead team → B_BAD_PORT_ID.
 // fds may be null when fdCount is 0. The caller keeps ownership of fds.
 // A local send (same team) dups fds onto the queued message. More than 8
@@ -46,8 +45,7 @@ bool ProbePort(team_id team, port_id port);
 }  // namespace ipc
 }  // namespace kanso
 
-// Binds \0kanso/<uid>/service/<name> so it feeds `port`, and the same name
-// under \0renku/ for binaries that still use the old prefix. find_port
+// Binds \0kanso/<uid>/service/<name> so it feeds `port`. find_port
 // connects there, reads the port id, and (for another team) installs a
 // local proxy whose get_port_info.team is the server pid from SO_PEERCRED.
 extern "C" status_t kanso_publish_port(port_id port, const char* name);

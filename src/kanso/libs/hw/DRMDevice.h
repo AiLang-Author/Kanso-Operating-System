@@ -43,6 +43,13 @@ public:
 	bool IsOpen() const { return fd_ >= 0; }
 
 	int SetMaster();
+	// Gives the CRTC up to whoever takes master next, e.g. the fbdev
+	// helper. Buffers and imports stay.
+	int DropMaster();
+	bool IsMaster() const { return master_; }
+	// After SetMaster: programs the CRTC with the current mode and the
+	// framebuffer this device was scanning out before DropMaster.
+	int Reclaim();
 	// Program the CRTC that is already driving a connected output, or the
 	// first connected connector's preferred mode. Keeps that mode.
 	int Modeset();

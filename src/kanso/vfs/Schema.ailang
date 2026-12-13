@@ -141,6 +141,13 @@ Function.VFS_Schema_Bootstrap {
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
         r = PG_Query(conn, "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login BIGINT DEFAULT 0")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        // The Linux uid a session of this account runs as. 1000-59999 is
+        // the account range; the base system keeps everything else.
+        // Adding the column numbers the accounts that already exist.
+        r = PG_Query(conn, "CREATE SEQUENCE IF NOT EXISTS users_unix_uid_seq MINVALUE 1000 MAXVALUE 59999 START 1000")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        r = PG_Query(conn, "ALTER TABLE users ADD COLUMN IF NOT EXISTS unix_uid INTEGER UNIQUE DEFAULT nextval('users_unix_uid_seq')")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
 
         PrintMessage("[SCHEMA]   users table OK\n")
 
@@ -373,11 +380,11 @@ Function.VFS_Schema_SeedData {
 
         PrintMessage("[SCHEMA]   filesystem seeded\n")
 
-        // --- Default user (user / password), then their VFS home ---
-        r = PG_Query(conn, "INSERT INTO users (username, password_hash, display_name, is_admin, created_at) VALUES ('user', crypt('password', gen_salt('bf', 12)), 'User', true, 0) ON CONFLICT (username) DO NOTHING")
+        // --- Factory admin (admin / password), then its VFS home ---
+        r = PG_Query(conn, "INSERT INTO users (username, password_hash, display_name, is_admin, created_at) VALUES ('admin', crypt('password', gen_salt('bf', 12)), 'Admin', true, 0) ON CONFLICT (username) DO NOTHING")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
-        VFS_Schema_CreateUser(conn, "user")
-        PrintMessage("[SCHEMA]   default user seeded\n")
+        VFS_Schema_CreateUser(conn, "admin")
+        PrintMessage("[SCHEMA]   factory admin seeded\n")
 
         VFS_Schema_CreateSandbox(conn, "chrome", "chrome")
         VFS_Schema_CreateSandbox(conn, "grok", "grok")
@@ -427,14 +434,14 @@ Function.VFS_Schema_SeedData {
         VFS_Schema_AssignOwners(conn)
         VFS_Schema_SeedCapabilities(conn)
 
-        // guest is not an admin. user is the admin only while the chair is empty.
+        // guest is not an admin. admin holds the chair only while it is empty.
         // First boot claims the one admin. A later bootstrap leaves that chair.
         r = PG_Query(conn, "INSERT INTO users (username, password_hash, display_name, is_admin, created_at) VALUES ('guest', crypt('guest', gen_salt('bf', 12)), 'Guest', false, 0) ON CONFLICT (username) DO NOTHING")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
         VFS_Schema_CreateUser(conn, "guest")
         r = PG_Query(conn, "UPDATE users SET is_admin = false WHERE username = 'guest' AND EXISTS (SELECT 1 FROM users a WHERE a.is_admin = true AND a.username <> 'guest')")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
-        r = PG_Query(conn, "UPDATE users SET is_admin = true WHERE username = 'user' AND NOT EXISTS (SELECT 1 FROM users a WHERE a.is_admin = true)")
+        r = PG_Query(conn, "UPDATE users SET is_admin = true WHERE username = 'admin' AND NOT EXISTS (SELECT 1 FROM users a WHERE a.is_admin = true)")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
         PrintMessage("[SCHEMA]   guest user seeded\n")
         VFS_Schema_ActivatePending(conn)
@@ -546,7 +553,7 @@ Function.VFS_Schema_ActivatePending {
 // Default sandbox grants. Cap_Grant is ON CONFLICT DO NOTHING.
 // chrome reads /shared/Downloads/. grok reads and writes /shared/Documents/.
 // Each sandbox reads and writes its own private tree.
-// iceweasel reads and writes /users/user/Downloads and may execute its
+// iceweasel reads and writes /users/admin/Downloads and may execute its
 // engine. It has no execute grant on Downloads and no execute grant on a shell.
 Function.VFS_Schema_SeedCapabilities {
     Input: conn: Integer
@@ -558,8 +565,8 @@ Function.VFS_Schema_SeedCapabilities {
         Cap_Grant(conn, "grok", "path_prefix", "/shared/Documents/", "write")
         Cap_Grant(conn, "grok", "path_prefix", "/sandboxes/grok/private/", "read")
         Cap_Grant(conn, "grok", "path_prefix", "/sandboxes/grok/private/", "write")
-        Cap_Grant(conn, "iceweasel", "path_prefix", "/users/user/Downloads/", "read")
-        Cap_Grant(conn, "iceweasel", "path_prefix", "/users/user/Downloads/", "write")
+        Cap_Grant(conn, "iceweasel", "path_prefix", "/users/admin/Downloads/", "read")
+        Cap_Grant(conn, "iceweasel", "path_prefix", "/users/admin/Downloads/", "write")
         Cap_Grant(conn, "iceweasel", "path_prefix", "/sandboxes/iceweasel/private/", "read")
         Cap_Grant(conn, "iceweasel", "path_prefix", "/sandboxes/iceweasel/private/", "write")
         Cap_Grant(conn, "iceweasel", "path_prefix", "/usr/lib/iceweasel/", "execute")
@@ -663,8 +670,8 @@ Function.VFS_Schema_AssignOwners {
 
         shared_id = FileTree_Resolve(conn, "/shared")
         VFS_Schema_SetTreeRole(conn, shared_id, "shared")
-        user_id = FileTree_Resolve(conn, "/users/user")
-        VFS_Schema_SetTreeRole(conn, user_id, "user")
+        admin_id = FileTree_Resolve(conn, "/users/admin")
+        VFS_Schema_SetTreeRole(conn, admin_id, "admin")
         chrome_id = FileTree_Resolve(conn, "/sandboxes/chrome")
         VFS_Schema_SetTreeRole(conn, chrome_id, "sandbox_chrome")
         grok_id = FileTree_Resolve(conn, "/sandboxes/grok")

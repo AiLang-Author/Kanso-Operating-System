@@ -373,8 +373,8 @@ SubRoutine.Main {
     RLS_PathRole(conn, "/shared", "shared", "/shared owner_role shared")
     RLS_PathRole(conn, "/shared/Documents", "shared", "/shared/Documents owner_role shared")
     RLS_PathRole(conn, "/shared/Downloads", "shared", "/shared/Downloads owner_role shared")
-    RLS_PathRole(conn, "/users/user", "user", "/users/user owner_role user")
-    RLS_PathRole(conn, "/users/user/Documents", "user", "/users/user/Documents owner_role user")
+    RLS_PathRole(conn, "/users/admin", "admin", "/users/admin owner_role user")
+    RLS_PathRole(conn, "/users/admin/Documents", "admin", "/users/admin/Documents owner_role user")
     RLS_PathRole(conn, "/sandboxes/chrome", "sandbox_chrome", "chrome owner_role sandbox_chrome")
     RLS_PathRole(conn, "/sandboxes/chrome/private", "sandbox_chrome", "chrome/private owner_role")
     RLS_PathRole(conn, "/sandboxes/chrome/shared", "sandbox_chrome", "chrome/shared owner_role")
@@ -415,13 +415,13 @@ SubRoutine.Main {
         RLS_Resolved(usr, "/system", "user resolves /system")
         RLS_Resolved(usr, "/data", "user resolves /data")
         RLS_Resolved(usr, "/tmp", "user resolves /tmp")
-        RLS_Resolved(usr, "/users/user", "user resolves own home")
+        RLS_Resolved(usr, "/users/admin", "user resolves own home")
         RLS_HiddenPath(usr, "/users/testuser2", "user cannot resolve /users/testuser2")
         RLS_HiddenPath(usr, "/sandboxes/chrome", "user cannot resolve sandbox tree")
 
         RLS_ExpectSome(usr, "SELECT count(*) AS n FROM files WHERE owner_role='system'", "user sees system files")
         RLS_ExpectSome(usr, "SELECT count(*) AS n FROM files WHERE owner_role='shared'", "user sees shared files")
-        RLS_ExpectSome(usr, "SELECT count(*) AS n FROM files WHERE owner_role='user'", "user sees own files")
+        RLS_ExpectSome(usr, "SELECT count(*) AS n FROM files WHERE owner_role='admin'", "user sees own files")
         RLS_ExpectCount(usr, "SELECT count(*) AS n FROM files WHERE owner_role='testuser2'", 0, "user sees no testuser2 rows")
         RLS_ExpectCount(usr, "SELECT count(*) AS n FROM files WHERE owner_role LIKE 'sandbox_%'", 0, "user sees no sandbox file rows")
         RLS_ExpectCount(usr, "SELECT count(*) AS n FROM files WHERE name='shared'", 1, "user sees one shared directory")
@@ -434,12 +434,12 @@ SubRoutine.Main {
         home_hidden = EqualTo(seen_home, 0)
         RLS_Check(home_hidden, "user cannot see the testuser2 directory id")
 
-        own_home = FileTree_Resolve(usr, "/users/user")
+        own_home = FileTree_Resolve(usr, "/users/admin")
         own = FileTree_CreateFile(usr, own_home, "rls_own.txt", body, blen, 0)
         own_ok = GreaterThan(own, 0)
-        RLS_Check(own_ok, "INSERT under /users/user succeeds")
+        RLS_Check(own_ok, "INSERT under /users/admin succeeds")
         RLS.own = own
-        RLS_IdRole(conn, RLS.own, "user", "own file inherited owner_role user")
+        RLS_IdRole(conn, RLS.own, "admin", "own file inherited owner_role user")
 
         foreign = FileTree_CreateFile(usr, RLS.tu2, "rls_foreign.txt", body, blen, "testuser2")
         foreign_ok = EqualTo(foreign, 0)
@@ -466,7 +466,7 @@ SubRoutine.Main {
         RLS_Check(fewer, "user sees fewer files than the superuser")
 
         RLS_ExpectCount(usr, "SELECT count(*) AS n FROM users", 1, "user sees one users row")
-        RLS_ExpectCount(usr, "SELECT count(*) AS n FROM users WHERE username='user'", 1, "user sees own users row")
+        RLS_ExpectCount(usr, "SELECT count(*) AS n FROM users WHERE username='admin'", 1, "user sees own users row")
         RLS_ExpectCount(usr, "SELECT count(*) AS n FROM users WHERE username='testuser2'", 0, "user does not see testuser2 account")
 
         RLS_ExpectCount(usr, "SELECT count(*) AS n FROM settings", 0, "user sees no settings until app.current_app is set")

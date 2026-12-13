@@ -1,0 +1,439 @@
+// Passwd.ailang
+// /etc/passwd and /etc/group lines for Kanso accounts. The account record
+// in PostgreSQL holds unix_uid, and that record is the source. PID 1 writes
+// one line per account to each file while it holds the superuser
+// connection. Each account's group has the same number as its uid.
+//
+// Lines with a uid (passwd) or gid (group) from 1000 to 59999 are the
+// account range and are replaced. Every other line belongs to the base
+// system and is kept as it is. An account whose name the base system
+// already uses gets no line.
+//
+// The database checks a client's Linux uid against pg_ident.conf map
+// "kanso". root may use the system roles and every account role. An
+// account's own uid may use only its <name>_user role.
+//
+// Home is the account's VFS tree, /users/<name>. libkanso sends paths
+// under /users to the file service, so $HOME/.config is in the VFS.
+// Passwords stay in PostgreSQL. The password field is "x".
+// Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
+
+LibraryImport.Arena
+LibraryImport.Hash
+LibraryImport.Arrays
+LibraryImport.StringUtils
+LibraryImport.PostgreSQL_Complete
+
+Import.Syscalls
+Import.Util
+
+FixedPool.PwRun {
+    "out":     Initialize=0, CanChange=True
+    "o":       Initialize=0, CanChange=True
+    "passwd":  Initialize=0, CanChange=True
+    "group":   Initialize=0, CanChange=True
+    "ident":   Initialize=0, CanChange=True
+}
+
+// Index of the newline that ends the line starting at pos, or n.
+Function.Pw_LineEnd {
+    Input: buf: Address
+    Input: pos: Integer
+    Input: n: Integer
+    Output: Integer
+    Body: {
+        p = pos
+        e = n
+        WhileLoop LessThan(p, n) {
+            ch = RDMEM_8(buf, p)
+            IfCondition EqualTo(ch, 10) ThenBlock: {
+                e = p
+                p = n
+            }
+            IfCondition LessThan(p, n) ThenBlock: {
+                p = Add(p, 1)
+            }
+        }
+        ReturnValue(e)
+    }
+}
+
+// The number in the third colon field of buf[s, e), or -1.
+Function.Pw_Field3 {
+    Input: buf: Address
+    Input: s: Integer
+    Input: e: Integer
+    Output: Integer
+    Body: {
+        colons = 0
+        v = -1
+        p = s
+        WhileLoop LessThan(p, e) {
+            ch = RDMEM_8(buf, p)
+            IfCondition EqualTo(ch, 58) ThenBlock: {
+                colons = Add(colons, 1)
+            }
+            IfCondition And(EqualTo(colons, 2), NotEqual(ch, 58)) ThenBlock: {
+                lo = GreaterEqual(ch, 48)
+                hi = LessEqual(ch, 57)
+                digit = And(lo, hi)
+                IfCondition EqualTo(digit, 1) ThenBlock: {
+                    IfCondition LessThan(v, 0) ThenBlock: { v = 0 }
+                    d = Subtract(ch, 48)
+                    v = Multiply(v, 10)
+                    v = Add(v, d)
+                }
+                IfCondition EqualTo(digit, 0) ThenBlock: {
+                    v = -1
+                    p = e
+                }
+            }
+            IfCondition GreaterEqual(colons, 3) ThenBlock: {
+                p = e
+            }
+            IfCondition LessThan(p, e) ThenBlock: {
+                p = Add(p, 1)
+            }
+        }
+        ReturnValue(v)
+    }
+}
+
+// 1 when the number is in the account range.
+Function.Pw_AccountId {
+    Input: id: Integer
+    Output: Integer
+    Body: {
+        lo = GreaterEqual(id, 1000)
+        hi = LessThan(id, 60000)
+        ReturnValue(And(lo, hi))
+    }
+}
+
+// Copy the base system's lines of buf[0, n) into PwRun.out.
+Function.Pw_KeepBase {
+    Input: buf: Address
+    Input: n: Integer
+    Body: {
+        pos = 0
+        WhileLoop LessThan(pos, n) {
+            e = Pw_LineEnd(buf, pos, n)
+            id = Pw_Field3(buf, pos, e)
+            acct = Pw_AccountId(id)
+            len = Subtract(e, pos)
+            IfCondition And(EqualTo(acct, 0), GreaterThan(len, 0)) ThenBlock: {
+                dst = Add(PwRun.out, PwRun.o)
+                src = Add(buf, pos)
+                MemoryCopy(dst, src, len)
+                PwRun.o = Add(PwRun.o, len)
+                WRMEM_8(PwRun.out, PwRun.o, 10)
+                PwRun.o = Add(PwRun.o, 1)
+            }
+            pos = Add(e, 1)
+        }
+    }
+}
+
+// 1 when a[0, n) and b[0, n) hold the same bytes.
+Function.Pw_Same {
+    Input: a: Address
+    Input: b: Address
+    Input: n: Integer
+    Output: Integer
+    Body: {
+        k = 0
+        same = 1
+        WhileLoop LessThan(k, n) {
+            ca = RDMEM_8(a, k)
+            cb = RDMEM_8(b, k)
+            IfCondition NotEqual(ca, cb) ThenBlock: {
+                same = 0
+                k = n
+            }
+            IfCondition LessThan(k, n) ThenBlock: {
+                k = Add(k, 1)
+            }
+        }
+        ReturnValue(same)
+    }
+}
+
+// 1 when a kept line already names this account.
+Function.Pw_BaseHas {
+    Input: name: Address
+    Output: Integer
+    Body: {
+        nlen = StringLength(name)
+        pos = 0
+        found = 0
+        WhileLoop LessThan(pos, PwRun.o) {
+            e = Pw_LineEnd(PwRun.out, pos, PwRun.o)
+            len = Subtract(e, pos)
+            IfCondition GreaterThan(len, nlen) ThenBlock: {
+                at = Add(pos, nlen)
+                colon = RDMEM_8(PwRun.out, at)
+                IfCondition EqualTo(colon, 58) ThenBlock: {
+                    line = Add(PwRun.out, pos)
+                    same = Pw_Same(line, name, nlen)
+                    IfCondition EqualTo(same, 1) ThenBlock: {
+                        found = 1
+                    }
+                }
+            }
+            pos = Add(e, 1)
+        }
+        ReturnValue(found)
+    }
+}
+
+// Replace path with its base lines plus block. The new file is written
+// beside it, synced, then renamed over it.
+Function.Pw_Rewrite {
+    Input: path: Address
+    Input: block: Address
+    Output: Integer
+    Body: {
+        fd = SystemCall(RkSys.SYS_OPEN, path, RkConst.O_RDONLY, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        buf = Allocate(65536)
+        n = SystemCall(RkSys.SYS_READ, fd, buf, 65536)
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        IfCondition LessThan(n, 0) ThenBlock: {
+            Deallocate(buf, 65536)
+            ReturnValue(0)
+        }
+        blen = StringLength(block)
+        cap = Add(Add(n, blen), 2)
+        PwRun.out = Allocate(cap)
+        PwRun.o = 0
+        Pw_KeepBase(buf, n)
+        Deallocate(buf, 65536)
+        dst = Add(PwRun.out, PwRun.o)
+        MemoryCopy(dst, block, blen)
+        total = Add(PwRun.o, blen)
+        tmp = StringConcat(path, ".kanso-new")
+        flags = Add(RkConst.O_WRONLY, RkConst.O_CREAT)
+        flags = Add(flags, RkConst.O_TRUNC)
+        wfd = SystemCall(RkSys.SYS_OPEN, tmp, flags, RkConst.MODE_FILE)
+        ok = 0
+        IfCondition GreaterEqual(wfd, 0) ThenBlock: {
+            wrote = SystemCall(RkSys.SYS_WRITE, wfd, PwRun.out, total)
+            // fsync
+            SystemCall(74, wfd, 0, 0)
+            SystemCall(RkSys.SYS_CLOSE, wfd, 0, 0)
+            IfCondition EqualTo(wrote, total) ThenBlock: {
+                // rename
+                rc = SystemCall(82, tmp, path, 0)
+                IfCondition EqualTo(rc, 0) ThenBlock: { ok = 1 }
+            }
+        }
+        Deallocate(PwRun.out, cap)
+        PwRun.out = 0
+        ReturnValue(ok)
+    }
+}
+
+// Build the account lines from the users table into PwRun.passwd and
+// PwRun.group. Names the base system uses are skipped; that check runs
+// against /etc/passwd's kept lines in Pw_Sync.
+Function.Pw_Collect {
+    Input: conn: Integer
+    Output: Integer
+    Body: {
+        r = PG_Query(conn, "SELECT username AS name, unix_uid AS uid FROM users WHERE unix_uid IS NOT NULL ORDER BY unix_uid")
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        PwRun.passwd = ""
+        PwRun.group = ""
+        rows = Array.Size(r)
+        i = 0
+        WhileLoop LessThan(i, rows) {
+            row = Array.Get(r, i)
+            name = Hash.Get(row, "name")
+            uid = Hash.Get(row, "uid")
+            Pw_AddLine(name, uid)
+            i = Add(i, 1)
+        }
+        PG_DestroyResult(r)
+        ReturnValue(1)
+    }
+}
+
+// Append one account to PwRun.passwd and PwRun.group.
+Function.Pw_AddLine {
+    Input: name: Address
+    Input: uid: Address
+    Body: {
+        IfCondition Or(EqualTo(name, 0), EqualTo(uid, 0)) ThenBlock: { ReturnValue(0) }
+        ident = VFS_Schema_IdentOk(name)
+        IfCondition EqualTo(ident, 0) ThenBlock: { ReturnValue(0) }
+        num = StringToNumber(uid)
+        inrange = Pw_AccountId(num)
+        IfCondition EqualTo(inrange, 0) ThenBlock: { ReturnValue(0) }
+        taken = Pw_BaseHas(name)
+        IfCondition EqualTo(taken, 1) ThenBlock: {
+            PrintMessage("[INIT] account name is a system user: ")
+            PrintString(name)
+            PrintMessage("\n")
+            ReturnValue(0)
+        }
+        ids = StringConcat(uid, ":")
+        ids = StringConcat(ids, uid)
+        line = StringConcat(name, ":x:")
+        line = StringConcat(line, ids)
+        line = StringConcat(line, ":")
+        line = StringConcat(line, name)
+        line = StringConcat(line, ":/users/")
+        line = StringConcat(line, name)
+        line = StringConcat(line, ":/bin/sh\n")
+        PwRun.passwd = StringConcat(PwRun.passwd, line)
+        gline = StringConcat(name, ":x:")
+        gline = StringConcat(gline, uid)
+        gline = StringConcat(gline, ":\n")
+        PwRun.group = StringConcat(PwRun.group, gline)
+    }
+}
+
+// Load /etc/passwd's base lines so Pw_BaseHas can see them.
+Function.Pw_LoadBase {
+    Output: Integer
+    Body: {
+        fd = SystemCall(RkSys.SYS_OPEN, "/etc/passwd", RkConst.O_RDONLY, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        buf = Allocate(65536)
+        n = SystemCall(RkSys.SYS_READ, fd, buf, 65536)
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        IfCondition LessThan(n, 0) ThenBlock: { n = 0 }
+        PwRun.out = Allocate(65538)
+        PwRun.o = 0
+        Pw_KeepBase(buf, n)
+        Deallocate(buf, 65536)
+        ReturnValue(1)
+    }
+}
+
+// Write every account into /etc/passwd and /etc/group.
+Function.Pw_Sync {
+    Input: conn: Integer
+    Output: Integer
+    Body: {
+        loaded = Pw_LoadBase()
+        IfCondition EqualTo(loaded, 0) ThenBlock: {
+            PrintMessage("[INIT] no /etc/passwd\n")
+            ReturnValue(0)
+        }
+        got = Pw_Collect(conn)
+        Deallocate(PwRun.out, 65538)
+        PwRun.out = 0
+        PwRun.o = 0
+        IfCondition EqualTo(got, 0) ThenBlock: {
+            PrintMessage("[INIT] account uids unreadable\n")
+            ReturnValue(0)
+        }
+        okp = Pw_Rewrite("/etc/passwd", PwRun.passwd)
+        okg = Pw_Rewrite("/etc/group", PwRun.group)
+        IfCondition And(EqualTo(okp, 1), EqualTo(okg, 1)) ThenBlock: {
+            PrintMessage("[INIT] accounts written to /etc/passwd\n")
+            ReturnValue(1)
+        }
+        PrintMessage("[INIT] /etc/passwd write failed\n")
+        ReturnValue(0)
+    }
+}
+
+// The session account's uid from its record, or -1.
+Function.Pw_SessionUid {
+    Input: conn: Integer
+    Input: name: Address
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(name, 0) ThenBlock: { ReturnValue(-1) }
+        params = Array.Create(1)
+        Array.Push(params, name)
+        r = PG_QueryParamsText(conn, "SELECT unix_uid AS uid FROM users WHERE username=$1 AND unix_uid IS NOT NULL", 1, params)
+        Array.Destroy(params)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        uid = -1
+        n = Array.Size(r)
+        IfCondition GreaterThan(n, 0) ThenBlock: {
+            row = Array.Get(r, 0)
+            s = Hash.Get(row, "uid")
+            IfCondition NotEqual(s, 0) ThenBlock: {
+                uid = StringToNumber(s)
+            }
+        }
+        PG_DestroyResult(r)
+        inrange = Pw_AccountId(uid)
+        IfCondition EqualTo(inrange, 0) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(uid)
+    }
+}
+
+// The map lines that do not depend on accounts.
+Function.Pw_IdentBase {
+    Output: Address
+    Body: {
+        ReturnValue("kanso root postgres\nkanso root ailang_system_role\nkanso root display_server\nkanso postgres postgres\n")
+    }
+}
+
+// Append the two map lines for one account to PwRun.ident.
+Function.Pw_IdentAccount {
+    Input: name: Address
+    Input: uid: Address
+    Body: {
+        IfCondition Or(EqualTo(name, 0), EqualTo(uid, 0)) ThenBlock: { ReturnValue(0) }
+        ident = VFS_Schema_IdentOk(name)
+        IfCondition EqualTo(ident, 0) ThenBlock: { ReturnValue(0) }
+        num = StringToNumber(uid)
+        inrange = Pw_AccountId(num)
+        IfCondition EqualTo(inrange, 0) ThenBlock: { ReturnValue(0) }
+        role = StringConcat(name, "_user")
+        line = StringConcat("kanso root ", role)
+        line = StringConcat(line, "\nkanso ")
+        line = StringConcat(line, name)
+        line = StringConcat(line, " ")
+        line = StringConcat(line, role)
+        line = StringConcat(line, "\n")
+        PwRun.ident = StringConcat(PwRun.ident, line)
+    }
+}
+
+// Rewrite pg_ident.conf with every account and have the server reload it.
+Function.Pw_PgIdent {
+    Input: conn: Integer
+    Output: Integer
+    Body: {
+        r = PG_Query(conn, "SELECT username AS name, unix_uid AS uid FROM users WHERE unix_uid IS NOT NULL ORDER BY unix_uid")
+        IfCondition EqualTo(r, 0) ThenBlock: {
+            PrintMessage("[INIT] database map: accounts unreadable\n")
+            ReturnValue(0)
+        }
+        PwRun.ident = Pw_IdentBase()
+        rows = Array.Size(r)
+        i = 0
+        WhileLoop LessThan(i, rows) {
+            row = Array.Get(r, i)
+            name = Hash.Get(row, "name")
+            uid = Hash.Get(row, "uid")
+            Pw_IdentAccount(name, uid)
+            i = Add(i, 1)
+        }
+        PG_DestroyResult(r)
+        data = Rk_EnvOr("KANSO_PG_DATA", "/var/lib/pgsql")
+        path = StringConcat(data, "/pg_ident.conf")
+        wrote = Rk_WriteFile(path, PwRun.ident)
+        Init_ChownPg(path)
+        SystemCall(RkSys.SYS_CHMOD, path, 384, 0)
+        IfCondition EqualTo(wrote, 0) ThenBlock: {
+            PrintMessage("[INIT] database map write failed\n")
+            ReturnValue(0)
+        }
+        q = PG_Query(conn, "SELECT pg_reload_conf()")
+        IfCondition NotEqual(q, 0) ThenBlock: { PG_DestroyResult(q) }
+        // The postmaster rereads the map on SIGHUP; give it a moment
+        // before the session connection opens.
+        Rk_SleepMs(300)
+        PrintMessage("[INIT] database map has the accounts\n")
+        ReturnValue(1)
+    }
+}

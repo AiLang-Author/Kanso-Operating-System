@@ -243,13 +243,13 @@ SubRoutine.Main {
     }
     TPR_Check(hash_ok, "crypt and gen_salt")
 
-    good = Login_Validate(conn, "user", "password")
+    good = Login_Validate(conn, "admin", "password")
     TPR_Check(good, "login accepts user/password")
-    bad = Login_Validate(conn, "user", "nope")
+    bad = Login_Validate(conn, "admin", "nope")
     bad_ok = EqualTo(bad, 0)
     TPR_Check(bad_ok, "login rejects a wrong password")
 
-    sess = Login_OpenSession("127.0.0.1", 5432, "ailang_system", "user")
+    sess = Login_OpenSession("127.0.0.1", 5432, "ailang_system", "admin")
     sess_up = GreaterThan(sess, 0)
     TPR_Check(sess_up, "login opens a user connection")
     IfCondition GreaterThan(sess, 0) ThenBlock: {
@@ -262,7 +262,7 @@ SubRoutine.Main {
                 pcur = Hash.Get(prow, "cur")
                 pwho = Hash.Get(prow, "principal")
                 pcur_ok = TPR_Eq(pcur, "user_user")
-                pwho_ok = TPR_Eq(pwho, "user")
+                pwho_ok = TPR_Eq(pwho, "admin")
                 prin_ok = BitwiseAnd(pcur_ok, pwho_ok)
             }
             PG_DestroyResult(principal)

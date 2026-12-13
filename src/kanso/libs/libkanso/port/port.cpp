@@ -33,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <fcntl.h>
 #include <cstring>
 #include <deque>
@@ -184,14 +185,9 @@ struct Port {
 	int epollFd = -1;
 	int wakeFd = -1;
 	int listenFd = -1;
-	// Same socket under the pre-rename "renku/" prefix. -1 if that bind failed.
-	int listenLegacyFd = -1;
 	// A port can be published under two names (registrar and system:roster).
-	// The legacy pair is the same two names with the "renku/" prefix.
 	std::atomic<int> serviceFd{-1};
 	std::atomic<int> serviceExtraFd{-1};
-	std::atomic<int> serviceLegacyFd{-1};
-	std::atomic<int> serviceLegacyExtraFd{-1};
 	std::vector<int> clients;
 	pthread_t thread{};
 	bool hasThread = false;
@@ -205,11 +201,8 @@ struct Port {
 				::close(fd);
 		};
 		drop(listenFd);
-		drop(listenLegacyFd);
 		drop(serviceFd.load());
 		drop(serviceExtraFd.load());
-		drop(serviceLegacyFd.load());
-		drop(serviceLegacyExtraFd.load());
 		for (int fd : clients)
 			drop(fd);
 		drop(wakeFd);
@@ -599,30 +592,6 @@ BindAbstract(const char* name)
 	return fd;
 }
 
-// "kanso/..." -> "renku/...". Binaries built before the rename still connect
-// to that prefix. find_port("system:roster") from those binaries is
-// \0renku/<uid>/service/system:roster.
-bool
-LegacyPath(const char* path, char* out, size_t outLen)
-{
-	static const char kPrefix[] = "kanso/";
-	if (path == nullptr
-		|| std::strncmp(path, kPrefix, sizeof(kPrefix) - 1) != 0)
-		return false;
-	int n = std::snprintf(out, outLen, "renku/%s",
-		path + (sizeof(kPrefix) - 1));
-	return n > 0 && static_cast<size_t>(n) < outLen;
-}
-
-int
-BindLegacy(const char* path)
-{
-	char legacy[96];
-	if (!LegacyPath(path, legacy, sizeof(legacy)))
-		return -1;
-	return BindAbstract(legacy);
-}
-
 struct WireHeader {
 	int32_t code;
 	uint32_t flags;
@@ -633,6 +602,49 @@ struct ServiceHello {
 	int32_t port;
 };
 
+// The uid of the session on the glass, from the file PID 1 writes, or
+// (uid_t)-1 when there is none.
+uid_t
+ActiveSessionUid()
+{
+	int fd = ::open("/run/kanso/active-uid", O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return static_cast<uid_t>(-1);
+	char buf[16];
+	ssize_t n = ::read(fd, buf, sizeof(buf) - 1);
+	::close(fd);
+	if (n <= 0)
+		return static_cast<uid_t>(-1);
+	buf[n] = '\0';
+	char* end = nullptr;
+	unsigned long value = std::strtoul(buf, &end, 10);
+	if (end == buf || value == 0 || value > 0xfffffffeul)
+		return static_cast<uid_t>(-1);
+	return static_cast<uid_t>(value);
+}
+
+// Port traffic crosses uids in two directions only. A session process
+// talks to machine services, which run as uid 0. A machine service talks
+// to the session on the glass. uid 0 is accepted everywhere: root can
+// read any process anyway.
+bool
+PeerAllowed(uid_t peer)
+{
+	uid_t self = ::geteuid();
+	if (peer == self || peer == 0)
+		return true;
+	return self == 0 && peer == ActiveSessionUid();
+}
+
+// Where find_port looks after the caller's own uid.
+uid_t
+FallbackServiceUid()
+{
+	if (::geteuid() != 0)
+		return 0;
+	return ActiveSessionUid();
+}
+
 bool
 PeerUidOk(int fd, ucred* cred)
 {
@@ -640,7 +652,7 @@ PeerUidOk(int fd, ucred* cred)
 	socklen_t len = sizeof(*cred);
 	if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, cred, &len) != 0)
 		return false;
-	return cred->uid == ::geteuid();
+	return PeerAllowed(cred->uid);
 }
 
 int
@@ -707,7 +719,7 @@ TakeControl(msghdr& msg, Message* out, bool* badUid)
 			&& cmsg->cmsg_len >= CMSG_LEN(sizeof(ucred))) {
 			ucred cred;
 			std::memcpy(&cred, CMSG_DATA(cmsg), sizeof(cred));
-			if (cred.uid != ::geteuid()) {
+			if (!PeerAllowed(cred.uid)) {
 				*badUid = true;
 				return false;
 			}
@@ -806,7 +818,7 @@ Listen(Port& port)
 		if (port.stop.load(std::memory_order_acquire))
 			return;
 
-		pollfd pfds[7 + kMaxClients];
+		pollfd pfds[4 + kMaxClients];
 		int slots = 0;
 		pfds[slots].fd = port.wakeFd;
 		pfds[slots].events = POLLIN;
@@ -818,13 +830,6 @@ Listen(Port& port)
 			pfds[slots].events = POLLIN;
 			pfds[slots].revents = 0;
 			listenSlot = slots++;
-		}
-		int listenLegacySlot = -1;
-		if (port.listenLegacyFd >= 0) {
-			pfds[slots].fd = port.listenLegacyFd;
-			pfds[slots].events = POLLIN;
-			pfds[slots].revents = 0;
-			listenLegacySlot = slots++;
 		}
 		int serviceSlot = -1;
 		int serviceFd = port.serviceFd.load(std::memory_order_acquire);
@@ -841,23 +846,6 @@ Listen(Port& port)
 			pfds[slots].events = POLLIN;
 			pfds[slots].revents = 0;
 			serviceExtraSlot = slots++;
-		}
-		int serviceLegacySlot = -1;
-		int serviceLegacyFd = port.serviceLegacyFd.load(std::memory_order_acquire);
-		if (serviceLegacyFd >= 0) {
-			pfds[slots].fd = serviceLegacyFd;
-			pfds[slots].events = POLLIN;
-			pfds[slots].revents = 0;
-			serviceLegacySlot = slots++;
-		}
-		int serviceLegacyExtraSlot = -1;
-		int serviceLegacyExtraFd = port.serviceLegacyExtraFd.load(
-			std::memory_order_acquire);
-		if (serviceLegacyExtraFd >= 0) {
-			pfds[slots].fd = serviceLegacyExtraFd;
-			pfds[slots].events = POLLIN;
-			pfds[slots].revents = 0;
-			serviceLegacyExtraSlot = slots++;
 		}
 		int clientBase = slots;
 		size_t clientCount = port.clients.size();
@@ -887,10 +875,6 @@ Listen(Port& port)
 		if (listenSlot >= 0 && (pfds[listenSlot].revents & POLLIN) != 0
 			&& port.clients.size() < kMaxClients)
 			AcceptClient(port, port.listenFd, false);
-		if (listenLegacySlot >= 0
-			&& (pfds[listenLegacySlot].revents & POLLIN) != 0
-			&& port.clients.size() < kMaxClients)
-			AcceptClient(port, port.listenLegacyFd, false);
 		if (serviceSlot >= 0 && (pfds[serviceSlot].revents & POLLIN) != 0
 			&& port.clients.size() < kMaxClients)
 			AcceptClient(port, serviceFd, true);
@@ -898,14 +882,6 @@ Listen(Port& port)
 			&& (pfds[serviceExtraSlot].revents & POLLIN) != 0
 			&& port.clients.size() < kMaxClients)
 			AcceptClient(port, serviceExtraFd, true);
-		if (serviceLegacySlot >= 0
-			&& (pfds[serviceLegacySlot].revents & POLLIN) != 0
-			&& port.clients.size() < kMaxClients)
-			AcceptClient(port, serviceLegacyFd, true);
-		if (serviceLegacyExtraSlot >= 0
-			&& (pfds[serviceLegacyExtraSlot].revents & POLLIN) != 0
-			&& port.clients.size() < kMaxClients)
-			AcceptClient(port, serviceLegacyExtraFd, true);
 
 		for (int i = 0; i < static_cast<int>(clientCount); ++i) {
 			short rev = pfds[clientBase + i].revents;
@@ -971,13 +947,6 @@ StartListener(const std::shared_ptr<Port>& port)
 		return B_FROM_POSIX_ERROR(errno);
 	port->listenFd = fd;
 	EpollAdd(*port, fd);
-	// Old clients address \0renku/<uid>/<pid>/<port>. A failure here leaves
-	// the kanso name in place; those clients miss this port.
-	int legacyFd = BindLegacy(name);
-	if (legacyFd >= 0) {
-		port->listenLegacyFd = legacyFd;
-		EpollAdd(*port, legacyFd);
-	}
 
 	auto* holder = new std::shared_ptr<Port>(port);
 	int rc = ::pthread_create(&port->thread, nullptr, ListenMain, holder);
@@ -1008,33 +977,21 @@ StopListener(Port& port)
 	// stores serviceFd and epoll_ctl's it, so it cannot arm a closed fd
 	// or replace one this thread is about to close.
 	int listenFd = -1;
-	int listenLegacyFd = -1;
 	int serviceFd = -1;
 	int serviceExtraFd = -1;
-	int serviceLegacyFd = -1;
-	int serviceLegacyExtraFd = -1;
 	std::vector<int> clients;
 	{
 		std::lock_guard<std::mutex> lock(port.mu);
 		listenFd = port.listenFd;
 		port.listenFd = -1;
-		listenLegacyFd = port.listenLegacyFd;
-		port.listenLegacyFd = -1;
 		serviceFd = port.serviceFd.exchange(-1, std::memory_order_acq_rel);
 		serviceExtraFd = port.serviceExtraFd.exchange(-1,
-			std::memory_order_acq_rel);
-		serviceLegacyFd = port.serviceLegacyFd.exchange(-1,
-			std::memory_order_acq_rel);
-		serviceLegacyExtraFd = port.serviceLegacyExtraFd.exchange(-1,
 			std::memory_order_acq_rel);
 		clients.swap(port.clients);
 	}
 	CloseTracked(port, listenFd);
-	CloseTracked(port, listenLegacyFd);
 	CloseTracked(port, serviceFd);
 	CloseTracked(port, serviceExtraFd);
-	CloseTracked(port, serviceLegacyFd);
-	CloseTracked(port, serviceLegacyExtraFd);
 	for (int fd : clients)
 		CloseTracked(port, fd);
 }
@@ -1190,20 +1147,7 @@ ConnectTo(team_id team, port_id port, uid_t uid, const kanso::Deadline& deadline
 	std::snprintf(name, sizeof(name), "kanso/%u/%d/%d",
 		static_cast<unsigned>(uid), static_cast<int>(team),
 		static_cast<int>(port));
-	char legacy[64];
-	const char* names[2] = { name, nullptr };
-	int nameCount = 1;
-	if (LegacyPath(name, legacy, sizeof(legacy))) {
-		names[1] = legacy;
-		nameCount = 2;
-	}
-	status_t status = B_BAD_PORT_ID;
-	for (int i = 0; i < nameCount; ++i) {
-		status = ConnectNamed(names[i], deadline, out);
-		if (status != B_BAD_PORT_ID)
-			return status;
-	}
-	return status;
+	return ConnectNamed(name, deadline, out);
 }
 
 status_t
@@ -1809,48 +1753,57 @@ kanso_publish_port(port_id id, const char* name)
 			return B_NAME_IN_USE;
 		return B_FROM_POSIX_ERROR(errno);
 	}
-	// Old clients look the name up under renku/. Keep the kanso socket if
-	// the legacy name is already taken.
-	int legacyFd = BindLegacy(path);
 
 	{
 		std::lock_guard<std::mutex> lock(port->mu);
 		if (port->deleted || port->closed
 			|| port->stop.load(std::memory_order_acquire)) {
 			::close(fd);
-			if (legacyFd >= 0)
-				::close(legacyFd);
 			return B_BAD_PORT_ID;
 		}
 		int expected = -1;
-		std::atomic<int>* legacySlot = &port->serviceLegacyFd;
 		if (!port->serviceFd.compare_exchange_strong(expected, fd,
 				std::memory_order_release, std::memory_order_acquire)) {
 			expected = -1;
-			legacySlot = &port->serviceLegacyExtraFd;
 			if (!port->serviceExtraFd.compare_exchange_strong(expected, fd,
 					std::memory_order_release, std::memory_order_acquire)) {
 				::close(fd);
-				if (legacyFd >= 0)
-					::close(legacyFd);
 				return B_BUSY;
 			}
 		}
 		EpollAdd(*port, fd);
-		if (legacyFd >= 0) {
-			expected = -1;
-			if (!legacySlot->compare_exchange_strong(expected, legacyFd,
-					std::memory_order_release, std::memory_order_acquire))
-				::close(legacyFd);
-			else
-				EpollAdd(*port, legacyFd);
-		}
 	}
 	if (port->wakeFd >= 0) {
 		uint64_t one = 1;
 		ssize_t wrote = ::write(port->wakeFd, &one, sizeof(one));
 		(void)wrote;
 	}
+	return B_OK;
+}
+
+// Connect to \0kanso/<uid>/service/<name>.
+static status_t
+ConnectService(const char* name, uid_t uid, int* out)
+{
+	char path[96];
+	std::snprintf(path, sizeof(path), "kanso/%u/service/%s",
+		static_cast<unsigned>(uid), name);
+	sockaddr_un addr;
+	socklen_t len = AbstractAddress(&addr, path);
+	if (len == 0)
+		return B_NAME_NOT_FOUND;
+
+	int fd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		return B_FROM_POSIX_ERROR(errno);
+	if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), len) != 0) {
+		int err = errno;
+		::close(fd);
+		if (err == ECONNREFUSED || err == ENOENT || err == ECONNRESET)
+			return B_NAME_NOT_FOUND;
+		return B_FROM_POSIX_ERROR(err);
+	}
+	*out = fd;
 	return B_OK;
 }
 
@@ -1862,46 +1815,18 @@ find_port(const char* name)
 	if (name[0] == '\0' || std::strchr(name, '/') != nullptr)
 		return B_NAME_NOT_FOUND;
 
-	char path[96];
-	std::snprintf(path, sizeof(path), "kanso/%u/service/%s",
-		static_cast<unsigned>(::geteuid()), name);
-	sockaddr_un addr;
-	socklen_t len = AbstractAddress(&addr, path);
-	if (len == 0)
-		return B_NAME_NOT_FOUND;
-
-	int fd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-	if (fd < 0)
-		return B_FROM_POSIX_ERROR(errno);
-	if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), len) != 0) {
-		int err = errno;
-		char legacy[96];
-		bool retry = (err == ECONNREFUSED || err == ENOENT || err == ECONNRESET)
-			&& LegacyPath(path, legacy, sizeof(legacy));
-		if (!retry) {
-			::close(fd);
-			if (err == ECONNREFUSED || err == ENOENT || err == ECONNRESET)
-				return B_NAME_NOT_FOUND;
-			return B_FROM_POSIX_ERROR(err);
-		}
-		// A failed connect leaves the socket unspecified. Open another one.
-		::close(fd);
-		fd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-		if (fd < 0)
-			return B_FROM_POSIX_ERROR(errno);
-		socklen_t legacyLen = AbstractAddress(&addr, legacy);
-		if (legacyLen == 0) {
-			::close(fd);
-			return B_NAME_NOT_FOUND;
-		}
-		if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), legacyLen) != 0) {
-			err = errno;
-			::close(fd);
-			if (err == ECONNREFUSED || err == ENOENT || err == ECONNRESET)
-				return B_NAME_NOT_FOUND;
-			return B_FROM_POSIX_ERROR(err);
+	uid_t owner = ::geteuid();
+	int fd = -1;
+	status_t found = ConnectService(name, owner, &fd);
+	if (found == B_NAME_NOT_FOUND) {
+		uid_t other = FallbackServiceUid();
+		if (other != static_cast<uid_t>(-1) && other != owner) {
+			owner = other;
+			found = ConnectService(name, owner, &fd);
 		}
 	}
+	if (found != B_OK)
+		return found;
 	struct timeval tv;
 	tv.tv_sec = 2;
 	tv.tv_usec = 0;
@@ -1917,7 +1842,7 @@ find_port(const char* name)
 	::close(fd);
 	if (n != static_cast<ssize_t>(sizeof(hello))
 		|| hello.magic != kServiceHelloMagic || hello.port <= 0
-		|| gotCred != 0 || cred.uid != ::geteuid())
+		|| gotCred != 0 || cred.uid != owner)
 		return B_NAME_NOT_FOUND;
 
 	if (cred.pid == ::getpid()) {

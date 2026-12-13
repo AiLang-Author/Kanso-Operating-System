@@ -2,7 +2,7 @@
 // The login picture. The glass is the framebuffer the OS opened.
 // UIScale turns that size into the token sizes. Artwork is the SVG
 // tree under /usr/share/kanso/login, rasterised at that size.
-// Sign In and Guest write /run/kanso/login-offer and exit. PID 1
+// Sign In writes /run/kanso/login-offer and exits. PID 1
 // checks the password. This program does not open PostgreSQL and
 // does not change the video mode. The seed-key algorithm is read
 // from /run/kanso/seed and echoed to /run/kanso/seed-seen. Nothing
@@ -186,6 +186,27 @@ Function.Login_PresentPacked {
         IfCondition EqualTo(FB.double_buffered, 1) ThenBlock: {
             FB_FlipFast()
         }
+    }
+}
+
+// A lock runs after app_server has had the screen. app_server has
+// dropped DRM master, but the CRTC still shows its last frame. A forced
+// FBIOPUT_VSCREENINFO makes the fbdev helper program the CRTC with the
+// fbdev buffer again.
+Function.Login_ClaimScanout {
+    Body: {
+        var = Allocate(160)
+        MemorySet(var, 0, 160)
+        rc = SystemCall(16, FB.fd, 17920, var)
+        IfCondition GreaterEqual(rc, 0) ThenBlock: {
+            // activate = FB_ACTIVATE_NOW | FB_ACTIVATE_FORCE
+            WRMEM_32(var, 84, 128)
+            rc = SystemCall(16, FB.fd, 17921, var)
+        }
+        IfCondition LessThan(rc, 0) ThenBlock: {
+            Login_Mark("kanso-login: fb claim failed\n")
+        }
+        Deallocate(var, 160)
     }
 }
 
@@ -445,9 +466,8 @@ Function.Login_Layout {
         Login.col_x = Divide(Subtract(Login.sw, col), 2)
         Login.f_x = Login.col_x
         Login.f_w = col
-        bw = Divide(Subtract(col, g3), 2)
-        IfCondition LessThan(bw, 1) ThenBlock: { bw = 1 }
-        Login.b_w = bw
+        // Sign In is the one button and spans the column.
+        Login.b_w = col
         Login.icon = UIScale_Val(24)
         Login.pad = UIScale_Val(16)
         Login.igap = UIScale_Val(12)
@@ -878,17 +898,12 @@ Function.Login_Draw {
             Draw_Pix_FillRect(Login.glass, Add(tx, cw), ty_p, UIScale_Val(2), Login.font_px, Login.c_accent)
         }
         sx = Login.f_x
-        gx = Add(Login.f_x, Add(Login.b_w, Login.gap))
         sfill = Login.c_silver
-        gfill = Login.c_silver
         hit = 0
         IfCondition EqualTo(Login.ptr, 1) ThenBlock: { hit = Login_Hit(Login.mx, Login.my) }
         IfCondition Or(EqualTo(hit, 4), EqualTo(Login.field, 2)) ThenBlock: { sfill = Login.c_accent }
-        IfCondition Or(EqualTo(hit, 5), EqualTo(Login.field, 3)) ThenBlock: { gfill = Login.c_accent }
         Draw_Pix_FillRect(Login.glass, sx, Login.b_y, Login.b_w, Login.b_h, sfill)
-        Draw_Pix_FillRect(Login.glass, gx, Login.b_y, Login.b_w, Login.b_h, gfill)
         Login_Label("Sign In", sx, Login.b_y, Login.b_w, Login.b_h, Login.c_on)
-        Login_Label("Guest", gx, Login.b_y, Login.b_w, Login.b_h, Login.c_on)
         dot = UIScale_Val(8)
         gapd = UIScale_Val(8)
         tw = 0
@@ -965,10 +980,6 @@ Function.Login_Hit {
         }
         IfCondition EqualTo(Login_In(x, y, Login.f_x, Login.b_y, Login.b_w, Login.b_h), 1) ThenBlock: {
             ReturnValue(4)
-        }
-        gx = Add(Login.f_x, Add(Login.b_w, Login.gap))
-        IfCondition EqualTo(Login_In(x, y, gx, Login.b_y, Login.b_w, Login.b_h), 1) ThenBlock: {
-            ReturnValue(5)
         }
         IfCondition EqualTo(Login_In(x, y, Login.pow_x, Login.pow_y, Login.pow_s, Login.pow_s), 1) ThenBlock: {
             ReturnValue(6)
@@ -1056,20 +1067,10 @@ Function.Login_SubmitSign {
     }
 }
 
-Function.Login_SubmitGuest {
-    Body: {
-        Login_WriteOffer("guest", "guest")
-    }
-}
-
 Function.Login_Enter {
     Body: {
         IfCondition EqualTo(Login.field, 0) ThenBlock: {
             IfCondition GreaterThan(Login.ulen, 0) ThenBlock: { Login.field = 1 }
-            ReturnValue(0)
-        }
-        IfCondition EqualTo(Login.field, 3) ThenBlock: {
-            Login_SubmitGuest()
             ReturnValue(0)
         }
         Login_SubmitSign()
@@ -1092,7 +1093,6 @@ Function.Login_Fire {
             Login.field = 1
         }
         IfCondition EqualTo(hit, 4) ThenBlock: { Login_SubmitSign() }
-        IfCondition EqualTo(hit, 5) ThenBlock: { Login_SubmitGuest() }
         IfCondition EqualTo(hit, 6) ThenBlock: {
             Login.menu = Subtract(1, Login.menu)
         }
@@ -1231,10 +1231,10 @@ Function.Login_Paint {
 Function.Login_Type {
     Input: ch: Integer
     Body: {
-        // 0 username, 1 password, 2 Sign In, 3 Guest.
+        // 0 username, 1 password, 2 Sign In.
         IfCondition EqualTo(ch, 9) ThenBlock: {
             Login.field = Add(Login.field, 1)
-            IfCondition GreaterEqual(Login.field, 4) ThenBlock: { Login.field = 0 }
+            IfCondition GreaterEqual(Login.field, 3) ThenBlock: { Login.field = 0 }
             ReturnValue(0)
         }
         IfCondition EqualTo(ch, 10) ThenBlock: {
@@ -1417,6 +1417,9 @@ SubRoutine.Main {
         Login.ulen = lulen
         Login.field = 1
         Login.settle = 1
+        IfCondition EqualTo(headless, 0) ThenBlock: {
+            Login_ClaimScanout()
+        }
         Login_Mark("kanso-login: lock mode\n")
     }
     IfCondition EqualTo(headless, 1) ThenBlock: {

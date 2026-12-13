@@ -48,15 +48,17 @@ Import.FileTreeServe
 Import.Schema
 Import.VFS_Schema
 Import.Login
+Import.Passwd
+Import.DeviceBroker
+Import.AccountGate
+Import.Sessions
 
 FixedPool.InitRun {
     "stopping":    Initialize=0, CanChange=True
     "test_mode":   Initialize=0, CanChange=True
     "external":    Initialize=0, CanChange=True
     "pg_pid":      Initialize=0, CanChange=True
-    "svc_pid":     Initialize=0, CanChange=True
     "pg_restarts": Initialize=0, CanChange=True
-    "svc_restarts": Initialize=0, CanChange=True
     "ctrl_fd":     Initialize=0, CanChange=True
     "ft_fd":       Initialize=0, CanChange=True
     "registrar":   Initialize=0, CanChange=True
@@ -70,6 +72,12 @@ FixedPool.InitRun {
     "offer_pass":  Initialize=0, CanChange=True
     "login_ok":    Initialize=0, CanChange=True
     "lock_armed":  Initialize=0, CanChange=True
+    "session_uid": Initialize=-1, CanChange=True
+    "session_vt":  Initialize=0, CanChange=True
+    "dev_fd":      Initialize=0, CanChange=True
+    "acct_fd":     Initialize=0, CanChange=True
+    "acct_pid":    Initialize=0, CanChange=True
+    "acct_key":    Initialize=0, CanChange=True
 }
 
 Function.Init_Mount {
@@ -485,23 +493,11 @@ Function.Init_ResolveRegistrar {
     }
 }
 
-Function.Init_TcpUp {
+Function.Init_PgUp {
     Output: Integer
     Body: {
-        host = Rk_EnvOr("KANSO_PG_HOST", "127.0.0.1")
-        port = Rk_EnvInt("KANSO_PG_PORT", 5432)
-        s = Socket.Create(RkConst.AF_INET, RkConst.SOCK_STREAM)
-        IfCondition LessThan(s, 0) ThenBlock: {
-            ReturnValue(0)
-        }
-        addr = Socket.CreateAddr(host, port)
-        rc = Socket.Connect(s, addr)
-        Deallocate(addr, 16)
-        SystemCall(RkSys.SYS_CLOSE, s, 0, 0)
-        IfCondition LessThan(rc, 0) ThenBlock: {
-            ReturnValue(0)
-        }
-        ReturnValue(1)
+        up = Ctrl_PgUp()
+        ReturnValue(up)
     }
 }
 
@@ -528,6 +524,30 @@ Function.Init_ChownPg {
     }
 }
 
+// The database takes clients on its Unix socket only, and checks the
+// client's Linux uid against pg_ident.conf (peer auth). Before the
+// account lines exist, root may use the system roles. Pw_PgIdent adds
+// the accounts once the users table is readable.
+Function.Init_WritePgAuth {
+    Input: data: Address
+    Body: {
+        hba = StringConcat(data, "/pg_hba.conf")
+        okh = Rk_WriteFile(hba, "local all all peer map=kanso\n")
+        ident = StringConcat(data, "/pg_ident.conf")
+        oki = Rk_WriteFile(ident, Pw_IdentBase())
+        Init_ChownPg(hba)
+        Init_ChownPg(ident)
+        SystemCall(RkSys.SYS_CHMOD, hba, 384, 0)
+        SystemCall(RkSys.SYS_CHMOD, ident, 384, 0)
+        IfCondition And(EqualTo(okh, 1), EqualTo(oki, 1)) ThenBlock: {
+            PrintMessage("[INIT] database auth: socket, peer\n")
+        }
+        IfCondition Or(EqualTo(okh, 0), EqualTo(oki, 0)) ThenBlock: {
+            PrintMessage("[INIT] database auth write failed\n")
+        }
+    }
+}
+
 Function.Init_PrepareData {
     Output: Integer
     Body: {
@@ -546,6 +566,7 @@ Function.Init_PrepareData {
         IfCondition GreaterEqual(fd, 0) ThenBlock: {
             SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
             PrintMessage("[INIT] PostgreSQL data directory ready\n")
+            Init_WritePgAuth(data)
             ReturnValue(1)
         }
         initdb = Rk_EnvOr("KANSO_PG_INITDB", "/usr/bin/initdb")
@@ -561,7 +582,7 @@ Function.Init_PrepareData {
         WRMEM_64(argv, 8, "-D")
         WRMEM_64(argv, 16, data)
         WRMEM_64(argv, 24, "-A")
-        WRMEM_64(argv, 32, "trust")
+        WRMEM_64(argv, 32, "peer")
         WRMEM_64(argv, 40, "-U")
         WRMEM_64(argv, 48, "postgres")
         envp = Allocate(32)
@@ -573,12 +594,7 @@ Function.Init_PrepareData {
             PrintMessage("[INIT] initdb failed\n")
             ReturnValue(0)
         }
-        hba = StringConcat(data, "/pg_hba.conf")
-        wrote = Rk_WriteFile(hba, "local all all trust\nhost all all 127.0.0.1/32 trust\nhost all all ::1/128 trust\n")
-        IfCondition EqualTo(wrote, 1) ThenBlock: {
-            Init_ChownPg(hba)
-            PrintMessage("[INIT] pg_hba.conf localhost trust\n")
-        }
+        Init_WritePgAuth(data)
         ReturnValue(1)
     }
 }
@@ -596,15 +612,17 @@ Function.Init_StartPostgres {
         port = Rk_EnvInt("KANSO_PG_PORT", 5432)
         ps = NumberToString(port)
         portarg = StringConcat("port=", ps)
-        argv = Allocate(64)
-        MemorySet(argv, 0, 64)
+        argv = Allocate(96)
+        MemorySet(argv, 0, 96)
         WRMEM_64(argv, 0, bin)
         WRMEM_64(argv, 8, "-D")
         WRMEM_64(argv, 16, data)
         WRMEM_64(argv, 24, "-c")
-        WRMEM_64(argv, 32, "listen_addresses=127.0.0.1")
+        WRMEM_64(argv, 32, "listen_addresses=")
         WRMEM_64(argv, 40, "-c")
         WRMEM_64(argv, 48, portarg)
+        WRMEM_64(argv, 56, "-c")
+        WRMEM_64(argv, 64, "unix_socket_directories=/run/postgresql")
         envp = Allocate(32)
         MemorySet(envp, 0, 32)
         WRMEM_64(envp, 0, "HOME=/var/lib/pgsql")
@@ -628,7 +646,7 @@ Function.Init_StartDatabase {
                 InitRun.pg_pid = Init_StartPostgres()
                 i = 0
                 WhileLoop LessThan(i, 60) {
-                    up = Init_TcpUp()
+                    up = Init_PgUp()
                     IfCondition EqualTo(up, 1) ThenBlock: {
                         i = 60
                     }
@@ -646,7 +664,7 @@ Function.Init_ConnectDB {
     Input: dbname: Address
     Output: Integer
     Body: {
-        host = Rk_EnvOr("KANSO_PG_HOST", "127.0.0.1")
+        host = Rk_PgHost()
         user = Rk_EnvOr("KANSO_PG_USER", "postgres")
         pass = Rk_EnvOr("KANSO_PG_PASS", "")
         port = Rk_EnvInt("KANSO_PG_PORT", 5432)
@@ -702,72 +720,6 @@ Function.Init_OpenSchema {
     }
 }
 
-Function.Init_Push {
-    Input: envp: Address
-    Input: idx: Integer
-    Input: s: Address
-    Output: Integer
-    Body: {
-        off = Multiply(idx, 8)
-        WRMEM_64(envp, off, s)
-        nidx = Add(idx, 1)
-        ReturnValue(nidx)
-    }
-}
-
-Function.Init_PushIf {
-    Input: envp: Address
-    Input: idx: Integer
-    Input: key: Address
-    Output: Integer
-    Body: {
-        v = Env.Get(key)
-        IfCondition EqualTo(v, 0) ThenBlock: {
-            ReturnValue(idx)
-        }
-        c0 = RDMEM_8(v, 0)
-        IfCondition EqualTo(c0, 0) ThenBlock: {
-            ReturnValue(idx)
-        }
-        a = StringConcat(key, "=")
-        b = StringConcat(a, v)
-        nidx = Init_Push(envp, idx, b)
-        ReturnValue(nidx)
-    }
-}
-
-Function.Init_DaemonEnv {
-    Output: Address
-    Body: {
-        envp = Allocate(160)
-        MemorySet(envp, 0, 160)
-        idx = 0
-        idx = Init_Push(envp, idx, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
-        idx = Init_Push(envp, idx, "HOME=/root")
-        host = Rk_EnvOr("KANSO_PG_HOST", "127.0.0.1")
-        db = Rk_EnvOr("KANSO_PG_DB", "kanso")
-        portn = Rk_EnvInt("KANSO_PG_PORT", 5432)
-        ports = NumberToString(portn)
-        h = StringConcat("KANSO_PG_HOST=", host)
-        d = StringConcat("KANSO_PG_DB=", db)
-        p = StringConcat("KANSO_PG_PORT=", ports)
-        idx = Init_Push(envp, idx, h)
-        // The daemon never receives the bootstrap superuser or its password.
-        // display_server is LOGIN and a member of ailang_system_role.
-        idx = Init_Push(envp, idx, "KANSO_PG_USER=display_server")
-        idx = Init_Push(envp, idx, "KANSO_PG_ROLE=ailang_system_role")
-        idx = Init_Push(envp, idx, d)
-        idx = Init_Push(envp, idx, p)
-        secs = Rk_EnvOr("KANSO_READY_SECS", "30")
-        sline = StringConcat("KANSO_READY_SECS=", secs)
-        idx = Init_Push(envp, idx, sline)
-        idx = Init_PushIf(envp, idx, "KANSO_STUB_LOG")
-        idx = Init_PushIf(envp, idx, "KANSO_SVC_LOG")
-        idx = Init_PushIf(envp, idx, "KANSO_INIT_TEST")
-        ReturnValue(envp)
-    }
-}
-
 // Count files of one owner_role on a fresh connection as role.
 // Returns -1 when the connection or the query fails. The session user
 // is the role, so row security applies. A superuser SET ROLE would not.
@@ -776,7 +728,7 @@ Function.Init_CountRole {
     Input: owner: Address
     Output: Integer
     Body: {
-        host = Rk_EnvOr("KANSO_PG_HOST", "127.0.0.1")
+        host = Rk_PgHost()
         db = Rk_EnvOr("KANSO_PG_DB", "kanso")
         pass = ""
         port = Rk_EnvInt("KANSO_PG_PORT", 5432)
@@ -803,12 +755,12 @@ Function.Init_CountRole {
     }
 }
 
-// admin (user) sees guest's private tree. guest sees shared and its own
-// tree, and does not see user's private tree.
+// The factory admin sees guest's private tree. guest sees shared and its
+// own tree, and does not see admin's private tree.
 Function.Init_ReportAccess {
     Body: {
-        admin_guest = Init_CountRole("user_user", "guest")
-        guest_user = Init_CountRole("guest_user", "user")
+        admin_guest = Init_CountRole("admin_user", "guest")
+        guest_user = Init_CountRole("guest_user", "admin")
         guest_shared = Init_CountRole("guest_user", "shared")
         guest_own = Init_CountRole("guest_user", "guest")
         PrintMessage("[INIT] access admin_sees_guest ")
@@ -907,7 +859,7 @@ Function.Init_SeedSeen {
 
 // Show the picture until the password matches, or until the picture
 // cannot collect one. A missing offer keeps the env account, which is
-// the admin "user" during the factory test. A wrong password shows the
+// the factory admin "admin" during the factory test. A wrong password shows the
 // picture again. Setup_Finish is not called, so the factory passwords
 // stay valid.
 Function.Init_LoginGate {
@@ -963,17 +915,17 @@ Function.Init_LoginGate {
     }
 }
 
-// KANSO_SESSION_USER names the account. The default is the admin "user".
+// KANSO_SESSION_USER names the account. The default is the factory admin.
 // An unsafe value falls back to that account. Apps do not read this env.
 Function.Init_SessionUser {
     Output: Address
     Body: {
-        name = Rk_EnvOr("KANSO_SESSION_USER", "user")
+        name = Rk_EnvOr("KANSO_SESSION_USER", "admin")
         ok = VFS_Schema_IdentOk(name)
         IfCondition EqualTo(ok, 1) ThenBlock: {
             ReturnValue(name)
         }
-        ReturnValue("user")
+        ReturnValue("admin")
     }
 }
 
@@ -997,7 +949,7 @@ Function.Init_WriteSessionUser {
 Function.Init_FileSession {
     Output: Integer
     Body: {
-        host = Rk_EnvOr("KANSO_PG_HOST", "127.0.0.1")
+        host = Rk_PgHost()
         db = Rk_EnvOr("KANSO_PG_DB", "kanso")
         port = Rk_EnvInt("KANSO_PG_PORT", 5432)
         name = InitRun.session
@@ -1019,26 +971,46 @@ Function.Init_FileSession {
     }
 }
 
-Function.Init_StartDaemon {
-    Output: Integer
+// Everything the session's uid needs from PID 1 before kanso-svc starts
+// its services: the active-uid file the port layer reads, a runtime
+// directory, the console it owns, and the device socket.
+Function.Init_SessionSetup {
     Body: {
-        path = Rk_EnvOr("KANSO_SVC_BIN", "/usr/sbin/kanso-svc")
-        acc = Rk_Access(path)
-        IfCondition EqualTo(acc, 0) ThenBlock: {
-            PrintMessage("[INIT] missing kanso-svc\n")
-            ReturnValue(0)
+        uid = InitRun.session_uid
+        IfCondition LessEqual(uid, 0) ThenBlock: { ReturnValue(0) }
+        us = NumberToString(uid)
+        Rk_Mkdir("/run/kanso")
+        wrote = Rk_WriteFile("/run/kanso/active-uid", us)
+        IfCondition EqualTo(wrote, 0) ThenBlock: {
+            PrintMessage("[INIT] active-uid write failed\n")
         }
-        argv = Allocate(16)
-        MemorySet(argv, 0, 16)
-        WRMEM_64(argv, 0, path)
-        envp = Init_DaemonEnv()
-        pid = Init_Exec(path, argv, envp, -1, 0, 0)
-        IfCondition GreaterThan(pid, 0) ThenBlock: {
-            PrintMessage("[INIT] kanso-svc PID=")
-            PrintNumber(pid)
-            PrintMessage("\n")
+        Rk_Mkdir("/run/user")
+        rdir = StringConcat("/run/user/", us)
+        Rk_Mkdir(rdir)
+        SystemCall(RkSys.SYS_CHOWN, rdir, uid, uid)
+        SystemCall(RkSys.SYS_CHMOD, rdir, 448, 0)
+        tfd = SystemCall(2, "/dev/tty0", 258, 0)
+        IfCondition GreaterEqual(tfd, 0) ThenBlock: {
+            InitRun.session_vt = Init_ConsoleActive(tfd)
+            SystemCall(3, tfd, 0, 0)
         }
-        ReturnValue(pid)
+        dfd = Ctrl_Listen("@kanso/init/devices")
+        IfCondition LessThan(dfd, 0) ThenBlock: {
+            PrintMessage("[INIT] device socket listen failed\n")
+            dfd = 0
+        }
+        InitRun.dev_fd = dfd
+        afd = Ctrl_Listen("@kanso/init/accounts")
+        IfCondition LessThan(afd, 0) ThenBlock: {
+            PrintMessage("[INIT] account socket listen failed\n")
+            afd = 0
+        }
+        InitRun.acct_fd = afd
+        PrintMessage("[INIT] session uid ")
+        PrintNumber(uid)
+        PrintMessage(" console ")
+        PrintNumber(InitRun.session_vt)
+        PrintMessage("\n")
     }
 }
 
@@ -1074,16 +1046,37 @@ Function.Init_StopPid {
     }
 }
 
+// Each session's desktop stops first, then the machine services, so a
+// machine service never outlives the desktop it draws on by much.
+Function.Init_StopDaemons {
+    Body: {
+        n = Sess_Count()
+        i = 0
+        WhileLoop LessThan(i, n) {
+            pid = Sess_DaemonPid(i)
+            IfCondition GreaterThan(pid, 0) ThenBlock: {
+                uid = Sess_Uid(i)
+                ctl = Sess_CtlName(uid)
+                Ctrl_SendStop(ctl)
+                Init_StopPid(pid)
+                Sess_ClearDaemon(i)
+            }
+            i = Add(i, 1)
+        }
+        IfCondition GreaterThan(Sess.machine_pid, 0) ThenBlock: {
+            Ctrl_SendStop("@kanso/init/svcctl")
+            Init_StopPid(Sess.machine_pid)
+            Sess.machine_pid = 0
+        }
+    }
+}
+
 Function.Init_Shutdown {
     Input: act: Integer
     Body: {
         InitRun.stopping = 1
         PrintMessage("[INIT] shutdown\n")
-        IfCondition GreaterThan(InitRun.svc_pid, 0) ThenBlock: {
-            Ctrl_SendStop()
-            Init_StopPid(InitRun.svc_pid)
-            InitRun.svc_pid = 0
-        }
+        Init_StopDaemons()
         IfCondition GreaterThan(InitRun.pg_pid, 0) ThenBlock: {
             Init_StopPid(InitRun.pg_pid)
             InitRun.pg_pid = 0
@@ -1113,6 +1106,50 @@ Function.Init_Shutdown {
     }
 }
 
+// Every account name with its uid, in one string, or "" when unreadable.
+// Two equal keys mean /etc/passwd and the database map are still right.
+Function.Init_AccountsKey {
+    Input: conn: Integer
+    Output: Address
+    Body: {
+        r = PG_Query(conn, "SELECT coalesce(string_agg(username || ':' || unix_uid, ',' ORDER BY unix_uid), '') AS k FROM users WHERE unix_uid IS NOT NULL")
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue("") }
+        key = ""
+        n = Array.Size(r)
+        IfCondition GreaterThan(n, 0) ThenBlock: {
+            row = Array.Get(r, 0)
+            k = Hash.Get(row, "k")
+            IfCondition NotEqual(k, 0) ThenBlock: { key = StringConcat(k, "") }
+        }
+        PG_DestroyResult(r)
+        ReturnValue(key)
+    }
+}
+
+// An account helper finished. When an account was added or removed, the
+// system account list and the database login map follow at once.
+Function.Init_AccountsRefresh {
+    Body: {
+        db = Rk_EnvOr("KANSO_PG_DB", "kanso")
+        conn = Init_ConnectDB(db)
+        IfCondition EqualTo(conn, 0) ThenBlock: {
+            PrintMessage("[INIT] account refresh: no database\n")
+            ReturnValue(0)
+        }
+        key = Init_AccountsKey(conn)
+        same = 0
+        IfCondition NotEqual(InitRun.acct_key, 0) ThenBlock: {
+            same = Rk_StrEq(key, InitRun.acct_key)
+        }
+        IfCondition EqualTo(same, 0) ThenBlock: {
+            Pw_Sync(conn)
+            Pw_PgIdent(conn)
+            InitRun.acct_key = key
+        }
+        PG_Disconnect(conn)
+    }
+}
+
 Function.Init_Reap {
     Body: {
         IfCondition EqualTo(InitRun.stopping, 0) ThenBlock: {
@@ -1128,13 +1165,11 @@ Function.Init_Reap {
                         InitRun.pg_pid = Init_StartPostgres()
                     }
                 }
-                IfCondition EqualTo(rc, InitRun.svc_pid) ThenBlock: {
-                    InitRun.svc_pid = 0
-                    IfCondition LessThan(InitRun.svc_restarts, 10) ThenBlock: {
-                        InitRun.svc_restarts = Add(InitRun.svc_restarts, 1)
-                        InitRun.svc_pid = Init_StartDaemon()
-                    }
+                IfCondition EqualTo(rc, InitRun.acct_pid) ThenBlock: {
+                    InitRun.acct_pid = 0
+                    Init_AccountsRefresh()
                 }
+                Sess_DaemonExited(rc)
             }
         }
     }
@@ -1166,7 +1201,7 @@ Function.Init_LockScreen {
         WRMEM_64(envp, 32, "KANSO_LOGIN_HOLD=0")
         WRMEM_64(envp, 40, "KANSO_LOGIN_LOCK=1")
         name = InitRun.session
-        IfCondition EqualTo(name, 0) ThenBlock: { name = "user" }
+        IfCondition EqualTo(name, 0) ThenBlock: { name = "admin" }
         user_env = StringConcat("KANSO_LOGIN_USER=", name)
         WRMEM_64(envp, 48, user_env)
         code = Init_Exec(path, argv, envp, -1, 0, -1)
@@ -1177,13 +1212,130 @@ Function.Init_LockScreen {
     }
 }
 
+// Read the active VT number. fd is an open console.
+Function.Init_ConsoleActive {
+    Input: fd: Integer
+    Output: Integer
+    Body: {
+        st = Allocate(8)
+        MemorySet(st, 0, 8)
+        // VT_GETSTATE: struct vt_stat, v_active is the first u16.
+        SystemCall(16, fd, 22019, st)
+        active = BitwiseAnd(RDMEM_32(st, 0), 65535)
+        Deallocate(st, 8)
+        ReturnValue(active)
+    }
+}
+
+// Switch to a free VT so app_server hands over the screen. app_server
+// holds its VT in VT_PROCESS mode and drops the display before the
+// switch completes. Waits at most 3 s. Returns the VT to go back to,
+// or 0 when the switch was not started.
+Function.Init_ConsoleAway {
+    Output: Integer
+    Body: {
+        fd = SystemCall(2, "/dev/tty0", 258, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: {
+            PrintMessage("[INIT] lock: no console\n")
+            ReturnValue(0)
+        }
+        home = Init_ConsoleActive(fd)
+        spare = Allocate(8)
+        MemorySet(spare, 0, 8)
+        // VT_OPENQRY: first VT that nobody has open.
+        rc = SystemCall(16, fd, 22016, spare)
+        vt = RDMEM_32(spare, 0)
+        Deallocate(spare, 8)
+        IfCondition Or(LessThan(rc, 0), Or(LessEqual(vt, 0), EqualTo(vt, home))) ThenBlock: {
+            PrintMessage("[INIT] lock: no free console\n")
+            SystemCall(3, fd, 0, 0)
+            ReturnValue(0)
+        }
+        // VT_ACTIVATE
+        SystemCall(16, fd, 22022, vt)
+        wi = 0
+        WhileLoop LessThan(wi, 60) {
+            now = Init_ConsoleActive(fd)
+            IfCondition EqualTo(now, vt) ThenBlock: { wi = 60 }
+            IfCondition LessThan(wi, 60) ThenBlock: {
+                Rk_SleepMs(50)
+                wi = Add(wi, 1)
+            }
+        }
+        landed = Init_ConsoleActive(fd)
+        IfCondition NotEqual(landed, vt) ThenBlock: {
+            PrintMessage("[INIT] lock: console switch timed out\n")
+        }
+        SystemCall(3, fd, 0, 0)
+        ReturnValue(home)
+    }
+}
+
+// Switch back to the desktop VT. app_server takes the screen again
+// when the kernel tells it the VT is back. kanso-login leaves the lock
+// VT in KD_GRAPHICS, and the kernel ignores every switch away from a
+// KD_GRAPHICS VT in VT_AUTO mode, so return it to KD_TEXT first.
+Function.Init_ConsoleHome {
+    Input: home: Integer
+    Body: {
+        IfCondition LessEqual(home, 0) ThenBlock: { ReturnValue(0) }
+        fd = SystemCall(2, "/dev/tty0", 258, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        // KDSETMODE KD_TEXT
+        SystemCall(16, fd, 19258, 0)
+        SystemCall(16, fd, 22022, home)
+        SystemCall(3, fd, 0, 0)
+    }
+}
+
 // Lock the screen on resume. Opens a fresh PG connection for
 // validation, runs kanso-login in lock mode, and loops until the
 // password matches or the login child fails. The file session is
 // not destroyed.
-Function.Init_ResumeLock {
+// Milliseconds on CLOCK_BOOTTIME, which keeps counting while suspended.
+Function.Init_BootMs {
+    Output: Integer
     Body: {
-        host = Rk_EnvOr("KANSO_PG_HOST", "127.0.0.1")
+        ts = Allocate(16)
+        MemorySet(ts, 0, 16)
+        SystemCall(RkSys.SYS_CLOCK_GETTIME, 7, ts, 0)
+        sec = RDMEM_64(ts, 0)
+        nsec = RDMEM_64(ts, 8)
+        Deallocate(ts, 16)
+        ms = Add(Multiply(sec, 1000), Divide(nsec, 1000000))
+        ReturnValue(ms)
+    }
+}
+
+// Suspend to RAM. PID 1 writes the state so the session's uid needs no
+// write access to /sys/power. Returns when the machine is awake again.
+Function.Init_Suspend {
+    Body: {
+        t0 = Init_BootMs()
+        PrintMessage("[INIT] suspend start\n")
+        fd = SystemCall(2, "/sys/power/state", 1, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: {
+            PrintMessage("[INIT] suspend: /sys/power/state did not open\n")
+            ReturnValue(0)
+        }
+        rc = SystemCall(1, fd, "mem", 3)
+        SystemCall(3, fd, 0, 0)
+        t1 = Init_BootMs()
+        took = Subtract(t1, t0)
+        PrintMessage("[INIT] suspend returned ")
+        PrintNumber(rc)
+        PrintMessage(" after ")
+        PrintNumber(took)
+        PrintMessage(" ms\n")
+    }
+}
+
+// The lock picture. With sleep 1 the console moves to the lock VT, the
+// machine suspends, and the picture is drawn on wake.
+Function.Init_ResumeLock {
+    Input: sleep: Integer
+    Body: {
+        host = Rk_PgHost()
         user = Rk_EnvOr("KANSO_PG_USER", "postgres")
         pass = Rk_EnvOr("KANSO_PG_PASS", "")
         port = Rk_EnvInt("KANSO_PG_PORT", 5432)
@@ -1201,6 +1353,14 @@ Function.Init_ResumeLock {
         IfCondition EqualTo(conn, 0) ThenBlock: {
             PrintMessage("[INIT] lock: no pg connection\n")
         }
+        home = Init_ConsoleAway()
+        // The desktop has let go of its console; master goes with it, so
+        // the lock picture can claim the screen.
+        Dev_DropMaster()
+        IfCondition EqualTo(sleep, 1) ThenBlock: {
+            Init_Suspend()
+        }
+        owner = InitRun.session
         again = 1
         WhileLoop EqualTo(again, 1) {
             code = Init_LockScreen()
@@ -1219,7 +1379,12 @@ Function.Init_ResumeLock {
                 ouser = InitRun.offer_user
                 opass = InitRun.offer_pass
                 valid = 0
-                IfCondition NotEqual(conn, 0) ThenBlock: {
+                // Only the owner of this session unlocks it.
+                mine = 0
+                IfCondition NotEqual(owner, 0) ThenBlock: {
+                    mine = Rk_StrEq(ouser, owner)
+                }
+                IfCondition And(NotEqual(conn, 0), EqualTo(mine, 1)) ThenBlock: {
                     ident = VFS_Schema_IdentOk(ouser)
                     IfCondition EqualTo(ident, 1) ThenBlock: {
                         valid = Login_Validate(conn, ouser, opass)
@@ -1238,6 +1403,10 @@ Function.Init_ResumeLock {
                 }
             }
         }
+        // Master is back before the console is, so the desktop finds it
+        // when it reclaims the screen.
+        Dev_SetMaster()
+        Init_ConsoleHome(home)
         IfCondition NotEqual(conn, 0) ThenBlock: {
             PG_Disconnect(conn)
         }
@@ -1248,10 +1417,14 @@ Function.Init_ResumeLock {
 Function.Init_Watchdog {
     Body: {
         WhileLoop EqualTo(InitRun.stopping, 0) {
+            IfCondition EqualTo(InitRun.lock_armed, 2) ThenBlock: {
+                Init_ResumeLock(1)
+            }
             IfCondition EqualTo(InitRun.lock_armed, 1) ThenBlock: {
-                Init_ResumeLock()
+                Init_ResumeLock(0)
             }
             act = 0
+            bits = 0
             live = 0
             IfCondition GreaterThan(InitRun.ctrl_fd, 0) ThenBlock: {
                 live = 1
@@ -1263,20 +1436,33 @@ Function.Init_Watchdog {
                 Rk_SleepMs(200)
             }
             IfCondition EqualTo(live, 1) ThenBlock: {
-                bits = FtSrv_Poll2(InitRun.ctrl_fd, InitRun.ft_fd, 200)
+                bits = Dev_Poll3(InitRun.ctrl_fd, InitRun.ft_fd, InitRun.dev_fd, 200)
                 ctrl = BitwiseAnd(bits, 1)
                 file = BitwiseAnd(bits, 2)
                 IfCondition EqualTo(ctrl, 1) ThenBlock: {
-                    act = Ctrl_Handle(InitRun.ctrl_fd, InitRun.registrar)
+                    act = Ctrl_Handle(InitRun.ctrl_fd, InitRun.registrar, InitRun.session_uid)
                 }
                 IfCondition EqualTo(act, 0) ThenBlock: {
                     IfCondition EqualTo(file, 2) ThenBlock: {
-                        FtSrv_Accept(InitRun.ft_fd, InitRun.sys_conn)
+                        FtSrv_Accept(InitRun.ft_fd, InitRun.sys_conn, InitRun.session_uid)
                     }
                 }
             }
+            IfCondition And(GreaterThan(InitRun.acct_fd, 0), EqualTo(InitRun.acct_pid, 0)) ThenBlock: {
+                acct = Ctrl_Poll(InitRun.acct_fd, 0)
+                IfCondition EqualTo(acct, 1) ThenBlock: {
+                    InitRun.acct_pid = Acg_Handle(InitRun.acct_fd, InitRun.session_uid)
+                }
+            }
+            dev = BitwiseAnd(bits, 4)
+            IfCondition EqualTo(dev, 4) ThenBlock: {
+                Dev_Handle(InitRun.dev_fd, InitRun.session_uid, InitRun.session_vt)
+            }
             IfCondition EqualTo(act, 3) ThenBlock: {
                 InitRun.lock_armed = 1
+            }
+            IfCondition EqualTo(act, 4) ThenBlock: {
+                InitRun.lock_armed = 2
             }
             IfCondition And(GreaterThan(act, 0), LessThan(act, 3)) ThenBlock: {
                 Init_Shutdown(act)
@@ -1381,8 +1567,8 @@ Function.Init_DownloadUser {
     }
 }
 
-// Kernel directory for a user Downloads grant. /users/user/Downloads/
-// becomes /data/users/user/Downloads. Returns 0 when the grant is not
+// Kernel directory for a user Downloads grant. /users/admin/Downloads/
+// becomes /data/users/admin/Downloads. Returns 0 when the grant is not
 // that shape. The caller frees the path.
 Function.Init_KernelDownload {
     Input: object: Address
@@ -1632,6 +1818,9 @@ Function.Init_Boot {
             Schema_Bootstrap(conn)
             VFS_Schema_Bootstrap(conn)
             VFS_Schema_SeedData(conn)
+            Pw_Sync(conn)
+            Pw_PgIdent(conn)
+            InitRun.acct_key = Init_AccountsKey(conn)
             Init_PrepareSandboxes(conn)
             Init_ReportAccess()
             name = Init_SessionUser()
@@ -1640,6 +1829,10 @@ Function.Init_Boot {
                 name = Init_LoginGate(conn)
             }
             InitRun.session = name
+            InitRun.session_uid = Pw_SessionUid(conn, name)
+            PrintMessage("[INIT] session uid ")
+            PrintNumber(InitRun.session_uid)
+            PrintMessage("\n")
             InitRun.sys_conn = Init_FileSession()
             PG_Disconnect(conn)
             PrintMessage("[INIT] superuser connection closed\n")
@@ -1665,9 +1858,10 @@ Function.Init_Boot {
             }
             InitRun.ft_fd = ffd
         }
+        Init_SessionSetup()
         skip = Rk_EnvSet("KANSO_SKIP_DAEMON")
         IfCondition EqualTo(skip, 0) ThenBlock: {
-            InitRun.svc_pid = Init_StartDaemon()
+            Sess_Begin(InitRun.session, InitRun.session_uid, InitRun.session_vt)
         }
         Init_Watchdog()
     }

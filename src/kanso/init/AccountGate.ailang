@@ -1,0 +1,73 @@
+// AccountGate.ailang
+// PID 1 runs the account helper for the Users window on
+// \0kanso/init/accounts. The window runs as the signed-in account, which
+// may not open the database's system role. PID 1 accepts root or the
+// session uid, starts /usr/lib/kanso/kanso-accounts as root with the
+// connection as its stdin and stdout, and refreshes /etc/passwd and the
+// database login map when the helper exits.
+//
+// The helper keeps its own rules: every command but "own" needs the
+// signed-in account to be the admin. The signed-in account is the name
+// PID 1 wrote to /run/kanso/session-user, never a name the caller sends.
+// Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
+
+LibraryImport.Arena
+LibraryImport.Socket
+
+Import.Syscalls
+Import.Util
+Import.Control
+
+// Child side: the connection becomes stdin and stdout, every other
+// descriptor closes, and the helper runs as root.
+Function.Acg_Child {
+    Input: client: Integer
+    Body: {
+        SystemCall(33, client, 0, 0)
+        SystemCall(33, client, 1, 0)
+        // close_range(3, ~0, 0)
+        SystemCall(436, 3, -1, 0)
+        SystemCall(RkSys.SYS_SETSID, 0, 0, 0)
+        path = "/usr/lib/kanso/kanso-accounts"
+        argv = Allocate(16)
+        MemorySet(argv, 0, 16)
+        WRMEM_64(argv, 0, path)
+        envp = Allocate(48)
+        MemorySet(envp, 0, 48)
+        WRMEM_64(envp, 0, "PATH=/usr/sbin:/usr/bin:/sbin:/bin")
+        WRMEM_64(envp, 8, "HOME=/root")
+        WRMEM_64(envp, 16, "KANSO_SESSION_FILE=/run/kanso/session-user")
+        SystemCall(RkSys.SYS_EXECVE, path, argv, envp)
+        SystemCall(RkSys.SYS_EXIT, 127, 0, 0)
+    }
+}
+
+// Serve one connection. Returns the helper's pid, or 0 when refused.
+Function.Acg_Handle {
+    Input: listen_fd: Integer
+    Input: session_uid: Integer
+    Output: Integer
+    Body: {
+        client = SystemCall(RkSys.SYS_ACCEPT, listen_fd, 0, 0)
+        IfCondition LessThan(client, 0) ThenBlock: { ReturnValue(0) }
+        peer = Ctrl_PeerUid(client)
+        okpeer = 0
+        IfCondition EqualTo(peer, 0) ThenBlock: { okpeer = 1 }
+        IfCondition And(GreaterThan(session_uid, 0), EqualTo(peer, session_uid)) ThenBlock: { okpeer = 1 }
+        IfCondition EqualTo(okpeer, 0) ThenBlock: {
+            PrintMessage("[INIT] account request refused: uid ")
+            PrintNumber(peer)
+            PrintMessage("\n")
+            Ctrl_Write(client, "no\n")
+            SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
+            ReturnValue(0)
+        }
+        pid = SystemCall(RkSys.SYS_FORK, 0, 0, 0)
+        IfCondition EqualTo(pid, 0) ThenBlock: {
+            Acg_Child(client)
+        }
+        SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
+        IfCondition LessThan(pid, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(pid)
+    }
+}

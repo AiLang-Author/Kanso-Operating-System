@@ -1,5 +1,6 @@
 #include "UsersWindow.h"
 
+#include "AccountDialogs.h"
 #include "Accounts.h"
 
 #include <Alert.h>
@@ -35,7 +36,7 @@ AccountItem::AccountItem(const char* name, bool admin)
 {
 	BString label(fName);
 	if (fAdmin)
-		label << " (admin)";
+		label << "  —  Administrator";
 	SetText(label.String());
 }
 
@@ -56,108 +57,46 @@ AccountItem::IsAdmin() const
 
 namespace {
 
-bool
-Blank(const char* text)
-{
-	return text == nullptr || text[0] == '\0';
-}
-
-
-bool
-Same(const char* a, const char* b)
-{
-	if (a == nullptr || b == nullptr)
-		return false;
-	return strcmp(a, b) == 0;
-}
-
-
-bool
-IdentOk(const char* text)
-{
-	if (Blank(text))
-		return false;
-	size_t n = strlen(text);
-	if (n > 48)
-		return false;
-	char first = text[0];
-	bool lead = (first >= 'A' && first <= 'Z')
-		|| (first >= 'a' && first <= 'z') || first == '_';
-	if (!lead)
-		return false;
-	for (size_t i = 1; i < n; i++) {
-		char c = text[i];
-		bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
-			|| c == '_' || (c >= '0' && c <= '9');
-		if (!ok)
-			return false;
-	}
-	return true;
-}
-
-
-bool
-PasswordOk(const char* pass, const char* again, BStringView* status)
-{
-	if (!Same(pass, again)) {
-		if (status != nullptr)
-			status->SetText("Those passwords do not match.");
-		return false;
-	}
-	if (Blank(pass) || strlen(pass) > 64) {
-		if (status != nullptr)
-			status->SetText("That did not save.");
-		return false;
-	}
-	return true;
-}
+// guest is switched off when setup finishes. It stays out of the list.
+const char kHiddenAccount[] = "guest";
 
 }  // namespace
 
 
-UsersWindow::UsersWindow(account_mode mode, const char* session)
+UsersWindow::UsersWindow(account_mode mode, const char* session,
+	const char* status)
 	:
-	BWindow(BRect(80, 60, 520, 640), "Users", B_TITLED_WINDOW,
-		B_AUTO_UPDATE_SIZE_LIMITS | B_QUIT_ON_WINDOW_CLOSE),
+	BWindow(BRect(80, 60, 520, 400), "Users", B_TITLED_WINDOW,
+		B_AUTO_UPDATE_SIZE_LIMITS | B_NOT_ZOOMABLE),
 	fMode(mode),
 	fSession(session != nullptr ? session : ""),
+	fHandingOff(false),
 	fList(nullptr),
-	fAdminName(nullptr),
-	fAdminPass(nullptr),
-	fAdminAgain(nullptr),
-	fAddName(nullptr),
-	fAddPass(nullptr),
-	fAddAgain(nullptr),
-	fLowerPass(nullptr),
-	fLowerAgain(nullptr),
-	fOwnCurrent(nullptr),
-	fOwnPass(nullptr),
-	fOwnAgain(nullptr),
-	fRemove(nullptr),
-	fSetPassword(nullptr),
+	fNewUser(nullptr),
+	fPassword(nullptr),
+	fDelete(nullptr),
+	fFactoryPass(nullptr),
+	fFactoryAgain(nullptr),
 	fStatus(nullptr)
 {
-	if (mode == kAccountSetup)
-		SetTitle("Set up this computer");
-	else if (mode == kAccountSelf)
-		SetTitle("Change password");
-
 	fStatus = new BStringView("status", "");
 
 	if (mode == kAccountSetup)
-		_BuildSetup();
-	else if (mode == kAccountAdmin)
-		_BuildAdmin();
-	else if (mode == kAccountSelf)
-		_BuildSelf();
+		_BuildWelcome();
+	else if (mode == kAccountAdmin || mode == kAccountSelf)
+		_BuildList();
 	else
 		_BuildOffline();
 
 	if (fList != nullptr) {
 		fList->SetTarget(this);
 		fList->SetSelectionMessage(new BMessage(kMsgSelect));
+		fList->SetInvocationMessage(new BMessage(kMsgPassword));
 		_Reload();
+		_SelectName(fSession.String());
 	}
+	if (status != nullptr)
+		_Say(status);
 	ResizeToPreferred();
 	CenterOnScreen();
 }
@@ -171,7 +110,8 @@ UsersWindow::~UsersWindow()
 bool
 UsersWindow::QuitRequested()
 {
-	be_app->PostMessage(B_QUIT_REQUESTED);
+	if (!fHandingOff)
+		be_app->PostMessage(B_QUIT_REQUESTED);
 	return true;
 }
 
@@ -180,24 +120,32 @@ void
 UsersWindow::MessageReceived(BMessage* message)
 {
 	switch (message->what) {
-		case kMsgAdd:
-			_OnAdd();
+		case kMsgNewUser:
+			_OnNewUser();
 			break;
-		case kMsgRemove:
-			_OnRemove();
+		case kMsgPassword:
+			_OnPassword();
 			break;
-		case kMsgLower:
-			_OnLower();
+		case kMsgDelete:
+			_OnDelete();
 			break;
-		case kMsgOwn:
-			_OnOwn();
-			break;
-		case kMsgFinish:
-			_OnFinish();
+		case kMsgSetFactory:
+			_OnSetFactory();
 			break;
 		case kMsgSelect:
-			_SyncSelection();
+			_SyncButtons();
 			break;
+		case kMsgAccountsChanged:
+		{
+			BString keep;
+			AccountItem* item = _Selected();
+			if (item != nullptr)
+				keep = item->AccountName();
+			_Reload();
+			_SelectName(keep.String());
+			_Say(message->GetString("status", ""));
+			break;
+		}
 		default:
 			BWindow::MessageReceived(message);
 			break;
@@ -206,158 +154,95 @@ UsersWindow::MessageReceived(BMessage* message)
 
 
 void
-UsersWindow::_Hide(BTextControl* field)
+UsersWindow::_BuildWelcome()
 {
-	if (field != nullptr && field->TextView() != nullptr)
-		field->TextView()->HideTyping(true);
-}
+	SetTitle("Welcome to Kanso");
 
-
-void
-UsersWindow::_BuildSetup()
-{
-	fAdminName = new BTextControl("admin-name", "Name:", "", nullptr);
-	fAdminPass = new BTextControl("admin-pass", "Password:", "", nullptr);
-	fAdminAgain = new BTextControl("admin-again", "Again:", "", nullptr);
-	_Hide(fAdminPass);
-	_Hide(fAdminAgain);
-
-	fList = new BListView("accounts", B_SINGLE_SELECTION_LIST);
-	fList->SetExplicitMinSize(BSize(280, 120));
-	BScrollView* scroll = new BScrollView("accounts-scroll", fList,
-		0, false, true);
-
-	fAddName = new BTextControl("add-name", "Username:", "", nullptr);
-	fAddPass = new BTextControl("add-pass", "Password:", "", nullptr);
-	fAddAgain = new BTextControl("add-again", "Again:", "", nullptr);
-	_Hide(fAddPass);
-	_Hide(fAddAgain);
-
-	BButton* add = new BButton("add", "Add", new BMessage(kMsgAdd));
-	fRemove = new BButton("remove", "Remove", new BMessage(kMsgRemove));
-	fRemove->SetEnabled(false);
-	BButton* finish = new BButton("finish", "Finish", new BMessage(kMsgFinish));
-	finish->MakeDefault(true);
-
-	BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_SMALL_SPACING)
-		.SetInsets(B_USE_WINDOW_INSETS)
-		.Add(new BStringView("admin-label", "Administrator"))
-		.Add(fAdminName)
-		.Add(fAdminPass)
-		.Add(fAdminAgain)
-		.Add(new BStringView("people-label", "Other accounts"))
-		.Add(scroll)
-		.Add(fAddName)
-		.Add(fAddPass)
-		.Add(fAddAgain)
-		.AddGroup(B_HORIZONTAL)
-			.AddGlue()
-			.Add(add)
-			.Add(fRemove)
-		.End()
-		.Add(fStatus)
-		.AddGroup(B_HORIZONTAL)
-			.AddGlue()
-			.Add(finish)
-		.End();
-}
-
-
-void
-UsersWindow::_BuildAdmin()
-{
-	fList = new BListView("accounts", B_SINGLE_SELECTION_LIST);
-	fList->SetExplicitMinSize(BSize(280, 140));
-	BScrollView* scroll = new BScrollView("accounts-scroll", fList,
-		0, false, true);
-
-	fAddName = new BTextControl("add-name", "Username:", "", nullptr);
-	fAddPass = new BTextControl("add-pass", "Password:", "", nullptr);
-	fAddAgain = new BTextControl("add-again", "Again:", "", nullptr);
-	_Hide(fAddPass);
-	_Hide(fAddAgain);
-	BButton* add = new BButton("add", "Add", new BMessage(kMsgAdd));
-
-	fLowerPass = new BTextControl("lower-pass", "New password:", "", nullptr);
-	fLowerAgain = new BTextControl("lower-again", "Again:", "", nullptr);
-	_Hide(fLowerPass);
-	_Hide(fLowerAgain);
-	fSetPassword = new BButton("set", "Set password", new BMessage(kMsgLower));
-	fSetPassword->SetEnabled(false);
-	fRemove = new BButton("remove", "Remove", new BMessage(kMsgRemove));
-	fRemove->SetEnabled(false);
-
-	fOwnCurrent = new BTextControl("own-current", "Current password:", "",
+	fFactoryPass = new BTextControl("new", "New password:", "", nullptr);
+	fFactoryAgain = new BTextControl("again", "New password again:", "",
 		nullptr);
-	fOwnPass = new BTextControl("own-pass", "New password:", "", nullptr);
-	fOwnAgain = new BTextControl("own-again", "Again:", "", nullptr);
-	_Hide(fOwnCurrent);
-	_Hide(fOwnPass);
-	_Hide(fOwnAgain);
-	BButton* change = new BButton("change", "Change", new BMessage(kMsgOwn));
-	change->MakeDefault(true);
+	AccountHideTyping(fFactoryPass);
+	AccountHideTyping(fFactoryAgain);
+
+	BButton* set = new BButton("set", "Set Password",
+		new BMessage(kMsgSetFactory));
+
+	BString who("The ");
+	who << fSession << " account still has the factory password.";
 
 	BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_SMALL_SPACING)
 		.SetInsets(B_USE_WINDOW_INSETS)
-		.Add(scroll)
-		.Add(new BStringView("add-label", "Add an account"))
-		.Add(fAddName)
-		.Add(fAddPass)
-		.Add(fAddAgain)
-		.AddGroup(B_HORIZONTAL)
-			.AddGlue()
-			.Add(add)
+		.Add(new BStringView("line1", who.String()))
+		.Add(new BStringView("line2",
+			"Choose a new one to finish setting up this computer."))
+		.AddStrut(B_USE_SMALL_SPACING)
+		.AddGrid(B_USE_SMALL_SPACING, B_USE_SMALL_SPACING)
+			.AddTextControl(fFactoryPass, 0, 0)
+			.AddTextControl(fFactoryAgain, 0, 1)
 		.End()
-		.Add(new BStringView("lower-label", "Selected account"))
-		.Add(fLowerPass)
-		.Add(fLowerAgain)
-		.AddGroup(B_HORIZONTAL)
-			.AddGlue()
-			.Add(fSetPassword)
-			.Add(fRemove)
-		.End()
-		.Add(new BStringView("own-label", "Your password"))
-		.Add(fOwnCurrent)
-		.Add(fOwnPass)
-		.Add(fOwnAgain)
 		.Add(fStatus)
 		.AddGroup(B_HORIZONTAL)
 			.AddGlue()
-			.Add(change)
+			.Add(set)
 		.End();
+
+	set->MakeDefault(true);
+	fFactoryPass->MakeFocus(true);
 }
 
 
 void
-UsersWindow::_BuildSelf()
+UsersWindow::_BuildList()
 {
-	fOwnCurrent = new BTextControl("own-current", "Current password:", "",
-		nullptr);
-	fOwnPass = new BTextControl("own-pass", "New password:", "", nullptr);
-	fOwnAgain = new BTextControl("own-again", "Again:", "", nullptr);
-	_Hide(fOwnCurrent);
-	_Hide(fOwnPass);
-	_Hide(fOwnAgain);
-	BButton* change = new BButton("change", "Change", new BMessage(kMsgOwn));
-	change->MakeDefault(true);
+	bool admin = fMode == kAccountAdmin;
 
+	fList = new BListView("users", B_SINGLE_SELECTION_LIST);
+	fList->SetExplicitMinSize(BSize(260, 160));
+	BScrollView* scroll = new BScrollView("users-scroll", fList, 0, false,
+		true);
+
+	fPassword = new BButton("password", "Change Password…",
+		new BMessage(kMsgPassword));
+	if (admin) {
+		fNewUser = new BButton("new", "New User…", new BMessage(kMsgNewUser));
+		fDelete = new BButton("delete", "Delete User…",
+			new BMessage(kMsgDelete));
+	}
+
+	BString who("Signed in as ");
+	who << fSession;
+	if (admin)
+		who << ", the administrator.";
+	else
+		who << ".";
+
+	BGroupLayout* buttons;
 	BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_SMALL_SPACING)
 		.SetInsets(B_USE_WINDOW_INSETS)
-		.Add(fOwnCurrent)
-		.Add(fOwnPass)
-		.Add(fOwnAgain)
-		.Add(fStatus)
-		.AddGroup(B_HORIZONTAL)
-			.AddGlue()
-			.Add(change)
-		.End();
+		.Add(new BStringView("who", who.String()))
+		.AddGroup(B_HORIZONTAL, B_USE_DEFAULT_SPACING)
+			.Add(scroll)
+			.AddGroup(B_VERTICAL, B_USE_SMALL_SPACING)
+				.GetLayout(&buttons)
+				.AddGlue()
+			.End()
+		.End()
+		.Add(fStatus);
+
+	int32 at = 0;
+	if (fNewUser != nullptr)
+		buttons->AddView(at++, fNewUser);
+	buttons->AddView(at++, fPassword);
+	if (fDelete != nullptr)
+		buttons->AddView(at++, fDelete);
 }
 
 
 void
 UsersWindow::_BuildOffline()
 {
-	fStatus->SetText("The account service did not answer.");
+	fStatus->SetText("The account service is not answering. "
+		"Try again in a moment.");
 	BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_SMALL_SPACING)
 		.SetInsets(B_USE_WINDOW_INSETS)
 		.Add(fStatus);
@@ -369,33 +254,69 @@ UsersWindow::_Reload()
 {
 	if (fList == nullptr)
 		return false;
+	fList->DeselectAll();
+	for (int32 i = fList->CountItems() - 1; i >= 0; i--)
+		delete fList->RemoveItem(i);
+	fAllNames.clear();
+
+	if (fMode != kAccountAdmin) {
+		// Only the administrator may list everyone.
+		fList->AddItem(new AccountItem(fSession.String(), false));
+		_SyncButtons();
+		return true;
+	}
+
 	std::vector<AccountRow> rows;
 	if (!Accounts::List(&rows)) {
-		_Say("The account service did not answer.");
+		_Say("The account service is not answering. Try again in a moment.");
+		_SyncButtons();
 		return false;
 	}
-	fList->DeselectAll();
-	fList->MakeEmpty();
-	for (size_t i = 0; i < rows.size(); i++)
+	for (size_t i = 0; i < rows.size(); i++) {
+		fAllNames.push_back(rows[i].name);
+		if (rows[i].name == kHiddenAccount)
+			continue;
 		fList->AddItem(new AccountItem(rows[i].name.c_str(), rows[i].admin));
-	_SyncSelection();
+	}
+	_SyncButtons();
 	return true;
 }
 
 
 void
-UsersWindow::_SyncSelection()
+UsersWindow::_SelectName(const char* name)
+{
+	if (fList == nullptr || name == nullptr)
+		return;
+	for (int32 i = 0; i < fList->CountItems(); i++) {
+		AccountItem* item = static_cast<AccountItem*>(fList->ItemAt(i));
+		if (strcmp(item->AccountName(), name) == 0) {
+			fList->Select(i);
+			fList->ScrollToSelection();
+			break;
+		}
+	}
+	_SyncButtons();
+}
+
+
+bool
+UsersWindow::_IsSelf(AccountItem* item) const
+{
+	return item != nullptr && fSession == item->AccountName();
+}
+
+
+void
+UsersWindow::_SyncButtons()
 {
 	AccountItem* item = _Selected();
-	bool lower = false;
-	if (item != nullptr) {
-		bool chair = item->IsAdmin() || fSession == item->AccountName();
-		lower = !chair;
+	if (fPassword != nullptr)
+		fPassword->SetEnabled(item != nullptr);
+	if (fDelete != nullptr) {
+		bool removable = item != nullptr && !item->IsAdmin() && !_IsSelf(item);
+		fDelete->SetEnabled(removable);
 	}
-	if (fRemove != nullptr)
-		fRemove->SetEnabled(lower);
-	if (fSetPassword != nullptr)
-		fSetPassword->SetEnabled(lower);
 }
 
 
@@ -420,139 +341,83 @@ UsersWindow::_Selected()
 
 
 void
-UsersWindow::_OnAdd()
+UsersWindow::_OnNewUser()
 {
-	if (fAddName == nullptr)
+	if (fMode != kAccountAdmin)
 		return;
-	const char* name = fAddName->Text();
-	const char* pass = fAddPass->Text();
-	const char* again = fAddAgain->Text();
-	if (!IdentOk(name)) {
-		_Say("Enter a name.");
-		return;
-	}
-	if (!PasswordOk(pass, again, fStatus))
-		return;
-	if (!Accounts::Add(name, pass)) {
-		_Say("That did not save.");
-		return;
-	}
-	fAddName->SetText("");
-	fAddPass->SetText("");
-	fAddAgain->SetText("");
-	if (!_Reload())
-		return;
-	_Say("Added.");
+	_Say("");
+	NewUserWindow* window = new NewUserWindow(BMessenger(this), fAllNames);
+	window->Show();
 }
 
 
 void
-UsersWindow::_OnRemove()
+UsersWindow::_OnPassword()
 {
 	AccountItem* item = _Selected();
 	if (item == nullptr)
 		return;
-	bool chair = item->IsAdmin() || fSession == item->AccountName();
-	if (chair) {
-		_Say("The administrator stays.");
+	_Say("");
+	bool own = _IsSelf(item);
+	if (!own && fMode != kAccountAdmin)
 		return;
-	}
-	BString text("Remove ");
-	text << item->AccountName();
-	text << "?";
-	BAlert* alert = new BAlert("remove", text.String(), "Remove", "Cancel",
-		nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-	alert->SetShortcut(1, B_ESCAPE);
-	if (alert->ButtonAt(1) != nullptr)
-		alert->SetDefaultButton(alert->ButtonAt(1));
-	int32 which = alert->Go();
-	if (which != 0)
-		return;
-	if (!Accounts::Remove(item->AccountName())) {
-		_Say("That did not save.");
-		return;
-	}
-	if (!_Reload())
-		return;
-	_Say("Removed.");
+	PasswordWindow* window = new PasswordWindow(BMessenger(this),
+		item->AccountName(), own);
+	window->Show();
 }
 
 
 void
-UsersWindow::_OnLower()
+UsersWindow::_OnDelete()
 {
 	AccountItem* item = _Selected();
-	if (item == nullptr || fLowerPass == nullptr)
+	if (item == nullptr || item->IsAdmin() || _IsSelf(item))
 		return;
-	bool chair = item->IsAdmin() || fSession == item->AccountName();
-	if (chair) {
-		_Say("The administrator stays.");
+	BString name(item->AccountName());
+	BString text("Delete ");
+	text << name << "?\n\n" << name
+		<< "'s files are deleted too. This cannot be undone.";
+	BAlert* alert = new BAlert("delete", text.String(), "Cancel",
+		"Delete User", nullptr, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+	alert->SetShortcut(0, B_ESCAPE);
+	if (alert->Go() != 1)
+		return;
+	if (!Accounts::Remove(name.String())) {
+		_Say("The user was not deleted. Try again.");
 		return;
 	}
-	const char* pass = fLowerPass->Text();
-	const char* again = fLowerAgain->Text();
-	if (!PasswordOk(pass, again, fStatus))
-		return;
-	if (!Accounts::SetLower(item->AccountName(), pass)) {
-		_Say("That did not save.");
-		return;
-	}
-	fLowerPass->SetText("");
-	fLowerAgain->SetText("");
-	_Say("Password changed.");
+	_Reload();
+	BString done(name);
+	done << " is deleted.";
+	_Say(done.String());
 }
 
 
 void
-UsersWindow::_OnOwn()
+UsersWindow::_OnSetFactory()
 {
-	if (fOwnCurrent == nullptr)
-		return;
-	const char* current = fOwnCurrent->Text();
-	const char* pass = fOwnPass->Text();
-	const char* again = fOwnAgain->Text();
-	if (Blank(current)) {
-		_Say("That did not save.");
+	const char* problem = AccountPasswordProblem(fFactoryPass->Text(),
+		fFactoryAgain->Text());
+	if (problem != nullptr) {
+		_Say(problem);
 		return;
 	}
-	if (!PasswordOk(pass, again, fStatus))
-		return;
-	if (!Accounts::SetOwn(current, pass)) {
-		_Say("That did not save.");
+	_Say("Setting the password…");
+	UpdateIfNeeded();
+	bool finished = Accounts::Finish(fSession.String(), fFactoryPass->Text());
+	fFactoryPass->SetText("");
+	fFactoryAgain->SetText("");
+	if (!finished) {
+		_Say("The password did not change. Try again.");
+		fFactoryPass->MakeFocus(true);
 		return;
 	}
-	fOwnCurrent->SetText("");
-	fOwnPass->SetText("");
-	fOwnAgain->SetText("");
-	_Say("Password changed.");
-}
 
-
-void
-UsersWindow::_OnFinish()
-{
-	if (fAdminName == nullptr)
-		return;
-	const char* name = fAdminName->Text();
-	const char* pass = fAdminPass->Text();
-	const char* again = fAdminAgain->Text();
-	if (!IdentOk(name)) {
-		_Say("Enter a name.");
-		return;
-	}
-	if (!PasswordOk(pass, again, fStatus))
-		return;
-	if (!Accounts::Finish(name, pass)) {
-		_Say("That did not save.");
-		return;
-	}
-	fAdminPass->SetText("");
-	fAdminAgain->SetText("");
-	BString text("The next sign-in uses ");
-	text << name;
-	text << " and the password you just set.";
-	BAlert* alert = new BAlert("done", text.String(), "OK");
-	alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
-	alert->Go();
-	be_app->PostMessage(B_QUIT_REQUESTED);
+	BString status("Setup is finished. ");
+	status << fSession << " now signs in with the new password.";
+	UsersWindow* next = new UsersWindow(kAccountAdmin, fSession.String(),
+		status.String());
+	next->Show();
+	fHandingOff = true;
+	Quit();
 }

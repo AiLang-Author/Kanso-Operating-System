@@ -455,6 +455,16 @@ Function.Rk_ApplyCreds {
     }
 }
 
+// The database's socket directory. Every client connects over the Unix
+// socket so the server checks the client's uid (peer auth).
+Function.Rk_PgHost {
+    Output: Address
+    Body: {
+        host = Rk_EnvOr("KANSO_PG_HOST", "/run/postgresql")
+        ReturnValue(host)
+    }
+}
+
 Function.Rk_WriteFile {
     Input: path: Address
     Input: text: Address

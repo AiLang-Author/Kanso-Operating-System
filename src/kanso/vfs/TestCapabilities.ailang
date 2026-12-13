@@ -213,11 +213,11 @@ SubRoutine.Main {
     chrome_priv = Cap_Check(conn, "chrome", "path_prefix", "/sandboxes/chrome/private/x", "write")
     TC_Is(chrome_priv, 1, "chrome can write its private tree")
 
-    iw_read = Cap_Check(conn, "iceweasel", "path_prefix", "/users/user/Downloads/5MB.zip", "read")
+    iw_read = Cap_Check(conn, "iceweasel", "path_prefix", "/users/admin/Downloads/5MB.zip", "read")
     TC_Is(iw_read, 1, "iceweasel can read a user download")
-    iw_write = Cap_Check(conn, "iceweasel", "path_prefix", "/users/user/Downloads/5MB.zip", "write")
+    iw_write = Cap_Check(conn, "iceweasel", "path_prefix", "/users/admin/Downloads/5MB.zip", "write")
     TC_Is(iw_write, 1, "iceweasel can write a user download")
-    iw_exec = Cap_Check(conn, "iceweasel", "path_prefix", "/users/user/Downloads/5MB.zip", "execute")
+    iw_exec = Cap_Check(conn, "iceweasel", "path_prefix", "/users/admin/Downloads/5MB.zip", "execute")
     TC_Is(iw_exec, 0, "iceweasel cannot execute a download")
     iw_sh = Cap_Check(conn, "iceweasel", "path_prefix", "/bin/sh", "execute")
     TC_Is(iw_sh, 0, "iceweasel cannot execute a shell")
@@ -271,7 +271,7 @@ SubRoutine.Main {
     IfCondition GreaterThan(usr, 0) ThenBlock: {
         seen = TC_Count(usr, "SELECT count(*) AS n FROM capabilities")
         TC_Is(seen, 12, "user can read the capability catalog")
-        denied = PG_Query(usr, "INSERT INTO capabilities (principal, object_kind, object, verb) VALUES ('user', 'path_prefix', '/tmp/', 'read')")
+        denied = PG_Query(usr, "INSERT INTO capabilities (principal, object_kind, object, verb) VALUES ('admin', 'path_prefix', '/tmp/', 'read')")
         deny_ok = EqualTo(denied, 0)
         TC_Check(deny_ok, "user cannot insert a capability")
         IfCondition NotEqual(denied, 0) ThenBlock: { PG_DestroyResult(denied) }

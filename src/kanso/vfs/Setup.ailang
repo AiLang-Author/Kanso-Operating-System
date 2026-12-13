@@ -312,16 +312,16 @@ Function.Setup_AddAccount {
     }
 }
 
-// Factory user/password and guest/guest stop working.
+// Factory admin/password and guest/guest stop working.
 Function.Setup_RetireFactory {
     Input: conn: Integer
     Input: admin_name: Integer
     Body: {
-        keep_user = Cap_Eq(admin_name, "user")
-        IfCondition EqualTo(keep_user, 0) ThenBlock: {
-            still = Login_Validate(conn, "user", "password")
+        keep_admin = Cap_Eq(admin_name, "admin")
+        IfCondition EqualTo(keep_admin, 0) ThenBlock: {
+            still = Login_Validate(conn, "admin", "password")
             IfCondition EqualTo(still, 1) ThenBlock: {
-                Setup_Exec1(conn, "UPDATE users SET password_hash=crypt('retired', gen_salt('bf', 4)), is_admin=false WHERE username=$1", "user")
+                Setup_Exec1(conn, "UPDATE users SET password_hash=crypt('retired', gen_salt('bf', 4)), is_admin=false WHERE username=$1", "admin")
             }
         }
         guest_open = Login_Validate(conn, "guest", "guest")

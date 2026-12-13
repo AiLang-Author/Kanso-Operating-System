@@ -1,4 +1,5 @@
 #include "DRMDevice.h"
+#include "DeviceBroker.h"
 
 #include <cerrno>
 #include <cstdio>
@@ -149,9 +150,9 @@ int DRMDevice::Open(const char* path) {
 		return -EINVAL;
 	// Non-blocking so a second reader gets EAGAIN instead of sleeping in
 	// read() after the first reader took the flip event.
-	int fd = ::open(path, O_RDWR | O_CLOEXEC | O_NONBLOCK);
+	int fd = OpenDevice(path, O_RDWR | O_NONBLOCK);
 	if (fd < 0)
-		return -errno;
+		return fd;
 	fd_ = fd;
 	drmVersion* version = drmGetVersion(fd_);
 	if (version != nullptr) {
@@ -194,10 +195,55 @@ void DRMDevice::Close() {
 int DRMDevice::SetMaster() {
 	if (fd_ < 0)
 		return -EBADF;
+	// The first opener is master already. A session process got this file
+	// from PID 1, which sets master on it before the console comes back.
+	if (drmIsMaster(fd_)) {
+		master_ = true;
+		return 0;
+	}
 	int rc = drmSetMaster(fd_);
 	if (rc != 0)
 		return ErrnoOf(rc);
 	master_ = true;
+	return 0;
+}
+
+int DRMDevice::DropMaster() {
+	if (fd_ < 0)
+		return -EBADF;
+	if (!master_)
+		return 0;
+	// A flip still in flight completes on its own; take its event now so
+	// displayed_ names the buffer that was on the CRTC.
+	DrainFlip(200);
+	int rc = drmDropMaster(fd_);
+	// Linux 6.6 lets only the opener or root drop master. A session
+	// process holds PID 1's file, and PID 1 drops master after the switch.
+	if (rc != 0 && geteuid() == 0)
+		return ErrnoOf(rc);
+	master_ = false;
+	return 0;
+}
+
+int DRMDevice::Reclaim() {
+	if (fd_ < 0)
+		return -EBADF;
+	if (!master_)
+		return -EPERM;
+	if (current_.h_display == 0 || current_.v_display == 0)
+		return -EINVAL;
+	DrainFlip(0);
+	uint32_t fb = scanningFb_;
+	if (fb == 0) {
+		if (displayed_ < 0 || displayed_ > 1 || buf_[displayed_].fb == 0)
+			return -EINVAL;
+		fb = buf_[displayed_].fb;
+	}
+	drmModeModeInfo info = ToInfo(current_);
+	uint32_t conn = connId_;
+	int rc = drmModeSetCrtc(fd_, crtcId_, fb, 0, 0, &conn, 1, &info);
+	if (rc != 0)
+		return ErrnoOf(rc);
 	return 0;
 }
 

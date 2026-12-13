@@ -1,4 +1,5 @@
 #include "EvdevDevice.h"
+#include "DeviceBroker.h"
 
 #include "Bits.h"
 
@@ -97,11 +98,11 @@ void EvdevDevice::SetScreen(int width, int height) {
 int EvdevDevice::Open(const char* path) {
 	if (path == nullptr || path[0] == '\0')
 		return -EINVAL;
-	int fd = ::open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
-	if (fd < 0 && errno == EACCES)
-		fd = ::open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	int fd = OpenDevice(path, O_RDWR | O_NONBLOCK);
+	if (fd == -EACCES)
+		fd = OpenDevice(path, O_RDONLY | O_NONBLOCK);
 	if (fd < 0)
-		return -errno;
+		return fd;
 	int rc = Adopt(fd);
 	if (rc != 0)
 		return rc;

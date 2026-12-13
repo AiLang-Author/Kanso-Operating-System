@@ -832,7 +832,7 @@ Function.Screen_Check {
     Input: pass: Address
     Output: Integer
     Body: {
-        host = Rk_EnvOr("KANSO_PG_HOST", "127.0.0.1")
+        host = Rk_PgHost()
         db = Rk_EnvOr("KANSO_PG_DB", "kanso")
         role = Rk_EnvOr("KANSO_PG_SUPER", "postgres")
         port = Rk_EnvInt("KANSO_PG_PORT", 5432)

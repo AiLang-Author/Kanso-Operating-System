@@ -100,7 +100,9 @@ LinuxKMSHWInterface::LinuxKMSHWInterface()
 	fFlipThread(-1),
 	fWakeRead(-1),
 	fWakeWrite(-1),
-	fFlipQuit(false)
+	fFlipQuit(false),
+	fSwitchRead(-1),
+	fReleased(false)
 {
 	memset(&fMode, 0, sizeof(fMode));
 	pthread_mutex_init(&fPresentLock, NULL);
@@ -227,6 +229,13 @@ LinuxKMSHWInterface::Initialize()
 	fInitStatus = B_OK;
 	fPrev.MakeEmpty();
 	fPending.MakeEmpty();
+	// The lock screen runs on another VT. Hand the screen over when the
+	// kernel asks instead of drawing over it.
+	int switchFd = fConsole.TakeSwitching();
+	if (switchFd >= 0)
+		fSwitchRead = switchFd;
+	else
+		fprintf(stderr, "kms: vt switching: %s\n", strerror(-switchFd));
 	// A flip can complete after the last CopyBackToFront of a burst. The
 	// watch thread publishes fPending when that event arrives.
 	status_t watch = StartFlipThread();
@@ -252,6 +261,8 @@ LinuxKMSHWInterface::Shutdown()
 	// helper, and only then is the VT returned to text.
 	fDevice.Close();
 	fConsole.Restore();
+	fSwitchRead = -1;
+	fReleased = false;
 	delete fFront;
 	delete fBack;
 	fFront = NULL;
@@ -585,7 +596,7 @@ LinuxKMSHWInterface::Present(const BRegion& neu)
 void
 LinuxKMSHWInterface::RepaintAfterResume()
 {
-	if (fDevice.ScanningImported())
+	if (fReleased || fDevice.ScanningImported())
 		return;
 	int width = fDevice.Width();
 	int height = fDevice.Height();
@@ -622,7 +633,7 @@ LinuxKMSHWInterface::CopyBackToFront(const BRect& frame)
 	// An imported framebuffer owns the CRTC. Keep the damage and present
 	// it after HideScanout flips the dumb buffer back. -EBUSY is the wrong
 	// signal here: the flip thread would retry Present and spin.
-	if (fDevice.ScanningImported() || fDevice.FlipPending()) {
+	if (fReleased || fDevice.ScanningImported() || fDevice.FlipPending()) {
 		fPending.Include(frame);
 		pthread_mutex_unlock(&fPresentLock);
 		return B_OK;
@@ -725,7 +736,7 @@ LinuxKMSHWInterface::FlipLoop()
 	int64_t lastBoot = ClockMs(CLOCK_BOOTTIME);
 
 	while (!fFlipQuit.load()) {
-		struct pollfd pfd[2];
+		struct pollfd pfd[3];
 		int nfds = 0;
 		int drmSlot = -1;
 		if (fDevice.Fd() >= 0) {
@@ -740,6 +751,14 @@ LinuxKMSHWInterface::FlipLoop()
 		pfd[nfds].revents = 0;
 		int wakeSlot = nfds;
 		nfds++;
+		int switchSlot = -1;
+		if (fSwitchRead >= 0) {
+			switchSlot = nfds;
+			pfd[nfds].fd = fSwitchRead;
+			pfd[nfds].events = POLLIN;
+			pfd[nfds].revents = 0;
+			nfds++;
+		}
 
 		int rc = poll(pfd, nfds, 500);
 		if (fFlipQuit.load())
@@ -760,6 +779,8 @@ LinuxKMSHWInterface::FlipLoop()
 
 		if (rc == 0 && !resumed)
 			continue;
+		if (switchSlot >= 0 && (pfd[switchSlot].revents & POLLIN) != 0)
+			HandleSwitch();
 		if (pfd[wakeSlot].revents & POLLIN) {
 			char buf[32];
 			while (read(fWakeRead, buf, sizeof(buf)) > 0) {
@@ -782,8 +803,8 @@ LinuxKMSHWInterface::FlipLoop()
 			fDevice.DrainFlip(0);
 			if (resumed)
 				RepaintAfterResume();
-			else if (!fDevice.ScanningImported() && !fDevice.FlipPending()
-				&& fPending.CountRects() > 0) {
+			else if (!fReleased && !fDevice.ScanningImported()
+				&& !fDevice.FlipPending() && fPending.CountRects() > 0) {
 				BRegion neu(fPending);
 				Present(neu);
 			}
@@ -792,6 +813,64 @@ LinuxKMSHWInterface::FlipLoop()
 		UnlockExclusiveAccess();
 	}
 	return 0;
+}
+
+
+void
+LinuxKMSHWInterface::HandleSwitch()
+{
+	// Only the last request counts: a release and an acquire that both
+	// queued while the thread was busy leave the VT where it ended up.
+	char buf[16];
+	char last = 0;
+	ssize_t got;
+	while ((got = read(fSwitchRead, buf, sizeof(buf))) > 0)
+		last = buf[got - 1];
+	if (last == 'r')
+		ReleaseDisplay();
+	else if (last == 'a')
+		ReclaimDisplay();
+}
+
+
+void
+LinuxKMSHWInterface::ReleaseDisplay()
+{
+	if (LockExclusiveAccess()) {
+		pthread_mutex_lock(&fPresentLock);
+		fReleased = true;
+		int rc = fDevice.DropMaster();
+		if (rc != 0)
+			fprintf(stderr, "kms: drop master: %s\n", strerror(-rc));
+		pthread_mutex_unlock(&fPresentLock);
+		UnlockExclusiveAccess();
+	}
+	// Refusing would leave the switch pending and the lock screen behind
+	// the desktop, so always let it go.
+	int rc = fConsole.AllowRelease();
+	if (rc != 0)
+		fprintf(stderr, "kms: vt release: %s\n", strerror(-rc));
+}
+
+
+void
+LinuxKMSHWInterface::ReclaimDisplay()
+{
+	if (LockExclusiveAccess()) {
+		pthread_mutex_lock(&fPresentLock);
+		int rc = fDevice.SetMaster();
+		if (rc == 0)
+			rc = fDevice.Reclaim();
+		if (rc != 0)
+			fprintf(stderr, "kms: reclaim: %s\n", strerror(-rc));
+		fReleased = false;
+		RepaintAfterResume();
+		pthread_mutex_unlock(&fPresentLock);
+		UnlockExclusiveAccess();
+	}
+	int rc = fConsole.AckAcquire();
+	if (rc != 0)
+		fprintf(stderr, "kms: vt acquire: %s\n", strerror(-rc));
 }
 
 

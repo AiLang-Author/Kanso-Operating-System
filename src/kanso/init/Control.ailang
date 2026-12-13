@@ -111,15 +111,20 @@ Function.Ctrl_PeerUid {
     }
 }
 
+// root, the registrar's uid, or the session on the glass.
 Function.Ctrl_Allowed {
     Input: peer: Integer
     Input: registrar: Integer
+    Input: session: Integer
     Output: Integer
     Body: {
         IfCondition EqualTo(peer, 0) ThenBlock: {
             ReturnValue(1)
         }
         IfCondition EqualTo(peer, registrar) ThenBlock: {
+            ReturnValue(1)
+        }
+        IfCondition And(GreaterThan(session, 0), EqualTo(peer, session)) ThenBlock: {
             ReturnValue(1)
         }
         ReturnValue(0)
@@ -150,11 +155,12 @@ Function.Ctrl_Listen {
     }
 }
 
-// Returns 0 (no action), 1 POWEROFF, 2 REBOOT.
+// Returns 0 (no action), 1 POWEROFF, 2 REBOOT, 3 LOCK, 4 SUSPEND.
 // OK is written before the return so the client sees it before shutdown.
 Function.Ctrl_Handle {
     Input: listen_fd: Integer
     Input: registrar: Integer
+    Input: session: Integer
     Output: Integer
     Body: {
         client = SystemCall(RkSys.SYS_ACCEPT, listen_fd, 0, 0)
@@ -167,7 +173,7 @@ Function.Ctrl_Handle {
         // lost. Permission is still decided before the text is parsed.
         line = Ctrl_ReadLine(client)
         peer = Ctrl_PeerUid(client)
-        allowed = Ctrl_Allowed(peer, registrar)
+        allowed = Ctrl_Allowed(peer, registrar, session)
         IfCondition EqualTo(allowed, 0) ThenBlock: {
             Ctrl_Write(client, "ERR permission\n")
             IfCondition NotEqual(line, 0) ThenBlock: {
@@ -184,6 +190,7 @@ Function.Ctrl_Handle {
         is_off = Rk_StrEq(line, "POWEROFF")
         is_re = Rk_StrEq(line, "REBOOT")
         is_lock = Rk_StrEq(line, "LOCK")
+        is_sleep = Rk_StrEq(line, "SUSPEND")
         act = 0
         IfCondition EqualTo(is_off, 1) ThenBlock: {
             act = 1
@@ -193,6 +200,9 @@ Function.Ctrl_Handle {
         }
         IfCondition EqualTo(is_lock, 1) ThenBlock: {
             act = 3
+        }
+        IfCondition EqualTo(is_sleep, 1) ThenBlock: {
+            act = 4
         }
         IfCondition EqualTo(act, 0) ThenBlock: {
             Ctrl_Write(client, "ERR unknown command\n")
@@ -204,6 +214,36 @@ Function.Ctrl_Handle {
         Deallocate(line, 64)
         SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
         ReturnValue(act)
+    }
+}
+
+// 1 when the database accepts a connection. One attempt, no handshake.
+Function.Ctrl_PgUp {
+    Output: Integer
+    Body: {
+        host = Rk_PgHost()
+        port = Rk_EnvInt("KANSO_PG_PORT", 5432)
+        h0 = RDMEM_8(host, 0)
+        rc = -1
+        IfCondition EqualTo(h0, 47) ThenBlock: {
+            s = Socket.Create(1, 1)
+            IfCondition LessThan(s, 0) ThenBlock: { ReturnValue(0) }
+            ps = NumberToString(port)
+            path = StringConcat(host, "/.s.PGSQL.")
+            path = StringConcat(path, ps)
+            rc = Socket.ConnectUnix(s, path)
+            SystemCall(RkSys.SYS_CLOSE, s, 0, 0)
+        }
+        IfCondition NotEqual(h0, 47) ThenBlock: {
+            s = Socket.Create(2, 1)
+            IfCondition LessThan(s, 0) ThenBlock: { ReturnValue(0) }
+            addr = Socket.CreateAddr(host, port)
+            rc = Socket.Connect(s, addr)
+            Deallocate(addr, 16)
+            SystemCall(RkSys.SYS_CLOSE, s, 0, 0)
+        }
+        IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(1)
     }
 }
 
@@ -220,7 +260,7 @@ Function.Svc_HandleCtl {
         Socket.SetNonBlock(client)
         peer = Ctrl_PeerUid(client)
         me = SystemCall(RkSys.SYS_GETUID, 0, 0, 0)
-        allowed = Ctrl_Allowed(peer, me)
+        allowed = Ctrl_Allowed(peer, me, 0)
         IfCondition EqualTo(allowed, 0) ThenBlock: {
             Ctrl_Write(client, "ERR permission\n")
             SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
@@ -246,14 +286,17 @@ Function.Svc_HandleCtl {
     }
 }
 
+// STOP to one kanso-svc control socket: @kanso/init/svcctl for the
+// machine daemon, @kanso/init/svcctl/<uid> for a session's daemon.
 Function.Ctrl_SendStop {
+    Input: path: Address
     Output: Integer
     Body: {
         sock = Socket.Create(RkConst.AF_UNIX, RkConst.SOCK_STREAM)
         IfCondition LessThan(sock, 0) ThenBlock: {
             ReturnValue(0)
         }
-        rc = Socket.ConnectUnix(sock, "@kanso/init/svcctl")
+        rc = Socket.ConnectUnix(sock, path)
         IfCondition LessThan(rc, 0) ThenBlock: {
             SystemCall(RkSys.SYS_CLOSE, sock, 0, 0)
             ReturnValue(0)

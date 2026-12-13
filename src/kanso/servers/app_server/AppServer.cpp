@@ -12,6 +12,7 @@
 
 #include "AppServer.h"
 
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <syslog.h>
@@ -120,6 +121,11 @@ AppServer::MessageReceived(BMessage* message)
 			Desktop* desktop = NULL;
 
 			int32 userID = message->GetInt32("user", 0);
+			// An app_server that runs as the session's uid owns one
+			// desktop. Machine services (uid 0) draw on it; the port layer
+			// lets no other uid reach this server.
+			if (userID == 0 && ::geteuid() != 0)
+				userID = static_cast<int32>(::geteuid());
 			int32 version = message->GetInt32("version", 0);
 			const char* targetScreen = message->GetString("target");
 

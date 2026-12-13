@@ -1,6 +1,8 @@
 /*
- * First-run setup and the later account desk. The same window.
- * A non-admin sees only the three fields for their own password.
+ * The Users window. On first boot it asks one thing: a new password for
+ * the admin account. After that it lists the users, with New User,
+ * Change Password and Delete User beside the list. Someone who is not
+ * the administrator sees only their own account and Change Password.
  */
 #ifndef KANSO_USERS_WINDOW_H
 #define KANSO_USERS_WINDOW_H
@@ -8,6 +10,9 @@
 
 #include <String.h>
 #include <Window.h>
+
+#include <string>
+#include <vector>
 
 
 class AccountItem;
@@ -23,55 +28,48 @@ enum account_mode {
 	kAccountOffline
 };
 
-static const uint32 kMsgAdd = 'uadd';
-static const uint32 kMsgRemove = 'urem';
-static const uint32 kMsgLower = 'ulow';
-static const uint32 kMsgOwn = 'uown';
-static const uint32 kMsgFinish = 'ufin';
+static const uint32 kMsgNewUser = 'unew';
+static const uint32 kMsgPassword = 'upwd';
+static const uint32 kMsgDelete = 'udel';
 static const uint32 kMsgSelect = 'usel';
+static const uint32 kMsgSetFactory = 'ufac';
 
 
 class UsersWindow : public BWindow {
 public:
 								UsersWindow(account_mode mode,
-									const char* session);
+									const char* session,
+									const char* status = nullptr);
 	virtual						~UsersWindow();
 
 	virtual	bool				QuitRequested();
 	virtual	void				MessageReceived(BMessage* message);
 
 private:
-			void				_BuildSetup();
-			void				_BuildAdmin();
-			void				_BuildSelf();
+			void				_BuildWelcome();
+			void				_BuildList();
 			void				_BuildOffline();
-			void				_Hide(BTextControl* field);
 			bool				_Reload();
-			void				_SyncSelection();
+			void				_SelectName(const char* name);
+			void				_SyncButtons();
 			void				_Say(const char* text);
 			AccountItem*		_Selected();
-			void				_OnAdd();
-			void				_OnRemove();
-			void				_OnLower();
-			void				_OnOwn();
-			void				_OnFinish();
+			bool				_IsSelf(AccountItem* item) const;
+			void				_OnNewUser();
+			void				_OnPassword();
+			void				_OnDelete();
+			void				_OnSetFactory();
 
 			account_mode		fMode;
 			BString				fSession;
+			bool				fHandingOff;
+			std::vector<std::string> fAllNames;
 			BListView*			fList;
-			BTextControl*		fAdminName;
-			BTextControl*		fAdminPass;
-			BTextControl*		fAdminAgain;
-			BTextControl*		fAddName;
-			BTextControl*		fAddPass;
-			BTextControl*		fAddAgain;
-			BTextControl*		fLowerPass;
-			BTextControl*		fLowerAgain;
-			BTextControl*		fOwnCurrent;
-			BTextControl*		fOwnPass;
-			BTextControl*		fOwnAgain;
-			BButton*			fRemove;
-			BButton*			fSetPassword;
+			BButton*			fNewUser;
+			BButton*			fPassword;
+			BButton*			fDelete;
+			BTextControl*		fFactoryPass;
+			BTextControl*		fFactoryAgain;
 			BStringView*		fStatus;
 };
 

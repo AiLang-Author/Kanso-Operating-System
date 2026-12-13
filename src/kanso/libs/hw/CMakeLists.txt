@@ -6,6 +6,7 @@ add_library(kanso_hw STATIC
 	FramebufferPick.cpp
 	FBDevice.cpp
 	ConsoleGuard.cpp
+	DeviceBroker.cpp
 	DRMPick.cpp
 	DRMDevice.cpp
 	KeyMap.cpp

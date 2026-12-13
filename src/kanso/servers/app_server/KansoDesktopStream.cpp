@@ -1,5 +1,7 @@
 #include "KansoDesktopStream.h"
 
+#include "../../libs/hw/ConsoleGuard.h"
+
 #include <errno.h>
 #include <poll.h>
 #include <sys/eventfd.h>
@@ -97,12 +99,18 @@ KansoDesktopStream::GetNextEvent(BMessage** _event)
 				fUsingProtocol = true;
 				fHardware.DiscardQueued();
 			}
-			if (fProtocol.Pop(_event))
-				return true;
+			if (fProtocol.Pop(_event)) {
+				if (!DropWhileReleased(_event))
+					return true;
+				continue;
+			}
 		} else {
 			fUsingProtocol = false;
-			if (fHardware.Pop(_event))
-				return true;
+			if (fHardware.Pop(_event)) {
+				if (!DropWhileReleased(_event))
+					return true;
+				continue;
+			}
 		}
 
 		pollfd fds[4];
@@ -158,4 +166,16 @@ KansoDesktopStream::GetNextEvent(BMessage** _event)
 		if (hwIndex >= 0 && (fds[hwIndex].revents & POLLIN) != 0)
 			fHardware.Drain();
 	}
+}
+
+
+bool
+KansoDesktopStream::DropWhileReleased(BMessage** _event)
+{
+	// Another VT has the screen: its keys and clicks are not for the desktop.
+	if (!kanso::ConsoleGuard::Released())
+		return false;
+	delete *_event;
+	*_event = NULL;
+	return true;
 }

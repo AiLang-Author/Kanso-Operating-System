@@ -93,6 +93,10 @@ private:
 			int					fWakeRead;
 			int					fWakeWrite;
 			std::atomic<bool>	fFlipQuit;
+			// Read end of the console's switch pipe, or -1.
+			int					fSwitchRead;
+			// Another VT owns the screen. Damage waits in fPending.
+			bool				fReleased;
 
 			status_t			Fail(int rc, const char* step);
 			bool				AllocateBack();
@@ -108,6 +112,12 @@ private:
 			// RAM and still holds the desktop. Copy it onto both scanout
 			// buffers so the next page flip does not show the holes.
 			void				RepaintAfterResume();
+			// A VT switch away: drop master, then let the switch go on.
+			// A switch back: take master, put the desktop on the CRTC,
+			// repaint, then confirm. Both run on the flip thread.
+			void				ReleaseDisplay();
+			void				ReclaimDisplay();
+			void				HandleSwitch();
 			status_t			StartFlipThread();
 			void				StopFlipThread();
 			int32				FlipLoop();

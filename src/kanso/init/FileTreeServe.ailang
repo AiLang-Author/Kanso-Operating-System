@@ -24,9 +24,9 @@
 // and may contain spaces. A blob or attribute above 1 MiB is ERR.
 // A directory listing stops at 4096 children.
 //
-// The peer must be uid 0 and in this process's mount namespace. A
-// jailed process is uid 0 too, and this connection is the system role,
-// so a different mount namespace is refused.
+// The peer must be uid 0 or the signed-in account's uid, and in this
+// process's mount namespace. The connection is the session's role. A
+// jailed process is uid 0 too, so a different mount namespace is refused.
 //
 // Disk decryption and pgcrypto unwrap are not this file. Init_Handoff
 // is the seam. They run before the connection this server uses.
@@ -1398,6 +1398,7 @@ Function.FtSrv_Dispatch {
 Function.FtSrv_Accept {
     Input: listen_fd: Integer
     Input: conn: Integer
+    Input: session_uid: Integer
     Output: Integer
     Body: {
         client = SystemCall(RkSys.SYS_ACCEPT, listen_fd, 0, 0)
@@ -1414,6 +1415,9 @@ Function.FtSrv_Accept {
         allowed = 0
         IfCondition EqualTo(ok, 1) ThenBlock: {
             IfCondition EqualTo(uid, 0) ThenBlock: {
+                allowed = FtSrv_SameMount(pid)
+            }
+            IfCondition And(GreaterThan(session_uid, 0), EqualTo(uid, session_uid)) ThenBlock: {
                 allowed = FtSrv_SameMount(pid)
             }
         }

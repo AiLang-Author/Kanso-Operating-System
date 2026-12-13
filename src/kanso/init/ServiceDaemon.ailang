@@ -8,8 +8,15 @@
 // app_server. depends_on, run_as, and env_vars are enforced here.
 // Readiness for a Kanso service is a successful connect to
 // \0kanso/<uid>/service/<name>. postgresql is the exception: it has no
-// abstract socket, so a dependency on it is a one-shot TCP connect to
-// 127.0.0.1. INIT-006 replaces this polling later.
+// abstract socket, so a dependency on it is a one-shot connect to its
+// Unix socket. INIT-006 replaces this polling later.
+//
+// KANSO_SVC_SCOPE splits the table. "machine" runs every row whose run_as
+// is not '@session', once per boot. "session" runs the '@session' rows for
+// the account in KANSO_SESSION_USER; PID 1 starts one per signed-in
+// account. Unset runs every row, as before. A machine service that depends
+// on a session service (media_server on app_server) waits for that
+// service's socket under the uid in /run/kanso/active-uid.
 // Copyright © 2025 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
 
 LibraryImport.Arena
@@ -43,6 +50,91 @@ FixedPool.SvcState {
     "ready_secs": Initialize=30, CanChange=True
     "log_path":   Initialize=0, CanChange=True
     "listen_fd":  Initialize=-1, CanChange=True
+    "scope":      Initialize=0, CanChange=True
+}
+
+// SvcState.scope values.
+FixedPool.SvcScope {
+    "ALL":     Initialize=0
+    "MACHINE": Initialize=1
+    "SESSION": Initialize=2
+}
+
+Function.Svc_ReadScope {
+    Output: Integer
+    Body: {
+        word = Env.Get("KANSO_SVC_SCOPE")
+        IfCondition EqualTo(word, 0) ThenBlock: { ReturnValue(SvcScope.ALL) }
+        m = Rk_StrEq(word, "machine")
+        IfCondition EqualTo(m, 1) ThenBlock: { ReturnValue(SvcScope.MACHINE) }
+        se = Rk_StrEq(word, "session")
+        IfCondition EqualTo(se, 1) ThenBlock: { ReturnValue(SvcScope.SESSION) }
+        ReturnValue(SvcScope.ALL)
+    }
+}
+
+// The services query for this scope.
+Function.Svc_ScopeQuery {
+    Output: Address
+    Body: {
+        base = "SELECT name, binary_path, restart_policy, depends_on, run_as, env_vars FROM services WHERE autostart = true AND enabled = true"
+        tail = " ORDER BY priority ASC"
+        mid = ""
+        IfCondition EqualTo(SvcState.scope, SvcScope.MACHINE) ThenBlock: {
+            mid = " AND run_as IS DISTINCT FROM '@session'"
+        }
+        IfCondition EqualTo(SvcState.scope, SvcScope.SESSION) ThenBlock: {
+            mid = " AND run_as = '@session'"
+        }
+        q = StringConcat(base, mid)
+        q2 = StringConcat(q, tail)
+        ReturnValue(q2)
+    }
+}
+
+// The control socket. A session's daemon carries its uid in the name so
+// two daemons never share one.
+Function.Svc_CtlName {
+    Output: Address
+    Body: {
+        IfCondition NotEqual(SvcState.scope, SvcScope.SESSION) ThenBlock: {
+            ReturnValue("@kanso/init/svcctl")
+        }
+        uid = Rk_EnvInt("KANSO_SESSION_UID", 0)
+        us = NumberToString(uid)
+        name = StringConcat("@kanso/init/svcctl/", us)
+        ReturnValue(name)
+    }
+}
+
+// The uid on the glass, from PID 1's /run/kanso/active-uid. -1 when the
+// file is missing or not a number.
+Function.Svc_ActiveUid {
+    Output: Integer
+    Body: {
+        fd = SystemCall(RkSys.SYS_OPEN, "/run/kanso/active-uid", RkConst.O_RDONLY, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(-1) }
+        buf = Allocate(16)
+        MemorySet(buf, 0, 16)
+        n = SystemCall(RkSys.SYS_READ, fd, buf, 15)
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        uid = -1
+        IfCondition GreaterThan(n, 0) ThenBlock: {
+            uid = 0
+            k = 0
+            WhileLoop LessThan(k, n) {
+                c = RDMEM_8(buf, k)
+                digit = And(GreaterEqual(c, 48), LessEqual(c, 57))
+                IfCondition EqualTo(digit, 1) ThenBlock: {
+                    uid = Add(Multiply(uid, 10), Subtract(c, 48))
+                    k = Add(k, 1)
+                }
+                IfCondition EqualTo(digit, 0) ThenBlock: { k = n }
+            }
+        }
+        Deallocate(buf, 16)
+        ReturnValue(uid)
+    }
 }
 
 Function.Svc_Note {
@@ -165,20 +257,8 @@ Function.Svc_SockUp {
 Function.Svc_PgUp {
     Output: Integer
     Body: {
-        host = Rk_EnvOr("KANSO_PG_HOST", "127.0.0.1")
-        port = Rk_EnvInt("KANSO_PG_PORT", 5432)
-        s = Socket.Create(RkConst.AF_INET, RkConst.SOCK_STREAM)
-        IfCondition LessThan(s, 0) ThenBlock: {
-            ReturnValue(0)
-        }
-        addr = Socket.CreateAddr(host, port)
-        rc = Socket.Connect(s, addr)
-        Deallocate(addr, 16)
-        SystemCall(RkSys.SYS_CLOSE, s, 0, 0)
-        IfCondition LessThan(rc, 0) ThenBlock: {
-            ReturnValue(0)
-        }
-        ReturnValue(1)
+        up = Ctrl_PgUp()
+        ReturnValue(up)
     }
 }
 
@@ -193,7 +273,14 @@ Function.Svc_OneDep {
         }
         idx = Svc_FindName(name)
         IfCondition LessThan(idx, 0) ThenBlock: {
-            ReturnValue(0)
+            // Another scope runs it: the session's desktop for a machine
+            // service.
+            IfCondition NotEqual(SvcState.scope, SvcScope.MACHINE) ThenBlock: { ReturnValue(0) }
+            auid = Svc_ActiveUid()
+            IfCondition LessThan(auid, 0) ThenBlock: { ReturnValue(0) }
+            apath = Svc_SockPath(auid, name)
+            aup = Svc_SockUp(apath)
+            ReturnValue(aup)
         }
         e = Svc_Entry(idx)
         uid = RDMEM_64(e, 16)
@@ -329,6 +416,71 @@ Function.Svc_EnvLines {
     }
 }
 
+// run_as '@session' names the account on the glass, which PID 1 passes in
+// KANSO_SESSION_USER. An empty run_as means root.
+Function.Svc_RunAsName {
+    Input: runas: Address
+    Output: Address
+    Body: {
+        empty = StringLength(runas)
+        IfCondition EqualTo(empty, 0) ThenBlock: { ReturnValue("root") }
+        session = StringCompare(runas, "@session")
+        IfCondition NotEqual(session, 0) ThenBlock: { ReturnValue(runas) }
+        user = Env.Get("KANSO_SESSION_USER")
+        IfCondition EqualTo(user, 0) ThenBlock: { ReturnValue("") }
+        ReturnValue(user)
+    }
+}
+
+// The passwd record for a run_as name. A session account must hold an
+// account uid (1000 and up); anything else is refused.
+Function.Svc_RunAsRecord {
+    Input: runas: Address
+    Output: Address
+    Body: {
+        name = Svc_RunAsName(runas)
+        empty = StringLength(name)
+        IfCondition EqualTo(empty, 0) ThenBlock: { ReturnValue(0) }
+        rec = Rk_Passwd(name)
+        IfCondition EqualTo(rec, 0) ThenBlock: { ReturnValue(0) }
+        session = StringCompare(runas, "@session")
+        IfCondition NotEqual(session, 0) ThenBlock: { ReturnValue(rec) }
+        uid = RDMEM_64(rec, 0)
+        IfCondition LessThan(uid, 1000) ThenBlock: {
+            Deallocate(rec, 16)
+            ReturnValue(0)
+        }
+        ReturnValue(rec)
+    }
+}
+
+// HOME, USER, LOGNAME and XDG_RUNTIME_DIR for the session account.
+Function.Svc_SessionEnv {
+    Input: envp: Address
+    Input: idx: Integer
+    Input: uid: Integer
+    Output: Integer
+    Body: {
+        user = Env.Get("KANSO_SESSION_USER")
+        IfCondition EqualTo(user, 0) ThenBlock: {
+            idx = Svc_EnvPush(envp, idx, "HOME=/")
+            ReturnValue(idx)
+        }
+        home = StringConcat("HOME=/users/", user)
+        idx = Svc_EnvPush(envp, idx, home)
+        uline = StringConcat("USER=", user)
+        idx = Svc_EnvPush(envp, idx, uline)
+        lline = StringConcat("LOGNAME=", user)
+        idx = Svc_EnvPush(envp, idx, lline)
+        us = NumberToString(uid)
+        xdg = StringConcat("XDG_RUNTIME_DIR=/run/user/", us)
+        idx = Svc_EnvPush(envp, idx, xdg)
+        sline = StringConcat("KANSO_SESSION_USER=", user)
+        idx = Svc_EnvPush(envp, idx, sline)
+        ReturnValue(idx)
+    }
+}
+
 Function.Svc_BuildEnv {
     Input: name: Address
     Input: env_vars: Address
@@ -343,7 +495,12 @@ Function.Svc_BuildEnv {
         IfCondition EqualTo(uid, 0) ThenBlock: {
             home = "HOME=/root"
         }
-        idx = Svc_EnvPush(envp, idx, home)
+        IfCondition GreaterEqual(uid, 1000) ThenBlock: {
+            idx = Svc_SessionEnv(envp, idx, uid)
+        }
+        IfCondition LessThan(uid, 1000) ThenBlock: {
+            idx = Svc_EnvPush(envp, idx, home)
+        }
         named = StringConcat("KANSO_SERVICE_NAME=", name)
         idx = Svc_EnvPush(envp, idx, named)
         stub = Env.Get("KANSO_STUB_LOG")
@@ -504,11 +661,7 @@ Function.Svc_Consider {
                 runas = Svc_RowStr(row, "run_as")
                 envv = Svc_RowStr(row, "env_vars")
                 pol = Svc_RowStr(row, "restart_policy")
-                empty = StringLength(runas)
-                IfCondition EqualTo(empty, 0) ThenBlock: {
-                    runas = "root"
-                }
-                rec = Rk_Passwd(runas)
+                rec = Svc_RunAsRecord(runas)
                 IfCondition EqualTo(rec, 0) ThenBlock: {
                     msg = StringConcat("run_as failed ", name)
                     Svc_Note(msg)
@@ -578,7 +731,8 @@ Function.Svc_Unsettled {
 Function.Svc_LaunchAll {
     Output: Integer
     Body: {
-        result = PG_Query(SvcState.conn, "SELECT name, binary_path, restart_policy, depends_on, run_as, env_vars FROM services WHERE autostart = true AND enabled = true ORDER BY priority ASC")
+        query = Svc_ScopeQuery()
+        result = PG_Query(SvcState.conn, query)
         IfCondition EqualTo(result, 0) ThenBlock: {
             Svc_Note("query failed")
             ReturnValue(0)
@@ -852,7 +1006,7 @@ Function.Svc_Reap {
 Function.Svc_Connect {
     Output: Integer
     Body: {
-        host = Rk_EnvOr("KANSO_PG_HOST", "127.0.0.1")
+        host = Rk_PgHost()
         user = Rk_EnvOr("KANSO_PG_USER", "postgres")
         db = Rk_EnvOr("KANSO_PG_DB", "kanso")
         pass = Rk_EnvOr("KANSO_PG_PASS", "")
@@ -898,6 +1052,7 @@ Function.Svc_Main {
             ReturnValue(1)
         }
         SvcState.ready_secs = Rk_EnvInt("KANSO_READY_SECS", 30)
+        SvcState.scope = Svc_ReadScope()
         SvcState.log_path = Env.Get("KANSO_SVC_LOG")
         SvcState.table = Allocate(3072)
         MemorySet(SvcState.table, 0, 3072)
@@ -907,7 +1062,8 @@ Function.Svc_Main {
             ReturnValue(1)
         }
         SvcState.conn = conn
-        fd = Ctrl_Listen("@kanso/init/svcctl")
+        ctl = Svc_CtlName()
+        fd = Ctrl_Listen(ctl)
         SvcState.listen_fd = fd
         IfCondition LessThan(fd, 0) ThenBlock: {
             Svc_Note("svcctl listen failed")

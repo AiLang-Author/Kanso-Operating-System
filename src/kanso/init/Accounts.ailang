@@ -364,7 +364,7 @@ Function.Acct_Run {
 
 SubRoutine.Main {
     Arena_Init()
-    Acct.host = Rk_EnvOr("KANSO_PG_HOST", "127.0.0.1")
+    Acct.host = Rk_PgHost()
     Acct.db = Rk_EnvOr("KANSO_PG_DB", "kanso")
     Acct.port = Rk_EnvInt("KANSO_PG_PORT", 5432)
     got = Acct_Session()

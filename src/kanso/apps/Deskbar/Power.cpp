@@ -171,36 +171,39 @@ arm_wake_sources()
 }
 
 
-static void
-ask_init_lock()
+// Sends one line to PID 1's control socket. True when PID 1 answers OK.
+static bool
+ask_init(const char* cmd)
 {
 	struct sockaddr_un address;
 	socklen_t length = kanso_init_control_address(&address);
 	if (length == 0)
-		return;
+		return false;
 
 	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (fd < 0)
-		return;
+		return false;
 
 	if (connect(fd, (struct sockaddr*)&address, length) < 0) {
 		close(fd);
-		return;
+		return false;
 	}
 
-	const char* cmd = "LOCK\n";
-	send(fd, cmd, 5, MSG_NOSIGNAL);
+	send(fd, cmd, strlen(cmd), MSG_NOSIGNAL);
 
 	struct pollfd pfd;
 	pfd.fd = fd;
 	pfd.events = POLLIN;
 	pfd.revents = 0;
+	bool ok = false;
 	int ready = poll(&pfd, 1, 3000);
 	if (ready > 0) {
 		char reply[64];
-		recv(fd, reply, sizeof(reply) - 1, 0);
+		ssize_t n = recv(fd, reply, sizeof(reply) - 1, 0);
+		ok = n >= 2 && reply[0] == 'O' && reply[1] == 'K';
 	}
 	close(fd);
+	return ok;
 }
 
 
@@ -216,7 +219,14 @@ DeskbarSleep(bool hibernate, char* error, size_t errorLen)
 	if (!hibernate)
 		arm_wake_sources();
 
-	ask_init_lock();
+	// PID 1 moves the console to the lock, suspends, and shows the lock
+	// on wake. The session's uid has no write access to /sys/power.
+	if (!hibernate && ask_init("SUSPEND\n")) {
+		set_error(error, errorLen, "");
+		return B_OK;
+	}
+
+	ask_init("LOCK\n");
 
 	const char* state = hibernate ? "disk" : "mem";
 	int fd = open("/sys/power/state", O_WRONLY);

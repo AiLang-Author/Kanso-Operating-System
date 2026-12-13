@@ -1,0 +1,281 @@
+// DeviceBroker.ailang
+// PID 1 opens display, input and console device nodes for the session on
+// \0kanso/init/devices and passes the open file back (SCM_RIGHTS). The
+// session runs as its own uid, and these nodes stay root-only, so a
+// session process holds only the files PID 1 handed it.
+//
+//   OPEN r|w <path>   -> 'K' with the fd attached, or 'E' and errno
+//
+// Paths: /dev/dri/cardN, /dev/input/eventN, and /dev/tty0, which names
+// the session's own console. The caller must be root or the session uid.
+//
+// PID 1 keeps the display file it handed out. On Linux 6.6 only the
+// opener or root may set or drop DRM master, so PID 1 drops master before
+// the lock takes the console and sets it again before the desktop's
+// console comes back. The session holds master only while it is on the
+// glass.
+// Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
+
+LibraryImport.Arena
+LibraryImport.Socket
+
+Import.Syscalls
+Import.Util
+Import.Control
+
+FixedPool.DevRun {
+    "card": Initialize=-1, CanChange=True
+}
+
+// DRM_IOCTL_DROP_MASTER on the kept display file.
+Function.Dev_DropMaster {
+    Body: {
+        IfCondition LessThan(DevRun.card, 0) ThenBlock: { ReturnValue(0) }
+        rc = SystemCall(16, DevRun.card, 25631, 0)
+        IfCondition LessThan(rc, 0) ThenBlock: {
+            PrintMessage("[INIT] display drop master ")
+            PrintNumber(rc)
+            PrintMessage("\n")
+        }
+    }
+}
+
+// DRM_IOCTL_SET_MASTER on the kept display file.
+Function.Dev_SetMaster {
+    Body: {
+        IfCondition LessThan(DevRun.card, 0) ThenBlock: { ReturnValue(0) }
+        rc = SystemCall(16, DevRun.card, 25630, 0)
+        IfCondition LessThan(rc, 0) ThenBlock: {
+            PrintMessage("[INIT] display set master ")
+            PrintNumber(rc)
+            PrintMessage("\n")
+        }
+    }
+}
+
+// A new display file replaces the kept one. The old one gives up master
+// first, so the new open becomes master.
+Function.Dev_KeepCard {
+    Input: fd: Integer
+    Body: {
+        IfCondition GreaterEqual(DevRun.card, 0) ThenBlock: {
+            Dev_DropMaster()
+            SystemCall(RkSys.SYS_CLOSE, DevRun.card, 0, 0)
+        }
+        DevRun.card = fd
+    }
+}
+
+// 1 when path is prefix followed by one to three digits and nothing else.
+Function.Dev_Numbered {
+    Input: path: Address
+    Input: prefix: Address
+    Output: Integer
+    Body: {
+        plen = StringLength(prefix)
+        n = StringLength(path)
+        rest = Subtract(n, plen)
+        IfCondition Or(LessThan(rest, 1), GreaterThan(rest, 3)) ThenBlock: { ReturnValue(0) }
+        k = 0
+        ok = 1
+        WhileLoop LessThan(k, plen) {
+            a = RDMEM_8(path, k)
+            b = RDMEM_8(prefix, k)
+            IfCondition NotEqual(a, b) ThenBlock: {
+                ok = 0
+                k = plen
+            }
+            IfCondition LessThan(k, plen) ThenBlock: { k = Add(k, 1) }
+        }
+        IfCondition EqualTo(ok, 0) ThenBlock: { ReturnValue(0) }
+        d = plen
+        WhileLoop LessThan(d, n) {
+            ch = RDMEM_8(path, d)
+            lo = LessThan(ch, 48)
+            hi = GreaterThan(ch, 57)
+            IfCondition Or(lo, hi) ThenBlock: {
+                ok = 0
+                d = n
+            }
+            IfCondition LessThan(d, n) ThenBlock: { d = Add(d, 1) }
+        }
+        ReturnValue(ok)
+    }
+}
+
+// The node to open for a requested path, or 0 when the path is refused.
+Function.Dev_PathFor {
+    Input: path: Address
+    Input: vt: Integer
+    Output: Address
+    Body: {
+        card = Dev_Numbered(path, "/dev/dri/card")
+        IfCondition EqualTo(card, 1) ThenBlock: { ReturnValue(path) }
+        ev = Dev_Numbered(path, "/dev/input/event")
+        IfCondition EqualTo(ev, 1) ThenBlock: { ReturnValue(path) }
+        tty = Rk_StrEq(path, "/dev/tty0")
+        IfCondition And(EqualTo(tty, 1), GreaterThan(vt, 0)) ThenBlock: {
+            vs = NumberToString(vt)
+            node = StringConcat("/dev/tty", vs)
+            ReturnValue(node)
+        }
+        ReturnValue(0)
+    }
+}
+
+Function.Dev_Refuse {
+    Input: client: Integer
+    Input: err: Integer
+    Body: {
+        reply = Allocate(2)
+        WRMEM_8(reply, 0, 69)
+        WRMEM_8(reply, 1, err)
+        SystemCall(RkSys.SYS_WRITE, client, reply, 2)
+        Deallocate(reply, 2)
+    }
+}
+
+// sendmsg one 'K' byte with fd attached as SCM_RIGHTS.
+Function.Dev_SendFd {
+    Input: client: Integer
+    Input: fd: Integer
+    Output: Integer
+    Body: {
+        byte = Allocate(8)
+        MemorySet(byte, 0, 8)
+        WRMEM_8(byte, 0, 75)
+        iov = Allocate(16)
+        WRMEM_64(iov, 0, byte)
+        WRMEM_64(iov, 8, 1)
+        // cmsghdr: len (CMSG_LEN of one int), SOL_SOCKET, SCM_RIGHTS, fd.
+        cm = Allocate(24)
+        MemorySet(cm, 0, 24)
+        WRMEM_64(cm, 0, 20)
+        WRMEM_32(cm, 8, 1)
+        WRMEM_32(cm, 12, 1)
+        WRMEM_32(cm, 16, fd)
+        msg = Allocate(56)
+        MemorySet(msg, 0, 56)
+        WRMEM_64(msg, 16, iov)
+        WRMEM_64(msg, 24, 1)
+        WRMEM_64(msg, 32, cm)
+        WRMEM_64(msg, 40, 24)
+        // sendmsg, MSG_NOSIGNAL
+        rc = SystemCall(46, client, msg, 16384)
+        Deallocate(msg, 56)
+        Deallocate(cm, 24)
+        Deallocate(iov, 16)
+        Deallocate(byte, 8)
+        ReturnValue(rc)
+    }
+}
+
+// Serve one request. uid is the session's uid, vt its console.
+Function.Dev_Handle {
+    Input: listen_fd: Integer
+    Input: uid: Integer
+    Input: vt: Integer
+    Body: {
+        client = SystemCall(RkSys.SYS_ACCEPT, listen_fd, 0, 0)
+        IfCondition LessThan(client, 0) ThenBlock: { ReturnValue(0) }
+        Socket.SetNonBlock(client)
+        peer = Ctrl_PeerUid(client)
+        okpeer = 0
+        IfCondition EqualTo(peer, 0) ThenBlock: { okpeer = 1 }
+        IfCondition And(GreaterThan(uid, 0), EqualTo(peer, uid)) ThenBlock: { okpeer = 1 }
+        IfCondition EqualTo(okpeer, 0) ThenBlock: {
+            PrintMessage("[INIT] device request refused: uid ")
+            PrintNumber(peer)
+            PrintMessage("\n")
+            Dev_Refuse(client, 1)
+            SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
+            ReturnValue(0)
+        }
+        line = Ctrl_ReadLine(client)
+        IfCondition EqualTo(line, 0) ThenBlock: {
+            SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
+            ReturnValue(0)
+        }
+        // "OPEN m /path": mode at 5, path from 7.
+        c0 = RDMEM_8(line, 0)
+        mode = RDMEM_8(line, 5)
+        gap = RDMEM_8(line, 6)
+        flags = -1
+        IfCondition EqualTo(mode, 114) ThenBlock: { flags = 0 }
+        IfCondition EqualTo(mode, 119) ThenBlock: { flags = 2 }
+        IfCondition Or(NotEqual(c0, 79), NotEqual(gap, 32)) ThenBlock: { flags = -1 }
+        IfCondition LessThan(flags, 0) ThenBlock: {
+            Dev_Refuse(client, 22)
+            Deallocate(line, 64)
+            SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
+            ReturnValue(0)
+        }
+        req = Add(line, 7)
+        node = Dev_PathFor(req, vt)
+        IfCondition EqualTo(node, 0) ThenBlock: {
+            PrintMessage("[INIT] device path refused: ")
+            PrintString(req)
+            PrintMessage("\n")
+            Dev_Refuse(client, 1)
+            Deallocate(line, 64)
+            SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
+            ReturnValue(0)
+        }
+        card = Dev_Numbered(node, "/dev/dri/card")
+        IfCondition And(EqualTo(card, 1), GreaterEqual(DevRun.card, 0)) ThenBlock: {
+            Dev_KeepCard(-1)
+        }
+        // O_NOCTTY | O_CLOEXEC: PID 1 must never take a VT as its own.
+        oflags = Add(flags, 256)
+        oflags = Add(oflags, 524288)
+        fd = SystemCall(RkSys.SYS_OPEN, node, oflags, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: {
+            err = Subtract(0, fd)
+            Dev_Refuse(client, err)
+        }
+        IfCondition GreaterEqual(fd, 0) ThenBlock: {
+            Dev_SendFd(client, fd)
+            IfCondition EqualTo(card, 1) ThenBlock: { DevRun.card = fd }
+            IfCondition EqualTo(card, 0) ThenBlock: {
+                SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+            }
+        }
+        Deallocate(line, 64)
+        SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
+    }
+}
+
+// One poll over the control socket, the file socket and the device
+// socket. Bit 1 control, bit 2 file, bit 4 device. A socket that is not
+// open (0 or less) is left out.
+Function.Dev_Poll3 {
+    Input: ctrl: Integer
+    Input: ft: Integer
+    Input: dev: Integer
+    Input: timeout_ms: Integer
+    Output: Integer
+    Body: {
+        pfd = Allocate(24)
+        MemorySet(pfd, 0, 24)
+        WRMEM_32(pfd, 0, -1)
+        WRMEM_32(pfd, 8, -1)
+        WRMEM_32(pfd, 16, -1)
+        IfCondition GreaterThan(ctrl, 0) ThenBlock: { WRMEM_32(pfd, 0, ctrl) }
+        IfCondition GreaterThan(ft, 0) ThenBlock: { WRMEM_32(pfd, 8, ft) }
+        IfCondition GreaterThan(dev, 0) ThenBlock: { WRMEM_32(pfd, 16, dev) }
+        WRMEM_16(pfd, 4, 1)
+        WRMEM_16(pfd, 12, 1)
+        WRMEM_16(pfd, 20, 1)
+        rc = SystemCall(RkSys.SYS_POLL, pfd, 3, timeout_ms)
+        crev = RDMEM_16(pfd, 6)
+        frev = RDMEM_16(pfd, 14)
+        drev = RDMEM_16(pfd, 22)
+        Deallocate(pfd, 24)
+        IfCondition LessEqual(rc, 0) ThenBlock: { ReturnValue(0) }
+        bits = 0
+        IfCondition NotEqual(crev, 0) ThenBlock: { bits = Add(bits, 1) }
+        IfCondition NotEqual(frev, 0) ThenBlock: { bits = Add(bits, 2) }
+        IfCondition NotEqual(drev, 0) ThenBlock: { bits = Add(bits, 4) }
+        ReturnValue(bits)
+    }
+}

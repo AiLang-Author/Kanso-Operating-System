@@ -25,6 +25,8 @@ public:
 	virtual	BMessage*			PeekLatestMouseMoved();
 
 private:
+			bool				DropWhileReleased(BMessage** _event);
+
 			kanso::InputManager	fManager;
 			HwInputEventStream	fHardware;
 			InputProtocolEventStream

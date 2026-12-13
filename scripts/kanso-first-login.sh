@@ -8,7 +8,24 @@ DIR=/usr/lib/kanso/first_login
 SETTINGS=$(finddir B_USER_SETTINGS_DIRECTORY 2>/dev/null) || SETTINGS=
 [ -n "$SETTINGS" ] || SETTINGS=$HOME/config/settings
 MARKER=$SETTINGS/first_login_done
-[ -e "$MARKER" ] && exit 0
+
+# A session's home is in the VFS, which only Kanso programs see. The
+# marker is written and read with copyattr and catattr for that reason;
+# [ -e ] still finds a marker on the local disk from an earlier boot.
+marker_present() {
+	[ -e "$MARKER" ] && return 0
+	catattr kanso:first_login "$MARKER" >/dev/null 2>&1
+}
+
+marker_write() {
+	mkdir -p "$SETTINGS" 2>/dev/null
+	empty=$(mktemp) || return 1
+	copyattr -d "$empty" "$MARKER"
+	rm -f "$empty"
+	addattr -t int32 kanso:first_login 1 "$MARKER"
+}
+
+marker_present && exit 0
 
 # Replicants need Deskbar's shelf. desklink --list answers once Deskbar runs.
 i=0
@@ -24,5 +41,4 @@ desklink --list >/dev/null 2>&1 || exit 1
 for s in "$DIR"/*.sh; do
 	[ -f "$s" ] && sh "$s"
 done
-mkdir -p "$SETTINGS"
-: > "$MARKER"
+marker_write

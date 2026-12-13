@@ -1,10 +1,13 @@
 #include "Accounts.h"
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <vector>
 
@@ -12,6 +15,7 @@
 namespace {
 
 const char* kDefaultBin = "/usr/lib/kanso/kanso-accounts";
+const char kGateName[] = "kanso/init/accounts";
 
 
 void
@@ -36,11 +40,97 @@ struct RawReply {
 };
 
 
+// The window runs as the signed-in account. PID 1 runs the helper as
+// root on its account socket and refreshes the system account list
+// afterwards. Returns false when PID 1 is not listening.
+bool
+CallGate(const std::string& body, std::string* out)
+{
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		return false;
+	sockaddr_un address;
+	std::memset(&address, 0, sizeof(address));
+	address.sun_family = AF_UNIX;
+	std::memcpy(address.sun_path + 1, kGateName, sizeof(kGateName) - 1);
+	socklen_t length = static_cast<socklen_t>(
+		offsetof(sockaddr_un, sun_path) + sizeof(kGateName));
+	if (connect(fd, reinterpret_cast<sockaddr*>(&address), length) != 0) {
+		close(fd);
+		return false;
+	}
+	timeval wait = {10, 0};
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof(wait));
+
+	const char* data = body.data();
+	size_t left = body.size();
+	while (left > 0) {
+		ssize_t wrote = send(fd, data, left, MSG_NOSIGNAL);
+		if (wrote < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		data += wrote;
+		left -= static_cast<size_t>(wrote);
+	}
+	// The helper reads to end of input before it answers.
+	shutdown(fd, SHUT_WR);
+
+	char buf[256];
+	while (out->size() < 8192) {
+		ssize_t n = recv(fd, buf, sizeof(buf), 0);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (n == 0)
+			break;
+		out->append(buf, static_cast<size_t>(n));
+	}
+	close(fd);
+	return true;
+}
+
+
+void
+SplitLines(const std::string& out, RawReply* reply)
+{
+	size_t start = 0;
+	while (start < out.size()) {
+		size_t nl = out.find('\n', start);
+		std::string line = nl == std::string::npos
+			? out.substr(start) : out.substr(start, nl - start);
+		if (!line.empty() && line.back() == '\r')
+			line.pop_back();
+		if (nl == std::string::npos) {
+			if (!line.empty())
+				reply->lines.push_back(line);
+			break;
+		}
+		reply->lines.push_back(line);
+		start = nl + 1;
+	}
+	reply->ok = !reply->lines.empty() && reply->lines[0] == "ok";
+}
+
+
 RawReply
 Call(std::string body)
 {
 	RawReply reply;
 	reply.ok = false;
+
+	{
+		std::string out;
+		if (CallGate(body, &out)) {
+			Wipe(&body);
+			SplitLines(out, &reply);
+			return reply;
+		}
+	}
 
 	const char* path = getenv("KANSO_ACCOUNTS_BIN");
 	if (path == nullptr || path[0] == '\0')
@@ -121,22 +211,7 @@ Call(std::string body)
 			break;
 	}
 
-	size_t start = 0;
-	while (start < out.size()) {
-		size_t nl = out.find('\n', start);
-		std::string line = nl == std::string::npos
-			? out.substr(start) : out.substr(start, nl - start);
-		if (!line.empty() && line.back() == '\r')
-			line.pop_back();
-		if (nl == std::string::npos) {
-			if (!line.empty())
-				reply.lines.push_back(line);
-			break;
-		}
-		reply.lines.push_back(line);
-		start = nl + 1;
-	}
-	reply.ok = !reply.lines.empty() && reply.lines[0] == "ok";
+	SplitLines(out, &reply);
 	return reply;
 }
 
