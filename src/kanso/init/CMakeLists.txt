@@ -51,10 +51,12 @@ if(EXISTS "${AILANG_COMPILER}")
             Schema.ailang
             VFS_Schema.ailang
             OS/FileTree.ailang
+            OS/FileTreeEdit.ailang
             OS/UUIDStore.ailang
             OS/Capabilities.ailang
             "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/Schema.ailang"
             "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/FileTree.ailang"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/FileTreeEdit.ailang"
             "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/UUIDStore.ailang"
             "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/Capabilities.ailang"
             Control.ailang
@@ -128,6 +130,7 @@ if(EXISTS "${AILANG_COMPILER}")
             Syscalls.ailang
             "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/Schema.ailang"
             "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/FileTree.ailang"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/FileTreeEdit.ailang"
             "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/UUIDStore.ailang"
             "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/Capabilities.ailang"
             "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/Login.ailang"

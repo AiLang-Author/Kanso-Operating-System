@@ -100,7 +100,7 @@ rule: hidden and missing take the same path), otherwise `EACCES`.
 
 | FUSE opcode | FileTree | Notes |
 |---|---|---|
-| `INIT` | — | Negotiate protocol 7.x, `max_write` 1 MiB, `FUSE_ASYNC_READ`, `FUSE_BIG_WRITES`. |
+| `INIT` | — | Negotiate protocol 7.x (minor at most 31), `max_write` 128 KiB, `FUSE_ASYNC_READ`, `FUSE_BIG_WRITES`. |
 | `LOOKUP` | `FileTree_Resolve` (one component) | Node id = `files.id`. Entry and attribute timeouts 1 s. |
 | `FORGET`, `BATCH_FORGET` | — | No per-node state beyond the open table. |
 | `GETATTR` | `FileTree_GetInfo` | Mode from `permissions`, owner from `owner`, size `blob_size`, times `created_at`/`modified_at`. |
@@ -170,6 +170,15 @@ with the document mount granted) is outside phases K1–K5.
 | K3 | xattrs to `file_attributes`; symlinks. | `setfattr -n user.x` shows in Tracker's attributes and the reverse. |
 | K4 | Invalidation notifications; server restart on the kept descriptor; `HOME=/users/<name>`; move of `/data/users/<name>` documents. | A file saved in StyledEdit shows in `cat` at once; killing the server loses no mount. |
 | K5 | Hostile tests in the `kanso-jailprobe` style. | Results below, each DENIED or REACHED as stated. |
+
+Status (2026-12-13): K1 and K2 are in. `init_ftk` (host, fusermount3) checks
+reads, writes, a 3 MB copy, a write in the middle, chmod, touch, rename,
+rm, rmdir, refused links and chown, save by rename keeping a Kanso
+attribute, vim, git init/commit/fsck, and that no blob is left behind. On
+the guest Init mounts both views and restarts a server that dies.
+`files` has no unique index on `(parent_id, name)`: the view checks a name
+is free before it creates or moves, but a Kanso app saving the same name at
+the same moment can still make a second row.
 
 ### K5 probe results expected
 

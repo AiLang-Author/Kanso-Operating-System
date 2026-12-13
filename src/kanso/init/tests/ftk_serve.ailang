@@ -1,10 +1,11 @@
 // ftk_serve.ailang
-// Test server for FileTree's kernel view (K1). run_ftk_tests.sh mounts a
+// Test server for FileTree's kernel view (K1 reads, K2 writes). run_ftk_tests.sh mounts a
 // FUSE filesystem with fusermount3 (the host test is not root), hands the
 // /dev/fuse fd in KANSO_FTK_FD, and runs this. It fills a private FileTree
 // and serves it with FtK_Serve as the /users mount:
 //
-//   /users/tester/Desktop/hello.txt   "hello kanso\n"
+//   /users/tester/Desktop/hello.txt   "hello kanso\n", attribute
+//                                     user.kanso.note = "keep me"
 //   /users/tester/Desktop/big.bin     300000 bytes, byte i = i mod 251
 //   /users/tester/Documents/          empty folder
 //
@@ -75,7 +76,8 @@ SubRoutine.Main {
     Ftt_Dir(conn, me, "Documents")
     hello = FileTree_Lookup(conn, desk, "hello.txt")
     IfCondition EqualTo(hello, 0) ThenBlock: {
-        FileTree_CreateFile(conn, desk, "hello.txt", "hello kanso\n", 12, 0)
+        hid = FileTree_CreateFile(conn, desk, "hello.txt", "hello kanso\n", 12, 0)
+        FileTree_SetAttr(conn, hid, "user.kanso.note", 1129534035, "keep me", 7)
     }
     big = FileTree_Lookup(conn, desk, "big.bin")
     IfCondition EqualTo(big, 0) ThenBlock: {

@@ -1,0 +1,249 @@
+// FileTreeEdit.ailang
+// Changes to a document in place: write at an offset, truncate, sync,
+// times, mode, and save by rename. FileTree's kernel view (K2, see
+// docs/plan/FILETREE_KERNEL_VIEW.md) calls these for Linux programs; each
+// passes FileTree's gate for "write" first, as the socket's calls do.
+
+LibraryImport.Hash
+LibraryImport.Arrays
+LibraryImport.StringUtils
+LibraryImport.PostgreSQL_Complete
+
+Import.OS.UUIDStore
+Import.OS.FileTree
+
+// The blob uuid of file_id, as a string the caller frees with FT_FreeStr.
+// 0 when the node has none (a folder) or is missing.
+Function.FTE_BlobOf {
+    Input: conn:    Integer
+    Input: file_id: Integer
+    Output: Integer
+    Body: {
+        id_s = NumberToString(file_id)
+        r = FT_Text1(conn, "SELECT blob_uuid FROM files WHERE id=$1::bigint", id_s)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        cnt = Array.Size(r)
+        IfCondition EqualTo(cnt, 0) ThenBlock: {
+            PG_DestroyResult(r)
+            ReturnValue(0)
+        }
+        row = Array.Get(r, 0)
+        uuid_pg = Hash.Get(row, "blob_uuid")
+        uuid = FT_StrDup(uuid_pg)
+        PG_DestroyResult(r)
+        IfCondition EqualTo(uuid, 0) ThenBlock: { ReturnValue(0) }
+        ulen = StringLength(uuid)
+        IfCondition EqualTo(ulen, 0) ThenBlock: {
+            FT_FreeStr(uuid)
+            ReturnValue(0)
+        }
+        ReturnValue(uuid)
+    }
+}
+
+// blob_size of file_id becomes size. Returns 0, or -1 when the row did not
+// change.
+Function.FTE_SetSize {
+    Input: conn:    Integer
+    Input: file_id: Integer
+    Input: size:    Integer
+    Output: Integer
+    Body: {
+        id_s = NumberToString(file_id)
+        sz_s = NumberToString(size)
+        r = FT_Text2(conn, "UPDATE files SET blob_size=$1::bigint WHERE id=$2::bigint", sz_s, id_s)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        PG_DestroyResult(r)
+        ReturnValue(0)
+    }
+}
+
+// =============================================================================
+// WRITE AT — size bytes of data into the file at offset. Returns size, or
+// -1 when the file is missing, is a folder, or the caller may not write it.
+// =============================================================================
+Function.FileTree_WriteAt {
+    Input: conn:    Integer
+    Input: file_id: Integer
+    Input: data:    Integer
+    Input: offset:  Integer
+    Input: size:    Integer
+    Output: Integer
+    Body: {
+        gate = FT_Gate(conn, file_id, "write")
+        IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(-1) }
+        uuid = FTE_BlobOf(conn, file_id)
+        IfCondition EqualTo(uuid, 0) ThenBlock: { ReturnValue(-1) }
+        end = UUID_WriteAt(uuid, data, offset, size)
+        FT_FreeStr(uuid)
+        IfCondition LessThan(end, 0) ThenBlock: { ReturnValue(-1) }
+        rc = FTE_SetSize(conn, file_id, end)
+        IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(size)
+    }
+}
+
+// =============================================================================
+// TRUNCATE — the file becomes size bytes long. Returns 0 or -1.
+// =============================================================================
+Function.FileTree_Truncate {
+    Input: conn:    Integer
+    Input: file_id: Integer
+    Input: size:    Integer
+    Output: Integer
+    Body: {
+        gate = FT_Gate(conn, file_id, "write")
+        IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(-1) }
+        uuid = FTE_BlobOf(conn, file_id)
+        IfCondition EqualTo(uuid, 0) ThenBlock: { ReturnValue(-1) }
+        rc = UUID_Truncate(uuid, size)
+        FT_FreeStr(uuid)
+        IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(FTE_SetSize(conn, file_id, size))
+    }
+}
+
+// =============================================================================
+// SYNC — the file's data is on disk when this returns. A folder has
+// nothing to sync. Returns 0 or -1.
+// =============================================================================
+Function.FileTree_Sync {
+    Input: conn:    Integer
+    Input: file_id: Integer
+    Output: Integer
+    Body: {
+        uuid = FTE_BlobOf(conn, file_id)
+        IfCondition EqualTo(uuid, 0) ThenBlock: { ReturnValue(0) }
+        rc = UUID_Sync(uuid)
+        FT_FreeStr(uuid)
+        ReturnValue(rc)
+    }
+}
+
+// =============================================================================
+// SET TIMES — access and modification time of a file, as two timespecs
+// (utimensat's layout). The blob carries them. A folder keeps none yet, so
+// the call succeeds and changes nothing. Returns 0 or -1.
+// =============================================================================
+Function.FileTree_SetTimes {
+    Input: conn:    Integer
+    Input: file_id: Integer
+    Input: times:   Integer
+    Output: Integer
+    Body: {
+        gate = FT_Gate(conn, file_id, "write")
+        IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(-1) }
+        uuid = FTE_BlobOf(conn, file_id)
+        IfCondition EqualTo(uuid, 0) ThenBlock: { ReturnValue(0) }
+        rc = UUID_SetTimes(uuid, times)
+        FT_FreeStr(uuid)
+        ReturnValue(rc)
+    }
+}
+
+// =============================================================================
+// SET MODE — permission bits (0..07777 masked to 0777). Returns 0 or -1.
+// =============================================================================
+Function.FileTree_SetMode {
+    Input: conn:    Integer
+    Input: file_id: Integer
+    Input: mode:    Integer
+    Output: Integer
+    Body: {
+        gate = FT_Gate(conn, file_id, "write")
+        IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(-1) }
+        id_s = NumberToString(file_id)
+        m_s = NumberToString(BitwiseAnd(mode, 511))
+        r = FT_Text2(conn, "UPDATE files SET permissions=$1::integer WHERE id=$2::bigint", m_s, id_s)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        PG_DestroyResult(r)
+        ReturnValue(0)
+    }
+}
+
+// =============================================================================
+// CHILD COUNT — how many nodes a folder holds. -1 on error.
+// =============================================================================
+Function.FileTree_ChildCount {
+    Input: conn:   Integer
+    Input: dir_id: Integer
+    Output: Integer
+    Body: {
+        id_s = NumberToString(dir_id)
+        r = FT_Text1(conn, "SELECT COUNT(*) AS cnt FROM files WHERE parent_id=$1::bigint", id_s)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        row = Array.Get(r, 0)
+        c = Hash.Get(row, "cnt")
+        n = 0
+        IfCondition NotEqual(c, 0) ThenBlock: { n = StringToNumber(c) }
+        PG_DestroyResult(r)
+        ReturnValue(n)
+    }
+}
+
+// The parts of a replace that run inside its transaction: the replaced
+// node's attributes go to src, its row goes, src takes its place.
+// Returns 0, or -1 when any step failed.
+Function.FTE_ReplaceSteps {
+    Input: conn:       Integer
+    Input: src_id:     Integer
+    Input: dst_id:     Integer
+    Input: new_parent: Integer
+    Input: new_name:   Integer
+    Output: Integer
+    Body: {
+        rc = FileTree_CopyAttrs(conn, dst_id, src_id)
+        IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(-1) }
+        dst_s = NumberToString(dst_id)
+        r = FT_Text1(conn, "DELETE FROM files WHERE id=$1::bigint", dst_s)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        PG_DestroyResult(r)
+        mv = FileTree_Move(conn, src_id, new_parent, new_name)
+        ReturnValue(mv)
+    }
+}
+
+// =============================================================================
+// REPLACE — save by rename: src takes the place and the name of dst in
+// new_parent. dst's attributes move to src, so a program that saves through
+// a temporary file keeps a document's Kanso attributes. One transaction;
+// the replaced blob is unlinked only after it commits. A folder dst must be
+// empty; the caller checks. Returns 0 or -1.
+// =============================================================================
+Function.FileTree_Replace {
+    Input: conn:       Integer
+    Input: src_id:     Integer
+    Input: dst_id:     Integer
+    Input: new_parent: Integer
+    Input: new_name:   Integer
+    Output: Integer
+    Body: {
+        g1 = FT_Gate(conn, src_id, "write")
+        IfCondition EqualTo(g1, 0) ThenBlock: { ReturnValue(-1) }
+        g2 = FT_Gate(conn, dst_id, "write")
+        IfCondition EqualTo(g2, 0) ThenBlock: { ReturnValue(-1) }
+        old_blob = FTE_BlobOf(conn, dst_id)
+        began = FileTree_BeginTransaction(conn)
+        IfCondition LessThan(began, 0) ThenBlock: {
+            FT_FreeStr(old_blob)
+            ReturnValue(-1)
+        }
+        steps = FTE_ReplaceSteps(conn, src_id, dst_id, new_parent, new_name)
+        IfCondition LessThan(steps, 0) ThenBlock: {
+            FileTree_Rollback(conn)
+            FT_FreeStr(old_blob)
+            ReturnValue(-1)
+        }
+        done = FileTree_Commit(conn)
+        IfCondition LessThan(done, 0) ThenBlock: {
+            FileTree_Rollback(conn)
+            FT_FreeStr(old_blob)
+            ReturnValue(-1)
+        }
+        IfCondition NotEqual(old_blob, 0) ThenBlock: {
+            UUID_Delete(old_blob)
+            FT_FreeStr(old_blob)
+        }
+        ReturnValue(0)
+    }
+}

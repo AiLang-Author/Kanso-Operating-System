@@ -1,7 +1,9 @@
 #!/bin/bash
-# FileTree's kernel view, K1 (docs/plan/FILETREE_KERNEL_VIEW.md): the
-# server answers /dev/fuse for a private FileTree, and ordinary Linux tools
-# read it: ls, cat, cmp, grep -r, stat. Every change answers EROFS.
+# FileTree's kernel view, K1 and K2 (docs/plan/FILETREE_KERNEL_VIEW.md):
+# the server answers /dev/fuse for a private FileTree, and ordinary Linux
+# tools read and change it: ls, cat, cmp, grep -r, stat; create, append,
+# truncate, chmod, touch, mv, rm, rmdir; save by rename keeping Kanso
+# attributes; vim and git.
 #
 # On the host fusermount3 mounts (Init mounts as root on Kanso) and hands
 # the /dev/fuse fd back over _FUSE_COMMFD; the server gets it in
@@ -70,6 +72,7 @@ export KANSO_PG_HOST=127.0.0.1
 export KANSO_PG_PORT=$PORT
 export KANSO_PG_DB=kanso
 export KANSO_PG_USER=$USER_NAME
+export PGCONNECT_TIMEOUT=5
 export KANSO_FTK_BLOBS=$WORKDIR/blobs/
 
 # Mount with fusermount3, take the fd it sends back, and start the server
@@ -146,15 +149,111 @@ pass "stat reports size, type, owner and a wall-clock time"
 $T test -e "$MNT/tester/missing" && fail "missing file exists"
 pass "a missing name is ENOENT"
 
-err=$($T touch "$MNT/tester/Desktop/new.txt" 2>&1) && fail "touch succeeded"
-echo "$err" | grep -q "Read-only file system" || fail "touch: $err"
-err=$($T sh -c "echo x >> '$MNT/tester/Desktop/hello.txt'" 2>&1) && fail "append succeeded"
-echo "$err" | grep -q "Read-only file system" || fail "append: $err"
-err=$($T mkdir "$MNT/tester/new" 2>&1) && fail "mkdir succeeded"
-echo "$err" | grep -q "Read-only file system" || fail "mkdir: $err"
-err=$($T rm "$MNT/tester/Desktop/hello.txt" 2>&1) && fail "rm succeeded"
-echo "$err" | grep -q "Read-only file system" || fail "rm: $err"
-pass "creating, appending, mkdir and rm answer EROFS"
+# --- K2: writes ---------------------------------------------------------
+W=$MNT/tester/work
+$T mkdir "$W" || fail "mkdir"
+[ -d "$W" ] || fail "mkdir: no folder"
+pass "mkdir makes a folder"
+
+$T sh -c "printf 'one\n' > '$W/a.txt'" || fail "create"
+[ "$($T cat "$W/a.txt")" = "one" ] || fail "create: $($T cat "$W/a.txt")"
+$T sh -c "printf 'two\n' >> '$W/a.txt'" || fail "append"
+[ "$($T cat "$W/a.txt")" = "$(printf 'one\ntwo')" ] || fail "append: $($T cat "$W/a.txt")"
+$T sh -c "printf 'ONE\n' > '$W/a.txt'" || fail "overwrite"
+[ "$($T cat "$W/a.txt")" = "ONE" ] || fail "overwrite: $($T cat "$W/a.txt")"
+pass "create, append and overwrite"
+
+$T truncate -s 2 "$W/a.txt" || fail "truncate"
+[ "$($T stat -c %s "$W/a.txt")" = 2 ] || fail "truncate size"
+[ "$($T cat "$W/a.txt")" = "ON" ] || fail "truncate content"
+pass "truncate cuts the file"
+
+head -c 3000000 /dev/urandom > "$WORKDIR/rand.ref"
+$T cp "$WORKDIR/rand.ref" "$W/rand.bin" || fail "cp 3 MB"
+$T cmp "$WORKDIR/rand.ref" "$W/rand.bin" || fail "cmp 3 MB"
+printf 'XYZ' | $T dd of="$W/rand.bin" bs=1 seek=1000000 conv=notrunc status=none || fail "dd notrunc"
+printf 'XYZ' | dd of="$WORKDIR/rand.ref" bs=1 seek=1000000 conv=notrunc status=none
+$T cmp "$WORKDIR/rand.ref" "$W/rand.bin" || fail "write in the middle"
+[ "$($T stat -c %s "$W/rand.bin")" = 3000000 ] || fail "size after a middle write"
+pass "a 3 MB copy and a write in the middle read back byte for byte"
+
+$T chmod 600 "$W/a.txt" || fail "chmod"
+[ "$($T stat -c %a "$W/a.txt")" = 600 ] || fail "chmod: $($T stat -c %a "$W/a.txt")"
+$T touch -d "2021-02-03 04:05:06 UTC" "$W/a.txt" || fail "touch -d"
+[ "$($T stat -c %Y "$W/a.txt")" = 1612325106 ] || fail "mtime: $($T stat -c %Y "$W/a.txt")"
+pass "chmod and touch -d set mode and time"
+
+$T mv "$W/a.txt" "$W/b.txt" || fail "rename"
+[ ! -e "$W/a.txt" ] && [ "$($T cat "$W/b.txt")" = "ON" ] || fail "rename result"
+$T mkdir "$W/sub" || fail "mkdir sub"
+$T mv "$W/b.txt" "$W/sub/c.txt" || fail "move across folders"
+[ "$($T cat "$W/sub/c.txt")" = "ON" ] || fail "moved content"
+pass "rename and move across folders"
+
+err=$($T rmdir "$W/sub" 2>&1) && fail "rmdir of a full folder succeeded"
+echo "$err" | grep -q "Directory not empty" || fail "rmdir full: $err"
+$T rm "$W/sub/c.txt" || fail "rm"
+[ ! -e "$W/sub/c.txt" ] || fail "rm left the file"
+$T rmdir "$W/sub" || fail "rmdir"
+[ ! -e "$W/sub" ] || fail "rmdir left the folder"
+pass "rm, and rmdir only of an empty folder"
+
+err=$($T ln "$W/rand.bin" "$W/hard" 2>&1) && fail "hard link succeeded"
+echo "$err" | grep -q "Operation not permitted" || fail "ln: $err"
+err=$($T ln -s rand.bin "$W/soft" 2>&1) && fail "symlink succeeded"
+echo "$err" | grep -q "Operation not permitted" || fail "ln -s: $err"
+err=$($T chown 4242 "$W/rand.bin" 2>&1) && fail "chown succeeded"
+pass "hard links, symlinks and chown to another uid are refused"
+
+# Save by rename, as editors do: the document keeps its Kanso attribute.
+H=$MNT/tester/Desktop/hello.txt
+python3 -I - "$H" <<'PYEOF' || fail "save by rename"
+import os, sys
+path = sys.argv[1]
+tmp = os.path.join(os.path.dirname(path), ".hello.txt.tmp")
+with open(tmp, "w") as f:
+    f.write("hello again\n")
+    f.flush()
+    os.fsync(f.fileno())
+os.replace(tmp, path)
+PYEOF
+[ "$($T cat "$H")" = "hello again" ] || fail "save by rename content: $($T cat "$H")"
+attr=$(psql -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" -d kanso -Atc \
+    "SELECT convert_from(a.value, 'UTF8') FROM file_attributes a JOIN files f ON f.id = a.file_id WHERE f.name = 'hello.txt' AND a.name = 'user.kanso.note'")
+[ "$attr" = "keep me" ] || fail "save by rename lost the attribute: '$attr'"
+n=$(psql -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" -d kanso -Atc "SELECT count(*) FROM files WHERE name LIKE '%hello.txt%'")
+[ "$n" = 1 ] || fail "save by rename left $n rows"
+pass "save by rename replaces the file and keeps its Kanso attributes"
+
+# vim saves (swap file, write, rename or rewrite), as a person would.
+if command -v vim >/dev/null; then
+    $T sh -c "printf 'line one\n' > '$W/v.txt'"
+    HOME=$WORKDIR $T vim -u NONE -i NONE -n -es -c 'normal Goline two' -c 'wq' "$W/v.txt" </dev/null || fail "vim"
+    [ "$($T cat "$W/v.txt")" = "$(printf 'line one\nline two')" ] || fail "vim result: $($T cat "$W/v.txt")"
+    HOME=$WORKDIR $T vim -u NONE -i NONE -es -c 'set backupcopy=no writebackup' -c 'normal Goline three' -c 'wq' "$W/v.txt" </dev/null || fail "vim with swap and backup"
+    [ "$($T tail -n1 "$W/v.txt")" = "line three" ] || fail "vim by rename: $($T cat "$W/v.txt")"
+    pass "vim saves, in place and by rename"
+fi
+
+# git: init, add, commit, log and fsck inside the view.
+G=$W/repo
+$T mkdir "$G" || fail "mkdir repo"
+gitc() { HOME=$WORKDIR GIT_CONFIG_NOSYSTEM=1 $T git -C "$G" -c user.name=tester -c user.email=tester@kanso.invalid "$@"; }
+gitc init -q || fail "git init"
+$T sh -c "printf 'readme\n' > '$G/README'"
+gitc add README || fail "git add"
+gitc commit -q -m first || fail "git commit"
+$T sh -c "printf 'more\n' >> '$G/README'"
+gitc commit -q -am second || fail "git commit -a"
+[ "$(gitc log --format=%s | tr '\n' ' ')" = "second first " ] || fail "git log: $(gitc log --format=%s)"
+gitc fsck --strict >/dev/null 2>&1 || fail "git fsck"
+[ -z "$(gitc status --porcelain)" ] || fail "git status: $(gitc status --porcelain)"
+pass "git init, add, commit, log, fsck and a clean status"
+
+rows=$(psql -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" -d kanso -Atc "SELECT count(*) FROM files WHERE coalesce(blob_uuid, '') <> ''")
+blobs=$(find "$WORKDIR/blobs" -name '*.blob' | wc -l)
+[ "$rows" = "$blobs" ] || fail "$blobs blobs for $rows files"
+pass "every blob belongs to a file ($blobs)"
 
 if unshare -rm true 2>/dev/null; then
     err=$($T unshare -rm cat "$MNT/tester/Desktop/hello.txt" 2>&1) && fail "another mount namespace read: $err"

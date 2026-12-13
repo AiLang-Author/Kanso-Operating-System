@@ -18,6 +18,10 @@ FixedPool.UUIDSys {
     "SYS_STAT":   Initialize=4
     "SYS_LSEEK":  Initialize=8
     "SYS_PREAD64": Initialize=17
+    "SYS_PWRITE64": Initialize=18
+    "SYS_FSYNC":  Initialize=74
+    "SYS_TRUNCATE": Initialize=76
+    "SYS_UTIMENSAT": Initialize=280
     "SYS_MKDIR":  Initialize=83
     "SYS_UNLINK": Initialize=87
 }
@@ -27,6 +31,7 @@ FixedPool.UUIDFlags {
     "O_WRONLY":  Initialize=1
     "O_RDWR":    Initialize=2
     "O_CREAT":   Initialize=64
+    "AT_FDCWD":  Initialize=-100
     "O_TRUNC":   Initialize=512
     "SEEK_END":  Initialize=2
     "FMODE":     Initialize=384
@@ -435,5 +440,93 @@ Function.UUID_Overwrite {
         // Same as create — O_TRUNC wipes old content
         rc = UUID_Create(uuid, data, size)
         ReturnValue(rc)
+    }
+}
+
+// =============================================================================
+// UUID WRITE AT — size bytes of data at offset, leaving the rest of the blob
+// as it is; a write past the end leaves a hole. Creates the blob when it is
+// missing. Returns the blob's size after the write, -1 on error.
+// =============================================================================
+Function.UUID_WriteAt {
+    Input: uuid:   Integer
+    Input: data:   Integer
+    Input: offset: Integer
+    Input: size:   Integer
+    Output: Integer
+    Body: {
+        path = UUID_StorePath(uuid)
+        flags = Add(UUIDFlags.O_WRONLY, UUIDFlags.O_CREAT)
+        fd = SystemCall(UUIDSys.SYS_OPEN, path, flags, UUIDFlags.FMODE, 0, 0)
+        Deallocate(path, 128)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(-1) }
+        written = 0
+        failed = 0
+        WhileLoop LessThan(written, size) {
+            w = SystemCall(UUIDSys.SYS_PWRITE64, fd, Add(data, written), Subtract(size, written), Add(offset, written), 0)
+            IfCondition LessEqual(w, 0) ThenBlock: {
+                failed = 1
+                BreakLoop
+            }
+            written = Add(written, w)
+        }
+        end = SystemCall(UUIDSys.SYS_LSEEK, fd, 0, UUIDFlags.SEEK_END, 0, 0)
+        SystemCall(UUIDSys.SYS_CLOSE, fd, 0, 0, 0, 0)
+        IfCondition EqualTo(failed, 1) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(end)
+    }
+}
+
+// =============================================================================
+// UUID TRUNCATE — cut or extend the blob to size bytes.
+// Returns 0 on success, -1 on error.
+// =============================================================================
+Function.UUID_Truncate {
+    Input: uuid: Integer
+    Input: size: Integer
+    Output: Integer
+    Body: {
+        path = UUID_StorePath(uuid)
+        rc = SystemCall(UUIDSys.SYS_TRUNCATE, path, size, 0, 0, 0)
+        Deallocate(path, 128)
+        IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(0)
+    }
+}
+
+// =============================================================================
+// UUID SYNC — the blob's data reaches the disk before this returns.
+// Returns 0 on success, -1 on error.
+// =============================================================================
+Function.UUID_Sync {
+    Input: uuid: Integer
+    Output: Integer
+    Body: {
+        path = UUID_StorePath(uuid)
+        fd = SystemCall(UUIDSys.SYS_OPEN, path, UUIDFlags.O_WRONLY, 0, 0, 0)
+        Deallocate(path, 128)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(-1) }
+        rc = SystemCall(UUIDSys.SYS_FSYNC, fd, 0, 0, 0, 0)
+        SystemCall(UUIDSys.SYS_CLOSE, fd, 0, 0, 0, 0)
+        IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(0)
+    }
+}
+
+// =============================================================================
+// UUID SET TIMES — the blob's access and modification times. times holds
+// two struct timespec, as utimensat takes them (UTIME_NOW and UTIME_OMIT
+// included). Returns 0 on success, -1 on error.
+// =============================================================================
+Function.UUID_SetTimes {
+    Input: uuid:  Integer
+    Input: times: Integer
+    Output: Integer
+    Body: {
+        path = UUID_StorePath(uuid)
+        rc = SystemCall(UUIDSys.SYS_UTIMENSAT, UUIDFlags.AT_FDCWD, path, times, 0, 0)
+        Deallocate(path, 128)
+        IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(0)
     }
 }
