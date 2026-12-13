@@ -13,9 +13,11 @@
 //   keeps while the session is set aside (-1 when none), 64 cgroup path
 // At most Sess.MAX rows. One row is active at a time.
 //
-// Each session daemon runs in /sys/fs/cgroup/kanso/session-<uid>, and
-// every process it starts stays there. Setting a session aside freezes
-// that cgroup (cgroup.freeze); bringing it back thaws it.
+// Each session daemon runs in /sys/fs/cgroup/kanso/session-<uid>/apps,
+// and every process it starts stays there. The session's jails run in
+// sibling cgroups (jail-*). Setting a session aside freezes
+// session-<uid> (cgroup.freeze), which freezes both; bringing it back
+// thaws it.
 // Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
 
 LibraryImport.Arena
@@ -176,6 +178,26 @@ Function.Sess_CgroupPath {
         us = NumberToString(uid)
         path = StringConcat("/sys/fs/cgroup/kanso/session-", us)
         ReturnValue(path)
+    }
+}
+
+// A session's cgroup: session-<uid> holds no process itself. Its
+// programs run in session-<uid>/apps and its jails beside that
+// (kanso-jaild), so freezing session-<uid> freezes both, and the pids
+// controller can limit each jail.
+Function.Sess_MakeCgroup {
+    Input: uid: Integer
+    Output: Address
+    Body: {
+        Rk_Mkdir("/sys/fs/cgroup/kanso")
+        Sess_WriteKnob("/sys/fs/cgroup", "cgroup.subtree_control", "+pids")
+        Sess_WriteKnob("/sys/fs/cgroup/kanso", "cgroup.subtree_control", "+pids")
+        cg = Sess_CgroupPath(uid)
+        Rk_Mkdir(cg)
+        apps = StringConcat(cg, "/apps")
+        Rk_Mkdir(apps)
+        Sess_WriteKnob(cg, "cgroup.subtree_control", "+pids")
+        ReturnValue(cg)
     }
 }
 
@@ -419,7 +441,11 @@ Function.Sess_StartDaemon {
         name = RDMEM_64(row, 8)
         envp = Sess_DaemonEnv("session", uid, name)
         cg = RDMEM_64(row, 64)
-        pid = Sess_SpawnDaemon(envp, cg)
+        apps = 0
+        IfCondition NotEqual(cg, 0) ThenBlock: {
+            apps = StringConcat(cg, "/apps")
+        }
+        pid = Sess_SpawnDaemon(envp, apps)
         IfCondition GreaterThan(pid, 0) ThenBlock: {
             PrintMessage("[INIT] session kanso-svc for ")
             PrintString(name)
@@ -454,9 +480,7 @@ Function.Sess_Begin {
         WRMEM_64(row, 16, vt)
         WRMEM_64(row, 40, SessConst.ACTIVE)
         WRMEM_64(row, 56, -1)
-        cg = Sess_CgroupPath(uid)
-        Rk_Mkdir("/sys/fs/cgroup/kanso")
-        Rk_Mkdir(cg)
+        cg = Sess_MakeCgroup(uid)
         WRMEM_64(row, 64, cg)
         Sess.count = Add(i, 1)
         Sess_StartDaemon(i)

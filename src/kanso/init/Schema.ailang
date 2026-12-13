@@ -67,6 +67,9 @@ Function.Schema_Bootstrap {
         // waits on app_server's socket, not on a device node. The USB
         // grow and the hardware report are kanso-boot.sh, not rows here.
         Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('postgresql', 'PostgreSQL', '/usr/bin/postgres', false, 'always', '', 'postgres', 10, true, '') ON CONFLICT (name) DO NOTHING")
+        // The jail launcher (JAIL-001). Root, machine scope; it builds
+        // every jail and does nothing else.
+        Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('kanso_jaild', 'Jail launcher', '/usr/lib/kanso/kanso-jaild', true, 'always', '', 'root', 5, true, '') ON CONFLICT (name) DO NOTHING")
         Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('net_server', 'Network server', '/usr/bin/net_server', true, 'always', '', 'root', 15, true, 'KANSO_NET_SERVER_CONFIGURE=1') ON CONFLICT (name) DO NOTHING")
         // PipeWire owns the playback device. The policy reads jack sense and
         // ELD, writes the output list, and restarts PipeWire when the sink

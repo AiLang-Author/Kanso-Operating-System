@@ -170,33 +170,34 @@ private:
 			fprintf(stderr, "Iceweasel: %s is not installed\n", kEngine);
 			return;
 		}
-		// StringAt() returns a temporary. Copy every argument before
-		// taking pointers, and do not grow those copies afterwards.
-		std::vector<BString> pass;
+		// The engine runs jailed (JAIL-001): kanso-jaild takes arguments as
+		// data only, so each URL is one positional argument and options
+		// are not passed. StringAt() returns a temporary: copy every URL
+		// before taking pointers, and do not grow the copies afterwards.
+		for (int32 i = 0; i < fPass.CountStrings(); i++) {
+			fprintf(stderr, "Iceweasel: option %s not passed to the jail\n",
+				fPass.StringAt(i).String());
+		}
 		std::vector<BString> urls;
-		pass.reserve(fPass.CountStrings());
 		urls.reserve(fUrls.CountStrings());
-		for (int32 i = 0; i < fPass.CountStrings(); i++)
-			pass.push_back(fPass.StringAt(i));
 		for (int32 i = 0; i < fUrls.CountStrings(); i++)
 			urls.push_back(fUrls.StringAt(i));
 
 		std::vector<const char*> args;
 		args.push_back(kEngine);
-		for (const BString& arg : pass)
-			args.push_back(arg.String());
 		for (const BString& url : urls) {
-			args.push_back("-new-tab");
 			args.push_back(url.String());
-			fprintf(stderr, "Iceweasel: start -new-tab %s\n", url.String());
+			fprintf(stderr, "Iceweasel: start %s\n", url.String());
 		}
 		args.push_back(NULL);
 		thread_id thread = load_image((int32)args.size() - 1, args.data(),
 			const_cast<const char**>(environ));
 		if (thread >= B_OK)
 			resume_thread(thread);
-		else
-			fprintf(stderr, "Iceweasel: could not start %s\n", kEngine);
+		else {
+			fprintf(stderr, "Iceweasel: could not start %s (error %d)\n",
+				kEngine, static_cast<int>(thread));
+		}
 	}
 
 	void OpenCollected()

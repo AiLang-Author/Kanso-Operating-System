@@ -82,6 +82,11 @@ for t in kanso-fbtest kanso-evtest kanso-hwdemo; do
 	put "$BUILD/src/kanso/tools/$t" "/usr/bin/$t"
 done
 put "$BUILD/src/kanso/tools/kanso-coldplug" /usr/lib/kanso/kanso-coldplug
+# JAIL-001. The probe has its own directory: the launcher checks that
+# every directory above a jailed program is root's.
+put "$BUILD/src/kanso/tools/kanso-jaild" /usr/lib/kanso/kanso-jaild
+put "$BUILD/src/kanso/tools/kanso-jailprobe" /usr/lib/kanso/jailprobe/kanso-jailprobe
+put "$BUILD/src/kanso/tools/kanso-jailrun" /usr/bin/kanso-jailrun
 put "$BUILD/src/kanso/kits/media/media_tone" /usr/bin/media_tone
 
 # Iceweasel ESR (G33). The engine is built outside cmake, into

@@ -17,3 +17,17 @@ if(KANSO_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
 			$<TARGET_FILE:kanso-coldplug>)
 endif()
 
+
+# JAIL-001: the jail launcher, the hostile probe, and a load_image runner.
+# The launcher and the probe use glibc only.
+add_executable(kanso-jaild kanso-jaild.cpp)
+target_compile_features(kanso-jaild PRIVATE cxx_std_17)
+target_compile_options(kanso-jaild PRIVATE -Wall -Wextra)
+
+add_executable(kanso-jailprobe kanso-jailprobe.cpp)
+target_compile_features(kanso-jailprobe PRIVATE cxx_std_17)
+target_compile_options(kanso-jailprobe PRIVATE -Wall -Wextra)
+
+add_executable(kanso-jailrun kanso-jailrun.cpp)
+target_link_libraries(kanso-jailrun PRIVATE kanso)
+target_compile_options(kanso-jailrun PRIVATE -Wall -Wextra)

@@ -9,6 +9,7 @@
 
 #include "core/IdTable.h"
 #include "thread/Futex.h"
+#include "thread/jail_client.h"
 #include "thread/sandbox_jail.h"
 
 #include <OS.h>
@@ -2130,27 +2131,19 @@ load_image(int32 argc, const char** argv, const char** env)
 		for (int32 i = 0; env[i] != nullptr; i++)
 			envStore.emplace_back(env[i]);
 
-		// The pod has to stay alive until the child finishes JailEnter.
-		// The parent reads the ready byte before this function returns.
-		kanso::JailPod pod{};
+		// A catalog binary is never executed here: the child asks
+		// kanso-jaild to build its jail (JAIL-001). An unreadable catalog
+		// refuses the launch.
+		std::string jailRequest;
 		{
-			kanso::JailPlan plan;
-			int jailErr = 0;
-			kanso::JailMatch match = kanso::JailMatchBinary(
-				argPtrs[0], kanso::kSandboxCatalog, &plan, &jailErr);
-			if (match == kanso::JailMatch::kBroken)
-				return B_FROM_POSIX_ERROR(jailErr == 0 ? EIO : jailErr);
-			if (match == kanso::JailMatch::kReady) {
-				if (!kanso::JailPrepareRuntime())
-					return B_FROM_POSIX_ERROR(errno == 0 ? EIO : errno);
-				std::vector<std::string> devices;
-				if (!kanso::JailCollectDevices(&devices))
-					return B_FROM_POSIX_ERROR(errno == 0 ? ENOENT : errno);
-				plan.devices.swap(devices);
-				kanso::JailApplyEnv(&envStore, plan);
-				if (!kanso::JailFillPod(plan, &pod))
-					return B_BAD_VALUE;
-			}
+			std::string jailId;
+			int listed = kanso::JailCatalogId(argPtrs[0], kanso::kSandboxCatalog,
+				&jailId);
+			if (listed < 0)
+				return B_FROM_POSIX_ERROR(errno == 0 ? EIO : errno);
+			if (listed > 0 && !kanso::JailRequestText(jailId, argc - 1,
+					argv + 1, &jailRequest))
+				return B_BAD_VALUE;
 		}
 
 		std::vector<char*> envPtrs(envStore.size() + 1);
@@ -2193,7 +2186,11 @@ load_image(int32 argc, const char** argv, const char** env)
 			close(resumePipe[1]);
 			close(statusPipe[0]);
 			close(readyPipe[0]);
-			ExecSuspended(resumePipe[0], statusPipe[1], readyPipe[1], &pod,
+			if (!jailRequest.empty()) {
+				kanso::JailClientRun(resumePipe[0], statusPipe[1], readyPipe[1],
+					jailRequest.data(), jailRequest.size());
+			}
+			ExecSuspended(resumePipe[0], statusPipe[1], readyPipe[1], nullptr,
 				argPtrs[0], argPtrs.data(), envPtrs.data());
 		}
 

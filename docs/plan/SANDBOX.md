@@ -57,9 +57,10 @@ manager and no policy framework.
 ## The launcher
 
 Init builds jails in **`kanso-jaild`**, a small C++ program that Init
-starts at boot as its own child, running as root. PID 1 never mounts,
-unshares or execs for an app. `kanso-jaild` reuses the jail plan code
-in libkanso (`thread/sandbox_jail.cpp`).
+starts at boot through the machine service table, running as root.
+PID 1 never mounts, unshares or execs for an app. The launcher builds
+the jail itself; libkanso's old in-process jail (`sandbox_jail.cpp`) is
+no longer called and is deleted at the end of J1.
 
 - It listens on one abstract socket, `@kanso/init/jail`.
 - It does no parsing or filesystem work in the listening process. Each
@@ -322,10 +323,26 @@ The probe runs in CI against the QEMU guest and on the real PC.
   items `REACHED`) on the guest and the real PC. Until J5, Kanso does
   not claim application isolation.
 
+## Port addressing across the PID namespace
+
+Found in J1: a Kanso team id is the host pid, and every port is the
+abstract socket `kanso/<uid>/<pid>/<port>`. Inside the jail's PID
+namespace the program names its ports with its jail pid, host servers
+reply to its host pid, and a host server's pid reads as 0 through
+`SO_PEERCRED`. So a jailed Kanso program cannot find the registrar:
+Iceweasel starts in the jail and stops at `BApplication`.
+
+The gate fixes this in J2, and has to anyway: with its own network
+namespace the jail cannot reach host port sockets at all. The jailed
+side of libkanso sends every cross-process port message through one
+gate connection, addressed by (team, port); the gate maps the jail's
+teams to host identities and applies the server rules. No jailed
+process names a host socket.
+
 ## Gaps until J2
 
-These probe items are expected `REACHED` in J1, and are listed so:
-host abstract sockets (app_server, registrar, Tracker, the file
+Iceweasel does not run in J1 (above). These probe items are expected
+`REACHED` in J1, and are listed so: host abstract sockets (app_server, registrar, Tracker, the file
 service, Init's control socket), host loopback services including
 postgres, the LAN, and memory exhaustion.
 
