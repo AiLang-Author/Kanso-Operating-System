@@ -672,6 +672,92 @@ Function.FileTree_ReadFile {
 }
 
 // =============================================================================
+// LOOKUP — the child of parent_id named name, as the kernel view asks one
+// path component at a time. Returns its id, or 0 when there is none or the
+// caller may not read it: a hidden node and a missing node look the same.
+// =============================================================================
+Function.FileTree_Lookup {
+    Input: conn:      Integer
+    Input: parent_id: Integer
+    Input: name:      Integer
+    Output: Integer
+    Body: {
+        id_s = NumberToString(parent_id)
+        r = FT_Text2(conn, "SELECT id FROM files WHERE parent_id=$1::bigint AND name=$2", id_s, name)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        cnt = Array.Size(r)
+        IfCondition EqualTo(cnt, 0) ThenBlock: {
+            PG_DestroyResult(r)
+            ReturnValue(0)
+        }
+        row = Array.Get(r, 0)
+        id_str = Hash.Get(row, "id")
+        id = StringToNumber(id_str)
+        PG_DestroyResult(r)
+        gate = FT_Gate(conn, id, "read")
+        IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(id)
+    }
+}
+
+// =============================================================================
+// STAT NODE — what the kernel view reports for a node: type, blob, size,
+// owner and mode bits. Caller must PG_DestroyResult. Returns 0
+// when the node is missing or the caller may not read it.
+// =============================================================================
+Function.FileTree_StatNode {
+    Input: conn:    Integer
+    Input: file_id: Integer
+    Output: Integer
+    Body: {
+        gate = FT_Gate(conn, file_id, "read")
+        IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(0) }
+        id_s = NumberToString(file_id)
+        r = FT_Text1(conn, "SELECT id, type, blob_uuid, blob_size, owner, permissions FROM files WHERE id=$1::bigint", id_s)
+        ReturnValue(r)
+    }
+}
+
+// =============================================================================
+// READ AT — up to max bytes of a file from offset. Returns the byte count
+// (0 past the end), or -1 when the file is missing, is a folder, or the
+// caller may not read it.
+// =============================================================================
+Function.FileTree_ReadAt {
+    Input: conn:    Integer
+    Input: file_id: Integer
+    Input: buf:     Integer
+    Input: offset:  Integer
+    Input: max:     Integer
+    Output: Integer
+    Body: {
+        gate = FT_Gate(conn, file_id, "read")
+        IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(-1) }
+        id_s = NumberToString(file_id)
+        r = FT_Text1(conn, "SELECT blob_uuid FROM files WHERE id=$1::bigint", id_s)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        cnt = Array.Size(r)
+        IfCondition EqualTo(cnt, 0) ThenBlock: {
+            PG_DestroyResult(r)
+            ReturnValue(-1)
+        }
+        row = Array.Get(r, 0)
+        uuid_pg = Hash.Get(row, "blob_uuid")
+        uuid = FT_StrDup(uuid_pg)
+        PG_DestroyResult(r)
+        IfCondition EqualTo(uuid, 0) ThenBlock: { ReturnValue(-1) }
+        ulen = StringLength(uuid)
+        IfCondition EqualTo(ulen, 0) ThenBlock: {
+            FT_FreeStr(uuid)
+            ReturnValue(-1)
+        }
+        got = UUID_ReadAt(uuid, buf, offset, max)
+        FT_FreeStr(uuid)
+        ReturnValue(got)
+    }
+}
+
+// =============================================================================
 // GET FILE INFO — returns a PG result row with file metadata
 // Caller must PG_DestroyResult. Returns 0 on error.
 // =============================================================================

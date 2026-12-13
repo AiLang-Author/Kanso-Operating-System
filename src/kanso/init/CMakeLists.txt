@@ -15,6 +15,7 @@ if(EXISTS "${AILANG_COMPILER}")
     set(KANSO_LOGIN_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-login")
     set(KANSO_ACCOUNTS_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-accounts")
     set(KANSO_STUB_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-svc-stub")
+    set(KANSO_FTK_SERVE_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-ftk-serve")
 
     add_custom_command(
         OUTPUT "${KANSO_STUB_BIN}"
@@ -58,6 +59,7 @@ if(EXISTS "${AILANG_COMPILER}")
             "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/Capabilities.ailang"
             Control.ailang
             FileTreeServe.ailang
+            FileTreeKernel.ailang
             Util.ailang
             Syscalls.ailang
             Seed.ailang
@@ -113,8 +115,26 @@ if(EXISTS "${AILANG_COMPILER}")
             "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/Login.ailang"
         VERBATIM
     )
+    add_custom_command(
+        OUTPUT "${KANSO_FTK_SERVE_BIN}"
+        COMMAND "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" tests/ftk_serve.ailang -o "${KANSO_FTK_SERVE_BIN}"
+        WORKING_DIRECTORY "${KANSO_INIT_DIR}"
+        DEPENDS
+            tests/ftk_serve.ailang
+            FileTreeKernel.ailang
+            VFS_Schema.ailang
+            Login.ailang
+            Util.ailang
+            Syscalls.ailang
+            "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/Schema.ailang"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/FileTree.ailang"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/UUIDStore.ailang"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/Capabilities.ailang"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/Login.ailang"
+        VERBATIM
+    )
     add_custom_target(kanso_init_bins ALL DEPENDS
-        "${KANSO_INIT_BIN}" "${KANSO_SVC_BIN}" "${KANSO_STUB_BIN}" "${KANSO_SCREEN_BIN}" "${KANSO_BOOTSPLASH_BIN}" "${KANSO_LOGIN_BIN}" "${KANSO_ACCOUNTS_BIN}")
+        "${KANSO_INIT_BIN}" "${KANSO_SVC_BIN}" "${KANSO_STUB_BIN}" "${KANSO_SCREEN_BIN}" "${KANSO_BOOTSPLASH_BIN}" "${KANSO_LOGIN_BIN}" "${KANSO_ACCOUNTS_BIN}" "${KANSO_FTK_SERVE_BIN}")
 
     if(KANSO_BUILD_TESTS)
         add_test(
@@ -127,6 +147,12 @@ if(EXISTS "${AILANG_COMPILER}")
         set_tests_properties(init_lane PROPERTIES
             TIMEOUT 180
             REQUIRED_FILES "${KANSO_INIT_BIN};${KANSO_SVC_BIN};${KANSO_STUB_BIN}")
+        add_test(
+            NAME init_ftk
+            COMMAND "${KANSO_INIT_DIR}/tests/run_ftk_tests.sh" "${KANSO_FTK_SERVE_BIN}")
+        set_tests_properties(init_ftk PROPERTIES
+            TIMEOUT 120
+            REQUIRED_FILES "${KANSO_FTK_SERVE_BIN}")
     endif()
 else()
     message(STATUS "ailang.x not found at ${AILANG_COMPILER}; skipping Kanso init")

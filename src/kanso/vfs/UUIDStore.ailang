@@ -17,6 +17,7 @@ FixedPool.UUIDSys {
     "SYS_CLOSE":  Initialize=3
     "SYS_STAT":   Initialize=4
     "SYS_LSEEK":  Initialize=8
+    "SYS_PREAD64": Initialize=17
     "SYS_MKDIR":  Initialize=83
     "SYS_UNLINK": Initialize=87
 }
@@ -325,6 +326,32 @@ Function.UUID_Read {
 
         SystemCall(UUIDSys.SYS_CLOSE, fd, 0, 0, 0, 0)
         Deallocate(path, 128)
+        ReturnValue(total)
+    }
+}
+
+// =============================================================================
+// UUID READ AT — up to max bytes from offset, without reading what comes
+// before it. Returns the byte count (0 at or past the end), -1 on error.
+// =============================================================================
+Function.UUID_ReadAt {
+    Input: uuid:   Integer
+    Input: buf:    Integer
+    Input: offset: Integer
+    Input: max:    Integer
+    Output: Integer
+    Body: {
+        path = UUID_StorePath(uuid)
+        fd = SystemCall(UUIDSys.SYS_OPEN, path, UUIDFlags.O_RDONLY, 0, 0, 0)
+        Deallocate(path, 128)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(-1) }
+        total = 0
+        WhileLoop LessThan(total, max) {
+            r = SystemCall(UUIDSys.SYS_PREAD64, fd, Add(buf, total), Subtract(max, total), Add(offset, total), 0)
+            IfCondition LessEqual(r, 0) ThenBlock: { BreakLoop }
+            total = Add(total, r)
+        }
+        SystemCall(UUIDSys.SYS_CLOSE, fd, 0, 0, 0, 0)
         ReturnValue(total)
     }
 }

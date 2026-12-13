@@ -13,6 +13,7 @@ FixedPool.RkSys {
     "SYS_WRITE":       Initialize=1
     "SYS_OPEN":        Initialize=2
     "SYS_CLOSE":       Initialize=3
+    "SYS_STAT":        Initialize=4
     "SYS_POLL":        Initialize=7
     "SYS_RT_SIGACTION": Initialize=13
     "SYS_ACCESS":      Initialize=21
@@ -31,6 +32,7 @@ FixedPool.RkSys {
     "SYS_WAIT4":       Initialize=61
     "SYS_KILL":        Initialize=62
     "SYS_UNAME":       Initialize=63
+    "SYS_STATFS":      Initialize=137
     "SYS_FCNTL":       Initialize=72
     "SYS_MKDIR":       Initialize=83
     "SYS_SYMLINK":     Initialize=88
@@ -51,6 +53,7 @@ FixedPool.RkSys {
     "SYS_REBOOT":      Initialize=169
     "SYS_SETHOSTNAME": Initialize=170
     "SYS_CLOCK_GETTIME": Initialize=228
+    "SYS_PIPE2":       Initialize=293
 }
 
 // SYSCHECK anchors. The numbers above must match these names in syscall_64.tbl.
@@ -58,6 +61,7 @@ FixedPool.RkSys {
 // 1 write
 // 2 open
 // 3 close
+// 4 stat
 // 7 poll
 // 13 rt_sigaction
 // 21 access
@@ -76,6 +80,7 @@ FixedPool.RkSys {
 // 61 wait4
 // 62 kill
 // 63 uname
+// 137 statfs
 // 72 fcntl
 // 83 mkdir
 // 88 symlink
@@ -94,6 +99,7 @@ FixedPool.RkSys {
 // 169 reboot
 // 170 sethostname
 // 228 clock_gettime
+// 293 pipe2
 
 FixedPool.RkConst {
     "AF_UNIX":       Initialize=1
@@ -109,6 +115,7 @@ FixedPool.RkConst {
     "O_RDONLY":      Initialize=0
     "O_WRONLY":      Initialize=1
     "O_RDWR":        Initialize=2
+    "O_CLOEXEC":     Initialize=524288
     "O_CREAT":       Initialize=64
     "O_TRUNC":       Initialize=512
     "O_APPEND":      Initialize=1024

@@ -45,6 +45,7 @@ Import.Util
 Import.Seed
 Import.Control
 Import.FileTreeServe
+Import.FileTreeKernel
 Import.Schema
 Import.VFS_Schema
 Import.Login
@@ -1184,6 +1185,7 @@ Function.Init_Reap {
                     Init_AccountsRefresh()
                 }
                 Sess_DaemonExited(rc)
+                FtK_Reaped(rc)
             }
         }
     }
@@ -1348,6 +1350,23 @@ Function.Init_Suspend {
     }
 }
 
+// FileTree's kernel view: /users and /shared for Linux programs, served
+// as the account on the glass (FileTreeKernel.ailang). Host tests leave
+// the host's folders alone.
+Function.Init_KernelView {
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(InitRun.sys_conn, 0) ThenBlock: { ReturnValue(0) }
+        testing = Rk_EnvSet("KANSO_INIT_TEST")
+        IfCondition EqualTo(testing, 1) ThenBlock: { ReturnValue(0) }
+        mounted = FtK_MountAll(InitRun.sys_conn)
+        IfCondition EqualTo(mounted, 1) ThenBlock: {
+            FtK_Follow(InitRun.session, InitRun.session_uid)
+        }
+        ReturnValue(0)
+    }
+}
+
 // Put row i on the glass as far as PID 1 is concerned: the session
 // fields every socket checks, and the files that name the account.
 Function.Init_Activate {
@@ -1359,6 +1378,7 @@ Function.Init_Activate {
         InitRun.sys_conn = Sess_Conn(i)
         Init_SessionFiles(InitRun.session_uid)
         Init_WriteSessionUser(InitRun.session)
+        FtK_Follow(InitRun.session, InitRun.session_uid)
     }
 }
 
@@ -1424,6 +1444,7 @@ Function.Init_StartSession {
             ReturnValue(-1)
         }
         Sess_SetConn(row, c)
+        FtK_Follow(name, uid)
         PrintMessage("[INIT] switch: new session for ")
         PrintString(name)
         PrintMessage(" on console ")
@@ -2094,6 +2115,7 @@ Function.Init_Boot {
             }
             InitRun.ft_fd = ffd
         }
+        Init_KernelView()
         Init_SessionSetup()
         skip = Rk_EnvSet("KANSO_SKIP_DAEMON")
         IfCondition EqualTo(skip, 0) ThenBlock: {

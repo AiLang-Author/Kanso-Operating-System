@@ -1,0 +1,97 @@
+// ftk_serve.ailang
+// Test server for FileTree's kernel view (K1). run_ftk_tests.sh mounts a
+// FUSE filesystem with fusermount3 (the host test is not root), hands the
+// /dev/fuse fd in KANSO_FTK_FD, and runs this. It fills a private FileTree
+// and serves it with FtK_Serve as the /users mount:
+//
+//   /users/tester/Desktop/hello.txt   "hello kanso\n"
+//   /users/tester/Desktop/big.bin     300000 bytes, byte i = i mod 251
+//   /users/tester/Documents/          empty folder
+//
+// Env: KANSO_PG_HOST, KANSO_PG_PORT, KANSO_PG_DB, KANSO_PG_USER,
+// KANSO_FTK_BLOBS (blob folder, with a trailing slash), KANSO_FTK_FD.
+
+LibraryImport.Arena
+LibraryImport.Env
+LibraryImport.Socket
+LibraryImport.Arrays
+LibraryImport.Hash
+LibraryImport.StringUtils
+LibraryImport.PostgreSQL_Complete
+
+Import.Syscalls
+Import.Util
+Import.VFS_Schema
+Import.FileTreeKernel
+
+Function.Ftt_Dir {
+    Input: conn: Integer
+    Input: parent: Integer
+    Input: name: Address
+    Output: Integer
+    Body: {
+        id = FileTree_Lookup(conn, parent, name)
+        IfCondition GreaterThan(id, 0) ThenBlock: { ReturnValue(id) }
+        ReturnValue(FileTree_CreateDir(conn, parent, name, 0))
+    }
+}
+
+Function.Ftt_Big {
+    Input: conn: Integer
+    Input: parent: Integer
+    Output: Integer
+    Body: {
+        size = 300000
+        buf = Allocate(size)
+        i = 0
+        WhileLoop LessThan(i, size) {
+            WRMEM_8(buf, i, Modulo(i, 251))
+            i = Add(i, 1)
+        }
+        id = FileTree_CreateFile(conn, parent, "big.bin", buf, size, 0)
+        Deallocate(buf, size)
+        ReturnValue(id)
+    }
+}
+
+SubRoutine.Main {
+    Arena_Init()
+    UUIDStore.base_path = Rk_EnvOr("KANSO_FTK_BLOBS", "/tmp/ftk-blobs/")
+    UUID_Init()
+    host = Rk_EnvOr("KANSO_PG_HOST", "127.0.0.1")
+    port = Rk_EnvInt("KANSO_PG_PORT", 54329)
+    db = Rk_EnvOr("KANSO_PG_DB", "kanso")
+    user = Rk_EnvOr("KANSO_PG_USER", "postgres")
+    conn = PG_Connect(host, port, db, user, "")
+    IfCondition EqualTo(conn, 0) ThenBlock: {
+        PrintMessage("ftk: no postgres\n")
+        SystemCall(RkSys.SYS_EXIT, 1, 0, 0)
+    }
+    VFS_Schema_Bootstrap(conn)
+    root = FileTree_Resolve(conn, "/")
+    users = Ftt_Dir(conn, root, "users")
+    me = Ftt_Dir(conn, users, "tester")
+    desk = Ftt_Dir(conn, me, "Desktop")
+    Ftt_Dir(conn, me, "Documents")
+    hello = FileTree_Lookup(conn, desk, "hello.txt")
+    IfCondition EqualTo(hello, 0) ThenBlock: {
+        FileTree_CreateFile(conn, desk, "hello.txt", "hello kanso\n", 12, 0)
+    }
+    big = FileTree_Lookup(conn, desk, "big.bin")
+    IfCondition EqualTo(big, 0) ThenBlock: {
+        Ftt_Big(conn, desk)
+    }
+    FtK.conn = conn
+    FtK.uid = SystemCall(RkSys.SYS_GETUID, 0, 0, 0)
+    FtK.users_root = users
+    FtK.users_fd = Rk_EnvInt("KANSO_FTK_FD", 0)
+    IfCondition LessEqual(FtK.users_fd, 0) ThenBlock: {
+        PrintMessage("ftk: no KANSO_FTK_FD\n")
+        SystemCall(RkSys.SYS_EXIT, 1, 0, 0)
+    }
+    PrintMessage("ftk: ready\n")
+    FtK_Serve()
+    PrintMessage("ftk: unmounted\n")
+}
+
+RunTask(Main)

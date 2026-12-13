@@ -1,0 +1,926 @@
+// FileTreeKernel.ailang
+// FileTree's kernel view, phase K1 (docs/plan/FILETREE_KERNEL_VIEW.md).
+//
+// Linux programs reach /users and /shared through the kernel's FUSE
+// driver, and this file answers /dev/fuse. No libfuse, no fusermount.
+// Init opens /dev/fuse and mounts as root once (FtK_MountAll), then forks
+// a child that holds its own FileTree connection for the account on the
+// glass and serves both mounts (FtK_Serve). A switch of account stops that
+// child between two requests and starts one for the new account
+// (FtK_Follow). PID 1 answers no request itself.
+//
+// K1 is read-only: LOOKUP, GETATTR, OPEN, OPENDIR, READ, READDIR,
+// RELEASE, RELEASEDIR, FLUSH, STATFS. Every change answers EROFS.
+//
+// Every request passes FileTree's gate on the child's connection. The
+// caller (fuse_in_header uid and pid) must be uid 0 or the signed-in
+// account, in Init's mount namespace, as on \0kanso/filetree. The kernel's
+// mode bits decide nothing: the mount has no default_permissions.
+//
+// Node ids are files.id. The kernel calls each mount's root 1; FtK_Id and
+// FtK_Ino translate. The root of /users or /shared is never a child of
+// anything in its own mount, so no files.id is 1 there.
+
+LibraryImport.Arena
+LibraryImport.Arrays
+LibraryImport.Hash
+LibraryImport.StringUtils
+
+Import.Syscalls
+Import.Util
+Import.Login
+Import.OS.FileTree
+
+FixedPool.FtK {
+    "users_fd":    Initialize=0, CanChange=True
+    "shared_fd":   Initialize=0, CanChange=True
+    "users_root":  Initialize=0, CanChange=True
+    "shared_root": Initialize=0, CanChange=True
+    "conn":        Initialize=0, CanChange=True
+    "uid":         Initialize=0, CanChange=True
+    "inbuf":       Initialize=0, CanChange=True
+    "outbuf":      Initialize=0, CanChange=True
+    "selfns":      Initialize=0, CanChange=True
+    "started":     Initialize=0, CanChange=True
+    "child":       Initialize=0, CanChange=True
+    "stop_r":      Initialize=0, CanChange=True
+    "stop_w":      Initialize=0, CanChange=True
+    "name":        Initialize=0, CanChange=True
+    "restarts":    Initialize=0, CanChange=True
+}
+
+// IN_SIZE holds a WRITE of MAX_WRITE plus its headers (K2). OUT_SIZE holds
+// a READ of MAX_WRITE plus the reply header.
+FixedPool.FtKConst {
+    "IN_SIZE":   Initialize=139264
+    "OUT_SIZE":  Initialize=139264
+    "MAX_WRITE": Initialize=131072
+    "HDR":       Initialize=40
+    "OUT_HDR":   Initialize=16
+    "NS_LEN":    Initialize=64
+}
+
+// errno values the replies use.
+FixedPool.FtKErr {
+    "ENOENT":  Initialize=2
+    "EIO":     Initialize=5
+    "EACCES":  Initialize=13
+    "ENODEV":  Initialize=19
+    "ENOTDIR": Initialize=20
+    "EISDIR":  Initialize=21
+    "EINVAL":  Initialize=22
+    "EROFS":   Initialize=30
+    "ENOSYS":  Initialize=38
+}
+
+// ---------------------------------------------------------------------------
+// Node ids and attributes
+// ---------------------------------------------------------------------------
+
+Function.FtK_Id {
+    Input: node: Integer
+    Input: root: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(node, 1) ThenBlock: { ReturnValue(root) }
+        ReturnValue(node)
+    }
+}
+
+Function.FtK_Ino {
+    Input: id: Integer
+    Input: root: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(id, root) ThenBlock: { ReturnValue(1) }
+        ReturnValue(id)
+    }
+}
+
+// A row value as a number; a missing value is 0.
+Function.FtK_Num {
+    Input: row: Integer
+    Input: key: Address
+    Output: Integer
+    Body: {
+        s = Hash.Get(row, key)
+        IfCondition EqualTo(s, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(StringToNumber(s))
+    }
+}
+
+Function.FtK_IsDir {
+    Input: row: Integer
+    Output: Integer
+    Body: {
+        kind = Hash.Get(row, "type")
+        IfCondition EqualTo(kind, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(StringStartsWith(kind, "dir"))
+    }
+}
+
+// Seconds since the epoch, for folders: FileTree keeps no times yet, so a
+// folder shows when the server started.
+Function.FtK_WallSecs {
+    Output: Integer
+    Body: {
+        ts = Allocate(16)
+        MemorySet(ts, 0, 16)
+        // CLOCK_REALTIME
+        SystemCall(RkSys.SYS_CLOCK_GETTIME, 0, ts, 0)
+        sec = RDMEM_64(ts, 0)
+        Deallocate(ts, 16)
+        ReturnValue(sec)
+    }
+}
+
+// The blob's modification time in seconds; FileTree writes the blob, so it
+// is the file's. 0 when the blob is missing.
+Function.FtK_BlobTime {
+    Input: row: Integer
+    Output: Integer
+    Body: {
+        uuid = Hash.Get(row, "blob_uuid")
+        IfCondition EqualTo(uuid, 0) ThenBlock: { ReturnValue(0) }
+        ulen = StringLength(uuid)
+        IfCondition EqualTo(ulen, 0) ThenBlock: { ReturnValue(0) }
+        path = UUID_StorePath(uuid)
+        st = Allocate(144)
+        MemorySet(st, 0, 144)
+        rc = SystemCall(RkSys.SYS_STAT, path, st, 0)
+        t = 0
+        IfCondition GreaterEqual(rc, 0) ThenBlock: {
+            t = RDMEM_64(st, 88)
+        }
+        Deallocate(st, 144)
+        Deallocate(path, 128)
+        ReturnValue(t)
+    }
+}
+
+// fuse_attr (88 bytes) for one stat row. owner is the uid shown.
+Function.FtK_PutAttr {
+    Input: dst: Address
+    Input: ino: Integer
+    Input: row: Integer
+    Input: owner: Integer
+    Body: {
+        MemorySet(dst, 0, 88)
+        isdir = FtK_IsDir(row)
+        size = FtK_Num(row, "blob_size")
+        perm = FtK_Num(row, "permissions")
+        perm = BitwiseAnd(perm, 511)
+        mode = Add(32768, perm)
+        nlink = 1
+        t = FtK.started
+        IfCondition EqualTo(isdir, 1) ThenBlock: {
+            mode = Add(16384, BitwiseOr(perm, 73))
+            nlink = 2
+            size = 4096
+        }
+        IfCondition EqualTo(isdir, 0) ThenBlock: {
+            bt = FtK_BlobTime(row)
+            IfCondition GreaterThan(bt, 0) ThenBlock: { t = bt }
+        }
+        WRMEM_64(dst, 0, ino)
+        WRMEM_64(dst, 8, size)
+        WRMEM_64(dst, 16, Divide(Add(size, 511), 512))
+        WRMEM_64(dst, 24, t)
+        WRMEM_64(dst, 32, t)
+        WRMEM_64(dst, 40, t)
+        WRMEM_32(dst, 60, mode)
+        WRMEM_32(dst, 64, nlink)
+        WRMEM_32(dst, 68, owner)
+        WRMEM_32(dst, 72, owner)
+        WRMEM_32(dst, 80, 4096)
+    }
+}
+
+// The uid a node in this mount shows: the account in /users, root in
+// /shared. Git refuses a repository whose folders another uid owns.
+Function.FtK_OwnerFor {
+    Input: root: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(root, FtK.users_root) ThenBlock: { ReturnValue(FtK.uid) }
+        ReturnValue(0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Replies
+// ---------------------------------------------------------------------------
+
+// The body is already at outbuf + 16. err is a positive errno or 0.
+Function.FtK_Reply {
+    Input: fd: Integer
+    Input: unique: Integer
+    Input: err: Integer
+    Input: bodylen: Integer
+    Body: {
+        out = FtK.outbuf
+        total = Add(FtKConst.OUT_HDR, bodylen)
+        IfCondition NotEqual(err, 0) ThenBlock: {
+            total = FtKConst.OUT_HDR
+        }
+        WRMEM_32(out, 0, total)
+        WRMEM_32(out, 4, Subtract(0, err))
+        WRMEM_64(out, 8, unique)
+        SystemCall(RkSys.SYS_WRITE, fd, out, total)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Who is asking
+// ---------------------------------------------------------------------------
+
+// readlink of /proc/<pid>/ns/mnt into buf; returns its length or <= 0.
+Function.FtK_NsOf {
+    Input: pid: Integer
+    Input: buf: Address
+    Output: Integer
+    Body: {
+        MemorySet(buf, 0, FtKConst.NS_LEN)
+        ps = NumberToString(pid)
+        a = StringConcat("/proc/", ps)
+        path = StringConcat(a, "/ns/mnt")
+        n = SystemCall(RkSys.SYS_READLINK, path, buf, Subtract(FtKConst.NS_LEN, 1))
+        ReturnValue(n)
+    }
+}
+
+// 1 when the caller may use the view: uid 0 or the signed-in account,
+// and in the server's (Init's) mount namespace.
+Function.FtK_Allowed {
+    Input: uid: Integer
+    Input: pid: Integer
+    Output: Integer
+    Body: {
+        ok = 0
+        IfCondition EqualTo(uid, 0) ThenBlock: { ok = 1 }
+        IfCondition EqualTo(uid, FtK.uid) ThenBlock: { ok = 1 }
+        IfCondition EqualTo(ok, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition LessEqual(pid, 0) ThenBlock: { ReturnValue(0) }
+        buf = Allocate(FtKConst.NS_LEN)
+        n = FtK_NsOf(pid, buf)
+        same = 0
+        IfCondition GreaterThan(n, 0) ThenBlock: {
+            same = Rk_StrEq(buf, FtK.selfns)
+        }
+        Deallocate(buf, FtKConst.NS_LEN)
+        ReturnValue(same)
+    }
+}
+
+// A name FileTree may hold: 1 to 255 bytes, no slash, not . or ..
+Function.FtK_Plain {
+    Input: name: Address
+    Output: Integer
+    Body: {
+        n = StringLength(name)
+        IfCondition EqualTo(n, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterThan(n, 255) ThenBlock: { ReturnValue(0) }
+        dot = Rk_StrEq(name, ".")
+        IfCondition EqualTo(dot, 1) ThenBlock: { ReturnValue(0) }
+        dots = Rk_StrEq(name, "..")
+        IfCondition EqualTo(dots, 1) ThenBlock: { ReturnValue(0) }
+        i = 0
+        WhileLoop LessThan(i, n) {
+            b = RDMEM_8(name, i)
+            IfCondition EqualTo(b, 47) ThenBlock: { ReturnValue(0) }
+            i = Add(i, 1)
+        }
+        ReturnValue(1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Operations
+// ---------------------------------------------------------------------------
+
+Function.FtK_DoInit {
+    Input: fd: Integer
+    Input: unique: Integer
+    Body: {
+        ib = FtK.inbuf
+        minor = RDMEM_32(ib, 44)
+        ahead = RDMEM_32(ib, 48)
+        IfCondition GreaterThan(minor, 31) ThenBlock: { minor = 31 }
+        body = Add(FtK.outbuf, FtKConst.OUT_HDR)
+        MemorySet(body, 0, 64)
+        WRMEM_32(body, 0, 7)
+        WRMEM_32(body, 4, minor)
+        WRMEM_32(body, 8, ahead)
+        // FUSE_ASYNC_READ
+        WRMEM_32(body, 12, 1)
+        WRMEM_16(body, 16, 16)
+        WRMEM_16(body, 18, 12)
+        WRMEM_32(body, 20, FtKConst.MAX_WRITE)
+        WRMEM_32(body, 24, 1)
+        FtK_Reply(fd, unique, 0, 64)
+    }
+}
+
+Function.FtK_DoLookup {
+    Input: fd: Integer
+    Input: unique: Integer
+    Input: node: Integer
+    Input: root: Integer
+    Body: {
+        name = Add(FtK.inbuf, FtKConst.HDR)
+        plain = FtK_Plain(name)
+        IfCondition EqualTo(plain, 0) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.ENOENT, 0)
+            ReturnValue(0)
+        }
+        parent = FtK_Id(node, root)
+        child = FileTree_Lookup(FtK.conn, parent, name)
+        IfCondition EqualTo(child, 0) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.ENOENT, 0)
+            ReturnValue(0)
+        }
+        r = FileTree_StatNode(FtK.conn, child)
+        IfCondition EqualTo(r, 0) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.ENOENT, 0)
+            ReturnValue(0)
+        }
+        cnt = Array.Size(r)
+        IfCondition EqualTo(cnt, 0) ThenBlock: {
+            PG_DestroyResult(r)
+            FtK_Reply(fd, unique, FtKErr.ENOENT, 0)
+            ReturnValue(0)
+        }
+        row = Array.Get(r, 0)
+        body = Add(FtK.outbuf, FtKConst.OUT_HDR)
+        MemorySet(body, 0, 40)
+        ino = FtK_Ino(child, root)
+        WRMEM_64(body, 0, ino)
+        WRMEM_64(body, 16, 1)
+        WRMEM_64(body, 24, 1)
+        FtK_PutAttr(Add(body, 40), ino, row, FtK_OwnerFor(root))
+        PG_DestroyResult(r)
+        FtK_Reply(fd, unique, 0, 128)
+        ReturnValue(0)
+    }
+}
+
+Function.FtK_DoGetattr {
+    Input: fd: Integer
+    Input: unique: Integer
+    Input: node: Integer
+    Input: root: Integer
+    Body: {
+        id = FtK_Id(node, root)
+        r = FileTree_StatNode(FtK.conn, id)
+        IfCondition EqualTo(r, 0) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.ENOENT, 0)
+            ReturnValue(0)
+        }
+        cnt = Array.Size(r)
+        IfCondition EqualTo(cnt, 0) ThenBlock: {
+            PG_DestroyResult(r)
+            FtK_Reply(fd, unique, FtKErr.ENOENT, 0)
+            ReturnValue(0)
+        }
+        row = Array.Get(r, 0)
+        body = Add(FtK.outbuf, FtKConst.OUT_HDR)
+        MemorySet(body, 0, 16)
+        WRMEM_64(body, 0, 1)
+        FtK_PutAttr(Add(body, 16), node, row, FtK_OwnerFor(root))
+        PG_DestroyResult(r)
+        FtK_Reply(fd, unique, 0, 104)
+        ReturnValue(0)
+    }
+}
+
+// OPEN and OPENDIR. K1 refuses any open for writing.
+Function.FtK_DoOpen {
+    Input: fd: Integer
+    Input: unique: Integer
+    Input: node: Integer
+    Input: root: Integer
+    Input: wantdir: Integer
+    Body: {
+        flags = RDMEM_32(FtK.inbuf, FtKConst.HDR)
+        IfCondition EqualTo(wantdir, 0) ThenBlock: {
+            acc = BitwiseAnd(flags, 3)
+            IfCondition NotEqual(acc, 0) ThenBlock: {
+                FtK_Reply(fd, unique, FtKErr.EROFS, 0)
+                ReturnValue(0)
+            }
+        }
+        id = FtK_Id(node, root)
+        r = FileTree_StatNode(FtK.conn, id)
+        IfCondition EqualTo(r, 0) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.ENOENT, 0)
+            ReturnValue(0)
+        }
+        cnt = Array.Size(r)
+        IfCondition EqualTo(cnt, 0) ThenBlock: {
+            PG_DestroyResult(r)
+            FtK_Reply(fd, unique, FtKErr.ENOENT, 0)
+            ReturnValue(0)
+        }
+        isdir = FtK_IsDir(Array.Get(r, 0))
+        PG_DestroyResult(r)
+        IfCondition And(EqualTo(wantdir, 1), EqualTo(isdir, 0)) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.ENOTDIR, 0)
+            ReturnValue(0)
+        }
+        IfCondition And(EqualTo(wantdir, 0), EqualTo(isdir, 1)) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.EISDIR, 0)
+            ReturnValue(0)
+        }
+        body = Add(FtK.outbuf, FtKConst.OUT_HDR)
+        MemorySet(body, 0, 16)
+        FtK_Reply(fd, unique, 0, 16)
+        ReturnValue(0)
+    }
+}
+
+Function.FtK_DoRead {
+    Input: fd: Integer
+    Input: unique: Integer
+    Input: node: Integer
+    Input: root: Integer
+    Body: {
+        ib = FtK.inbuf
+        offset = RDMEM_64(ib, 48)
+        size = RDMEM_32(ib, 56)
+        IfCondition GreaterThan(size, FtKConst.MAX_WRITE) ThenBlock: {
+            size = FtKConst.MAX_WRITE
+        }
+        id = FtK_Id(node, root)
+        body = Add(FtK.outbuf, FtKConst.OUT_HDR)
+        got = FileTree_ReadAt(FtK.conn, id, body, offset, size)
+        IfCondition LessThan(got, 0) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.EIO, 0)
+            ReturnValue(0)
+        }
+        FtK_Reply(fd, unique, 0, got)
+        ReturnValue(0)
+    }
+}
+
+// One fuse_dirent at dst: ino, the next entry's offset, name length, type,
+// name, zero padding to 8 bytes. Returns its size, or 0 when it does not
+// fit in room.
+Function.FtK_PutDirent {
+    Input: dst: Address
+    Input: room: Integer
+    Input: row: Integer
+    Input: index: Integer
+    Input: root: Integer
+    Output: Integer
+    Body: {
+        name = Hash.Get(row, "name")
+        IfCondition EqualTo(name, 0) ThenBlock: { ReturnValue(-1) }
+        plain = FtK_Plain(name)
+        IfCondition EqualTo(plain, 0) ThenBlock: { ReturnValue(-1) }
+        nlen = StringLength(name)
+        size = Multiply(Divide(Add(Add(24, nlen), 7), 8), 8)
+        IfCondition GreaterThan(size, room) ThenBlock: { ReturnValue(0) }
+        id = FtK_Num(row, "id")
+        dtype = 8
+        isdir = FtK_IsDir(row)
+        IfCondition EqualTo(isdir, 1) ThenBlock: { dtype = 4 }
+        MemorySet(dst, 0, size)
+        WRMEM_64(dst, 0, FtK_Ino(id, root))
+        WRMEM_64(dst, 8, Add(index, 1))
+        WRMEM_32(dst, 16, nlen)
+        WRMEM_32(dst, 20, dtype)
+        MemoryCopy(Add(dst, 24), name, nlen)
+        ReturnValue(size)
+    }
+}
+
+// Children from the entry at offset, as many as fit in the asked size.
+// A name FileTree may not hold is skipped, and its offset with it.
+Function.FtK_DoReaddir {
+    Input: fd: Integer
+    Input: unique: Integer
+    Input: node: Integer
+    Input: root: Integer
+    Body: {
+        ib = FtK.inbuf
+        offset = RDMEM_64(ib, 48)
+        size = RDMEM_32(ib, 56)
+        IfCondition GreaterThan(size, FtKConst.MAX_WRITE) ThenBlock: {
+            size = FtKConst.MAX_WRITE
+        }
+        id = FtK_Id(node, root)
+        rows = FileTree_ListDir(FtK.conn, id)
+        IfCondition EqualTo(rows, 0) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.EIO, 0)
+            ReturnValue(0)
+        }
+        n = Array.Size(rows)
+        body = Add(FtK.outbuf, FtKConst.OUT_HDR)
+        used = 0
+        index = offset
+        WhileLoop LessThan(index, n) {
+            row = Array.Get(rows, index)
+            put = FtK_PutDirent(Add(body, used), Subtract(size, used), row, index, root)
+            IfCondition EqualTo(put, 0) ThenBlock: { BreakLoop }
+            IfCondition GreaterThan(put, 0) ThenBlock: {
+                used = Add(used, put)
+            }
+            index = Add(index, 1)
+        }
+        PG_DestroyResult(rows)
+        FtK_Reply(fd, unique, 0, used)
+        ReturnValue(0)
+    }
+}
+
+// Totals of the volume that holds the blobs.
+Function.FtK_DoStatfs {
+    Input: fd: Integer
+    Input: unique: Integer
+    Body: {
+        st = Allocate(120)
+        MemorySet(st, 0, 120)
+        rc = SystemCall(RkSys.SYS_STATFS, UUIDStore.base_path, st, 0)
+        body = Add(FtK.outbuf, FtKConst.OUT_HDR)
+        MemorySet(body, 0, 80)
+        IfCondition GreaterEqual(rc, 0) ThenBlock: {
+            WRMEM_64(body, 0, RDMEM_64(st, 16))
+            WRMEM_64(body, 8, RDMEM_64(st, 24))
+            WRMEM_64(body, 16, RDMEM_64(st, 32))
+            WRMEM_64(body, 24, RDMEM_64(st, 40))
+            WRMEM_64(body, 32, RDMEM_64(st, 48))
+            WRMEM_32(body, 40, RDMEM_64(st, 8))
+            WRMEM_32(body, 48, RDMEM_64(st, 72))
+        }
+        WRMEM_32(body, 44, 255)
+        Deallocate(st, 120)
+        FtK_Reply(fd, unique, 0, 80)
+    }
+}
+
+// Opcodes that change something. K1 answers them EROFS.
+Function.FtK_IsChange {
+    Input: op: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(op, 4) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(op, 6) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(op, 8) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(op, 9) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(op, 10) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(op, 11) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(op, 12) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(op, 13) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(op, 16) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(op, 21) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(op, 24) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(op, 35) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(op, 43) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(op, 45) ThenBlock: { ReturnValue(1) }
+        ReturnValue(0)
+    }
+}
+
+// One request from fd. Returns -1 when the mount is gone.
+Function.FtK_Handle {
+    Input: fd: Integer
+    Input: root: Integer
+    Output: Integer
+    Body: {
+        ib = FtK.inbuf
+        n = SystemCall(RkSys.SYS_READ, fd, ib, FtKConst.IN_SIZE)
+        IfCondition LessThan(n, 0) ThenBlock: {
+            err = Subtract(0, n)
+            IfCondition EqualTo(err, FtKErr.ENODEV) ThenBlock: { ReturnValue(-1) }
+            ReturnValue(0)
+        }
+        IfCondition LessThan(n, FtKConst.HDR) ThenBlock: { ReturnValue(0) }
+        op = RDMEM_32(ib, 4)
+        unique = RDMEM_64(ib, 8)
+        node = RDMEM_64(ib, 16)
+        uid = RDMEM_32(ib, 24)
+        pid = RDMEM_32(ib, 32)
+        // FORGET, INTERRUPT, BATCH_FORGET take no reply.
+        IfCondition EqualTo(op, 2) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(op, 36) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(op, 42) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(op, 26) ThenBlock: {
+            FtK_DoInit(fd, unique)
+            ReturnValue(0)
+        }
+        IfCondition EqualTo(op, 38) ThenBlock: {
+            FtK_Reply(fd, unique, 0, 0)
+            ReturnValue(-1)
+        }
+        allowed = FtK_Allowed(uid, pid)
+        IfCondition EqualTo(allowed, 0) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.EACCES, 0)
+            ReturnValue(0)
+        }
+        IfCondition EqualTo(op, 1) ThenBlock: {
+            FtK_DoLookup(fd, unique, node, root)
+            ReturnValue(0)
+        }
+        IfCondition EqualTo(op, 3) ThenBlock: {
+            FtK_DoGetattr(fd, unique, node, root)
+            ReturnValue(0)
+        }
+        IfCondition EqualTo(op, 14) ThenBlock: {
+            FtK_DoOpen(fd, unique, node, root, 0)
+            ReturnValue(0)
+        }
+        IfCondition EqualTo(op, 27) ThenBlock: {
+            FtK_DoOpen(fd, unique, node, root, 1)
+            ReturnValue(0)
+        }
+        IfCondition EqualTo(op, 15) ThenBlock: {
+            FtK_DoRead(fd, unique, node, root)
+            ReturnValue(0)
+        }
+        IfCondition EqualTo(op, 28) ThenBlock: {
+            FtK_DoReaddir(fd, unique, node, root)
+            ReturnValue(0)
+        }
+        IfCondition EqualTo(op, 17) ThenBlock: {
+            FtK_DoStatfs(fd, unique)
+            ReturnValue(0)
+        }
+        // RELEASE, FSYNC, FLUSH, RELEASEDIR, FSYNCDIR: nothing is held.
+        done = 0
+        IfCondition EqualTo(op, 18) ThenBlock: { done = 1 }
+        IfCondition EqualTo(op, 20) ThenBlock: { done = 1 }
+        IfCondition EqualTo(op, 25) ThenBlock: { done = 1 }
+        IfCondition EqualTo(op, 29) ThenBlock: { done = 1 }
+        IfCondition EqualTo(op, 30) ThenBlock: { done = 1 }
+        IfCondition EqualTo(done, 1) ThenBlock: {
+            FtK_Reply(fd, unique, 0, 0)
+            ReturnValue(0)
+        }
+        change = FtK_IsChange(op)
+        IfCondition EqualTo(change, 1) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.EROFS, 0)
+            ReturnValue(0)
+        }
+        // ACCESS, xattrs and the rest: not offered. The kernel remembers
+        // ENOSYS and stops asking.
+        FtK_Reply(fd, unique, FtKErr.ENOSYS, 0)
+        ReturnValue(0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The server loop and its start
+// ---------------------------------------------------------------------------
+
+// Serves both mounts until both are gone, or until Init closes the stop
+// pipe. A request is always answered before the stop is seen. Needs
+// FtK.conn, uid, the fds and roots set; stop_r is 0 when there is none.
+Function.FtK_Serve {
+    Body: {
+        FtK.inbuf = Allocate(FtKConst.IN_SIZE)
+        FtK.outbuf = Allocate(FtKConst.OUT_SIZE)
+        FtK.selfns = Allocate(FtKConst.NS_LEN)
+        FtK_NsOf(SystemCall(RkSys.SYS_GETPID, 0, 0, 0), FtK.selfns)
+        FtK.started = FtK_WallSecs()
+        pfd = Allocate(24)
+        running = 1
+        WhileLoop EqualTo(running, 1) {
+            live = Add(FtK.users_fd, FtK.shared_fd)
+            IfCondition EqualTo(live, 0) ThenBlock: { running = 0 }
+            IfCondition EqualTo(running, 1) ThenBlock: {
+                FtK_ServeOnce(pfd)
+                IfCondition NotEqual(FtK.stop_r, 0) ThenBlock: {
+                    sv = RDMEM_16(pfd, 22)
+                    IfCondition NotEqual(sv, 0) ThenBlock: { running = 0 }
+                }
+            }
+        }
+        Deallocate(pfd, 24)
+    }
+}
+
+// One poll over the two mounts and the stop pipe, and an answer to each
+// mount that has a request. pfd holds three pollfd entries.
+Function.FtK_ServeOnce {
+    Input: pfd: Address
+    Body: {
+        MemorySet(pfd, 0, 24)
+        none = Subtract(0, 1)
+        WRMEM_32(pfd, 0, none)
+        WRMEM_32(pfd, 8, none)
+        WRMEM_32(pfd, 16, none)
+        IfCondition GreaterThan(FtK.users_fd, 0) ThenBlock: {
+            WRMEM_32(pfd, 0, FtK.users_fd)
+            WRMEM_16(pfd, 4, 1)
+        }
+        IfCondition GreaterThan(FtK.shared_fd, 0) ThenBlock: {
+            WRMEM_32(pfd, 8, FtK.shared_fd)
+            WRMEM_16(pfd, 12, 1)
+        }
+        IfCondition GreaterThan(FtK.stop_r, 0) ThenBlock: {
+            WRMEM_32(pfd, 16, FtK.stop_r)
+            WRMEM_16(pfd, 20, 1)
+        }
+        rc = SystemCall(RkSys.SYS_POLL, pfd, 3, none)
+        IfCondition GreaterThan(rc, 0) ThenBlock: {
+            ur = RDMEM_16(pfd, 6)
+            IfCondition NotEqual(ur, 0) ThenBlock: {
+                gone = FtK_Handle(FtK.users_fd, FtK.users_root)
+                IfCondition LessThan(gone, 0) ThenBlock: {
+                    SystemCall(RkSys.SYS_CLOSE, FtK.users_fd, 0, 0)
+                    FtK.users_fd = 0
+                }
+            }
+            sr = RDMEM_16(pfd, 14)
+            IfCondition NotEqual(sr, 0) ThenBlock: {
+                gone2 = FtK_Handle(FtK.shared_fd, FtK.shared_root)
+                IfCondition LessThan(gone2, 0) ThenBlock: {
+                    SystemCall(RkSys.SYS_CLOSE, FtK.shared_fd, 0, 0)
+                    FtK.shared_fd = 0
+                }
+            }
+        }
+    }
+}
+
+// Opens /dev/fuse and mounts it at path. Returns the fd, or 0.
+Function.FtK_Mount {
+    Input: path: Address
+    Output: Integer
+    Body: {
+        Rk_Mkdir(path)
+        // Close-on-exec: a program Init starts never holds the server's end.
+        flags = BitwiseOr(RkConst.O_RDWR, RkConst.O_CLOEXEC)
+        fd = SystemCall(RkSys.SYS_OPEN, "/dev/fuse", flags, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: {
+            PrintMessage("[INIT] /dev/fuse open failed\n")
+            ReturnValue(0)
+        }
+        fs = NumberToString(fd)
+        a = StringConcat("fd=", fs)
+        opts = StringConcat(a, ",rootmode=40000,user_id=0,group_id=0,allow_other")
+        // MS_NOSUID | MS_NODEV | MS_NOEXEC: documents are not programs.
+        rc = SystemCall(RkSys.SYS_MOUNT, "kanso-files", path, "fuse", 14, opts)
+        IfCondition LessThan(rc, 0) ThenBlock: {
+            PrintMessage("[INIT] kernel view mount failed: ")
+            PrintString(path)
+            PrintMessage("\n")
+            SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+            ReturnValue(0)
+        }
+        PrintMessage("[INIT] kernel view mounted: ")
+        PrintString(path)
+        PrintMessage("\n")
+        ReturnValue(fd)
+    }
+}
+
+// Mounts /users and /shared, once per boot. conn is Init's FileTree
+// connection, used here only to find the two roots. Returns 1 when either
+// mounted. Init keeps the /dev/fuse fds for every server it starts.
+Function.FtK_MountAll {
+    Input: conn: Integer
+    Output: Integer
+    Body: {
+        FtK.users_root = FileTree_Resolve(conn, "/users")
+        FtK.shared_root = FileTree_Resolve(conn, "/shared")
+        IfCondition EqualTo(FtK.users_root, 0) ThenBlock: {
+            PrintMessage("[INIT] kernel view: no /users folder\n")
+            ReturnValue(0)
+        }
+        FtK.users_fd = FtK_Mount("/users")
+        IfCondition GreaterThan(FtK.shared_root, 0) ThenBlock: {
+            FtK.shared_fd = FtK_Mount("/shared")
+        }
+        live = Add(FtK.users_fd, FtK.shared_fd)
+        IfCondition EqualTo(live, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(1)
+    }
+}
+
+// Stops the server between two requests: closing the stop pipe wakes it,
+// it answers what it read and exits. One that is still busy after three
+// seconds is killed.
+Function.FtK_Stop {
+    Body: {
+        pid = FtK.child
+        IfCondition GreaterThan(FtK.stop_w, 0) ThenBlock: {
+            SystemCall(RkSys.SYS_CLOSE, FtK.stop_w, 0, 0)
+            FtK.stop_w = 0
+        }
+        FtK.child = 0
+        IfCondition GreaterThan(pid, 0) ThenBlock: {
+            ws = Allocate(8)
+            w = 0
+            done = 0
+            WhileLoop LessThan(w, 30) {
+                MemorySet(ws, 0, 8)
+                rc = SystemCall(RkSys.SYS_WAIT4, pid, ws, RkConst.WNOHANG, 0)
+                IfCondition NotEqual(rc, 0) ThenBlock: {
+                    done = 1
+                    w = 30
+                }
+                IfCondition EqualTo(done, 0) ThenBlock: {
+                    Rk_SleepMs(100)
+                    w = Add(w, 1)
+                }
+            }
+            IfCondition EqualTo(done, 0) ThenBlock: {
+                PrintMessage("[INIT] kernel view: server busy, killed\n")
+                SystemCall(RkSys.SYS_KILL, pid, RkConst.SIGKILL, 0)
+                MemorySet(ws, 0, 8)
+                SystemCall(RkSys.SYS_WAIT4, pid, ws, 0, 0)
+            }
+            Deallocate(ws, 8)
+        }
+    }
+}
+
+// The child's side of FtK_Follow: its own FileTree connection as name,
+// then the server loop. Never returns.
+Function.FtK_ChildRun {
+    Input: name: Address
+    Body: {
+        SystemCall(RkSys.SYS_PRCTL, RkConst.PR_SET_PDEATHSIG, RkConst.SIGKILL, 0)
+        host = Rk_PgHost()
+        db = Rk_EnvOr("KANSO_PG_DB", "kanso")
+        port = Rk_EnvInt("KANSO_PG_PORT", 5432)
+        c = Login_OpenSession(host, port, db, name)
+        IfCondition EqualTo(c, 0) ThenBlock: {
+            PrintMessage("[INIT] kernel view: no FileTree session\n")
+            SystemCall(RkSys.SYS_EXIT, 1, 0, 0)
+        }
+        FtK.conn = c
+        FtK_Serve()
+        SystemCall(RkSys.SYS_EXIT, 0, 0, 0)
+    }
+}
+
+// Serves the mounts as the account on the glass: stops the server of the
+// account before, if any, and forks one for name. Returns its pid, or 0.
+Function.FtK_Follow {
+    Input: name: Address
+    Input: uid: Integer
+    Output: Integer
+    Body: {
+        FtK_Stop()
+        live = Add(FtK.users_fd, FtK.shared_fd)
+        IfCondition EqualTo(live, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(name, 0) ThenBlock: { ReturnValue(0) }
+        FtK.name = name
+        FtK.uid = uid
+        fds = Allocate(8)
+        MemorySet(fds, 0, 8)
+        rc = SystemCall(RkSys.SYS_PIPE2, fds, RkConst.O_CLOEXEC, 0)
+        IfCondition LessThan(rc, 0) ThenBlock: {
+            Deallocate(fds, 8)
+            PrintMessage("[INIT] kernel view: pipe failed\n")
+            ReturnValue(0)
+        }
+        FtK.stop_r = RDMEM_32(fds, 0)
+        FtK.stop_w = RDMEM_32(fds, 4)
+        Deallocate(fds, 8)
+        pid = SystemCall(RkSys.SYS_FORK, 0, 0, 0)
+        IfCondition EqualTo(pid, 0) ThenBlock: {
+            SystemCall(RkSys.SYS_CLOSE, FtK.stop_w, 0, 0)
+            FtK.stop_w = 0
+            FtK_ChildRun(name)
+        }
+        SystemCall(RkSys.SYS_CLOSE, FtK.stop_r, 0, 0)
+        FtK.stop_r = 0
+        IfCondition LessThan(pid, 0) ThenBlock: {
+            SystemCall(RkSys.SYS_CLOSE, FtK.stop_w, 0, 0)
+            FtK.stop_w = 0
+            PrintMessage("[INIT] kernel view: fork failed\n")
+            ReturnValue(0)
+        }
+        FtK.child = pid
+        PrintMessage("[INIT] kernel view serves ")
+        PrintString(name)
+        PrintMessage("\n")
+        ReturnValue(pid)
+    }
+}
+
+// Init's reaper hands every pid here. When it is the server, a new one
+// starts for the same account, up to ten times a boot. Returns 1 when pid
+// was the server.
+Function.FtK_Reaped {
+    Input: pid: Integer
+    Output: Integer
+    Body: {
+        IfCondition LessEqual(pid, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(pid, FtK.child) ThenBlock: { ReturnValue(0) }
+        FtK.child = 0
+        IfCondition GreaterThan(FtK.stop_w, 0) ThenBlock: {
+            SystemCall(RkSys.SYS_CLOSE, FtK.stop_w, 0, 0)
+            FtK.stop_w = 0
+        }
+        PrintMessage("[INIT] kernel view server exited\n")
+        IfCondition LessThan(FtK.restarts, 10) ThenBlock: {
+            FtK.restarts = Add(FtK.restarts, 1)
+            FtK_Follow(FtK.name, FtK.uid)
+        }
+        ReturnValue(1)
+    }
+}
