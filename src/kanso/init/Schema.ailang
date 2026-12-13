@@ -91,10 +91,8 @@ Function.Schema_Bootstrap {
         // input_server has none. 'always' restarts the process if it exits.
         Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('Tracker', 'Tracker', '/usr/bin/Tracker', true, 'always', 'app_server', 'root', 48, true, '') ON CONFLICT (name) DO NOTHING")
         Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('Deskbar', 'Deskbar', '/usr/bin/Deskbar', true, 'always', 'app_server', 'root', 50, true, '') ON CONFLICT (name) DO UPDATE SET depends_on = EXCLUDED.depends_on")
-        // Mail daemon with the desktop session. Deskbar does not publish a
-        // service socket, so the dependency is app_server. Priority 55
-        // starts it after Deskbar; InstallDeskbarIcon waits for the shelf.
-        Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('mail_daemon', 'Mail daemon', '/usr/bin/mail_daemon', true, 'always', 'app_server', 'root', 55, true, '') ON CONFLICT (name) DO NOTHING")
+        // Kanso has no built-in mail. Older databases lose the daemon row.
+        Schema_Exec(conn, "DELETE FROM services WHERE name = 'mail_daemon'")
         // Kanso's first_login: Deskbar replicants (ProcessController,
         // NetworkStatus, PowerStatus, volume) once per user. The script waits
         // for Deskbar and records that it ran.
@@ -105,7 +103,7 @@ Function.Schema_Bootstrap {
         Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('accounts', 'Accounts', '/usr/bin/Users', true, 'never', 'app_server', 'root', 62, true, 'KANSO_ACCOUNTS_AUTO=1') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, env_vars = EXCLUDED.env_vars, depends_on = EXCLUDED.depends_on, priority = EXCLUDED.priority, restart_policy = EXCLUDED.restart_policy, autostart = EXCLUDED.autostart, enabled = EXCLUDED.enabled")
         // The desktop runs as the signed-in account. Machine services
         // (network, sound, media, mounts, the database) stay as they are.
-        Schema_Exec(conn, "UPDATE services SET run_as = '@session' WHERE name IN ('registrar', 'app_server', 'input_server', 'Tracker', 'Deskbar', 'mail_daemon', 'first_login') AND run_as = 'root'")
+        Schema_Exec(conn, "UPDATE services SET run_as = '@session' WHERE name IN ('registrar', 'app_server', 'input_server', 'Tracker', 'Deskbar', 'first_login') AND run_as = 'root'")
         // Iceweasel is a child of Deskbar. The runtime dir is how
         // pipewire-alsa finds the socket. Leave a row that already has
         // an environment alone.

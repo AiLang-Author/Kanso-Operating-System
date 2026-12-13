@@ -1,1 +1,1 @@
-../kanso/mail/mail_encoding.h
+../kanso/support/mail_encoding.h

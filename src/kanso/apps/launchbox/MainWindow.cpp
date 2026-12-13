@@ -600,14 +600,8 @@ MainWindow::_AdjustLocation(BRect frame)
 void
 MainWindow::_AddDefaultButtons()
 {
-	// Mail
-	LaunchButton* button = new LaunchButton("launch button", NULL,
-		new BMessage(MSG_LAUNCH));
-	fPadView->AddButton(button);
-	button->SetTo("application/x-vnd.Be-MAIL", true);
-
 	// StyledEdit
-	button = new LaunchButton("launch button", NULL, new BMessage(MSG_LAUNCH));
+	LaunchButton* button = new LaunchButton("launch button", NULL, new BMessage(MSG_LAUNCH));
 	fPadView->AddButton(button);
 	button->SetTo("application/x-vnd.Kanso-StyledEdit", true);
 

@@ -1,1 +1,0 @@
-../kanso/mail/MailMessage.h

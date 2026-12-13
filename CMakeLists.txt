@@ -98,11 +98,6 @@ if(KANSO_BUILD_KITS)
     # Tracker kit before the Tracker and Deskbar archives that link it.
     add_subdirectory(src/kanso/kits/tracker)
 
-    # Mail kit, then the daemon that links it. The app and preference
-    # are tier-1 programs below.
-    add_subdirectory(src/kanso/kits/mail)
-    add_subdirectory(src/kanso/servers/mail)
-
     # --- Apps ---
     add_subdirectory(src/kanso/apps/Tracker)
     add_subdirectory(src/kanso/apps/Deskbar)
@@ -116,7 +111,7 @@ if(KANSO_BUILD_KITS)
         launchbox magnify mandelbrot networkstatus overlayimage pairs people
         powerstatus processcontroller pulse resedit screenshot serialconnect
         showimage stylededit sudoku switcher text_search workspaces
-        devices musiccollection poorman mediaconverter mail iceweasel
+        devices musiccollection poorman mediaconverter iceweasel
         kansodepot)
     foreach(app IN LISTS KANSO_TIER1_APPS)
         add_subdirectory(src/kanso/apps/${app})
@@ -124,7 +119,7 @@ if(KANSO_BUILD_KITS)
     set(KANSO_TIER1_PREFS
         appearance backgrounds datatranslations deskbar filetypes input keymap
         locale media network notifications screen shortcuts sounds time
-        tracker virtualmemory mail users)
+        tracker virtualmemory users)
     foreach(pref IN LISTS KANSO_TIER1_PREFS)
         add_subdirectory(src/kanso/preferences/${pref})
     endforeach()
@@ -245,17 +240,6 @@ endif()
 # has no ffmpeg.
 if(KANSO_BUILD_KITS AND TARGET kanso_be AND TARGET kanso_media_plugin)
 	add_subdirectory(src/kanso/add-ons/media/plugins)
-endif()
-
-# Mail protocol and filter add-ons. They link kanso_be, so this stays
-# after KansoShared.
-if(KANSO_BUILD_KITS AND TARGET kanso_be AND TARGET kanso_mail)
-	add_subdirectory(src/kanso/add-ons/mail_daemon)
-endif()
-
-if(KANSO_BUILD_TESTS AND KANSO_BUILD_KITS AND NOT CMAKE_CROSSCOMPILING
-		AND TARGET kanso_mail AND TARGET kanso_be AND TARGET GTest::gtest_main)
-	add_subdirectory(src/kanso/kits/mail/tests)
 endif()
 
 # Native job-cap check. The dev image is not a cross compile, and neither

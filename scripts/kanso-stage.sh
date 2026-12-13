@@ -33,12 +33,6 @@ for t in "$BUILD"/kanso-bin/*; do
 	[ "$name" = "repl_probe" ] && continue
 	put "$t" "/usr/bin/$name"
 done
-# spam_filter and Mail launch spamdbm through
-# find_directory(B_SYSTEM_BIN_DIRECTORY), which is /usr/lib/kanso/bin.
-if [ -f "$DEST/usr/bin/spamdbm" ]; then
-	mkdir -p "$DEST/usr/lib/kanso/bin"
-	ln -sfn /usr/bin/spamdbm "$DEST/usr/lib/kanso/bin/spamdbm"
-fi
 
 # App modules named by each thin executable's DT_NEEDED and RUNPATH.
 # repl_probe.so is the host test module and is not installed.
@@ -81,15 +75,6 @@ if [ -d "$BUILD/kanso-addons/input_server" ]; then
 	find "$BUILD/kanso-addons/input_server" -type f | while read -r t; do
 		rel=${t#"$BUILD/kanso-addons/input_server/"}
 		put "$t" "/usr/lib/kanso/add-ons/input_server/$rel"
-	done
-fi
-
-# Mail protocol and filter add-ons. No suffix. The daemon looks these up
-# under find_directory(B_SYSTEM_ADDONS_DIRECTORY)/mail_daemon/<kind>/.
-if [ -d "$BUILD/kanso-addons/mail_daemon" ]; then
-	find "$BUILD/kanso-addons/mail_daemon" -type f | while read -r t; do
-		rel=${t#"$BUILD/kanso-addons/mail_daemon/"}
-		put "$t" "/usr/lib/kanso/add-ons/mail_daemon/$rel"
 	done
 fi
 

@@ -102,13 +102,6 @@ kanso_cli_tool(alert)
 kanso_cli_tool(notify LIBS kanso_translation_so RDEFS notify/notify.rdef)
 kanso_cli_tool(clipboard)
 kanso_cli_tool(filepanel LIBS kanso_tracker_so)
-# Bayesian spam server. The inbound spam_filter add-on scripts this
-# program; it is not linked into the add-on. Link the mail archive by
-# path so its static kit edges are not pulled in beside libbe.
-kanso_cli_tool(spamdbm
-	LIBS $<TARGET_FILE:kanso_mail> kanso_tracker_so kanso_translation_so
-	RDEFS spamdbm/spamdbm.rdef)
-add_dependencies(spamdbm kanso_mail)
 kanso_cli_tool(trash)
 kanso_cli_tool(draggers)
 kanso_cli_tool(setdecor)

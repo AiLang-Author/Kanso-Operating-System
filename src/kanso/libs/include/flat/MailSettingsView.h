@@ -1,1 +1,0 @@
-../kanso/mail/MailSettingsView.h

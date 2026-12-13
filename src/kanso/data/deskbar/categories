@@ -28,8 +28,6 @@ applications CodyCam
 applications KansoDepot
 applications Icon-O-Matic
 applications Magnify
-applications Mail
-skip mail_daemon
 applications MediaConverter
 applications MediaPlayer
 applications MidiPlayer
@@ -74,7 +72,6 @@ preferences Time
 preferences TrackerPreferences Tracker
 preferences VirtualMemory
 preferences Users
-preferences E-mail
 preferences Bluetooth
 preferences DataTranslations
 preferences Media
