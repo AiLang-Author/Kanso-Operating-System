@@ -13,6 +13,9 @@
 
 namespace kanso {
 
+// The sandbox catalog Init writes from the VFS sandboxes table.
+constexpr const char* kSandboxCatalog = "/run/kanso/sandboxes.tab";
+
 // 1 when the catalog lists binary (id set), 0 when it does not, -1 when
 // the catalog exists but cannot be read (the caller refuses the launch).
 int JailCatalogId(const char* binary, const char* catalog, std::string* id);

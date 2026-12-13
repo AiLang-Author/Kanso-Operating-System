@@ -59,8 +59,7 @@ manager and no policy framework.
 Init builds jails in **`kanso-jaild`**, a small C++ program that Init
 starts at boot through the machine service table, running as root.
 PID 1 never mounts, unshares or execs for an app. The launcher builds
-the jail itself; libkanso's old in-process jail (`sandbox_jail.cpp`) is
-no longer called and is deleted at the end of J1.
+the jail itself. libkanso has no in-process jail.
 
 - It listens on one abstract socket, `@kanso/init/jail`.
 - It does no parsing or filesystem work in the listening process. Each
@@ -90,8 +89,7 @@ no longer called and is deleted at the end of J1.
   app's launch stub (`Iceweasel`), which does not run inside the jail.
 
 `load_image` in libkanso sends the request when the binary has a
-catalog row. The in-process jail (`JailEnter` after `fork` in
-`load_image`) is removed.
+catalog row.
 
 ## Building a jail
 

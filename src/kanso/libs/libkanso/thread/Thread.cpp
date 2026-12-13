@@ -11,7 +11,6 @@
 #include "thread/team.h"
 #include "thread/Futex.h"
 #include "thread/jail_client.h"
-#include "thread/sandbox_jail.h"
 
 #include <OS.h>
 #include <image.h>
@@ -2037,39 +2036,12 @@ send_signal(thread_id threadID, unsigned int signal)
 	return B_OK;
 }
 
-// One byte on the ready pipe, then the resume byte. A jail failure writes
-// 1 and the errno on the status pipe and does not exec. An unsandboxed
-// child writes 0 and then blocks on the resume byte, as before.
+// One byte on the ready pipe, then the resume byte, then exec. A jailed
+// binary never comes here: JailClientRun stands in for it (JAIL-001).
 [[noreturn]] static void
 ExecSuspended(int resumeRead, int statusWrite, int readyWrite,
-	const kanso::JailPod* pod, const char* path, char* const* argv,
-	char* const* envp)
+	const char* path, char* const* argv, char* const* envp)
 {
-	if (pod != nullptr && pod->active) {
-		if (kanso::JailEnter(pod) != 0) {
-			int err = errno;
-			if (err == 0)
-				err = EIO;
-			char fail = 1;
-			ssize_t w;
-			do {
-				w = write(readyWrite, &fail, 1);
-			} while (w < 0 && errno == EINTR);
-			const char* cursor = reinterpret_cast<const char*>(&err);
-			size_t left = sizeof(err);
-			while (left > 0) {
-				ssize_t n = write(statusWrite, cursor, left);
-				if (n < 0) {
-					if (errno == EINTR)
-						continue;
-					break;
-				}
-				cursor += n;
-				left -= static_cast<size_t>(n);
-			}
-			_exit(127);
-		}
-	}
 	char ok = 0;
 	ssize_t readyWrote;
 	do {
@@ -2191,7 +2163,7 @@ load_image(int32 argc, const char** argv, const char** env)
 				kanso::JailClientRun(resumePipe[0], statusPipe[1], readyPipe[1],
 					jailRequest.data(), jailRequest.size());
 			}
-			ExecSuspended(resumePipe[0], statusPipe[1], readyPipe[1], nullptr,
+			ExecSuspended(resumePipe[0], statusPipe[1], readyPipe[1],
 				argPtrs[0], argPtrs.data(), envPtrs.data());
 		}
 

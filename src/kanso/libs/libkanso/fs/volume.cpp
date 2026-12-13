@@ -298,7 +298,7 @@ prune_labels(const std::vector<Mount>& mounts)
 
 // A real label is kept, including a volume that is genuinely named "Root".
 // An empty label on "/" is Kanso. Any other empty label is the last path
-// component. Never the hardcoded names Root or Kanso.
+// component. Never the hardcoded names Root or Haiku.
 static std::string
 desktop_volume_name(const std::string& point, const std::string& label)
 {

@@ -331,7 +331,7 @@ TEST_F(L5_Fs, VolumeAndBirthTime)
 	struct fs_info rootInfo;
 	ASSERT_EQ(fs_stat_dev(dev_for_path("/"), &rootInfo), 0);
 	EXPECT_STRNE(rootInfo.volume_name, "Root");
-	EXPECT_STRNE(rootInfo.volume_name, "Kanso");
+	EXPECT_STRNE(rootInfo.volume_name, "Haiku");
 	EXPECT_NE(rootInfo.volume_name[0], '\0');
 
 	bool saw = false;
