@@ -155,17 +155,17 @@ the affected node, so the kernel's caches drop stale names and pages.
 ## Agents and the rest of the filesystem
 
 The mount makes documents reachable only through FileTree. Claude Code and
-Grok run unjailed today (your decision), so they can still reach anything
-else their uid can: `/tmp`, `/data/users/<name>/.local`, the system files.
-Confining them to FileTree plus a read-only system means running them in
-the jail's mount namespace with the document mount granted. That is a
-separate decision and is not part of phases K1–K5.
+Grok stay unjailed (decided 2026-12-13): they are trusted development
+tools and reach whatever else their uid can, such as `/tmp`, the system
+files and `/data/users/<name>/.local`. Their documents go through
+FileTree like everyone's. A jailed agent view (the jail's mount namespace
+with the document mount granted) is outside phases K1–K5.
 
 ## Phases
 
 | Phase | Delivers | Done when |
 |---|---|---|
-| K1 | Kernel option; Init opens `/dev/fuse`, mounts `/users`, forks the server; `INIT`, `LOOKUP`, `GETATTR`, `READDIR`, `OPEN`, `READ`, `RELEASE`, `STATFS`. | `ls`, `cat`, `less`, `grep -r` in `/users/<name>` show what Tracker shows; files over 1 MiB read whole. |
+| K1 | Kernel option; Init opens `/dev/fuse`, mounts `/users` and `/shared`, forks the server; `INIT`, `LOOKUP`, `GETATTR`, `READDIR`, `OPEN`, `READ`, `RELEASE`, `STATFS`. | `ls`, `cat`, `less`, `grep -r` in `/users/<name>` and `/shared` show what Tracker shows; files over 1 MiB read whole. |
 | K2 | Writes: `CREATE`, `WRITE`, `SETATTR` (size, times), `MKDIR`, `UNLINK`, `RMDIR`, `RENAME`, `FSYNC`, `FLUSH`; `FileTree_ReadAt` / `WriteAt` / `Truncate`. | `vim` and `nano` save, `git init && git commit` work in `/users/<name>`; a file saved in vim keeps its Kanso attributes. |
 | K3 | xattrs to `file_attributes`; symlinks. | `setfattr -n user.x` shows in Tracker's attributes and the reverse. |
 | K4 | Invalidation notifications; server restart on the kept descriptor; `HOME=/users/<name>`; move of `/data/users/<name>` documents. | A file saved in StyledEdit shows in `cat` at once; killing the server loses no mount. |
@@ -193,9 +193,12 @@ separate decision and is not part of phases K1–K5.
   security applies as for the socket.
 - A crash in the server costs requests in flight, not the mount or Init.
 
-## Open questions
+## Decided
 
-1. `/shared`: mount it now with `/users`, or in K4?
-2. The jailed agent view (see "Agents"): wanted, and when?
-3. Large-file throughput: a later `FUSE_SPLICE` path, or plain reads until
-   it shows up in a profile?
+- `/shared` mounts in K1, with `/users`.
+- Claude Code and Grok stay unjailed (see "Agents").
+
+## Open question
+
+- Large-file throughput: a later `FUSE_SPLICE` path, or plain reads until
+  it shows up in a profile?
