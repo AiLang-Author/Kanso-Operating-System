@@ -14,7 +14,7 @@ resource app_version {
 	internal = 1,
 
 	short_info = "KansoDepot",
-	long_info = "KansoDepot ©2013-2026 Haiku"
+	long_info = "KansoDepot ©2013-2026 Haiku, Inc."
 };
 
 resource file_types message {
