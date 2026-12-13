@@ -120,7 +120,7 @@ TBarMenuBar::TBarMenuBar(BRect frame, const char* name, TBarView* barView)
 	BBitmap* icon = NULL;
 	size_t dataSize;
 	const void* data = AppResSet()->FindResource(B_VECTOR_ICON_TYPE,
-		R_SwordLogoBitmap, &dataSize);
+		R_StartButtonIcon, &dataSize);
 	if (data != NULL) {
 		// seems valid, scale bitmap according to be_bold_font size
 		float width = std::max(63.f, ceilf(63 * be_bold_font->Size() / 12.f));

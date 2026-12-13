@@ -1,5 +1,5 @@
 enum {
-	R_SwordLogoBitmap = 14,
+	R_StartButtonIcon = 14,
 	R_LargeNewGroupIcon = 16,
 	R_SmallNewGroupIcon = 17,
 	R_TeamIcon = 18,

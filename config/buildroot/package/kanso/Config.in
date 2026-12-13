@@ -24,6 +24,7 @@ config BR2_PACKAGE_KANSO_KITS
 	select BR2_PACKAGE_JPEG_TURBO
 	select BR2_PACKAGE_TIFF
 	select BR2_PACKAGE_WEBP
+	select BR2_PACKAGE_LIBCURL
 	help
 	  Also build the Kanso kits as shared libraries (libbe.so,
 	  libbnetapi.so, libtracker.so, libtranslation.so) and link
