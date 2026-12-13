@@ -208,6 +208,19 @@ ask_init(const char* cmd)
 
 
 status_t
+DeskbarSwitchUser(char* error, size_t errorLen)
+{
+	if (ask_init("SWITCH\n")) {
+		set_error(error, errorLen, "");
+		return B_OK;
+	}
+	set_error(error, errorLen,
+		"Switch user did not start. The system did not answer.");
+	return B_ERROR;
+}
+
+
+status_t
 DeskbarSleep(bool hibernate, char* error, size_t errorLen)
 {
 	status_t ready = DeskbarCanSleep(hibernate, error, errorLen);

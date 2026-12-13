@@ -695,6 +695,21 @@ TBarApp::MessageReceived(BMessage* message)
 			fSwitcherMessenger.SendMessage(message);
 			break;
 
+		case kSwitchUser:
+		{
+			// The desktop stays as it is, frozen behind the lock, so
+			// there is nothing to confirm.
+			char error[256];
+			if (DeskbarSwitchUser(error, sizeof(error)) != B_OK) {
+				BAlert* failed = new BAlert("power",
+					error[0] != '\0' ? error : "Switch user did not start.",
+					"OK", NULL, NULL, B_WIDTH_AS_USUAL, B_STOP_ALERT);
+				failed->SetFlags(failed->Flags() | B_CLOSE_ON_ESCAPE);
+				failed->Go();
+			}
+			break;
+		}
+
 		case kSuspendSystem:
 		case kHibernateSystem:
 		{

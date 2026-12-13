@@ -6,10 +6,16 @@
 // media, mounts. Each signed-in account gets a session daemon
 // (KANSO_SVC_SCOPE=session) that runs the desktop as that account.
 //
-// One row per signed-in account, 64 bytes:
+// One row per signed-in account, 128 bytes:
 //   0 uid, 8 name, 16 console (VT), 24 daemon pid, 32 daemon restarts,
-//   40 state (Sess.ACTIVE on the glass, Sess.FROZEN set aside)
+//   40 state (Sess.ACTIVE on the glass, Sess.FROZEN set aside),
+//   48 file connection (the account's PG role), 56 display file PID 1
+//   keeps while the session is set aside (-1 when none), 64 cgroup path
 // At most Sess.MAX rows. One row is active at a time.
+//
+// Each session daemon runs in /sys/fs/cgroup/kanso/session-<uid>, and
+// every process it starts stays there. Setting a session aside freezes
+// that cgroup (cgroup.freeze); bringing it back thaws it.
 // Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
 
 LibraryImport.Arena
@@ -28,7 +34,7 @@ FixedPool.Sess {
 
 FixedPool.SessConst {
     "MAX":     Initialize=8
-    "ROW":     Initialize=64
+    "ROW":     Initialize=128
     "ACTIVE":  Initialize=1
     "FROZEN":  Initialize=2
     "RESTARTS": Initialize=10
@@ -89,6 +95,153 @@ Function.Sess_ClearDaemon {
     Body: {
         row = Sess_Row(i)
         WRMEM_64(row, 24, 0)
+    }
+}
+
+Function.Sess_Vt {
+    Input: i: Integer
+    Output: Integer
+    Body: {
+        row = Sess_Row(i)
+        ReturnValue(RDMEM_64(row, 16))
+    }
+}
+
+Function.Sess_Conn {
+    Input: i: Integer
+    Output: Integer
+    Body: {
+        row = Sess_Row(i)
+        ReturnValue(RDMEM_64(row, 48))
+    }
+}
+
+Function.Sess_SetConn {
+    Input: i: Integer
+    Input: conn: Integer
+    Body: {
+        row = Sess_Row(i)
+        WRMEM_64(row, 48, conn)
+    }
+}
+
+Function.Sess_Card {
+    Input: i: Integer
+    Output: Integer
+    Body: {
+        row = Sess_Row(i)
+        ReturnValue(RDMEM_64(row, 56))
+    }
+}
+
+Function.Sess_SetCard {
+    Input: i: Integer
+    Input: fd: Integer
+    Body: {
+        row = Sess_Row(i)
+        WRMEM_64(row, 56, fd)
+    }
+}
+
+// The row on the glass, or -1.
+Function.Sess_Active {
+    Output: Integer
+    Body: {
+        i = 0
+        WhileLoop LessThan(i, Sess.count) {
+            row = Sess_Row(i)
+            IfCondition EqualTo(RDMEM_64(row, 40), SessConst.ACTIVE) ThenBlock: { ReturnValue(i) }
+            i = Add(i, 1)
+        }
+        ReturnValue(-1)
+    }
+}
+
+// The file connection of the account with this uid, or 0.
+Function.Sess_ConnForUid {
+    Input: uid: Integer
+    Output: Integer
+    Body: {
+        i = Sess_FindUid(uid)
+        IfCondition LessThan(i, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(Sess_Conn(i))
+    }
+}
+
+// The cgroup a session's processes live in.
+Function.Sess_CgroupPath {
+    Input: uid: Integer
+    Output: Address
+    Body: {
+        us = NumberToString(uid)
+        path = StringConcat("/sys/fs/cgroup/kanso/session-", us)
+        ReturnValue(path)
+    }
+}
+
+// Write value to one cgroup file. Returns the write result.
+Function.Sess_WriteKnob {
+    Input: dir: Address
+    Input: knob: Address
+    Input: value: Address
+    Output: Integer
+    Body: {
+        a = StringConcat(dir, "/")
+        path = StringConcat(a, knob)
+        fd = SystemCall(RkSys.SYS_OPEN, path, 1, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(fd) }
+        n = StringLength(value)
+        rc = SystemCall(RkSys.SYS_WRITE, fd, value, n)
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        ReturnValue(rc)
+    }
+}
+
+// Freeze (on 1) or thaw (on 0) one session and mark its row.
+Function.Sess_Freeze {
+    Input: i: Integer
+    Input: on: Integer
+    Body: {
+        row = Sess_Row(i)
+        cg = RDMEM_64(row, 64)
+        value = "0"
+        state = SessConst.ACTIVE
+        IfCondition EqualTo(on, 1) ThenBlock: {
+            value = "1"
+            state = SessConst.FROZEN
+        }
+        IfCondition NotEqual(cg, 0) ThenBlock: {
+            rc = Sess_WriteKnob(cg, "cgroup.freeze", value)
+            IfCondition LessThan(rc, 0) ThenBlock: {
+                PrintMessage("[INIT] cgroup.freeze ")
+                PrintString(value)
+                PrintMessage(" failed ")
+                PrintNumber(rc)
+                PrintMessage("\n")
+            }
+        }
+        WRMEM_64(row, 40, state)
+        PrintMessage("[INIT] session ")
+        PrintString(RDMEM_64(row, 8))
+        IfCondition EqualTo(on, 1) ThenBlock: { PrintMessage(" frozen\n") }
+        IfCondition EqualTo(on, 0) ThenBlock: { PrintMessage(" thawed\n") }
+    }
+}
+
+// Thaw every frozen session so its processes can take a signal.
+Function.Sess_ThawAll {
+    Body: {
+        i = 0
+        WhileLoop LessThan(i, Sess.count) {
+            row = Sess_Row(i)
+            IfCondition EqualTo(RDMEM_64(row, 40), SessConst.FROZEN) ThenBlock: {
+                cg = RDMEM_64(row, 64)
+                IfCondition NotEqual(cg, 0) ThenBlock: {
+                    Sess_WriteKnob(cg, "cgroup.freeze", "0")
+                }
+            }
+            i = Add(i, 1)
+        }
     }
 }
 
@@ -211,10 +364,12 @@ Function.Sess_DaemonEnv {
     }
 }
 
-// fork and exec one kanso-svc as root in its own session. Returns the pid,
+// fork and exec one kanso-svc as root in its own session, inside cgroup
+// cg when cg is not 0. Returns the pid,
 // or 0 when the binary is missing or fork failed.
 Function.Sess_SpawnDaemon {
     Input: envp: Address
+    Input: cg: Address
     Output: Integer
     Body: {
         path = Rk_EnvOr("KANSO_SVC_BIN", "/usr/sbin/kanso-svc")
@@ -228,6 +383,9 @@ Function.Sess_SpawnDaemon {
         WRMEM_64(argv, 0, path)
         pid = SystemCall(RkSys.SYS_FORK, 0, 0, 0)
         IfCondition EqualTo(pid, 0) ThenBlock: {
+            IfCondition NotEqual(cg, 0) ThenBlock: {
+                Sess_WriteKnob(cg, "cgroup.procs", "0")
+            }
             SystemCall(RkSys.SYS_SETSID, 0, 0, 0)
             SystemCall(RkSys.SYS_EXECVE, path, argv, envp)
             SystemCall(RkSys.SYS_EXIT, RkConst.EXIT_EXEC, 0, 0)
@@ -241,7 +399,7 @@ Function.Sess_StartMachine {
     Output: Integer
     Body: {
         envp = Sess_DaemonEnv("machine", 0, "")
-        pid = Sess_SpawnDaemon(envp)
+        pid = Sess_SpawnDaemon(envp, 0)
         IfCondition GreaterThan(pid, 0) ThenBlock: {
             PrintMessage("[INIT] machine kanso-svc PID=")
             PrintNumber(pid)
@@ -260,7 +418,8 @@ Function.Sess_StartDaemon {
         uid = RDMEM_64(row, 0)
         name = RDMEM_64(row, 8)
         envp = Sess_DaemonEnv("session", uid, name)
-        pid = Sess_SpawnDaemon(envp)
+        cg = RDMEM_64(row, 64)
+        pid = Sess_SpawnDaemon(envp, cg)
         IfCondition GreaterThan(pid, 0) ThenBlock: {
             PrintMessage("[INIT] session kanso-svc for ")
             PrintString(name)
@@ -274,7 +433,7 @@ Function.Sess_StartDaemon {
 }
 
 // Add the account as the active session on console vt and start its
-// desktop. The machine daemon starts with the first session. Returns the
+// desktop. The caller has already set the previous active row aside. The machine daemon starts with the first session. Returns the
 // row, or -1 when the table is full.
 Function.Sess_Begin {
     Input: name: Address
@@ -294,6 +453,11 @@ Function.Sess_Begin {
         WRMEM_64(row, 8, name)
         WRMEM_64(row, 16, vt)
         WRMEM_64(row, 40, SessConst.ACTIVE)
+        WRMEM_64(row, 56, -1)
+        cg = Sess_CgroupPath(uid)
+        Rk_Mkdir("/sys/fs/cgroup/kanso")
+        Rk_Mkdir(cg)
+        WRMEM_64(row, 64, cg)
         Sess.count = Add(i, 1)
         Sess_StartDaemon(i)
         IfCondition EqualTo(Sess.machine_pid, 0) ThenBlock: {

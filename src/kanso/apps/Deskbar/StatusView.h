@@ -45,6 +45,7 @@ All rights reserved.
 
 #include "BarView.h"
 #include "TimeView.h"
+#include "UserView.h"
 
 
 //#define FULL_MODE
@@ -150,6 +151,8 @@ private:
 				void				MoveItem(entry_ref*, ino_t toDirectory);
 #endif
 
+				BPoint				TrayOrigin();
+				void				PlaceUser();
 				BPoint				LocationForReplicant(int32 index,
 										float replicantWidth);
 				BShelf*				Shelf() const;
@@ -160,6 +163,7 @@ private:
 	friend class TBarView;
 
 				TTimeView*			fTime;
+				TUserView*			fUser;
 				TBarView*			fBarView;
 				TReplicantShelf*	fShelf;
 				BRect				fRightBottomReplicant;

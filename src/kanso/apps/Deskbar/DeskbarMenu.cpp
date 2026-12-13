@@ -298,6 +298,11 @@ TDeskbarMenu::AddStandardDeskbarMenuItems()
 
 	shutdownMenu->AddSeparatorItem();
 
+	item = new BMenuItem(B_TRANSLATE("Switch user"),
+		new BMessage(kSwitchUser));
+	item->SetEnabled(!dragging);
+	shutdownMenu->AddItem(item);
+
 	item = new BMenuItem(B_TRANSLATE("Suspend"),
 		new BMessage(kSuspendSystem));
 	item->SetEnabled(!dragging);
@@ -372,6 +377,7 @@ TDeskbarMenu::ResetTargets()
 				case kRebootSystem:
 				case kSuspendSystem:
 				case kHibernateSystem:
+				case kSwitchUser:
 				case kShutdownSystem:
 				case kRealignReplicants:
 				case kShowHideTime:

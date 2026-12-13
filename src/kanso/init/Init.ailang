@@ -72,6 +72,7 @@ FixedPool.InitRun {
     "offer_pass":  Initialize=0, CanChange=True
     "login_ok":    Initialize=0, CanChange=True
     "lock_armed":  Initialize=0, CanChange=True
+    "lock_switch": Initialize=0, CanChange=True
     "session_uid": Initialize=-1, CanChange=True
     "session_vt":  Initialize=0, CanChange=True
     "dev_fd":      Initialize=0, CanChange=True
@@ -115,6 +116,8 @@ Function.Init_MountAll {
         Rk_Mkdir("/run")
         Init_Mount("proc", "/proc", "proc")
         Init_Mount("sysfs", "/sys", "sysfs")
+        // Each session runs in its own cgroup so it can be frozen.
+        Init_Mount("cgroup2", "/sys/fs/cgroup", "cgroup2")
         Init_Mount("devtmpfs", "/dev", "devtmpfs")
         Init_Mount("tmpfs", "/tmp", "tmpfs")
         Rk_Mkdir("/dev/shm")
@@ -971,13 +974,11 @@ Function.Init_FileSession {
     }
 }
 
-// Everything the session's uid needs from PID 1 before kanso-svc starts
-// its services: the active-uid file the port layer reads, a runtime
-// directory, the console it owns, and the device socket.
-Function.Init_SessionSetup {
+// The files that name the account on the glass: the active-uid file the
+// port layer reads and the account's runtime directory.
+Function.Init_SessionFiles {
+    Input: uid: Integer
     Body: {
-        uid = InitRun.session_uid
-        IfCondition LessEqual(uid, 0) ThenBlock: { ReturnValue(0) }
         us = NumberToString(uid)
         Rk_Mkdir("/run/kanso")
         wrote = Rk_WriteFile("/run/kanso/active-uid", us)
@@ -989,6 +990,17 @@ Function.Init_SessionSetup {
         Rk_Mkdir(rdir)
         SystemCall(RkSys.SYS_CHOWN, rdir, uid, uid)
         SystemCall(RkSys.SYS_CHMOD, rdir, 448, 0)
+    }
+}
+
+// Everything the session's uid needs from PID 1 before kanso-svc starts
+// its services: the session files, the console it owns, and the device
+// and account sockets.
+Function.Init_SessionSetup {
+    Body: {
+        uid = InitRun.session_uid
+        IfCondition LessEqual(uid, 0) ThenBlock: { ReturnValue(0) }
+        Init_SessionFiles(uid)
         tfd = SystemCall(2, "/dev/tty0", 258, 0)
         IfCondition GreaterEqual(tfd, 0) ThenBlock: {
             InitRun.session_vt = Init_ConsoleActive(tfd)
@@ -1050,6 +1062,8 @@ Function.Init_StopPid {
 // machine service never outlives the desktop it draws on by much.
 Function.Init_StopDaemons {
     Body: {
+        // A frozen process holds a signal until it is thawed.
+        Sess_ThawAll()
         n = Sess_Count()
         i = 0
         WhileLoop LessThan(i, n) {
@@ -1204,6 +1218,10 @@ Function.Init_LockScreen {
         IfCondition EqualTo(name, 0) ThenBlock: { name = "admin" }
         user_env = StringConcat("KANSO_LOGIN_USER=", name)
         WRMEM_64(envp, 48, user_env)
+        // Switch user opens the lock with an empty name to fill in.
+        IfCondition EqualTo(InitRun.lock_switch, 1) ThenBlock: {
+            WRMEM_64(envp, 56, "KANSO_LOGIN_SWITCH=1")
+        }
         code = Init_Exec(path, argv, envp, -1, 0, -1)
         PrintMessage("[INIT] lock child ")
         PrintNumber(code)
@@ -1330,6 +1348,120 @@ Function.Init_Suspend {
     }
 }
 
+// Put row i on the glass as far as PID 1 is concerned: the session
+// fields every socket checks, and the files that name the account.
+Function.Init_Activate {
+    Input: i: Integer
+    Body: {
+        InitRun.session = Sess_Name(i)
+        InitRun.session_uid = Sess_Uid(i)
+        InitRun.session_vt = Sess_Vt(i)
+        InitRun.sys_conn = Sess_Conn(i)
+        Init_SessionFiles(InitRun.session_uid)
+        Init_WriteSessionUser(InitRun.session)
+    }
+}
+
+// Set the session on the glass aside: revoke its input files, keep its
+// display file in its row, and freeze its cgroup. Returns the row, or -1.
+Function.Init_SetAside {
+    Output: Integer
+    Body: {
+        cur = Sess_Active()
+        IfCondition LessThan(cur, 0) ThenBlock: { ReturnValue(-1) }
+        n = Dev_RevokeInputs()
+        PrintMessage("[INIT] switch: revoked ")
+        PrintNumber(n)
+        PrintMessage(" input files\n")
+        card = Dev_TakeCard()
+        Sess_SetCard(cur, card)
+        Sess_Freeze(cur, 1)
+        ReturnValue(cur)
+    }
+}
+
+// Bring row i back to the glass: thaw it, give its display file back to
+// PID 1 and set master on it. Returns the row's console.
+Function.Init_BringBack {
+    Input: i: Integer
+    Output: Integer
+    Body: {
+        Init_Activate(i)
+        Dev_PutCard(Sess_Card(i))
+        Sess_SetCard(i, -1)
+        Sess_Freeze(i, 0)
+        Dev_SetMaster()
+        ReturnValue(Sess_Vt(i))
+    }
+}
+
+// Start a new session for name on the console the lock screen is on.
+// Returns the row, or -1 when the file connection did not open.
+Function.Init_StartSession {
+    Input: name: Address
+    Input: uid: Integer
+    Output: Integer
+    Body: {
+        vt = 0
+        tfd = SystemCall(2, "/dev/tty0", 258, 0)
+        IfCondition GreaterEqual(tfd, 0) ThenBlock: {
+            vt = Init_ConsoleActive(tfd)
+            // KDSETMODE KD_TEXT: the lock picture left the console in
+            // graphics mode; the new desktop sets its own.
+            SystemCall(16, tfd, 19258, 0)
+            SystemCall(3, tfd, 0, 0)
+        }
+        InitRun.session = name
+        c = Init_FileSession()
+        IfCondition EqualTo(c, 0) ThenBlock: { ReturnValue(-1) }
+        InitRun.session_uid = uid
+        InitRun.session_vt = vt
+        InitRun.sys_conn = c
+        Init_SessionFiles(uid)
+        row = Sess_Begin(name, uid, vt)
+        IfCondition LessThan(row, 0) ThenBlock: {
+            PG_Disconnect(c)
+            ReturnValue(-1)
+        }
+        Sess_SetConn(row, c)
+        PrintMessage("[INIT] switch: new session for ")
+        PrintString(name)
+        PrintMessage(" on console ")
+        PrintNumber(vt)
+        PrintMessage("\n")
+        ReturnValue(row)
+    }
+}
+
+// The lock screen accepted another account. Set the current session
+// aside and bring name's session to the glass, starting it when it is
+// not signed in yet. conn is PID 1's own connection. Returns the console
+// to switch to, 0 to stay on the lock console where the new desktop
+// starts, or -1 when the previous session is back on the glass and must
+// be locked again.
+Function.Init_SwitchTo {
+    Input: name: Address
+    Input: conn: Integer
+    Output: Integer
+    Body: {
+        uid = Pw_SessionUid(conn, name)
+        cur = Init_SetAside()
+        t = Sess_FindUid(uid)
+        IfCondition GreaterEqual(t, 0) ThenBlock: {
+            PrintMessage("[INIT] switch: back to ")
+            PrintString(name)
+            PrintMessage("\n")
+            vt = Init_BringBack(t)
+            ReturnValue(vt)
+        }
+        row = Init_StartSession(name, uid)
+        IfCondition GreaterEqual(row, 0) ThenBlock: { ReturnValue(0) }
+        PrintMessage("[INIT] switch: session did not start\n")
+        IfCondition GreaterEqual(cur, 0) ThenBlock: { Init_BringBack(cur) }
+        ReturnValue(-1)
+    }
+}
+
 // The lock picture. With sleep 1 the console moves to the lock VT, the
 // machine suspends, and the picture is drawn on wake.
 Function.Init_ResumeLock {
@@ -1361,6 +1493,7 @@ Function.Init_ResumeLock {
             Init_Suspend()
         }
         owner = InitRun.session
+        target = 0
         again = 1
         WhileLoop EqualTo(again, 1) {
             code = Init_LockScreen()
@@ -1379,12 +1512,13 @@ Function.Init_ResumeLock {
                 ouser = InitRun.offer_user
                 opass = InitRun.offer_pass
                 valid = 0
-                // Only the owner of this session unlocks it.
+                // The owner unlocks this session. Any other account with
+                // its own password switches to its own session.
                 mine = 0
                 IfCondition NotEqual(owner, 0) ThenBlock: {
                     mine = Rk_StrEq(ouser, owner)
                 }
-                IfCondition And(NotEqual(conn, 0), EqualTo(mine, 1)) ThenBlock: {
+                IfCondition NotEqual(conn, 0) ThenBlock: {
                     ident = VFS_Schema_IdentOk(ouser)
                     IfCondition EqualTo(ident, 1) ThenBlock: {
                         valid = Login_Validate(conn, ouser, opass)
@@ -1392,8 +1526,20 @@ Function.Init_ResumeLock {
                 }
                 Seed_Wipe(opass)
                 InitRun.offer_pass = 0
-                IfCondition EqualTo(valid, 1) ThenBlock: {
+                IfCondition And(EqualTo(valid, 1), EqualTo(mine, 1)) ThenBlock: {
                     PrintMessage("[INIT] lock accepted\n")
+                    again = 0
+                }
+                IfCondition And(EqualTo(valid, 1), EqualTo(mine, 0)) ThenBlock: {
+                    // A desktop account has a uid from 1000 up.
+                    tuid = Pw_SessionUid(conn, ouser)
+                    IfCondition LessThan(tuid, 1000) ThenBlock: { valid = 0 }
+                }
+                IfCondition And(EqualTo(valid, 1), EqualTo(mine, 0)) ThenBlock: {
+                    PrintMessage("[INIT] switch accepted ")
+                    PrintString(ouser)
+                    PrintMessage("\n")
+                    target = ouser
                     again = 0
                 }
                 IfCondition EqualTo(valid, 0) ThenBlock: {
@@ -1403,14 +1549,29 @@ Function.Init_ResumeLock {
                 }
             }
         }
-        // Master is back before the console is, so the desktop finds it
-        // when it reclaims the screen.
-        Dev_SetMaster()
-        Init_ConsoleHome(home)
+        go = -1
+        relock = 0
+        IfCondition NotEqual(target, 0) ThenBlock: {
+            go = Init_SwitchTo(target, conn)
+            IfCondition GreaterThan(go, 0) ThenBlock: {
+                Init_ConsoleHome(go)
+            }
+            IfCondition LessThan(go, 0) ThenBlock: { relock = 1 }
+        }
+        IfCondition LessThan(go, 0) ThenBlock: {
+            // Master is back before the console is, so the desktop finds
+            // it when it reclaims the screen.
+            Dev_SetMaster()
+            Init_ConsoleHome(home)
+        }
         IfCondition NotEqual(conn, 0) ThenBlock: {
             PG_Disconnect(conn)
         }
         InitRun.lock_armed = 0
+        InitRun.lock_switch = 0
+        // The other account did not get a desktop: the one behind the
+        // lock is locked again at once.
+        IfCondition EqualTo(relock, 1) ThenBlock: { InitRun.lock_armed = 1 }
     }
 }
 
@@ -1463,6 +1624,10 @@ Function.Init_Watchdog {
             }
             IfCondition EqualTo(act, 4) ThenBlock: {
                 InitRun.lock_armed = 2
+            }
+            IfCondition EqualTo(act, 5) ThenBlock: {
+                InitRun.lock_switch = 1
+                InitRun.lock_armed = 1
             }
             IfCondition And(GreaterThan(act, 0), LessThan(act, 3)) ThenBlock: {
                 Init_Shutdown(act)
@@ -1861,7 +2026,10 @@ Function.Init_Boot {
         Init_SessionSetup()
         skip = Rk_EnvSet("KANSO_SKIP_DAEMON")
         IfCondition EqualTo(skip, 0) ThenBlock: {
-            Sess_Begin(InitRun.session, InitRun.session_uid, InitRun.session_vt)
+            row = Sess_Begin(InitRun.session, InitRun.session_uid, InitRun.session_vt)
+            IfCondition GreaterEqual(row, 0) ThenBlock: {
+                Sess_SetConn(row, InitRun.sys_conn)
+            }
         }
         Init_Watchdog()
     }

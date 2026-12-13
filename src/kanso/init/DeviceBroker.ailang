@@ -14,6 +14,11 @@
 // the lock takes the console and sets it again before the desktop's
 // console comes back. The session holds master only while it is on the
 // glass.
+//
+// PID 1 also keeps the input files it handed out. When the lock screen
+// sets a session aside for another account, PID 1 revokes them
+// (EVIOCREVOKE): the frozen session reads nothing the next account types,
+// and its desktop opens fresh files when it is back on the glass.
 // Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
 
 LibraryImport.Arena
@@ -24,7 +29,66 @@ Import.Util
 Import.Control
 
 FixedPool.DevRun {
-    "card": Initialize=-1, CanChange=True
+    "card":    Initialize=-1, CanChange=True
+    "inputs":  Initialize=0, CanChange=True
+    "ninputs": Initialize=0, CanChange=True
+}
+
+FixedPool.DevConst {
+    "MAX_INPUTS":    Initialize=32
+    "EVIOCREVOKE":   Initialize=1074021777
+}
+
+// Keep a handed-out input file so it can be revoked later.
+Function.Dev_KeepInput {
+    Input: fd: Integer
+    Body: {
+        IfCondition EqualTo(DevRun.inputs, 0) ThenBlock: {
+            DevRun.inputs = Allocate(Multiply(DevConst.MAX_INPUTS, 8))
+        }
+        IfCondition GreaterEqual(DevRun.ninputs, DevConst.MAX_INPUTS) ThenBlock: {
+            PrintMessage("[INIT] input table full\n")
+            SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+            ReturnValue(0)
+        }
+        WRMEM_64(DevRun.inputs, Multiply(DevRun.ninputs, 8), fd)
+        DevRun.ninputs = Add(DevRun.ninputs, 1)
+    }
+}
+
+// Revoke every input file the active session holds. Returns the count.
+Function.Dev_RevokeInputs {
+    Output: Integer
+    Body: {
+        n = DevRun.ninputs
+        i = 0
+        WhileLoop LessThan(i, n) {
+            fd = RDMEM_64(DevRun.inputs, Multiply(i, 8))
+            SystemCall(16, fd, DevConst.EVIOCREVOKE, 0)
+            SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+            i = Add(i, 1)
+        }
+        DevRun.ninputs = 0
+        ReturnValue(n)
+    }
+}
+
+// Hand the kept display file to the session table. PID 1 holds no
+// display file for the active session until the next one is put back.
+Function.Dev_TakeCard {
+    Output: Integer
+    Body: {
+        fd = DevRun.card
+        DevRun.card = -1
+        ReturnValue(fd)
+    }
+}
+
+Function.Dev_PutCard {
+    Input: fd: Integer
+    Body: {
+        DevRun.card = fd
+    }
 }
 
 // DRM_IOCTL_DROP_MASTER on the kept display file.
@@ -237,7 +301,11 @@ Function.Dev_Handle {
             Dev_SendFd(client, fd)
             IfCondition EqualTo(card, 1) ThenBlock: { DevRun.card = fd }
             IfCondition EqualTo(card, 0) ThenBlock: {
-                SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+                input = Dev_Numbered(node, "/dev/input/event")
+                IfCondition EqualTo(input, 1) ThenBlock: { Dev_KeepInput(fd) }
+                IfCondition EqualTo(input, 0) ThenBlock: {
+                    SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+                }
             }
         }
         Deallocate(line, 64)

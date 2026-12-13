@@ -139,6 +139,7 @@ TReplicantTray::TReplicantTray(TBarView* barView)
 	BView(BRect(0, 0, 1, 1), "Status", B_FOLLOW_LEFT | B_FOLLOW_TOP,
 		B_WILL_DRAW | B_FRAME_EVENTS),
 	fTime(NULL),
+	fUser(NULL),
 	fBarView(barView),
 	fShelf(new TReplicantShelf(this)),
 	fMinimumTrayWidth(gMinimumTrayWidth),
@@ -165,6 +166,7 @@ TReplicantTray::TReplicantTray(TBarView* barView)
 
 	// Create the time view
 	fTime = new TTimeView(fMinimumTrayWidth, fMaxReplicantHeight + 1, fBarView);
+	fUser = new TUserView(fMaxReplicantHeight);
 }
 
 
@@ -172,6 +174,7 @@ TReplicantTray::~TReplicantTray()
 {
 	delete fShelf;
 	delete fTime;
+	delete fUser;
 }
 
 
@@ -200,6 +203,9 @@ TReplicantTray::AttachedToWindow()
 
 	if (!((TBarApp*)be_app)->Settings()->showClock)
 		fTime->Hide();
+
+	AddChild(fUser);
+	PlaceUser();
 
 #ifdef DB_ADDONS
 	// load addons and rehydrate archives
@@ -260,6 +266,12 @@ TReplicantTray::GetPreferredSize(float* preferredWidth, float* preferredHeight)
 			} else
 				width = fRightBottomReplicant.right + sIconGap + kGutter;
 		}
+
+		// The account name and the clock fit even with no replicants.
+		float named = fUser->Frame().right + sIconGap + kGutter;
+		if (!fTime->IsHidden(fTime))
+			named += fClockMargin + fTime->Frame().Width() + fTrayPadding;
+		width = std::max(width, named);
 
 		// this view has a fixed minimum width
 		width = std::max(gMinimumTrayWidth, width);
@@ -1172,8 +1184,9 @@ TReplicantTray::AcceptAddon(BRect replicantFrame, BMessage* message)
  *	replicant.  replicant will flow to the right on its own
  */
 
+// Where the first row starts, before the account name.
 BPoint
-TReplicantTray::LocationForReplicant(int32 index, float replicantWidth)
+TReplicantTray::TrayOrigin()
 {
 	BPoint loc(fTrayPadding, 0);
 	if (fBarView->Vertical() || fBarView->MiniState()) {
@@ -1196,6 +1209,27 @@ TReplicantTray::LocationForReplicant(int32 index, float replicantWidth)
 		}
 	}
 
+	return loc;
+}
+
+
+// The account name opens the first row, vertically centered in it.
+void
+TReplicantTray::PlaceUser()
+{
+	BPoint loc = TrayOrigin();
+	fUser->MoveTo(loc.x,
+		loc.y + floorf((fMaxReplicantHeight - fUser->Bounds().Height()) / 2));
+}
+
+
+BPoint
+TReplicantTray::LocationForReplicant(int32 index, float replicantWidth)
+{
+	BPoint loc = TrayOrigin();
+	PlaceUser();
+	float afterUser = fUser->Frame().right + sIconGap + 1;
+
 	// move clock vertically centered in first row next to replicants
 	fTime->MoveTo(Bounds().right - fTime->Bounds().Width() - fTrayPadding,
 		loc.y + floorf((fMaxReplicantHeight - fTime->fHeight) / 2));
@@ -1214,6 +1248,10 @@ TReplicantTray::LocationForReplicant(int32 index, float replicantWidth)
 			}
 
 			BRect replicantRect = rowRect;
+			if (row == 0) {
+				replicantRect.left = afterUser;
+				emptyRow = false;
+			}
 			for (int32 i = 0; i < index; i++) {
 				BView* view = NULL;
 				fShelf->ReplicantAt(i, &view);
@@ -1251,6 +1289,7 @@ TReplicantTray::LocationForReplicant(int32 index, float replicantWidth)
 		}
 	} else {
 		// horizontal
+		loc.x = afterUser;
 		if (index > 0) {
 			// get the last replicant added for placement reference
 			BView* view = NULL;

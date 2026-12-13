@@ -11,3 +11,7 @@ status_t DeskbarCanSleep(bool hibernate, char* error, size_t errorLen);
 
 // Write mem or disk to /sys/power/state. Returns after wake, or the error.
 status_t DeskbarSleep(bool hibernate, char* error, size_t errorLen);
+
+// Shows the lock screen with an empty name, for another account to sign
+// in. This desktop stays, frozen, until its owner signs in again.
+status_t DeskbarSwitchUser(char* error, size_t errorLen);

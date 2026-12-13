@@ -293,6 +293,11 @@ int InputManager::Dispatch(InputCallback callback, void* user) {
 			char path[256];
 			snprintf(path, sizeof(path), "%s", slots_[slot].dev.Path());
 			RemovePath(path);
+			// PID 1 revokes a session's input files when it sets the
+			// session aside (EVIOCREVOKE reads as ENODEV). The session
+			// is back on the glass when it reads that, so open the node
+			// again. An unplugged device fails to open and stays gone.
+			AddPath(path);
 		}
 	}
 	return 0;
