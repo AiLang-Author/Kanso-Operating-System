@@ -1699,6 +1699,33 @@ Function.Init_OwnDownload {
         IfCondition LessEqual(uid, 0) ThenBlock: { ReturnValue(0) }
         SystemCall(RkSys.SYS_CHOWN, kernel, uid, uid)
         SystemCall(RkSys.SYS_CHMOD, kernel, 448, 0)
+        Init_OwnHome(kernel, uid)
+    }
+}
+
+// The account owns /data/users/<name>, the parent of its Downloads, mode
+// 0700. Terminal uses it as HOME for Linux command-line programs (bash,
+// git, Claude Code, Grok), which keep their files there.
+Function.Init_OwnHome {
+    Input: kernel: Address
+    Input: uid: Integer
+    Body: {
+        tail = Init_Suffix(kernel, "/Downloads")
+        IfCondition EqualTo(tail, 0) ThenBlock: { ReturnValue(0) }
+        n = StringLength(kernel)
+        keep = Subtract(n, 10)
+        IfCondition LessEqual(keep, 0) ThenBlock: { ReturnValue(0) }
+        home = Allocate(Add(keep, 1))
+        i = 0
+        WhileLoop LessThan(i, keep) {
+            b = RDMEM_8(kernel, i)
+            WRMEM_8(home, i, b)
+            i = Add(i, 1)
+        }
+        WRMEM_8(home, keep, 0)
+        SystemCall(RkSys.SYS_CHOWN, home, uid, uid)
+        SystemCall(RkSys.SYS_CHMOD, home, 448, 0)
+        Deallocate(home, Add(keep, 1))
     }
 }
 

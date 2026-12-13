@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <termios.h>
 
@@ -273,6 +274,28 @@ TermView::FrameResized(float, float)
 }
 
 
+// The account's on-disk home, /data/users/<name>, when it is a folder the
+// account owns. Init makes it (mode 0700). The session HOME /users/<name>
+// is a VFS path that Linux programs cannot write, so the shell and the
+// command-line programs it runs (bash, git, Claude Code, Grok) get this
+// one.
+static bool
+PosixHome(BString* path)
+{
+	struct passwd* pw = getpwuid(getuid());
+	if (pw == NULL || pw->pw_name == NULL || pw->pw_name[0] == '\0')
+		return false;
+	BString candidate("/data/users/");
+	candidate << pw->pw_name;
+	struct stat st;
+	if (stat(candidate.String(), &st) != 0 || !S_ISDIR(st.st_mode)
+		|| st.st_uid != getuid())
+		return false;
+	*path = candidate;
+	return true;
+}
+
+
 void
 TermView::_Spawn()
 {
@@ -291,6 +314,8 @@ TermView::_Spawn()
 	char directory[4096];
 	if (getcwd(directory, sizeof(directory)) == NULL)
 		directory[0] = '\0';
+	BString home;
+	bool haveHome = PosixHome(&home);
 
 	int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
 	if (master < 0) {
@@ -334,6 +359,13 @@ TermView::_Spawn()
 		dup2(slave, 2);
 		if (slave > 2)
 			close(slave);
+		if (haveHome) {
+			setenv("HOME", home.String(), 1);
+			// Opened from a folder: start there. Opened from the Deskbar
+			// (cwd /): start in the home folder.
+			if (directory[0] == '\0' || strcmp(directory, "/") == 0)
+				strlcpy(directory, home.String(), sizeof(directory));
+		}
 		if (directory[0] != '\0')
 			chdir(directory);
 		setenv("TERM", "xterm-256color", 1);
