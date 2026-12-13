@@ -130,7 +130,9 @@ do_push() {
 	fi
 	# Unpack on the rootfs, then rename into place: rename works on a running
 	# binary (no ETXTBSY) and the old inode stays valid for running processes.
-	(cd "$STAGE" && tar -cf - -T "$CHANGED") | $SSH '
+	# Owned by root on the guest. The host build user's uid is the first
+	# account's uid there (1000), and that account must not own /usr.
+	(cd "$STAGE" && tar --owner=0 --group=0 --numeric-owner -cf - -T "$CHANGED") | $SSH '
 		set -e
 		d=/.kanso-push; rm -rf $d; mkdir -p $d; tar -xf - -C $d
 		cd $d
