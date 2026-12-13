@@ -12,8 +12,8 @@
 #   --tablet       absolute pointer (usb-tablet) instead of a relative virtio mouse
 #   --usb          qemu-xhci,id=xhci so a test can device_add usb-storage
 #   --ssh-port N   hostfwd SSH port (default 2223)
-#   --monitor SOCK headless monitor socket
-#                  (default /tmp/kanso-qemu-monitor.sock)
+#   --monitor SOCK monitor socket (default /tmp/kanso-qemu-monitor.sock).
+#                  Headless always has one; a window only with this flag.
 #   --qmp SOCK     extra QMP socket. Omitted unless this flag is set.
 #   --rootfs FILE  root disk instead of images/rootfs.ext4
 #   --extra-drive  another virtio raw disk. Repeatable. Not added by default.
@@ -215,6 +215,11 @@ if [ "$HEADLESS" -eq 1 ]; then
 	DISPLAY_OPTS="-display none -device VGA,vgamem_mb=32 -monitor unix:${MONITOR},server,nowait"
 else
 	DISPLAY_OPTS="-device VGA,vgamem_mb=32 -display gtk"
+	# A window with --monitor given: also open the monitor socket, so a
+	# test can take screendumps of the guest someone is watching.
+	if [ "${MON_SET:-0}" -eq 1 ]; then
+		DISPLAY_OPTS="$DISPLAY_OPTS -monitor unix:${MONITOR},server,nowait"
+	fi
 fi
 
 # --tablet alone stays the shared-guest pointer. --usb adds a named
