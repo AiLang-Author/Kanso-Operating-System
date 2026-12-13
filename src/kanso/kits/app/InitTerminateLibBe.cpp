@@ -116,7 +116,9 @@ libbe_image_id(const void* address)
 }
 
 
-static void libbe_construct() __attribute__((constructor(101)));
+// Priority 102: after gSystemCatalog (init_priority 101), which
+// initialize_after fills, and before every default-priority global.
+static void libbe_construct() __attribute__((constructor(102)));
 static void
 libbe_construct()
 {

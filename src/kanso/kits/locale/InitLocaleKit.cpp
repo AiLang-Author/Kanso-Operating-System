@@ -15,7 +15,10 @@
 
 namespace BPrivate {
 
-BCatalog gSystemCatalog;
+// Built before libbe's constructor (priority 102 in InitTerminateLibBe.cpp),
+// which loads the system catalog into it. A default-priority global would
+// still be zeroed memory then.
+BCatalog gSystemCatalog __attribute__((init_priority(101)));
 
 }
 
