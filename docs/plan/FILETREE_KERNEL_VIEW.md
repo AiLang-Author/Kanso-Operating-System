@@ -1,0 +1,201 @@
+# FileTree's kernel view: Linux programs reach documents through FileTree
+
+Status: design, for review. Nothing here is built yet.
+Kernel option: `CONFIG_FUSE_FS=y` in `linux-sandbox.fragment`.
+
+## The rule
+
+Every access to a document goes through FileTree. That includes bash, git,
+python, editors, Claude Code and Grok, which call the kernel's `open()`
+and know nothing of FileTree.
+
+- FileTree's own permission gate (`FT_Gate`) decides every operation, the
+  same gate Kanso apps pass through `\0kanso/filetree`.
+- Blob files stay `root:root 0600` in `/data/blobs`. No account can open
+  one directly, so FileTree is the only way to a document.
+- Documents stay as they are now: the bytes are a blob file named by UUID,
+  and FileTree's `files` row holds the name, parent, owner, size and blob
+  UUID. Attributes stay in `file_attributes`.
+
+## Why the kernel's FUSE driver, and nothing else
+
+The kernel decides where a path goes. For `/users/...` to reach FileTree,
+something in the kernel must hand the call to it. The FUSE driver
+(`fs/fuse`, mainline Linux) is the interface built for that.
+
+Kanso uses only the kernel half:
+
+- **No libfuse.** FileTree reads and answers `/dev/fuse` itself. The
+  protocol is fixed binary messages (`fuse_in_header` + opcode body, reply
+  `fuse_out_header` + body).
+- **No fusermount, and no setuid helper.** Init, as root, opens
+  `/dev/fuse` and calls `mount()`. No account can mount anything.
+- **No new service.** It is FileTree, started by Init, answering a second
+  front door.
+
+Two other ways were weighed and set aside:
+
+- **Seccomp user notification**, where FileTree answers trapped syscalls and
+  injects file descriptors. FileTree would have to fake every path syscall
+  (`stat`, `access`, `mkdir`, `rename`, `getdents`, ...) and read path
+  arguments out of the caller's memory while the caller can change them.
+  That is a larger and more fragile surface than FUSE.
+- **A preload library.** Static binaries (Grok) and raw syscalls go around
+  it, so it is not a boundary.
+
+## Shape
+
+```
+bash, git, grok ── open("/users/admin/Desktop/a.md") ──> kernel FUSE driver
+                                                          │ /dev/fuse
+                                                          ▼
+Init ── forks ──> kanso-filetree-fuse (AILang, FileTree library linked in)
+                     │  FT_Gate on every request, caller uid from fuse_in_header
+                     ├── PostgreSQL: files, file_attributes (session role)
+                     └── /data/blobs/<uuid>.blob  (pread/pwrite at offset)
+```
+
+### Who runs it
+
+- A **child of Init**, not PID 1's loop. PID 1 stays out of request
+  handling; a stuck or crashed server cannot stall Init.
+- Written in **AILang**, reusing the FileTree library (`src/kanso/vfs/`)
+  in-process with its own PostgreSQL connection as the session role. It
+  does not go through the text socket, so its limits do not apply here
+  (one request per connection, 1 MiB per blob, 4096 entries per listing).
+- Runs as root with only what it needs: no_new_privs, a seccomp
+  allowlist, capabilities dropped to what `/data/blobs` access needs.
+  It opens nothing under `/users` itself.
+
+### Mounting
+
+- Init opens `/dev/fuse` and mounts `fuse` at `/users` and `/shared` with
+  `fd=N,rootmode=40000,user_id=0,group_id=0,allow_other`.
+- `default_permissions` is **off**: the kernel's mode bits do not decide;
+  FileTree decides on every request. `allow_other` lets the signed-in
+  account's processes reach a mount that root made.
+- **Init keeps a duplicate of the `/dev/fuse` descriptor.** If the server
+  dies, Init starts a new child on the same descriptor and the mount
+  carries on. Requests in flight fail with `EIO`; the mount does not turn
+  into `ENOTCONN`.
+- Init itself never touches `/users`. `Init_OwnHome` and every other Init
+  path work on `/data`. A request from Init to its own FUSE mount with a
+  dead server would hang PID 1.
+
+### Who is asking
+
+`fuse_in_header` carries the caller's `uid`, `gid` and `pid`. For each
+request:
+
+1. `uid` must be 0 or the signed-in account, as on the socket.
+2. The caller must be in Init's mount namespace (`/proc/<pid>/ns/mnt`),
+   as `FtSrv_SameMount` checks today. A jailed process sees no `/users`
+   unless its jail grants a path, and then through its own capability.
+3. `FT_Gate(conn, id, "read" | "write")` decides, as for Kanso apps.
+
+A denied lookup answers `ENOENT` where FileTree hides the node (sandbox
+rule: hidden and missing take the same path), otherwise `EACCES`.
+
+## Operation map
+
+| FUSE opcode | FileTree | Notes |
+|---|---|---|
+| `INIT` | — | Negotiate protocol 7.x, `max_write` 1 MiB, `FUSE_ASYNC_READ`, `FUSE_BIG_WRITES`. |
+| `LOOKUP` | `FileTree_Resolve` (one component) | Node id = `files.id`. Entry and attribute timeouts 1 s. |
+| `FORGET`, `BATCH_FORGET` | — | No per-node state beyond the open table. |
+| `GETATTR` | `FileTree_GetInfo` | Mode from `permissions`, owner from `owner`, size `blob_size`, times `created_at`/`modified_at`. |
+| `SETATTR` | new `FileTree_Truncate`, times, mode | Size change truncates the blob. `chown` is refused. |
+| `READDIR`, `READDIRPLUS` | `FileTree_ListDir` with an offset | No 4096 cap: the offset pages through children. |
+| `OPEN`, `CREATE` | `FT_Gate` + `FileTree_CreateFile` | Gate checked at open; the handle remembers read/write. |
+| `READ` | new `FileTree_ReadAt` | `pread` on the blob at the offset. Today's READ reads the whole prefix. |
+| `WRITE` | new `FileTree_WriteAt` | `pwrite` at the offset, `blob_size` updated. Today's WRITE replaces the whole blob. |
+| `FLUSH`, `FSYNC`, `RELEASE` | `fsync` the blob | `modified_at` set on release after a write. |
+| `MKDIR`, `RMDIR` | `FileTree_CreateDir`, `FileTree_Delete` | `RMDIR` refuses a non-empty folder. |
+| `UNLINK` | `FileTree_Delete` | Blob removed with the row. |
+| `RENAME`, `RENAME2` | `FileTree_Move` | Replacing an existing name: see below. `RENAME_EXCHANGE` is refused. |
+| `GETXATTR`, `SETXATTR`, `LISTXATTR`, `REMOVEXATTR` | `FileTree_GetAttr` ... | `user.*` names map to `file_attributes`, so Linux tools' xattrs land in the VFS. |
+| `STATFS` | — | Totals of the volume holding `/data/blobs`. |
+| `SYMLINK`, `READLINK` | `link_target` column | Phase K3. |
+| `LINK`, `MKNOD` | refused | No hard links, no device nodes. |
+
+### Save by rename
+
+Editors and git save by writing a temporary file and renaming it over the
+original. `rename(tmp, a.md)` replaces the node `a.md`. FileTree:
+
+1. copies the replaced node's attributes to the new node
+   (`FileTree_CopyAttrs`), so a Linux editor does not strip a document's
+   Kanso attributes;
+2. deletes the replaced node and its blob;
+3. moves the new node into place.
+
+All three run in one transaction.
+
+### Keeping views in step
+
+Kanso apps change documents through the socket; Linux programs through the
+mount. Both go through FileTree, so FileTree knows every change. After a
+socket-side change it sends `FUSE_NOTIFY_INVAL_ENTRY` / `INVAL_INODE` for
+the affected node, so the kernel's caches drop stale names and pages.
+
+## Homes
+
+- Today Terminal gives Linux programs `HOME=/data/users/<name>`: an
+  interim folder outside FileTree.
+- With the mount, `HOME` becomes `/users/<name>`, the same home Tracker
+  shows. Files in `/data/users/<name>` move into FileTree once, at first
+  boot with the mount.
+- `/data/users/<name>/Downloads` (the noexec bind) moves with it. The
+  mount gets `noexec,nosuid,nodev`: documents are not programs.
+- Per-account tool installs (`~/.local/bin`, Grok's and Claude's own
+  folders) need exec. They live in `/data/users/<name>/.local`, outside
+  the document tree. That folder holds programs and their state, not
+  documents.
+
+## Agents and the rest of the filesystem
+
+The mount makes documents reachable only through FileTree. Claude Code and
+Grok run unjailed today (your decision), so they can still reach anything
+else their uid can: `/tmp`, `/data/users/<name>/.local`, the system files.
+Confining them to FileTree plus a read-only system means running them in
+the jail's mount namespace with the document mount granted. That is a
+separate decision and is not part of phases K1–K5.
+
+## Phases
+
+| Phase | Delivers | Done when |
+|---|---|---|
+| K1 | Kernel option; Init opens `/dev/fuse`, mounts `/users`, forks the server; `INIT`, `LOOKUP`, `GETATTR`, `READDIR`, `OPEN`, `READ`, `RELEASE`, `STATFS`. | `ls`, `cat`, `less`, `grep -r` in `/users/<name>` show what Tracker shows; files over 1 MiB read whole. |
+| K2 | Writes: `CREATE`, `WRITE`, `SETATTR` (size, times), `MKDIR`, `UNLINK`, `RMDIR`, `RENAME`, `FSYNC`, `FLUSH`; `FileTree_ReadAt` / `WriteAt` / `Truncate`. | `vim` and `nano` save, `git init && git commit` work in `/users/<name>`; a file saved in vim keeps its Kanso attributes. |
+| K3 | xattrs to `file_attributes`; symlinks. | `setfattr -n user.x` shows in Tracker's attributes and the reverse. |
+| K4 | Invalidation notifications; server restart on the kept descriptor; `HOME=/users/<name>`; move of `/data/users/<name>` documents. | A file saved in StyledEdit shows in `cat` at once; killing the server loses no mount. |
+| K5 | Hostile tests in the `kanso-jailprobe` style. | Results below, each DENIED or REACHED as stated. |
+
+### K5 probe results expected
+
+- Open `/data/blobs/<uuid>.blob` as the account: **DENIED**.
+- Read another account's `/users/<other>`: **DENIED**.
+- A jailed process opens `/users/<name>` without a grant: **DENIED**.
+- A name with `/`, `..`, NUL or over 255 bytes in `CREATE`/`RENAME`:
+  **DENIED** (`EINVAL`).
+- `LINK`, `MKNOD`, `chown`: **DENIED**.
+- Read and write the account's own document: **REACHED** (positive test).
+
+## The new attack surface, and how it is held
+
+- The kernel formats every `/dev/fuse` message, but names and data inside
+  them come from the caller. Every length is checked against the message
+  size before use; names follow `FtSrv_Plain` (no `/`, no NUL, at most
+  255 bytes).
+- FileTree performs every write itself. No descriptor to a blob leaves the
+  server.
+- The server holds one PostgreSQL connection as the session role; row
+  security applies as for the socket.
+- A crash in the server costs requests in flight, not the mount or Init.
+
+## Open questions
+
+1. `/shared`: mount it now with `/users`, or in K4?
+2. The jailed agent view (see "Agents"): wanted, and when?
+3. Large-file throughput: a later `FUSE_SPLICE` path, or plain reads until
+   it shows up in a profile?

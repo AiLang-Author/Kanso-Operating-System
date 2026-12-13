@@ -6,8 +6,14 @@
 #
 # CONFIG_USER_NS stays off. The launcher is root, so the child can
 # unshare the mount namespace and pivot_root without a user namespace.
-# CONFIG_FUSE_FS stays off. The jail is a mount namespace, not FUSE.
+# The jail itself is a mount namespace, not FUSE.
 CONFIG_OVERLAY_FS=y
+
+# FileTree serves /users and /shared to Linux programs through the
+# kernel's FUSE driver. FileTree reads /dev/fuse itself: no libfuse, no
+# fusermount, no other daemon. Root mounts it once; no user can mount.
+# See docs/plan/FILETREE_KERNEL_VIEW.md. CUSE is not needed.
+CONFIG_FUSE_FS=y
 
 # J2 network. Each jail has its own network namespace with one veth link
 # to the host. The host's nftables table (inet family, so IPv4 and IPv6
