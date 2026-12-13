@@ -258,9 +258,8 @@ BR2_PACKAGE_UTIL_LINUX_PARTX=y
 # the live ruleset. libmnl and libnftnl come with it.
 BR2_PACKAGE_NFTABLES=y
 # Command-line agents and tools in Terminal (Claude Code, Grok): bash for
-# their shell tool, git, and terminfo for the TERM Terminal sets
-# (xterm-256color; xterm and linux are among ncurses' vital entries).
+# their shell tool, git, and terminfo for the TERM Terminal sets.
+# xterm-256color is among ncurses' vital entries, so no extra list.
 BR2_PACKAGE_BASH=y
 BR2_PACKAGE_GIT=y
 BR2_PACKAGE_NCURSES=y
-BR2_PACKAGE_NCURSES_ADDITIONAL_TERMINFO="xterm-256color"
