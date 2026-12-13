@@ -5,6 +5,7 @@
 
 
 #include <kernel/util/KMessage.h>
+#include "thread/team.h"
 
 #include <new>
 #include <stdlib.h>
@@ -504,7 +505,7 @@ KMessage::SendTo(port_id targetPort, int32 targetToken, port_id replyPort,
 	int32 replyToken, bigtime_t timeout, team_id senderTeam, team_id targetTeam)
 {
 	if (senderTeam < 0)
-		senderTeam = ::getpid();
+		senderTeam = kanso::Team();
 
 	SetDeliveryInfo(targetToken, replyPort, replyToken, senderTeam);
 
@@ -539,7 +540,7 @@ KMessage::SendTo(port_id targetPort, int32 targetToken, KMessage* reply,
 			return replyPort;
 		// Other-team ownership is not supported. The peer replies via
 		// SendToPort(sender team, reply port).
-		if (targetTeam == ::getpid() || targetTeam == B_CURRENT_TEAM)
+		if (targetTeam == kanso::Team() || targetTeam == B_CURRENT_TEAM)
 			set_port_owner(replyPort, targetTeam);
 	}
 	struct PortDeleter {

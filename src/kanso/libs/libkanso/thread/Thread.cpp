@@ -8,6 +8,7 @@
 #endif
 
 #include "core/IdTable.h"
+#include "thread/team.h"
 #include "thread/Futex.h"
 #include "thread/jail_client.h"
 #include "thread/sandbox_jail.h"
@@ -408,7 +409,7 @@ AdoptTid(pid_t tid, bool current)
 
 	auto rec = std::make_shared<ThreadRecord>();
 	rec->id = tid;
-	rec->team = getpid();
+	rec->team = kanso::Team();
 	rec->priority = B_NORMAL_PRIORITY;
 	rec->runGate.store(1, std::memory_order_relaxed);
 	rec->name = CommOf(stat);
@@ -516,7 +517,7 @@ FillThreadInfo(const ThreadRecord& rec, thread_info* info)
 {
 	memset(info, 0, sizeof(*info));
 	info->thread = rec.id;
-	info->team = rec.team != 0 ? rec.team : getpid();
+	info->team = rec.team != 0 ? rec.team : kanso::Team();
 	snprintf(info->name, sizeof(info->name), "%s", rec.name.c_str());
 	info->priority = rec.priority;
 	info->sem = -1;
@@ -573,7 +574,7 @@ Trampoline(void* arg)
 	rec->id = gettid();
 	rec->pthread = pthread_self();
 	rec->havePthread = true;
-	rec->team = getpid();
+	rec->team = kanso::Team();
 	if (!Threads().AddWithId(rec->id, rec)) {
 		FinishThread(rec.get(), B_NO_MORE_THREADS);
 		rec->registered.store(2, std::memory_order_release);
@@ -1352,7 +1353,7 @@ spawn_thread(thread_func func, const char* name, int32 priority, void* data)
 	auto rec = std::make_shared<ThreadRecord>();
 	rec->name = name != nullptr ? name : "unnamed thread";
 	rec->priority = ClampPriority(priority);
-	rec->team = getpid();
+	rec->team = kanso::Team();
 	rec->runGate.store(0, std::memory_order_relaxed);
 
 	auto* arg = new (std::nothrow) SpawnArg{func, data, rec};
@@ -1676,7 +1677,7 @@ _get_next_thread_info(team_id team, int32* cookie, thread_info* info, size_t siz
 		}
 	}
 
-	if (team != B_CURRENT_TEAM && team != getpid()) {
+	if (team != B_CURRENT_TEAM && team != kanso::Team()) {
 		if (TaskIsKernel(team) || !TeamExists(team))
 			return B_BAD_TEAM_ID;
 		for (;;) {
@@ -1820,8 +1821,8 @@ kill_team(team_id team)
 		return B_BAD_TEAM_ID;
 	if (kind == TaskKind::Kernel)
 		return B_NOT_ALLOWED;
-	if (team == getpid()) {
-		int fd = static_cast<int>(syscall(SYS_pidfd_open, team, 0));
+	if (team == getpid() || team == kanso::Team()) {
+		int fd = static_cast<int>(syscall(SYS_pidfd_open, getpid(), 0));
 		if (fd >= 0) {
 			syscall(SYS_pidfd_send_signal, fd, SIGKILL, nullptr, 0);
 			close(fd);

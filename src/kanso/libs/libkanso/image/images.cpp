@@ -3,6 +3,7 @@
 #endif
 
 #include "image/kanso_static_addon.h"
+#include "thread/team.h"
 
 #include "core/IdTable.h"
 
@@ -122,7 +123,7 @@ clamp_span(uintptr_t lo, uintptr_t hi)
 bool
 current_team(team_id team)
 {
-	return team == B_CURRENT_TEAM || team == static_cast<team_id>(getpid());
+	return team == B_CURRENT_TEAM || team == static_cast<team_id>(kanso::Team());
 }
 
 bool

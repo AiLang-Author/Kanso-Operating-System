@@ -3,6 +3,7 @@
 #endif
 
 #include "area/kanso_area.h"
+#include "thread/team.h"
 
 #include "core/IdTable.h"
 
@@ -285,7 +286,7 @@ fill_info_locked(const Area& area, area_info* info)
 	info->size = area.backing->size;
 	info->lock = area.lock;
 	info->protection = area.protection;
-	info->team = static_cast<team_id>(getpid());
+	info->team = static_cast<team_id>(kanso::Team());
 	info->ram_size = area.lock == B_FULL_LOCK
 		? static_cast<uint32>(std::min(area.backing->size,
 			static_cast<size_t>(UINT32_MAX)))
@@ -297,7 +298,7 @@ fill_info_locked(const Area& area, area_info* info)
 bool
 current_team(team_id team)
 {
-	return team == B_CURRENT_TEAM || team == static_cast<team_id>(getpid());
+	return team == B_CURRENT_TEAM || team == static_cast<team_id>(kanso::Team());
 }
 
 std::vector<std::shared_ptr<Area>>

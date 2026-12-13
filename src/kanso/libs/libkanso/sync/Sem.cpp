@@ -6,6 +6,7 @@
 #endif
 
 #include "core/CurrentTid.h"
+#include "thread/team.h"
 #include "core/IdTable.h"
 #include "thread/Futex.h"
 
@@ -275,7 +276,7 @@ create_sem(int32 count, const char* name)
 	auto sem = std::make_shared<Semaphore>();
 	sem->count = count;
 	sem->netCount = count;
-	sem->team = getpid();
+	sem->team = kanso::Team();
 	if (name == nullptr || name[0] == '\0')
 		name = "unnamed semaphore";
 	sem->name.assign(name, strnlen(name, B_OS_NAME_LENGTH - 1));
@@ -420,7 +421,7 @@ _get_next_sem_info(team_id team, int32* cookie, sem_info* info, size_t size)
 	if (team < 0)
 		return B_BAD_TEAM_ID;
 
-	team_id self = getpid();
+	team_id self = kanso::Team();
 	if (team != B_CURRENT_TEAM && team != self) {
 		std::string path = "/proc/" + std::to_string(team);
 		if (access(path.c_str(), F_OK) != 0)

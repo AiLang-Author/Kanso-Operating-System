@@ -269,7 +269,7 @@ BMessenger::IsValid() const
 	if (fPort < 0)
 		return false;
 
-	const team_id self = ::getpid();
+	const team_id self = BPrivate::current_team();
 	port_info info;
 	if (get_port_info(fPort, &info) == B_OK && info.team == self
 		&& (fTeam < 0 || fTeam == self || fTeam == B_CURRENT_TEAM

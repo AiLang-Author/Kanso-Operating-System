@@ -15,6 +15,7 @@
 */
 
 
+#include <AppMisc.h>
 #include <Bitmap.h>
 
 #include <algorithm>
@@ -1115,7 +1116,7 @@ BBitmap::_InitObject(BRect bounds, color_space colorSpace, uint32 flags,
 				get_area_info(area, &info);
 
 				// Area should be owned by current team. Client should clone area if needed.
-				if (info.team != getpid())
+				if (info.team != current_team())
 					error = B_BAD_VALUE;
 				else {
 					int fd = kanso_area_fd(area);

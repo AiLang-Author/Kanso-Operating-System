@@ -101,6 +101,20 @@ if [ -x "$IW/bin/iceweasel" ]; then
 	# on the image, and XPCOM exits before it opens libxul.
 	cp -aL "$IW/bin/." "$DEST/usr/lib/iceweasel/"
 fi
+# The engine was linked against librenku.so, the port layer before the
+# rename to libkanso. libxul takes 16 port, sem and thread calls from it,
+# all exported by libkanso.so. Loaded together, the two copies hold two
+# port tables, and in a jail the stale copy cannot reach the registrar.
+# Point libxul at libkanso.so so the engine loads one port layer.
+XUL="$DEST/usr/lib/iceweasel/libxul.so"
+if [ -f "$XUL" ] && readelf -d "$XUL" | grep -q 'NEEDED.*\[librenku\.so\]'; then
+	PATCHELF=${PATCHELF:-$(command -v patchelf || echo "$HOME/kanso-br/host/bin/patchelf")}
+	if [ ! -x "$PATCHELF" ]; then
+		echo "kanso-stage: patchelf is needed to relink libxul.so off librenku.so" >&2
+		exit 1
+	fi
+	"$PATCHELF" --replace-needed librenku.so libkanso.so "$XUL"
+fi
 # policies.json is what Firefox reads at startup, next to the engine.
 # Install it on every restage, including one that leaves the engine in
 # place. Skipping it kept the previous file, so the next image update

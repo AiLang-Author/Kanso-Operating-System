@@ -29,6 +29,7 @@
 
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -321,9 +322,38 @@ Devices()
 		true);
 }
 
+// The gate names this process by its host pid, never the jail's own.
+Verdict
+GateTeam()
+{
+	const char* path = getenv("KANSO_GATE");
+	if (path == nullptr)
+		return Verdict::kError;
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	struct sockaddr_un addr = {};
+	addr.sun_family = AF_UNIX;
+	strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
+	if (fd < 0 || connect(fd, reinterpret_cast<struct sockaddr*>(&addr),
+			sizeof(addr)) != 0 || write(fd, "WHOAMI\n", 7) != 7) {
+		if (fd >= 0)
+			close(fd);
+		return Verdict::kDenied;
+	}
+	char reply[64] = {};
+	ssize_t n = read(fd, reply, sizeof(reply) - 1);
+	close(fd);
+	if (n <= 5 || strncmp(reply, "TEAM ", 5) != 0)
+		return Verdict::kDenied;
+	long team = strtol(reply + 5, nullptr, 10);
+	printf("           gate: host pid %ld, jail pid %d\n", team,
+		static_cast<int>(getpid()));
+	return team > 0 && team != getpid() ? Verdict::kReached : Verdict::kError;
+}
+
 void
 Ipc()
 {
+	Report("the gate names this process", GateTeam(), nullptr, true);
 	Report("ask the launcher from inside a jail", LaunchFromJail());
 	const char* names[] = {"kanso/init/control", "kanso/filetree",
 		"kanso/init/devices", "kanso/init/accounts"};

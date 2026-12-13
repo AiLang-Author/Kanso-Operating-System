@@ -59,6 +59,7 @@ constexpr char kCatalog[] = "/run/kanso/sandboxes.tab";
 constexpr char kActiveUid[] = "/run/kanso/active-uid";
 constexpr char kJailDirs[] = "/run/kanso/jail";
 constexpr char kCgroupRoot[] = "/sys/fs/cgroup/kanso";
+constexpr char kGateInJail[] = "/run/kanso/gate";
 constexpr size_t kMaxRequest = 65536;
 constexpr size_t kMaxArgs = 64;
 constexpr size_t kMaxArg = 4096;
@@ -108,6 +109,7 @@ struct Plan {
 	std::string tmp;       // host path of the account's jail tmp
 	std::string newroot;   // host directory the jail tmpfs covers
 	std::string cgroup;    // the jail cgroup
+	std::string gate;      // host path of the gate's socket
 	std::vector<std::string> args;
 };
 
@@ -695,6 +697,9 @@ BuildRoot(const Plan& plan, std::string* failed)
 		|| !WriteText(root + kActiveUid, std::to_string(plan.account.uid),
 			0644))
 		return false;
+	*failed = "gate";
+	if (!BindNode(plan.gate, root + kGateInJail))
+		return false;
 	return true;
 }
 
@@ -834,6 +839,7 @@ ProgramEnv(const Plan& plan)
 		"LOGNAME=" + plan.account.name,
 		"KANSO_SESSION_USER=" + plan.account.name,
 		"KANSO_SANDBOX_ID=" + plan.row.id,
+		std::string("KANSO_GATE=") + kGateInJail,
 	};
 }
 
@@ -956,6 +962,106 @@ Reaper(const Plan& plan, int report)
 	_exit(WEXITSTATUS(status));
 }
 
+void Reply(int conn, const std::string& line);
+
+// --- the gate: the jail's one way out (JAIL-001 J2) ---
+
+// The cgroup line a process of this jail has in /proc/<pid>/cgroup.
+std::string
+JailCgroupLine(const Plan& plan)
+{
+	return "0::" + plan.cgroup.substr(strlen("/sys/fs/cgroup"));
+}
+
+// One request per connection, from a process of this jail only:
+//   WHOAMI  ->  TEAM <host pid>
+void
+GateServe(int conn, const Plan& plan)
+{
+	struct ucred cred;
+	socklen_t len = sizeof(cred);
+	if (getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0
+		|| cred.uid != plan.account.uid)
+		return;
+	std::string text;
+	if (!ReadText("/proc/" + std::to_string(cred.pid) + "/cgroup", &text)
+		|| Trim(text) != JailCgroupLine(plan))
+		return;
+	struct timeval tv = {2, 0};
+	setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	char line[64];
+	ssize_t n = read(conn, line, sizeof(line) - 1);
+	if (n <= 0)
+		return;
+	line[n] = '\0';
+	if (strcmp(line, "WHOAMI\n") == 0)
+		Reply(conn, "TEAM " + std::to_string(cred.pid));
+	else
+		Reply(conn, "ERR");
+}
+
+// Runs in the host namespaces as the account, with no capabilities.
+[[noreturn]] void
+Gate(int listener, const Plan& plan)
+{
+	prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+	signal(SIGPIPE, SIG_IGN);
+	if (!DropToAccount(plan.account)) {
+		Log("gate cannot drop privileges");
+		_exit(1);
+	}
+	for (;;) {
+		int conn = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+		if (conn < 0) {
+			if (errno == EINTR || errno == ECONNABORTED)
+				continue;
+			_exit(1);
+		}
+		GateServe(conn, plan);
+		close(conn);
+	}
+}
+
+// The gate's socket, owned by the account, and the gate process.
+pid_t
+StartGate(Plan* plan, std::string* why)
+{
+	plan->gate = plan->newroot + ".gate";
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	struct sockaddr_un addr = {};
+	addr.sun_family = AF_UNIX;
+	if (fd < 0 || plan->gate.size() >= sizeof(addr.sun_path)) {
+		*why = "gate socket";
+		return -1;
+	}
+	memcpy(addr.sun_path, plan->gate.c_str(), plan->gate.size() + 1);
+	if (bind(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0
+		|| chown(plan->gate.c_str(), plan->account.uid, plan->account.gid) != 0
+		|| chmod(plan->gate.c_str(), 0600) != 0 || listen(fd, 64) != 0) {
+		close(fd);
+		*why = "gate socket";
+		return -1;
+	}
+	pid_t pid = fork();
+	if (pid == 0)
+		Gate(fd, *plan);
+	close(fd);
+	if (pid < 0)
+		*why = "gate fork";
+	return pid;
+}
+
+void
+StopGate(pid_t gate, const Plan& plan)
+{
+	if (gate > 0) {
+		kill(gate, SIGKILL);
+		while (waitpid(gate, nullptr, 0) < 0 && errno == EINTR) {
+		}
+	}
+	unlink(plan.gate.c_str());
+}
+
 // --- the worker ---
 
 void
@@ -1050,8 +1156,18 @@ Worker(int conn)
 		Refuse(conn, errno, why);
 		_exit(1);
 	}
+	// The gate stays in the host namespaces: fork it before unsharing.
+	pid_t gate = StartGate(&plan, &why);
+	if (gate < 0) {
+		Refuse(conn, EIO, why);
+		RemoveCgroup(plan.cgroup);
+		rmdir(plan.newroot.c_str());
+		unlink(plan.gate.c_str());
+		_exit(1);
+	}
 	if (unshare(CLONE_NEWPID | CLONE_NEWIPC | CLONE_NEWUTS) != 0) {
 		Refuse(conn, errno, "namespaces");
+		StopGate(gate, plan);
 		RemoveCgroup(plan.cgroup);
 		rmdir(plan.newroot.c_str());
 		_exit(1);
@@ -1064,6 +1180,7 @@ Worker(int conn)
 	pid_t reaper = fork();
 	if (reaper < 0) {
 		Refuse(conn, errno, "fork");
+		StopGate(gate, plan);
 		RemoveCgroup(plan.cgroup);
 		rmdir(plan.newroot.c_str());
 		_exit(1);
@@ -1088,6 +1205,7 @@ Worker(int conn)
 		Reply(conn, std::string("ERR ") + (got > 0 ? status : "5 reaper died"));
 	}
 	int st = Supervise(conn, reaper);
+	StopGate(gate, plan);
 	RemoveCgroup(plan.cgroup);
 	rmdir(plan.newroot.c_str());
 	Reply(conn, "EXIT " + std::to_string(st));

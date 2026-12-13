@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #endif
 #include "port/Port.h"
+#include "thread/team.h"
 
 #include "core/IdTable.h"
 #include "core/Timeout.h"
@@ -357,7 +358,7 @@ Lookup(port_id id)
 bool
 TeamExists(team_id team)
 {
-	if (team == ::getpid())
+	if (team == kanso::Team())
 		return true;
 	if (team <= 0)
 		return false;
@@ -383,7 +384,7 @@ MakePort(int32 capacity, const char* name, std::shared_ptr<Port>* out)
 	auto port = std::make_shared<Port>();
 	port->capacity = capacity;
 	port->writeCount = capacity;
-	port->owner = ::getpid();
+	port->owner = kanso::Team();
 	CopyName(port->name, name);
 
 	port->eventFd = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
@@ -529,7 +530,7 @@ AbstractAddress(sockaddr_un* addr, const char* name)
 bool
 UidOf(team_id team, uid_t* uid)
 {
-	if (team == ::getpid()) {
+	if (team == kanso::Team()) {
 		*uid = ::geteuid();
 		return true;
 	}
@@ -597,9 +598,12 @@ struct WireHeader {
 	uint32_t flags;
 };
 
+// team is the server's team id. A client inside a jail cannot see the
+// server's pid through SO_PEERCRED (it reads 0) and uses this instead.
 struct ServiceHello {
 	uint32_t magic;
 	int32_t port;
+	int32_t team;
 };
 
 // The uid of the session on the glass, from the file PID 1 writes, or
@@ -671,6 +675,7 @@ AcceptClient(Port& port, int from, bool service)
 		ServiceHello hello;
 		hello.magic = kServiceHelloMagic;
 		hello.port = port.id;
+		hello.team = kanso::Team();
 		// The hello is 8 bytes. A blocking send would be fine; the socket is
 		// nonblocking, so retry a short EAGAIN rather than dropping the client.
 		for (;;) {
@@ -940,7 +945,7 @@ StartListener(const std::shared_ptr<Port>& port)
 {
 	char name[64];
 	std::snprintf(name, sizeof(name), "kanso/%u/%d/%d",
-		static_cast<unsigned>(::geteuid()), static_cast<int>(::getpid()),
+		static_cast<unsigned>(::geteuid()), static_cast<int>(kanso::Team()),
 		static_cast<int>(port->id));
 	int fd = BindAbstract(name);
 	if (fd < 0)
@@ -1233,13 +1238,30 @@ SendOn(Conn& conn, int32 code, const void* data, size_t size, uint32 flags,
 	}
 }
 
+// Connects to (team, port). The socket name holds the owner's uid, read
+// from /proc. Inside a jail a host team is not in /proc: its owner is
+// this account or a machine service (uid 0), the only pairs PeerAllowed
+// admits, so both are tried.
+status_t
+ConnectRemote(team_id team, port_id port, kanso::Deadline& deadline,
+	std::shared_ptr<Conn>* conn)
+{
+	uid_t uid = 0;
+	if (UidOf(team, &uid))
+		return ConnectTo(team, port, uid, deadline, conn);
+	const char* gate = std::getenv("KANSO_GATE");
+	if (gate == nullptr || gate[0] == '\0')
+		return B_BAD_PORT_ID;
+	status_t status = ConnectTo(team, port, ::geteuid(), deadline, conn);
+	if (status != B_BAD_PORT_ID)
+		return status;
+	return ConnectTo(team, port, 0, deadline, conn);
+}
+
 status_t
 RemoteSend(team_id team, port_id port, int32 code, const void* data, size_t size,
 	uint32 flags, bigtime_t timeout, const int* fds, size_t fdCount)
 {
-	uid_t uid = 0;
-	if (!UidOf(team, &uid))
-		return B_BAD_PORT_ID;
 	kanso::Deadline deadline = kanso::MakeDeadline(
 		flags & ~kanso::ipc::kSendMemfdPayload, timeout);
 
@@ -1247,7 +1269,7 @@ RemoteSend(team_id team, port_id port, int32 code, const void* data, size_t size
 		std::shared_ptr<Conn> conn = CacheFind(team, port);
 		status_t status = B_OK;
 		if (conn == nullptr) {
-			status = ConnectTo(team, port, uid, deadline, &conn);
+			status = ConnectRemote(team, port, deadline, &conn);
 			if (status != B_OK)
 				return status;
 			CacheStore(team, port, conn);
@@ -1400,7 +1422,7 @@ write_port_etc(port_id id, int32 code, const void* buffer, size_t bufferSize,
 	message.code = code;
 	message.sender = ::geteuid();
 	message.senderGroup = ::getegid();
-	message.senderTeam = ::getpid();
+	message.senderTeam = kanso::Team();
 	try {
 		if (bufferSize > 0) {
 			message.bytes.resize(bufferSize);
@@ -1542,7 +1564,7 @@ _get_next_port_info(team_id team, int32* cookie, port_info* info, size_t size)
 		|| team < 0)
 		return B_BAD_VALUE;
 
-	team_id self = ::getpid();
+	team_id self = kanso::Team();
 	if (team != 0 && team != self) {
 		if (!TeamExists(team))
 			return B_BAD_TEAM_ID;
@@ -1600,7 +1622,7 @@ SendToPort(team_id team, port_id port, int32 code, const void* data, size_t size
 	if (size > kMaxMessageSize)
 		return B_BAD_VALUE;
 
-	const bool local = team < 0 || team == B_CURRENT_TEAM || team == ::getpid();
+	const bool local = team < 0 || team == B_CURRENT_TEAM || team == kanso::Team();
 	uint32 waitFlags = flags & ~kSendMemfdPayload;
 	if (local) {
 		if ((flags & kSendMemfdPayload) != 0) {
@@ -1627,7 +1649,7 @@ SendToPort(team_id team, port_id port, int32 code, const void* data, size_t size
 		message.code = code;
 		message.sender = ::geteuid();
 		message.senderGroup = ::getegid();
-		message.senderTeam = ::getpid();
+		message.senderTeam = kanso::Team();
 		try {
 			if (size > 0) {
 				message.bytes.resize(size);
@@ -1706,7 +1728,7 @@ ProbePort(team_id team, port_id port)
 {
 	if (port <= 0)
 		return false;
-	if (team < 0 || team == B_CURRENT_TEAM || team == ::getpid()) {
+	if (team < 0 || team == B_CURRENT_TEAM || team == kanso::Team()) {
 		std::shared_ptr<Port> local = Lookup(port);
 		return local != nullptr && !local->proxy && !local->deleted;
 	}
@@ -1721,11 +1743,8 @@ ProbePort(team_id team, port_id port)
 			return true;
 		CacheDrop(team, port);
 	}
-	uid_t uid = 0;
-	if (!UidOf(team, &uid))
-		return false;
 	kanso::Deadline deadline;
-	status_t status = ConnectTo(team, port, uid, deadline, &conn);
+	status_t status = ConnectRemote(team, port, deadline, &conn);
 	if (status != B_OK)
 		return false;
 	CacheStore(team, port, conn);
@@ -1855,13 +1874,18 @@ find_port(const char* name)
 	auto proxy = std::make_shared<Port>();
 	proxy->proxy = true;
 	proxy->id = hello.port;
-	proxy->owner = ::getpid();
-	proxy->reportedTeam = cred.pid;
+	proxy->owner = kanso::Team();
+	// The kernel's pid when this process can see the server; the
+	// server's own word only when it cannot (inside a jail).
+	const pid_t serverTeam = cred.pid > 0 ? cred.pid : hello.team;
+	if (serverTeam <= 0)
+		return B_NAME_NOT_FOUND;
+	proxy->reportedTeam = serverTeam;
 	CopyName(proxy->name, name);
 	if (!Reg().ports.AddWithId(hello.port, proxy)) {
 		std::shared_ptr<Port> existing = Lookup(hello.port);
 		if (existing != nullptr && existing->proxy
-			&& existing->reportedTeam == cred.pid && !existing->deleted)
+			&& existing->reportedTeam == serverTeam && !existing->deleted)
 			return hello.port;
 		return B_NAME_NOT_FOUND;
 	}
@@ -1883,7 +1907,7 @@ get_launch_daemon_port()
 
 	port_id id = ::find_port("system:launch_daemon");
 	port_info info;
-	if (_get_port_info(id, &info, sizeof(info)) == B_OK && info.team == ::getpid())
+	if (_get_port_info(id, &info, sizeof(info)) == B_OK && info.team == kanso::Team())
 		return -1;
 	if (id >= 0)
 		cached = id;
