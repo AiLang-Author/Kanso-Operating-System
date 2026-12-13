@@ -50,6 +50,28 @@ private:
 				std::vector<VTermScreenCell> cells;
 			};
 
+			// What a cell looks like on screen. Cells next to each other with
+			// the same style draw as one run.
+			struct CellStyle {
+				rgb_color			fg;
+				rgb_color			bg;
+				uint16				face;
+				int					underline;
+				bool				strike;
+				bool				conceal;
+			};
+
+			CellStyle			_StyleOf(const VTermScreenCell* cell, int abs,
+									int col, bool cursorHere) const;
+	static	bool				_SameStyle(const CellStyle& a, const CellStyle& b);
+			void				_DrawRow(int row, int col0, int col1,
+									VTermPos cursor);
+			void				_DrawRun(int row, int col, int cols,
+									const CellStyle& style, const char* text,
+									bool blank);
+			void				_DrawCursorMark(int row, int col);
+			void				_InvalidateCursor();
+
 			void				_Spawn();
 			void				_Stop();
 			void				_MeasureFont();
@@ -58,7 +80,6 @@ private:
 			void				_SyncScroll();
 			void				_ScrollBy(int lines);
 			void				_ScrollToAbs(int abs);
-			void				_InvalidateCell(int screenRow, int col);
 			bool				_CellAt(BPoint where, int* abs, int* col) const;
 			bool				_GetCell(int abs, int col, VTermScreenCell* cell) const;
 			int					_LineCols(int abs) const;
@@ -113,6 +134,7 @@ private:
 			bool				fCursorBlink;
 			bool				fCursorOn;
 			bool				fActive;
+			uint16				fDrawFace;
 			bool				fUpdatingScroll;
 			BScrollBar*			fScrollBar;
 			BMessageRunner*		fBlink;

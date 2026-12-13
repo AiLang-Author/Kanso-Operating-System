@@ -136,6 +136,7 @@ TermView::TermView()
 	fCursorBlink(false),
 	fCursorOn(true),
 	fActive(true),
+	fDrawFace(B_REGULAR_FACE),
 	fUpdatingScroll(false),
 	fScrollBar(NULL),
 	fBlink(NULL),
@@ -723,99 +724,198 @@ TermView::Draw(BRect updateRect)
 	cursor.row = 0;
 	cursor.col = 0;
 	vterm_state_get_cursorpos(vterm_obtain_state(fTerm), &cursor);
-	int count = (int)fScrollback.size();
 
-	for (int row = row0; row <= row1; row++) {
-		int abs = count - fScroll + row;
-		for (int col = col0; col <= col1; ) {
-			VTermScreenCell cell;
-			bool have = _GetCell(abs, col, &cell);
-			if (have && cell.width == 0) {
-				col++;
-				continue;
-			}
-			int width = have && cell.width > 0 ? cell.width : 1;
-			if (col + width - 1 > col1 && width > 1)
-				width = 1;
-			rgb_color fg = have ? CellRgb(fScreen, cell.fg, fFg) : fFg;
-			rgb_color bg = have ? CellRgb(fScreen, cell.bg, fBg) : fBg;
-			if (have && cell.attrs.reverse) {
-				rgb_color swap = fg;
-				fg = bg;
-				bg = swap;
-			}
-			bool selected = _Selected(abs, col);
-			if (selected) {
-				rgb_color swap = fg;
-				fg = bg;
-				bg = swap;
-			}
-			bool cursorHere = fScroll == 0 && fCursorVisible && fCursorOn && fActive
-				&& row == cursor.row && col == cursor.col;
-			if (cursorHere && fCursorShape == VTERM_PROP_CURSORSHAPE_BLOCK) {
-				rgb_color swap = fg;
-				fg = bg;
-				bg = swap;
-			}
+	// The font is set once here; runs change only its face.
+	BFont font(be_fixed_font);
+	font.SetSize(fFontSize);
+	font.SetFace(B_REGULAR_FACE);
+	SetFont(&font);
+	fDrawFace = B_REGULAR_FACE;
 
-			float x = col * fCellWidth;
-			float y = row * fCellHeight;
-			BRect cellRect(x, y, x + width * fCellWidth - 1, y + fCellHeight - 1);
-			SetLowColor(bg);
-			FillRect(cellRect, B_SOLID_LOW);
-
-			BString text;
-			if (have) {
-				for (int i = 0; i < VTERM_MAX_CHARS_PER_CELL && cell.chars[i] != 0; i++)
-					AppendCodepoint(&text, cell.chars[i]);
-			}
-			if (text.Length() == 0)
-				text = " ";
-
-			BFont font(be_fixed_font);
-			font.SetSize(fFontSize);
-			uint16 face = B_REGULAR_FACE;
-			if (have && cell.attrs.bold)
-				face |= B_BOLD_FACE;
-			if (have && cell.attrs.italic)
-				face |= B_ITALIC_FACE;
-			font.SetFace(face);
-			SetFont(&font);
-			SetHighColor(fg);
-			MovePenTo(x, y + fAscent);
-			if (!(have && cell.attrs.conceal))
-				DrawString(text.String());
-
-			if (have && cell.attrs.underline) {
-				float base = y + fCellHeight - 2;
-				StrokeLine(BPoint(x, base), BPoint(x + width * fCellWidth - 1, base));
-				if (cell.attrs.underline == VTERM_UNDERLINE_DOUBLE) {
-					StrokeLine(BPoint(x, base - 2),
-						BPoint(x + width * fCellWidth - 1, base - 2));
-				}
-			}
-			if (have && cell.attrs.strike) {
-				float mid = y + fCellHeight / 2;
-				StrokeLine(BPoint(x, mid), BPoint(x + width * fCellWidth - 1, mid));
-			}
-			if (cursorHere && fCursorShape == VTERM_PROP_CURSORSHAPE_UNDERLINE) {
-				SetHighColor(fFg);
-				float base = y + fCellHeight - 2;
-				StrokeLine(BPoint(x, base), BPoint(x + fCellWidth - 1, base));
-			}
-			if (cursorHere && fCursorShape == VTERM_PROP_CURSORSHAPE_BAR_LEFT) {
-				SetHighColor(fFg);
-				FillRect(BRect(x, y, x + 1, y + fCellHeight - 1));
-			}
-			col += width;
-		}
-	}
+	for (int row = row0; row <= row1; row++)
+		_DrawRow(row, col0, col1, cursor);
 
 	if (fError.Length() > 0) {
 		SetHighColor(fFg);
 		SetLowColor(fBg);
 		DrawString(fError.String(), BPoint(4, fAscent + 4));
 	}
+}
+
+
+TermView::CellStyle
+TermView::_StyleOf(const VTermScreenCell* cell, int abs, int col,
+	bool cursorHere) const
+{
+	CellStyle style;
+	style.fg = cell != NULL ? CellRgb(fScreen, cell->fg, fFg) : fFg;
+	style.bg = cell != NULL ? CellRgb(fScreen, cell->bg, fBg) : fBg;
+	style.face = B_REGULAR_FACE;
+	style.underline = 0;
+	style.strike = false;
+	style.conceal = false;
+	if (cell != NULL) {
+		if (cell->attrs.bold)
+			style.face |= B_BOLD_FACE;
+		if (cell->attrs.italic)
+			style.face |= B_ITALIC_FACE;
+		style.underline = cell->attrs.underline;
+		style.strike = cell->attrs.strike;
+		style.conceal = cell->attrs.conceal;
+	}
+	bool swap = cell != NULL && cell->attrs.reverse;
+	if (_Selected(abs, col))
+		swap = !swap;
+	if (cursorHere && fCursorShape == VTERM_PROP_CURSORSHAPE_BLOCK)
+		swap = !swap;
+	if (swap) {
+		rgb_color fg = style.fg;
+		style.fg = style.bg;
+		style.bg = fg;
+	}
+	return style;
+}
+
+
+bool
+TermView::_SameStyle(const CellStyle& a, const CellStyle& b)
+{
+	return a.fg == b.fg && a.bg == b.bg && a.face == b.face
+		&& a.underline == b.underline && a.strike == b.strike
+		&& a.conceal == b.conceal;
+}
+
+
+// One screen row of the update. Printable ASCII cells with the same style
+// join into one run: one fill and one DrawString. Other characters draw
+// one cell at a time at their own column, so a glyph from a fallback font
+// with another width cannot shift the rest of the row.
+void
+TermView::_DrawRow(int row, int col0, int col1, VTermPos cursor)
+{
+	int abs = (int)fScrollback.size() - fScroll + row;
+	bool cursorRow = fScroll == 0 && fCursorVisible && fCursorOn && fActive
+		&& row == cursor.row;
+
+	BString run;
+	CellStyle runStyle;
+	int runStart = -1;
+	bool runBlank = true;
+
+	int col = col0;
+	while (col <= col1 + 1) {
+		VTermScreenCell cell;
+		bool have = col <= col1 && _GetCell(abs, col, &cell);
+		bool end = col > col1;
+		if (have && (cell.width == 0 || cell.chars[0] == (uint32_t)-1)) {
+			// The right half of a wide character: its left half drew it.
+			col++;
+			continue;
+		}
+		int width = have && cell.width > 1 ? cell.width : 1;
+		uint32_t cp = have ? cell.chars[0] : 0;
+		bool simple = !end && width == 1
+			&& (cp == 0 || (cp >= 0x20 && cp < 0x7f))
+			&& (!have || cell.chars[1] == 0);
+		CellStyle style;
+		if (!end) {
+			style = _StyleOf(have ? &cell : NULL, abs, col,
+				cursorRow && col == cursor.col);
+		}
+
+		if (runStart >= 0 && (!simple || !_SameStyle(style, runStyle))) {
+			_DrawRun(row, runStart, run.Length(), runStyle, run.String(), runBlank);
+			runStart = -1;
+		}
+		if (end)
+			break;
+		if (!simple) {
+			BString text;
+			for (int i = 0; i < VTERM_MAX_CHARS_PER_CELL && cell.chars[i] != 0; i++)
+				AppendCodepoint(&text, cell.chars[i]);
+			_DrawRun(row, col, width, style, text.String(), text.Length() == 0);
+			col += width;
+			continue;
+		}
+		if (runStart < 0) {
+			runStart = col;
+			runStyle = style;
+			run = "";
+			runBlank = true;
+		}
+		char ch = cp == 0 ? ' ' : (char)cp;
+		run += ch;
+		if (ch != ' ')
+			runBlank = false;
+		col++;
+	}
+
+	if (cursorRow && cursor.col >= col0 && cursor.col <= col1)
+		_DrawCursorMark(row, cursor.col);
+}
+
+
+void
+TermView::_DrawRun(int row, int col, int cols, const CellStyle& style,
+	const char* text, bool blank)
+{
+	float x = col * fCellWidth;
+	float y = row * fCellHeight;
+	float right = x + cols * fCellWidth - 1;
+	// Draw() already filled the update with the default background.
+	if (style.bg != fBg) {
+		SetLowColor(style.bg);
+		FillRect(BRect(x, y, right, y + fCellHeight - 1), B_SOLID_LOW);
+	}
+	SetHighColor(style.fg);
+	if (!blank && !style.conceal) {
+		if (style.face != fDrawFace) {
+			BFont font;
+			font.SetFace(style.face);
+			SetFont(&font, B_FONT_FACE);
+			fDrawFace = style.face;
+		}
+		SetLowColor(style.bg);
+		DrawString(text, BPoint(x, y + fAscent));
+	}
+	if (style.underline != 0) {
+		float base = y + fCellHeight - 2;
+		StrokeLine(BPoint(x, base), BPoint(right, base));
+		if (style.underline == VTERM_UNDERLINE_DOUBLE)
+			StrokeLine(BPoint(x, base - 2), BPoint(right, base - 2));
+	}
+	if (style.strike) {
+		float mid = y + fCellHeight / 2;
+		StrokeLine(BPoint(x, mid), BPoint(right, mid));
+	}
+}
+
+
+// The underline and bar cursor shapes. The block cursor is drawn by
+// swapping the cell's colours in _StyleOf().
+void
+TermView::_DrawCursorMark(int row, int col)
+{
+	float x = col * fCellWidth;
+	float y = row * fCellHeight;
+	SetHighColor(fFg);
+	if (fCursorShape == VTERM_PROP_CURSORSHAPE_UNDERLINE) {
+		float base = y + fCellHeight - 2;
+		StrokeLine(BPoint(x, base), BPoint(x + fCellWidth - 1, base));
+	} else if (fCursorShape == VTERM_PROP_CURSORSHAPE_BAR_LEFT)
+		FillRect(BRect(x, y, x + 1, y + fCellHeight - 1));
+}
+
+
+void
+TermView::_InvalidateCursor()
+{
+	if (fTerm == NULL)
+		return;
+	VTermPos cursor;
+	vterm_state_get_cursorpos(vterm_obtain_state(fTerm), &cursor);
+	Invalidate(BRect(cursor.col * fCellWidth, cursor.row * fCellHeight,
+		(cursor.col + 2) * fCellWidth, (cursor.row + 1) * fCellHeight));
 }
 
 
@@ -1292,7 +1392,7 @@ TermView::MessageReceived(BMessage* message)
 		case kMsgBlink:
 			if (fCursorBlink && fActive) {
 				fCursorOn = !fCursorOn;
-				Invalidate();
+				_InvalidateCursor();
 			}
 			break;
 		default:
@@ -1313,7 +1413,7 @@ TermView::WindowActivated(bool active)
 		else
 			vterm_state_focus_out(vterm_obtain_state(fTerm));
 	}
-	Invalidate();
+	_InvalidateCursor();
 }
 
 

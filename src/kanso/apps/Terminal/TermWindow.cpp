@@ -17,7 +17,8 @@ class TermWindow::Page : public BView {
 public:
 	Page(TermView* term, BScrollBar* bar)
 		:
-		BView("page", B_WILL_DRAW | B_FRAME_EVENTS),
+		BView(BRect(0, 0, 100, 100), "page", B_FOLLOW_ALL,
+			B_WILL_DRAW | B_FRAME_EVENTS),
 		fTerm(term),
 		fBar(bar)
 	{
@@ -26,9 +27,16 @@ public:
 		AddChild(term);
 	}
 
+	// The tab view attaches a page when its tab is selected and leaves its
+	// frame alone, so the page fills the container itself.
 	void AttachedToWindow()
 	{
 		BView::AttachedToWindow();
+		if (Parent() != NULL) {
+			BRect bounds = Parent()->Bounds();
+			MoveTo(0, 0);
+			ResizeTo(bounds.Width(), bounds.Height());
+		}
 		_Layout();
 	}
 
