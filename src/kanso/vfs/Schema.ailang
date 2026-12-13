@@ -396,6 +396,11 @@ Function.VFS_Schema_SeedData {
         r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('stylededit', 'StyledEdit', '', false, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = '', display_name = EXCLUDED.display_name, has_binary = false")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
         VFS_Schema_CreateSandbox(conn, "iceweasel", "iceweasel")
+        // The hostile test program (JAIL-001). Same row shape as
+        // iceweasel, so it is launched exactly as the browser is.
+        r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('jailprobe', 'Jail probe', '/usr/lib/kanso/jailprobe/kanso-jailprobe', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = true")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_CreateSandbox(conn, "jailprobe", "jailprobe")
         PrintMessage("[SCHEMA]   sandboxes seeded\n")
 
         // --- Default settings ---
