@@ -78,16 +78,18 @@ ChunkCache::NextChunk(Reader* reader, void* cookie)
 
 	if (fChunkCache.empty()) {
 		TRACE("ChunkCache is empty, going direct to reader\n");
-		if (ReadNextChunk(reader, cookie)) {
-			return NextChunk(reader, cookie);
-		}
-	} else {
-		chunk = fChunkCache.front();
-		fChunkCache.pop();
-		
-		release_sem(fWaitSem);
+		// ReadNextChunk queues the reader's chunk even when GetNextChunk
+		// fails, including B_LAST_BUFFER_ERROR at end of file. It returns
+		// false without queueing only when the chunk buffer cannot be
+		// allocated. NULL is that allocation failure. The queued error is
+		// a real chunk and must be handed to the caller.
+		if (!ReadNextChunk(reader, cookie) && fChunkCache.empty())
+			return NULL;
 	}
 
+	chunk = fChunkCache.front();
+	fChunkCache.pop();
+	release_sem(fWaitSem);
 	return chunk;
 }
 

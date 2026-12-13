@@ -329,6 +329,8 @@ TEST(L3_Sem, InterruptFlag)
 
 TEST(L3_Sem, Stress32x10k)
 {
+	// Hang fence. A deadlock trips SIGALRM. The run itself has to finish
+	// inside this window; the implementation is not allowed to need longer.
 	Alarm alarm(10);
 	constexpr int kThreads = 32;
 	constexpr int kIters = 10000;

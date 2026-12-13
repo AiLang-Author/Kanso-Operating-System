@@ -17,6 +17,8 @@
 #include <strings.h>
 #include <unistd.h>
 
+extern char** environ;
+
 #include <AppFileInfo.h>
 #include <Application.h>
 #include <Bitmap.h>
@@ -2157,7 +2159,6 @@ BRoster::_ResolveApp(const char* inType, entry_ref* ref,
 		if (appFileInfo.SetTo(&appFile) == B_OK
 			&& appFileInfo.GetSignature(signature) == B_OK) {
 			if (!strcasecmp(appMeta.Type(), signature)) {
-				// Only set the app hint if there is none yet
 				entry_ref dummyRef;
 				if (appMeta.GetAppHint(&dummyRef) != B_OK)
 					appMeta.SetAppHint(&appRef);

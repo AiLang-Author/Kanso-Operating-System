@@ -103,6 +103,9 @@ private:
 			void			_ReplyToIARRequest(BMessage* request,
 								const RosterAppInfo* info);
 			void			_FailIARRequests(IARRequestMap& map, int32 key);
+			void			_QueuePendingAdd(uint32 token, BMessage* request);
+			void			_ReplyPendingAdds(uint32 token, team_id team,
+								status_t error);
 			void			_DropLaunchMessages(team_id team);
 			status_t		_DeliverLaunchMessage(const RosterAppInfo* info,
 								BMessage* message);
@@ -124,6 +127,9 @@ private:
 			AppInfoList		fEarlyPreRegisteredApps;
 			IARRequestMap	fIARRequestsByID;
 			IARRequestMap	fIARRequestsByToken;
+			// AddApplication requests waiting on an early pre-registration
+			// whose team is still -1. Replied from SetThreadAndTeam.
+			IARRequestMap	fPendingAddsByToken;
 			// Messages for a pre-registered team whose port is still -1.
 			map<team_id, BMessageQueue*>	fPendingLaunchMessages;
 			RosterAppInfo*	fActiveApp;

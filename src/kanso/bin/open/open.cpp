@@ -23,7 +23,10 @@
 
 #include <Entry.h>
 #include <List.h>
+#include <Message.h>
 #include <Mime.h>
+#include <Node.h>
+#include <NodeInfo.h>
 #include <Roster.h>
 #include <String.h>
 #include <Url.h>
@@ -39,20 +42,44 @@ open_file(const char* openWith, BEntry& entry, int32 line = -1, int32 col = -1)
 	if (result != B_OK)
 		return result;
 
-	BMessenger target(openWith != NULL ? openWith : kTrackerSignature);
-	if (!target.IsValid())
-		return be_roster->Launch(&ref);
-
 	BMessage message(B_REFS_RECEIVED);
-	message.AddRef("refs", &ref);
+	result = message.AddRef("refs", &ref);
+	if (result != B_OK)
+		return result;
 	if (line > -1)
 		message.AddInt32("be:line", line);
-
 	if (col > -1)
 		message.AddInt32("be:column", col);
 
-	// tell the app to open the file
-	return target.SendMessage(&message);
+	BMessenger target(openWith != NULL ? openWith : kTrackerSignature);
+	if (target.IsValid())
+		return target.SendMessage(&message);
+
+	// A signature was named and that app is not running. Launch it with
+	// the document rather than handing the document ref to the roster,
+	// which would follow a MIME hint.
+	if (openWith != NULL)
+		return be_roster->Launch(openWith, &message);
+
+	// Tracker is not running. The MIME app hint can name a binary that
+	// no longer loads. A running preferred app's entry_ref is the
+	// executable that is actually alive; deliver the document to that.
+	char signature[B_MIME_TYPE_LENGTH];
+	BNode node(&ref);
+	BNodeInfo nodeInfo(&node);
+	if (nodeInfo.InitCheck() == B_OK
+		&& nodeInfo.GetPreferredApp(signature) == B_OK
+		&& signature[0] != '\0') {
+		app_info running;
+		if (be_roster->GetAppInfo(signature, &running) == B_OK)
+			return be_roster->Launch(&running.ref, &message);
+	}
+
+	entry_ref appRef;
+	result = be_roster->FindApp(&ref, &appRef);
+	if (result != B_OK)
+		return result;
+	return be_roster->Launch(&appRef, &message);
 }
 
 

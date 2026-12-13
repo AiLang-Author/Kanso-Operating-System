@@ -131,6 +131,7 @@ TRoster::TRoster()
 	fEarlyPreRegisteredApps(),
 	fIARRequestsByID(),
 	fIARRequestsByToken(),
+	fPendingAddsByToken(),
 	fActiveApp(NULL),
 	fWatchingService(),
 	fRecentApps(),
@@ -152,6 +153,10 @@ TRoster::~TRoster()
 	for (map<team_id, BMessageQueue*>::iterator it
 			= fPendingLaunchMessages.begin();
 			it != fPendingLaunchMessages.end(); ++it) {
+		delete it->second;
+	}
+	for (IARRequestMap::iterator it = fPendingAddsByToken.begin();
+			it != fPendingAddsByToken.end(); ++it) {
 		delete it->second;
 	}
 }
@@ -279,6 +284,20 @@ TRoster::HandleAddApplication(BMessage* request)
 		// delete the info on failure
 		if (error != B_OK && info)
 			delete info;
+	}
+
+	// The winner is still early pre-registered, so its team is -1.
+	// Replying now omits other_team. The client then asks IsAppRegistered
+	// with that missing team and can turn B_ALREADY_RUNNING into B_ERROR
+	// if SetThreadAndTeam moves the info first. Hold the reply until the
+	// team exists. The client is blocked in SendMessage; this lock is not.
+	if (error == B_ALREADY_RUNNING && otherTeam < 0 && token > 0) {
+		BMessage* detached = be_app->DetachCurrentMessage();
+		if (detached != NULL) {
+			_QueuePendingAdd(token, detached);
+			FUNCTION_END();
+			return;
+		}
 	}
 
 	// reply to the request
@@ -427,6 +446,13 @@ TRoster::HandleIsAppRegistered(BMessage* request)
 			// request
 			be_app->DetachCurrentMessage();
 			_AddIARRequest(fIARRequestsByID, team, request);
+		} else if (token > 0
+			&& (info = fRegisteredApps.InfoForToken(token)) != NULL) {
+			PRINT("found token in fRegisteredApps\n");
+			// SetThreadAndTeam already moved this early pre-registration
+			// onto the registered list. The AddApplication reply had a
+			// token and no team yet, so the lookup key is the token.
+			_ReplyToIARRequest(request, info);
 		} else {
 			PRINT("didn't find team or ref\n");
 			// team not registered, ref/token not early pre-registered
@@ -463,6 +489,7 @@ TRoster::HandleRemovePreRegApp(BMessage* request)
 		RosterAppInfo* info = fEarlyPreRegisteredApps.InfoForToken(token);
 		if (info) {
 			_FailIARRequests(fIARRequestsByToken, (int32)token);
+			_ReplyPendingAdds(token, -1, B_ERROR);
 			fEarlyPreRegisteredApps.RemoveInfo(info);
 			delete info;
 		} else
@@ -573,7 +600,9 @@ TRoster::HandleSetThreadAndTeam(BMessage* request)
 			if (error != B_OK) {
 				delete info;
 				info = NULL;
-			}
+				_ReplyPendingAdds(token, -1, error);
+			} else
+				_ReplyPendingAdds(token, team, B_ALREADY_RUNNING);
 			// handle pending IsAppRegistered() requests
 			IARRequestMap::iterator it = fIARRequestsByID.find(team);
 			if (it != fIARRequestsByID.end()) {
@@ -592,8 +621,10 @@ TRoster::HandleSetThreadAndTeam(BMessage* request)
 				delete requests;
 				fIARRequestsByToken.erase(it);
 			}
-		} else
+		} else {
+			_ReplyPendingAdds(token, -1, B_REG_APP_NOT_PRE_REGISTERED);
 			SET_ERROR(error, B_REG_APP_NOT_PRE_REGISTERED);
+		}
 	}
 	// reply to the request
 	if (error == B_OK) {
@@ -1354,6 +1385,7 @@ TRoster::RemoveApp(RosterAppInfo* info)
 		_DropLaunchMessages(info->team);
 		_FailIARRequests(fIARRequestsByID, info->team);
 		_FailIARRequests(fIARRequestsByToken, (int32)info->token);
+		_ReplyPendingAdds((uint32)info->token, -1, B_ERROR);
 		if (fTeamWatch != NULL && info->team >= 0)
 			fTeamWatch->Unwatch(info->team);
 		if (fRegisteredApps.RemoveInfo(info)) {
@@ -1430,6 +1462,8 @@ TRoster::CheckSanity()
 
 	// remove the apps
 	for (AppInfoList::Iterator it = obsoleteApps.It(); it.IsValid(); ++it) {
+		uint32 token = (*it)->token;
+		_ReplyPendingAdds(token, -1, B_ERROR);
 		fEarlyPreRegisteredApps.RemoveInfo(*it);
 		delete *it;
 	}
@@ -1751,6 +1785,54 @@ TRoster::_NextToken()
 	\param key The key under which to add the request.
 	\param request The request message to be added.
 */
+void
+TRoster::_QueuePendingAdd(uint32 token, BMessage* request)
+{
+	if (request == NULL)
+		return;
+
+	IARRequestMap::iterator it = fPendingAddsByToken.find((int32)token);
+	BMessageQueue* requests = NULL;
+	if (it == fPendingAddsByToken.end()) {
+		requests = new(nothrow) BMessageQueue();
+		if (requests == NULL) {
+			BMessage reply(B_REG_ERROR);
+			reply.AddInt32("error", B_NO_MEMORY);
+			request->SendReply(&reply);
+			delete request;
+			return;
+		}
+		fPendingAddsByToken[(int32)token] = requests;
+	} else
+		requests = it->second;
+
+	requests->AddMessage(request);
+}
+
+
+void
+TRoster::_ReplyPendingAdds(uint32 token, team_id team, status_t error)
+{
+	IARRequestMap::iterator it = fPendingAddsByToken.find((int32)token);
+	if (it == fPendingAddsByToken.end())
+		return;
+
+	BMessageQueue* requests = it->second;
+	fPendingAddsByToken.erase(it);
+	while (BMessage* queued = requests->NextMessage()) {
+		BMessage reply(B_REG_ERROR);
+		reply.AddInt32("error", error);
+		if (error == B_ALREADY_RUNNING && team >= 0)
+			reply.AddInt32("other_team", team);
+		if (token > 0)
+			reply.AddInt32("token", (int32)token);
+		queued->SendReply(&reply);
+		delete queued;
+	}
+	delete requests;
+}
+
+
 void
 TRoster::_FailIARRequests(IARRequestMap& map, int32 key)
 {
