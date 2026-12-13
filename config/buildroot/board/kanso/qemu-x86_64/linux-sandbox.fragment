@@ -8,3 +8,26 @@
 # unshare the mount namespace and pivot_root without a user namespace.
 # CONFIG_FUSE_FS stays off. The jail is a mount namespace, not FUSE.
 CONFIG_OVERLAY_FS=y
+
+# J2 network. Each jail has its own network namespace with one veth link
+# to the host. The host's nftables table (inet family, so IPv4 and IPv6
+# in one ruleset) forwards jail traffic to public addresses with
+# masquerade, redirects DNS on the gateway to the host's resolver, and
+# rejects the host, loopback, private ranges, link-local and multicast.
+CONFIG_VETH=y
+CONFIG_NETFILTER_ADVANCED=y
+CONFIG_NF_TABLES=y
+CONFIG_NF_TABLES_INET=y
+CONFIG_NF_TABLES_IPV4=y
+CONFIG_NF_TABLES_IPV6=y
+CONFIG_NFT_CT=y
+CONFIG_NFT_NAT=y
+CONFIG_NFT_MASQ=y
+CONFIG_NFT_REDIR=y
+CONFIG_NFT_REJECT=y
+CONFIG_NFT_REJECT_INET=y
+CONFIG_NF_CONNTRACK=y
+CONFIG_NF_NAT=y
+
+# J2 memory limits: memory.max on each jail cgroup.
+CONFIG_MEMCG=y
