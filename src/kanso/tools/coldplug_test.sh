@@ -44,9 +44,10 @@ for line in \
 do
 	grep -q "^$line\$" "$DEF" || fail "defconfig missing $line"
 done
-if grep -q '^BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_SWRAST=y$' "$DEF"; then
-	fail "software GL is still in the defconfig"
-fi
+# A machine without a GL-capable GPU (QEMU without virgl) needs the
+# software driver, or WebGL has no context and pages stall.
+grep -q '^BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_SWRAST=y$' "$DEF" \
+	|| fail "the software GL fallback is missing from the defconfig"
 grep -q 'LINUX_FIRMWARE_DIRS += nvidia' "$ROOT/config/buildroot/external.mk" \
 	|| fail "nouveau firmware directory is not added"
 grep -q 'linux-display.fragment' "$DEF" || fail "defconfig missing linux-display.fragment"
