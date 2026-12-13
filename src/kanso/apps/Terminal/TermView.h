@@ -70,6 +70,7 @@ private:
 									const CellStyle& style, const char* text,
 									bool blank);
 			void				_DrawCursorMark(int row, int col);
+			void				_DrawMargins(BRect updateRect);
 			void				_InvalidateCursor();
 
 			void				_Spawn();

@@ -8,6 +8,8 @@
 #include <ScrollBar.h>
 #include <Window.h>
 
+#include <algorithm>
+
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -152,7 +154,10 @@ TermView::TermView()
 	fSelCol2(0)
 {
 	VTERM_CHECK_VERSION;
-	SetViewColor(fBg);
+	// Draw() paints every pixel itself. A view colour would make app_server
+	// clear each update to it first, and dark cells would flash.
+	SetViewColor(B_TRANSPARENT_COLOR);
+	SetLowColor(fBg);
 	BFont font(be_fixed_font);
 	font.SetSize(fFontSize);
 	SetFont(&font);
@@ -710,10 +715,12 @@ CellRgb(VTermScreen* screen, VTermColor color, rgb_color fallback)
 void
 TermView::Draw(BRect updateRect)
 {
-	SetLowColor(fBg);
-	FillRect(updateRect, B_SOLID_LOW);
-	if (fTerm == NULL)
+	if (fTerm == NULL) {
+		SetLowColor(fBg);
+		FillRect(updateRect, B_SOLID_LOW);
 		return;
+	}
+	_DrawMargins(updateRect);
 
 	int row0 = Clamp((int)(updateRect.top / fCellHeight), 0, fRows - 1);
 	int row1 = Clamp((int)(updateRect.bottom / fCellHeight), 0, fRows - 1);
@@ -862,11 +869,8 @@ TermView::_DrawRun(int row, int col, int cols, const CellStyle& style,
 	float x = col * fCellWidth;
 	float y = row * fCellHeight;
 	float right = x + cols * fCellWidth - 1;
-	// Draw() already filled the update with the default background.
-	if (style.bg != fBg) {
-		SetLowColor(style.bg);
-		FillRect(BRect(x, y, right, y + fCellHeight - 1), B_SOLID_LOW);
-	}
+	SetLowColor(style.bg);
+	FillRect(BRect(x, y, right, y + fCellHeight - 1), B_SOLID_LOW);
 	SetHighColor(style.fg);
 	if (!blank && !style.conceal) {
 		if (style.face != fDrawFace) {
@@ -904,6 +908,26 @@ TermView::_DrawCursorMark(int row, int col)
 		StrokeLine(BPoint(x, base), BPoint(x + fCellWidth - 1, base));
 	} else if (fCursorShape == VTERM_PROP_CURSORSHAPE_BAR_LEFT)
 		FillRect(BRect(x, y, x + 1, y + fCellHeight - 1));
+}
+
+
+// The strips right of the last column and below the last row, which no
+// cell covers.
+void
+TermView::_DrawMargins(BRect updateRect)
+{
+	SetLowColor(fBg);
+	float gridRight = fCols * fCellWidth;
+	float gridBottom = fRows * fCellHeight;
+	if (updateRect.right >= gridRight) {
+		FillRect(BRect(std::max(updateRect.left, gridRight), updateRect.top,
+			updateRect.right, updateRect.bottom), B_SOLID_LOW);
+	}
+	if (updateRect.bottom >= gridBottom) {
+		FillRect(BRect(updateRect.left, std::max(updateRect.top, gridBottom),
+			std::min(updateRect.right, gridRight - 1), updateRect.bottom),
+			B_SOLID_LOW);
+	}
 }
 
 
