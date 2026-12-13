@@ -273,6 +273,42 @@ TEST(L6_IpcTransport, FindPortPublishedName)
 	delete_port(port);
 }
 
+// A sender that outruns a small port blocks until the owner reads; no
+// message is dropped and the order holds. A dropped message once left
+// app_server waiting forever for the end of a window update.
+TEST(L6_IpcTransport, FullQueueBlocksSender)
+{
+	port_id port = create_port(4, "l6-flood");
+	ASSERT_GT(port, 0);
+	std::string team = std::to_string(static_cast<int>(::getpid()));
+	std::string id = std::to_string(static_cast<int>(port));
+
+	Child child;
+	ASSERT_TRUE(Spawn("flood", team.c_str(), id.c_str(), &child));
+	const int kCount = 2000;
+	std::vector<char> buf(2048);
+	for (int i = 0; i < kCount; i++) {
+		int32 code = -1;
+		ssize_t got = read_port_etc(port, &code, buf.data(), buf.size(),
+			B_RELATIVE_TIMEOUT, bigtime_t(ScaledMillis(10000)) * 1000);
+		ASSERT_EQ(got, 1500) << "message " << i;
+		ASSERT_EQ(code, i) << "a message was lost or reordered";
+		if (i % 100 == 0)
+			::usleep(2000);
+	}
+	LineReader lines(child.stdoutFd);
+	std::string sent;
+	ASSERT_TRUE(lines.Next(&sent, ScaledMillis(5000))) << sent;
+	EXPECT_EQ(sent, "flood_sent 2000");
+
+	int waitStatus = 0;
+	ASSERT_EQ(::waitpid(child.pid, &waitStatus, 0), child.pid);
+	child.pid = -1;
+	EXPECT_TRUE(WIFEXITED(waitStatus));
+	EXPECT_EQ(WEXITSTATUS(waitStatus), 0);
+	delete_port(port);
+}
+
 TEST(L6_IpcTransport, OtherUidRejected)
 {
 	port_id port = create_port(1, "l6-xuid");

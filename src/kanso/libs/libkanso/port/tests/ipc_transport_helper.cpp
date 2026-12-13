@@ -128,6 +128,35 @@ Uid(int argc, char** argv)
 	return 0;
 }
 
+constexpr int kFloodCount = 2000;
+
+// Sends kFloodCount numbered messages to a small port faster than its owner
+// reads them. Every send must succeed: a full queue blocks the sender.
+int
+Flood(int argc, char** argv)
+{
+	if (argc != 4) {
+		std::fprintf(stderr, "usage: flood <team> <port>\n");
+		return 2;
+	}
+	team_id team = static_cast<team_id>(std::strtol(argv[2], nullptr, 10));
+	port_id port = static_cast<port_id>(std::strtol(argv[3], nullptr, 10));
+	int count = kFloodCount;
+	std::vector<char> payload(1500, 'p');
+	for (int i = 0; i < count; i++) {
+		status_t status = kanso::ipc::SendToPort(team, port, i, payload.data(),
+			payload.size(), B_RELATIVE_TIMEOUT, 10000000, nullptr, 0);
+		if (status != B_OK) {
+			std::printf("flood_failed %d %d\n", i, static_cast<int>(status));
+			std::fflush(stdout);
+			return 1;
+		}
+	}
+	std::printf("flood_sent %d\n", count);
+	std::fflush(stdout);
+	return 0;
+}
+
 }  // namespace
 
 int
@@ -141,6 +170,8 @@ main(int argc, char** argv)
 		return Find(argc, argv);
 	if (std::strcmp(argv[1], "uid") == 0)
 		return Uid(argc, argv);
+	if (std::strcmp(argv[1], "flood") == 0)
+		return Flood(argc, argv);
 	std::fprintf(stderr, "unknown mode %s\n", argv[1]);
 	return 2;
 }

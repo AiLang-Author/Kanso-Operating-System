@@ -182,6 +182,9 @@ struct Port {
 	bool deleted = false;
 	bool readable = false;
 	bool proxy = false;
+	// The listener stopped reading client sockets because the queue is full.
+	// A reader that frees a slot wakes it through wakeFd.
+	bool listenerParked = false;
 	int eventFd = -1;
 	int epollFd = -1;
 	int wakeFd = -1;
@@ -816,12 +819,60 @@ RecvPacket(int fd, Message* out, bool* hangup)
 	return true;
 }
 
+// The listener reads a client socket only while the queue has a free
+// slot. Otherwise the packets wait in the socket, the sender's sendmsg
+// blocks until its own deadline, and no message is ever dropped: the
+// write_port contract. Returns true when the queue is full; the listener
+// is then parked until a reader frees a slot.
+bool
+ParkWhenFull(Port& port)
+{
+	std::lock_guard<std::mutex> lock(port.mu);
+	port.listenerParked = port.writeCount <= 0;
+	return port.listenerParked;
+}
+
+// Called by a reader with port.mu held, after it freed a slot. Returns
+// true when the listener is parked and must be woken.
+bool
+UnparkListener(Port& port)
+{
+	if (!port.listenerParked)
+		return false;
+	port.listenerParked = false;
+	return true;
+}
+
+void
+WakeListener(Port& port)
+{
+	if (port.wakeFd < 0)
+		return;
+	uint64_t one = 1;
+	ssize_t wrote = ::write(port.wakeFd, &one, sizeof(one));
+	(void)wrote;
+}
+
 void
 Listen(Port& port)
 {
+	// A packet read when a local writer took the last free slot first.
+	// It is queued before anything else is read.
+	Message held;
+	bool holding = false;
 	for (;;) {
 		if (port.stop.load(std::memory_order_acquire))
 			return;
+		if (holding) {
+			status_t status = Enqueue(port, std::move(held), B_RELATIVE_TIMEOUT, 0);
+			if (status == B_BAD_PORT_ID)
+				return;
+			if (status == B_OK) {
+				holding = false;
+				held = Message();
+			}
+		}
+		bool parked = ParkWhenFull(port);
 
 		pollfd pfds[4 + kMaxClients];
 		int slots = 0;
@@ -853,7 +904,7 @@ Listen(Port& port)
 			serviceExtraSlot = slots++;
 		}
 		int clientBase = slots;
-		size_t clientCount = port.clients.size();
+		size_t clientCount = parked ? 0 : port.clients.size();
 		if (clientCount > kMaxClients)
 			clientCount = kMaxClients;
 		for (size_t i = 0; i < clientCount; ++i) {
@@ -888,7 +939,7 @@ Listen(Port& port)
 			&& port.clients.size() < kMaxClients)
 			AcceptClient(port, serviceExtraFd, true);
 
-		for (int i = 0; i < static_cast<int>(clientCount); ++i) {
+		for (int i = 0; i < static_cast<int>(clientCount) && !holding; ++i) {
 			short rev = pfds[clientBase + i].revents;
 			int fd = pfds[clientBase + i].fd;
 			if ((rev & (POLLERR | POLLHUP | POLLNVAL)) != 0 && (rev & POLLIN) == 0) {
@@ -917,14 +968,19 @@ Listen(Port& port)
 					message.senderTeam = cred.pid;
 				}
 			}
-			// The sender already finished sendmsg. Waiting here forever stops
-			// this thread from accepting the service name, so find_port
-			// never receives ServiceHello and new applications die with
-			// "be_roster is not valid". A full queue drops this packet.
+			// Waiting here would stop this thread from accepting the service
+			// name, so find_port would never receive ServiceHello. A slot
+			// taken by a local writer meanwhile leaves the packet held; it
+			// goes in first once a reader frees a slot.
 			status_t status = Enqueue(port, std::move(message),
 				B_RELATIVE_TIMEOUT, 0);
 			if (status == B_BAD_PORT_ID)
 				return;
+			if (status == B_WOULD_BLOCK) {
+				held = std::move(message);
+				holding = true;
+				ParkWhenFull(port);
+			}
 		}
 	}
 }
@@ -1474,7 +1530,10 @@ read_port_etc(port_id id, int32* code, void* buffer, size_t bufferSize,
 	if (port->messages.empty())
 		SetUnreadable(*port);
 	WakeOne(port->writers);
+	bool wakeListener = UnparkListener(*port);
 	lock.unlock();
+	if (wakeListener)
+		WakeListener(*port);
 	return CopyOut(message, code, buffer, bufferSize);
 }
 
@@ -1707,7 +1766,10 @@ ReadPortWithFds(port_id id, int32* code, void* buffer, size_t bufferSize,
 	if (port->messages.empty())
 		SetUnreadable(*port);
 	WakeOne(port->writers);
+	bool wakeListener = UnparkListener(*port);
 	lock.unlock();
+	if (wakeListener)
+		WakeListener(*port);
 
 	size_t have = message.fds.size();
 	size_t keep = 0;
