@@ -9,6 +9,10 @@ by content hash, in a cache on the persistent filesystem. It activates
 each version as an immutable directory and records the package in the
 database.
 
+It also takes the binding decisions of the G40 lane
+(`lanes/G40-PKG-solver-vfs.md`, 2026-12-10); "Relation to G40" below
+lists where the two meet.
+
 ## Principles
 
 1. **The base image is the source of truth for the system.** Default
@@ -44,7 +48,9 @@ the image is acceptable. A library that breaks ABI on minor releases
 stays bundled.
 
 The image publishes what it provides in
-`/usr/share/kanso/base-provides`. The first line is the image version.
+`/usr/share/kanso/base-provides`. The first line is the image version,
+which is the release of the virtual package `kanso_base` (G40). A
+package built for release R requires `kanso_base >= R`.
 After that comes one line per Kanso kit and one line per soname,
 followed by the symbol versions that library defines
 (`.gnu.version_d`), for example `libc.so.6 GLIBC_2.2.5 … GLIBC_2.38`.
@@ -91,7 +97,8 @@ Kept:
   are already in the ELF (`.kanso.rsrc`); the xattrs are the MIME type
   and app signature attributes Tracker reads.
 - Package attributes: name, version, summary, description, vendor,
-  architecture, `requires`, `provides`, and the checksum.
+  architecture, `provides`, `requires`, `conflicts`, `replaces`,
+  `supplements` (binding in G40), and the checksum.
 
 Cut. The Kanso writer refuses these, and the Kanso reader ignores
 them:
@@ -100,7 +107,7 @@ them:
   settings-merge rules. Settings belong to the app and live in the VFS
   settings tables.
 - Post-install and pre-uninstall scripts.
-- `replaces`, `conflicts`, `freshens`, and package groups.
+- `freshens` and package groups.
 - The `.self` / `_haiku` system-package conventions.
 
 Added, as package attributes:
@@ -160,6 +167,10 @@ installer never opens a blob for writing after its rename into the
 cache. It does not use `chattr +i`, because the kernel refuses new
 hard links to an immutable inode.
 
+Package rows hold H only, never a path. One function turns H into the
+blob's path, so Phase 3 can move the blobs into the encrypted store
+without touching a package row, as G40 requires.
+
 `blobs` and every version directory are created by the installer
 (Init, as root), never by the user. That also matches
 `fs.protected_hardlinks`.
@@ -208,7 +219,7 @@ The `packages`, `package_files` and `applets` tables in
 | `packages` | one row per installed version: `location` (`system` / `home`), `owner_uid`, `state` (`staged`, `active`, `previous`, `failed`), `source`, `signer`, `manifest_sha256`, `installed_at` |
 | `package_files` | `path`, `kind` (`file`, `dir`, `symlink`, `entry`), `blob` (files), `target` (symlinks and entries), `mode` (dirs) |
 | `blobs` (new) | `hash` (H) primary key, `size`, `mode`, `verified_at` |
-| `package_requires` (new) | `package`, `needs` (a soname, a kit, or a package name), `symbol_version` (nullable), `kind` (`package`, `base`) |
+| `package_resolvables` (new, from G40) | `package_name`, `scope`, `kind` (`provides`, `requires`, `conflicts`, `replaces`, `supplements`, `base`), `name` (a package, soname or kit), `op`, `version`, `compat_version`, `symbol_version` (nullable, `base` rows) |
 | `services` | `package`, `location`, `owner_uid` |
 
 A blob's reference count is a query over `package_files` for every
@@ -231,7 +242,7 @@ stored column.
 6. Build the version directory as `Foo/1.1.staging/`, then rename it
    to `Foo/1.1/`.
 7. In one transaction: insert the 1.1 rows (`packages`,
-   `package_files`, `package_requires`, `applets`, `services`) as
+   `package_files`, `package_resolvables`, `applets`, `services`) as
    `active`, and set 1.0 to `previous`.
 8. Point `current` at 1.1: create `current.new -> 1.1`, then
    `rename()` it over `current`. That rename is the atomic switch.
@@ -421,6 +432,22 @@ repository index carries the summary, icon and screenshots it
 displays.
 
 KansoDepot stays out of the build until phase 2 lands.
+
+## Relation to G40
+
+G40 (lane PKGSOLVE) is the solver, install-scope and trust lane. Its
+binding decisions stand: hpkg with provides / requires / conflicts /
+replaces / supplements; installed state only in the database;
+`kanso_base` per release; "for me" or "for everyone", with
+administrator elevation offered to every account; libsolv fed from the
+database. This document adds the store (blob cache, versioned
+directories, the install transaction) and kanso-pack, and uses G40's
+`package_resolvables` table, with a `symbol_version` column for base
+requirements.
+
+One rule changed after G40: G40 allows unsigned packages with a
+warning; on 2026-12-12 the user decided unsigned packages need
+developer mode, which an administrator turns on (Signing above).
 
 ## Phases
 
