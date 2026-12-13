@@ -272,9 +272,10 @@ TBarApp::InitSettings()
 
 	// defaults
 	desk_settings settings;
-	settings.vertical = fDefaultSettings.vertical = true;
-	settings.left = fDefaultSettings.left = false;
-	settings.top = fDefaultSettings.top = true;
+	// Kanso's default is a full-width bar along the bottom, menu on the left.
+	settings.vertical = fDefaultSettings.vertical = false;
+	settings.left = fDefaultSettings.left = true;
+	settings.top = fDefaultSettings.top = false;
 	settings.state = fDefaultSettings.state = kExpandoState;
 	settings.width = fDefaultSettings.width = gMinimumWindowWidth;
 	settings.switcherLoc = fDefaultSettings.switcherLoc = BPoint(5000, 5000);
