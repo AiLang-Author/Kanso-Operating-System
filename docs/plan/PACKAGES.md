@@ -99,7 +99,11 @@ A package's files appear at their paths as hard links to blobs:
 Hard links, not symlinks. An app that finds its own directory through
 `/proc/self/exe` sees its package path, not the blob path, so files
 installed next to the binary are found. Both directories are on the
-root filesystem, which hard links require.
+root filesystem, which hard links require. Home-location packages use
+`/var/kanso/home/<uid>/package-links/<name>/` on the same filesystem,
+owned by that uid. Their Deskbar entry is a symlink in that account's
+`B_USER_DESKBAR_DIRECTORY`, so the app appears only in that account's
+Applications menu.
 
 ### Tables
 
@@ -108,7 +112,7 @@ The `packages`, `package_files` and `applets` tables in
 
 | Table | Columns added |
 |---|---|
-| `packages` | `state` (`active`, `previous`, `failed`), `previous_version`, `source`, `signer`, `installed_at` |
+| `packages` | `location` (`system` / `home`), `owner_uid`, `state` (`active`, `previous`, `failed`), `previous_version`, `source`, `signer`, `installed_at` |
 | `package_files` | `path`, `blob`, `mode`, `kind` (`file`, `dir`, `symlink`, `link-target`) |
 | `blobs` (new) | `sha256` primary key, `size`, `verified_at` |
 | `package_requires` (new) | `package`, `needs` (a soname, a kit, or a package name), `kind` |
@@ -261,10 +265,11 @@ Settled:
   request or when the disk runs low.
 - **Developer mode:** administrator-only, for the whole machine or per
   account.
-
-- **Install location:** machine-wide only. An administrator installs;
-  every account sees the app. There is one Applications folder:
-  GUI apps go to `/usr/share/kanso/apps` (`B_SYSTEM_APPS_DIRECTORY`),
-  which the Deskbar Applications menu lists, and command-line tools go
-  to `/usr/bin`. Per-account installs (`B_USER_APPS_DIRECTORY`) are
-  not built.
+- **Install location:** Haiku's two locations stay.
+  - **System:** an administrator installs; every account sees the app.
+    GUI apps go to `/usr/share/kanso/apps` (`B_SYSTEM_APPS_DIRECTORY`)
+    and the Deskbar Applications menu; command-line tools go to
+    `/usr/bin`.
+  - **Home ("just for me"):** any account installs for itself, with no
+    administrator. Only that account sees the app. Unsigned packages
+    still need developer mode for that account.
