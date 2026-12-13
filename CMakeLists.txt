@@ -111,8 +111,9 @@ if(KANSO_BUILD_KITS)
         launchbox magnify mandelbrot networkstatus overlayimage pairs people
         powerstatus processcontroller pulse resedit screenshot serialconnect
         showimage stylededit sudoku switcher text_search workspaces
-        devices musiccollection poorman mediaconverter iceweasel
-        kansodepot)
+        devices musiccollection poorman mediaconverter iceweasel)
+    # KansoDepot waits for the package kit (BPackageReader and friends),
+    # which is not ported. It never linked, so it stays out of the build.
     foreach(app IN LISTS KANSO_TIER1_APPS)
         add_subdirectory(src/kanso/apps/${app})
     endforeach()
