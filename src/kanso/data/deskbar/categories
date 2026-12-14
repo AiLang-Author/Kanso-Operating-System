@@ -46,6 +46,8 @@ applications Tracker
 applications Screenshot
 # WebPositive's menu place is Applications. Iceweasel is that entry.
 applications Iceweasel
+# Mail Hound, from Kanso-Ports.
+applications Mailhound
 
 # Desktop applets. The canonical symlink lives in apps/.
 applets NetworkStatus

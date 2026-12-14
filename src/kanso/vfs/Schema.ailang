@@ -409,6 +409,11 @@ Function.VFS_Schema_SeedData {
         r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('stylededit', 'StyledEdit', '', false, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = '', display_name = EXCLUDED.display_name, has_binary = false")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
         VFS_Schema_CreateSandbox(conn, "iceweasel", "iceweasel")
+        // Mail Hound (Kanso-Ports): jailed as the browser is, from the
+        // /usr/bin/Mailhound launcher.
+        r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('mailhound', 'Mail Hound', '/usr/lib/mailhound/mailhound', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = true")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_CreateSandbox(conn, "mailhound", "mailhound")
         // The hostile test program (JAIL-001). Same row shape as
         // iceweasel, so it is launched exactly as the browser is.
         r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('jailprobe', 'Jail probe', '/usr/lib/kanso/jailprobe/kanso-jailprobe', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = true")
@@ -574,6 +579,7 @@ Function.VFS_Schema_ActivatePending {
 // Each sandbox reads and writes its own private tree.
 // iceweasel reads and writes /users/admin/Downloads and may execute its
 // engine. It has no execute grant on Downloads and no execute grant on a shell.
+// mailhound has the same grants on its own tree, Downloads for attachments.
 Function.VFS_Schema_SeedCapabilities {
     Input: conn: Integer
     Body: {
@@ -589,6 +595,11 @@ Function.VFS_Schema_SeedCapabilities {
         Cap_Grant(conn, "iceweasel", "path_prefix", "/sandboxes/iceweasel/private/", "read")
         Cap_Grant(conn, "iceweasel", "path_prefix", "/sandboxes/iceweasel/private/", "write")
         Cap_Grant(conn, "iceweasel", "path_prefix", "/usr/lib/iceweasel/", "execute")
+        Cap_Grant(conn, "mailhound", "path_prefix", "/users/admin/Downloads/", "read")
+        Cap_Grant(conn, "mailhound", "path_prefix", "/users/admin/Downloads/", "write")
+        Cap_Grant(conn, "mailhound", "path_prefix", "/sandboxes/mailhound/private/", "read")
+        Cap_Grant(conn, "mailhound", "path_prefix", "/sandboxes/mailhound/private/", "write")
+        Cap_Grant(conn, "mailhound", "path_prefix", "/usr/lib/mailhound/", "execute")
         PrintMessage("[SCHEMA]   capabilities seeded\n")
     }
 }

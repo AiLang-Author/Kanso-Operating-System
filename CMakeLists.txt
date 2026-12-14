@@ -125,6 +125,14 @@ if(KANSO_BUILD_KITS)
     foreach(app IN LISTS KANSO_TIER1_APPS)
         add_subdirectory(src/kanso/apps/${app})
     endforeach()
+
+    # Mail Hound lives in Kanso-Ports. Its Deskbar launcher builds here when
+    # that checkout is present; kanso-stage.sh adds the engine.
+    set(KANSO_PORTS_DIR "$ENV{HOME}/Kanso-Ports" CACHE PATH "Kanso-Ports checkout")
+    if(EXISTS "${KANSO_PORTS_DIR}/src/kanso/apps/mailhound/CMakeLists.txt")
+        add_subdirectory("${KANSO_PORTS_DIR}/src/kanso/apps/mailhound"
+            "${CMAKE_BINARY_DIR}/ports/mailhound")
+    endif()
     set(KANSO_TIER1_PREFS
         appearance backgrounds datatranslations deskbar filetypes input keymap
         locale media network notifications screen shortcuts sounds time

@@ -366,6 +366,8 @@ Function.Setup_Finish {
         downloads = StringConcat(prefix, "/Downloads/")
         Cap_Grant(conn, "iceweasel", "path_prefix", downloads, "read")
         Cap_Grant(conn, "iceweasel", "path_prefix", downloads, "write")
+        Cap_Grant(conn, "mailhound", "path_prefix", downloads, "read")
+        Cap_Grant(conn, "mailhound", "path_prefix", downloads, "write")
         granted = Setup_GrantBase(conn)
         IfCondition EqualTo(granted, 0) ThenBlock: { ReturnValue(0) }
         Setup_RetireFactory(conn, admin_name)

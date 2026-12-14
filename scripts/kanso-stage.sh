@@ -126,6 +126,25 @@ if [ -d "$DEST/usr/lib/iceweasel" ] && [ -f "$DATA_IW/distribution/policies.json
 	install -m 0644 "$DATA_IW/distribution/policies.json" \
 		"$DEST/usr/lib/iceweasel/distribution/policies.json"
 fi
+# Mail Hound (Kanso-Ports src/kanso/apps/mailhound): the Thunderbird engine,
+# built outside cmake into MAILHOUND_DIST, jailed as Iceweasel is. The
+# Deskbar program is the launcher /usr/bin/Mailhound. It uses the same
+# system libraries as Iceweasel, staged below.
+MH=${MAILHOUND_DIST:-$HOME/kanso-wt/MAILHOUND-obj/obj/dist}
+if [ -x "$MH/bin/mailhound" ]; then
+	mkdir -p "$DEST/usr/lib/mailhound"
+	cp -aL "$MH/bin/." "$DEST/usr/lib/mailhound/"
+	rm -f "$DEST/usr/lib/mailhound/libxul.so-gdb.py"
+	MXUL="$DEST/usr/lib/mailhound/libxul.so"
+	if readelf -d "$MXUL" | grep -q 'NEEDED.*\[librenku\.so\]'; then
+		PATCHELF=${PATCHELF:-$(command -v patchelf || echo "$HOME/kanso-br/host/bin/patchelf")}
+		if [ ! -x "$PATCHELF" ]; then
+			echo "kanso-stage: patchelf is needed to relink Mail Hound's libxul.so off librenku.so" >&2
+			exit 1
+		fi
+		"$PATCHELF" --replace-needed librenku.so libkanso.so "$MXUL"
+	fi
+fi
 DEPS_LIB=${ICEWEASEL_DEPS:-$HOME/kanso-wt/BROWSER-obj/deps/lib}
 if [ -d "$DEPS_LIB" ]; then
 	for name in libfontconfig libffi libpcre2-8 \
