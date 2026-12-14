@@ -38,7 +38,9 @@ config/             # Buildroot defconfig, CMake toolchain files
 
 ### DEV MODE bypasses FileTree
 `kanso.dev` on the kernel command line (passed only by the QEMU dev loop's
-`run-qemu.sh`) makes `kanso-home-setup` link agent state (`.claude`,
+`run-qemu.sh`), or `kanso-dev on` (the admin account's password; root's
+marker `/data/kanso/dev/<name>` until `kanso-dev off`), makes
+`kanso-home-setup` link agent state (`.claude`,
 `.grok`, `.local/bin`, ...) from `/users/<name>` into ext4
 `/data/users/<name>`. Those links bypass FileTree's gate, catalog and row
 security. Never make a shipped boot pass `kanso.dev`, and never build on

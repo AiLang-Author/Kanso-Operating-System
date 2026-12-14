@@ -6,7 +6,9 @@
 # as the account each time it starts serving the account's mounts.
 #
 # 1. DEV MODE ONLY (kanso.dev on the kernel command line, which the QEMU
-#    dev loop's run-qemu.sh passes): programs and their state stay on ext4
+#    dev loop's run-qemu.sh passes, or `kanso-dev on`, which takes the
+#    admin account's password and leaves root's marker
+#    /data/kanso/dev/NAME until `kanso-dev off`): programs and their state stay on ext4
 #    in /data/users/NAME: .claude, .grok, .local/bin (which needs exec;
 #    /users is noexec) and any other dot entry there. The home links to
 #    each one it does not already hold. THOSE LINKS BYPASS FILETREE: what
@@ -28,6 +30,8 @@ case "$name" in */*|.*|"") exit 2 ;; esac
 data=${KANSO_HOME_DATA:-/data/users}/$name
 home=${KANSO_HOME_ROOT:-/users}/$name
 cmdline=${KANSO_CMDLINE:-/proc/cmdline}
+marker=${KANSO_DEV_DIR:-/data/kanso/dev}/$name
+marker_owner=${KANSO_DEV_OWNER:-0}
 
 # The server for this account has just started: wait for the home.
 i=0
@@ -38,13 +42,21 @@ done
 [ -d "$home" ] || { echo "kanso-home-setup: $home is not there" >&2; exit 1; }
 [ -d "$data" ] || exit 0
 
-# DEV MODE: kanso.dev on the kernel command line.
+# DEV MODE: kanso.dev on the kernel command line, or the marker
+# kanso-accounts (root) leaves for `kanso-dev on`. A marker the account
+# could have made itself (not root's) does not count.
 dev=0
+why=""
 for word in $(cat "$cmdline" 2>/dev/null); do
-	[ "$word" = kanso.dev ] && dev=1
+	[ "$word" = kanso.dev ] && dev=1 && why=kanso.dev
 done
+if [ "$dev" = 0 ] && [ -f "$marker" ] && [ ! -L "$marker" ] \
+	&& [ "$(stat -c %u "$marker")" = "$marker_owner" ]; then
+	dev=1
+	why="kanso-dev on"
+fi
 if [ "$dev" = 1 ]; then
-	echo "kanso-home-setup: DEV MODE (kanso.dev): $home links agent state into $data; those links bypass FileTree" >&2
+	echo "kanso-home-setup: DEV MODE ($why): $home links agent state into $data; those links bypass FileTree" >&2
 	mkdir -p "$data/.local/bin" "$data/.local/share"
 fi
 

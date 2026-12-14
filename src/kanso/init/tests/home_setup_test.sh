@@ -37,3 +37,27 @@ echo "$err" | grep -q "DEV MODE" && fail "plain run claims dev mode: $err"
 [ -L "$home/.own-link" ] || fail "plain run removed a link that is not into /data"
 find "$home" -type l -exec readlink {} \; | grep -q "^$WORK/data" && fail "a link into /data is left"
 pass "without kanso.dev nothing in the home leads into /data"
+
+# `kanso-dev on`: kanso-accounts (root) leaves a marker named after the
+# account. Here the marker's owner stands in for root.
+export KANSO_DEV_DIR=$WORK/dev
+mkdir -p "$KANSO_DEV_DIR"
+echo on >"$KANSO_DEV_DIR/tester"
+err=$(KANSO_DEV_OWNER=$(id -u) sh "$SCRIPT" tester 2>&1 >/dev/null) || fail "marker run: $err"
+echo "$err" | grep -q "DEV MODE (kanso-dev on)" || fail "the marker is not announced: $err"
+[ -L "$home/.grok" ] || fail "marker: no .grok link"
+pass "kanso-dev's marker turns dev mode on without kanso.dev"
+
+# A marker not owned by root is the account's own doing: it does not count,
+# and the links go again.
+err=$(KANSO_DEV_OWNER=0 sh "$SCRIPT" tester 2>&1 >/dev/null) || fail "foreign marker run: $err"
+echo "$err" | grep -q "DEV MODE" && fail "a marker root did not make counts: $err"
+[ ! -L "$home/.grok" ] || fail "foreign marker kept the .grok link"
+mv "$KANSO_DEV_DIR/tester" "$KANSO_DEV_DIR/elsewhere"
+ln -s elsewhere "$KANSO_DEV_DIR/tester"
+err=$(KANSO_DEV_OWNER=$(id -u) sh "$SCRIPT" tester 2>&1 >/dev/null) || fail "linked marker run: $err"
+echo "$err" | grep -q "DEV MODE" && fail "a linked marker counts: $err"
+rm "$KANSO_DEV_DIR/tester"
+err=$(KANSO_DEV_OWNER=$(id -u) sh "$SCRIPT" tester 2>&1 >/dev/null) || fail "off run: $err"
+echo "$err" | grep -q "DEV MODE" && fail "dev mode stays after the marker went: $err"
+pass "only root's marker counts; without it dev mode is off"

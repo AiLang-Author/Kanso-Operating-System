@@ -5,16 +5,21 @@ Kernel option: `CONFIG_FUSE_FS=y` in `linux-sandbox.fragment`.
 
 > **DEV MODE BYPASSES FILETREE.** When the kernel command line has
 > `kanso.dev` (the QEMU dev loop's `run-qemu.sh` passes it; firmware boots
-> and real PCs do not), `kanso-home-setup` links each dot entry of
+> and real PCs do not), or the admin account ran `kanso-dev on` (it takes
+> the account's password, like sudo; `kanso-accounts`, as root, keeps the
+> marker `/data/kanso/dev/<name>` until `kanso-dev off`), `kanso-home-setup` links each dot entry of
 > `/data/users/<name>` (`.claude`, `.grok`, `.cache`, `.local/bin`,
 > `.local/state`, ...) from `/users/<name>`. What is behind those links is
 > plain ext4 with Unix permissions: no catalog row, no row security, no
 > change notices, no FileTree gate. It exists so the CLI agents keep
 > their state and executables while FileTree is built. It is announced on
-> the console at every session start ("DEV MODE (kanso.dev)"). Without
-> `kanso.dev` no such link is made and the ones a dev boot left are
-> removed; agent state then lives in FileTree like any document (noexec).
-> Do not ship an image whose boot passes `kanso.dev`.
+> the console at every session start ("DEV MODE (kanso.dev)" or "DEV MODE
+> (kanso-dev on)"). Without either, no such link is made and the ones a
+> dev boot left are removed; agent state then lives in FileTree like any
+> document (noexec). Do not ship an image whose boot passes `kanso.dev`.
+> The password switch is deliberate, not a wall: the account owns
+> `/data/users/<name>` and could link it by hand. It keeps a program or
+> an agent from turning dev mode on without the person.
 
 ## The rule
 
@@ -222,7 +227,7 @@ folder lock the server must first release). Folders list `.` and `..` and
 report a link count of 1. Terminal's `HOME` is `/users/<name>` when the
 view answers. `kanso-home-setup`, run by Init as the account, links each
 dot entry of `/data/users/<name>` from the home (DEV MODE only,
-`kanso.dev`; otherwise it removes such links) and moves documents in
+`kanso.dev` or `kanso-dev on`; otherwise it removes such links) and moves documents in
 once (originals kept in `.moved-to-filetree/<time>`), Downloads too.
 `.local` and `.local/share` are folders
 of the home with links inside, so the trash (`.local/share/Trash`) holds

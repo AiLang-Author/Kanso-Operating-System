@@ -13,6 +13,8 @@ set -u
 SERVER=${1:?ftk_serve binary}
 SOCKSERVER=${2:-}
 SHARECHECK=${3:-}
+ACCOUNTS=${4:-}
+DEVCMD=${5:-}
 PGDIR=""
 WORKDIR=""
 MNT=""
@@ -510,6 +512,62 @@ want = [
 assert rows == want, rows
 PY
     pass "APPS: Init's list with signatures and icons, a package's row, no stale row, one reply"
+
+    # --- kanso-dev: DEV MODE by password (Accounts.ailang, tools/kanso-dev) -
+    # A stand-in for PID 1's account gate runs kanso-accounts on each
+    # connection, stdin and stdout the connection, as AccountGate.ailang does.
+    if [ -n "$ACCOUNTS" ] && [ -n "$DEVCMD" ]; then
+        psql -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" -d kanso -qAtc \
+            "UPDATE users SET is_admin = false; INSERT INTO users (username, password_hash, is_admin) VALUES ('devtester', crypt('devpass', gen_salt('bf')), true) ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash, is_admin = true" \
+            || fail "dev account"
+        echo devtester >"$WORKDIR/session-user"
+        cat >"$WORKDIR/gate.py" <<'PY'
+import os, socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(b"\0" + sys.argv[1].encode()); s.listen(4)
+print("ready", flush=True)
+while True:
+    c, _ = s.accept()
+    if os.fork() == 0:
+        os.dup2(c.fileno(), 0); os.dup2(c.fileno(), 1)
+        os.execv(sys.argv[2], [sys.argv[2]])
+    c.close()
+    os.wait()
+PY
+        GATE="kanso/accounts-test-$$"
+        KANSO_SESSION_FILE=$WORKDIR/session-user KANSO_PG_HOST=127.0.0.1 KANSO_PG_PORT=$PORT \
+            KANSO_PG_DB=kanso KANSO_DEV_DIR=$WORKDIR/devdir \
+            python3 -I "$WORKDIR/gate.py" "$GATE" "$ACCOUNTS" >"$WORKDIR/gate.log" 2>&1 &
+        GATEPID=$!
+        for _ in $(seq 1 50); do grep -q ready "$WORKDIR/gate.log" && break; sleep 0.1; done
+        printf '#!/bin/sh\necho "$1" >>"%s"\n' "$WORKDIR/setup-ran" >"$WORKDIR/setup.sh"
+        chmod +x "$WORKDIR/setup.sh"
+        echo "root=/dev/vda quiet" >"$WORKDIR/devcmdline"
+        dev() {
+            KANSO_ACCOUNTS_SOCKET=$GATE KANSO_HOME_SETUP=$WORKDIR/setup.sh \
+                KANSO_CMDLINE=$WORKDIR/devcmdline KANSO_DEV_DIR=$WORKDIR/devdir \
+                $T "$DEVCMD" "$@"
+        }
+        me=$(id -un)
+        echo wrong | dev on >/dev/null 2>&1 && fail "kanso-dev on with a wrong password"
+        [ ! -e "$WORKDIR/devdir/devtester" ] || fail "a wrong password left the marker"
+        [ ! -e "$WORKDIR/setup-ran" ] || fail "a refused switch ran home setup"
+        echo devpass | dev on >"$WORKDIR/dev.out" 2>&1 || { cat "$WORKDIR/dev.out" "$WORKDIR/gate.log" >&2; fail "kanso-dev on"; }
+        [ "$(cat "$WORKDIR/devdir/devtester")" = on ] || fail "kanso-dev on left no marker"
+        [ "$(cat "$WORKDIR/setup-ran")" = "$me" ] || fail "kanso-dev on did not run home setup"
+        grep -q "bypass FileTree" "$WORKDIR/dev.out" || fail "kanso-dev on does not say what it does"
+        echo devpass | dev off >/dev/null 2>&1 || fail "kanso-dev off"
+        [ ! -e "$WORKDIR/devdir/devtester" ] || fail "kanso-dev off left the marker"
+        # Only the chair: another signed-in account is refused, password or not.
+        psql -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" -d kanso -qAtc \
+            "INSERT INTO users (username, password_hash, is_admin) VALUES ('devguest', crypt('guestpass', gen_salt('bf')), false) ON CONFLICT (username) DO NOTHING" \
+            || fail "guest account"
+        echo devguest >"$WORKDIR/session-user"
+        echo guestpass | dev on >/dev/null 2>&1 && fail "kanso-dev on for an account that is not the admin"
+        [ ! -e "$WORKDIR/devdir/devguest" ] || fail "the guest got a marker"
+        kill "$GATEPID" 2>/dev/null; wait "$GATEPID" 2>/dev/null
+        pass "kanso-dev: the admin's password switches the marker both ways; wrong password and other accounts refused"
+    fi
 
     # K4: a change made through the socket shows in the mount at once,
     # inside the kernel's one-second cache: each check first warms the

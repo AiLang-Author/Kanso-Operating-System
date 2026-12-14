@@ -33,6 +33,11 @@ add_executable(kanso-jailprobe kanso-jailprobe.cpp)
 target_compile_features(kanso-jailprobe PRIVATE cxx_std_17)
 target_compile_options(kanso-jailprobe PRIVATE -Wall -Wextra)
 
+# DEV MODE's switch: asks PID 1's account gate with the account's password.
+add_executable(kanso-dev kanso-dev.cpp)
+target_compile_features(kanso-dev PRIVATE cxx_std_17)
+target_compile_options(kanso-dev PRIVATE -Wall -Wextra)
+
 add_executable(kanso-jailrun kanso-jailrun.cpp)
 target_link_libraries(kanso-jailrun PRIVATE kanso)
 target_compile_options(kanso-jailrun PRIVATE -Wall -Wextra)

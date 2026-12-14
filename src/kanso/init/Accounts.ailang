@@ -9,9 +9,12 @@
 //   remove \n name
 //   lower \n name \n password
 //   setup \n admin-name \n password
+//   dev \n on|off \n password
 //
 // status prints: ok, session name, 1 when that session is the chair, 1 when
 // setup is finished. list prints one "name 0" or "name 1" line per account.
+// dev switches DEV MODE for the session account (kanso-home-setup.sh):
+// the chair only, with its own password, every time.
 // own runs on the {session}_user connection. The other commands run on the
 // system role and require the session to be the chair before they start.
 // Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
@@ -328,6 +331,79 @@ Function.Acct_Setup {
     }
 }
 
+// DEV MODE's marker for the session account: KANSO_DEV_DIR (default
+// /data/kanso/dev) holds a file named after the account while it is on.
+// This helper runs as root, so the marker and its folder are root's and
+// no account can make one. kanso-home-setup links agent state from the
+// home into /data/users/<name> while the marker is there, as it does
+// with kanso.dev on the kernel command line.
+Function.Acct_DevMarker {
+    Output: Address
+    Body: {
+        dir = Rk_EnvOr("KANSO_DEV_DIR", "/data/kanso/dev")
+        // The folder's parent first: /data/kanso on a fresh disk.
+        len = StringLength(dir)
+        cut = -1
+        i = 0
+        WhileLoop LessThan(i, len) {
+            IfCondition EqualTo(RDMEM_8(dir, i), 47) ThenBlock: { cut = i }
+            i = Add(i, 1)
+        }
+        IfCondition GreaterThan(cut, 0) ThenBlock: {
+            parent = Allocate(Add(cut, 1))
+            MemorySet(parent, 0, Add(cut, 1))
+            MemoryCopy(parent, dir, cut)
+            Rk_Mkdir(parent)
+        }
+        Rk_Mkdir(dir)
+        path = StringConcat(dir, "/")
+        path = StringConcat(path, Acct.session)
+        ReturnValue(path)
+    }
+}
+
+Function.Acct_Dev {
+    Input: conn: Integer
+    Input: mode: Address
+    Input: password: Address
+    Body: {
+        chair = Acct_Chair(conn)
+        IfCondition EqualTo(chair, 0) ThenBlock: {
+            Acct_No()
+            ReturnValue(0)
+        }
+        is_on = Rk_StrEq(mode, "on")
+        is_off = Rk_StrEq(mode, "off")
+        IfCondition EqualTo(BitwiseOr(is_on, is_off), 0) ThenBlock: {
+            Acct_No()
+            ReturnValue(0)
+        }
+        good = Login_Validate(conn, Acct.session, password)
+        IfCondition EqualTo(good, 0) ThenBlock: {
+            // stdout is the caller's connection; the console is fd 2.
+            note = StringConcat("[accounts] dev: wrong password for ", Acct.session)
+            note = StringConcat(note, "\n")
+            SystemCall(RkSys.SYS_WRITE, 2, note, StringLength(note))
+            Acct_No()
+            ReturnValue(0)
+        }
+        path = Acct_DevMarker()
+        IfCondition EqualTo(is_on, 1) ThenBlock: {
+            wrote = Rk_WriteFile(path, "on\n")
+            IfCondition EqualTo(wrote, 0) ThenBlock: {
+                Acct_No()
+                ReturnValue(0)
+            }
+            SystemCall(RkSys.SYS_CHMOD, path, RkConst.MODE_FILE, 0)
+        }
+        IfCondition EqualTo(is_off, 1) ThenBlock: {
+            SystemCall(RkSys.SYS_UNLINK, path, 0, 0)
+        }
+        PrintMessage("ok\n")
+        ReturnValue(1)
+    }
+}
+
 Function.Acct_Run {
     Input: cmd: Address
     Input: a: Address
@@ -355,7 +431,9 @@ Function.Acct_Run {
         IfCondition EqualTo(is_lower, 1) ThenBlock: { Acct_Lower(conn, a, b) }
         is_setup = Rk_StrEq(cmd, "setup")
         IfCondition EqualTo(is_setup, 1) ThenBlock: { Acct_Setup(conn, a, b) }
-        known = BitwiseOr(is_status, BitwiseOr(is_list, BitwiseOr(is_add, BitwiseOr(is_remove, BitwiseOr(is_lower, is_setup)))))
+        is_dev = Rk_StrEq(cmd, "dev")
+        IfCondition EqualTo(is_dev, 1) ThenBlock: { Acct_Dev(conn, a, b) }
+        known = BitwiseOr(is_status, BitwiseOr(is_list, BitwiseOr(is_add, BitwiseOr(is_remove, BitwiseOr(is_lower, BitwiseOr(is_setup, is_dev))))))
         IfCondition EqualTo(known, 0) ThenBlock: { Acct_No() }
         PG_Disconnect(conn)
         ReturnValue(0)
