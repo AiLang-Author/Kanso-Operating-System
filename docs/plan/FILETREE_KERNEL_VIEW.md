@@ -171,8 +171,8 @@ with the document mount granted) is outside phases K1–K5.
 | K4 | Invalidation notifications; server restart on the kept descriptor; `HOME=/users/<name>`; move of `/data/users/<name>` documents. | A file saved in StyledEdit shows in `cat` at once; killing the server loses no mount. |
 | K5 | Hostile tests in the `kanso-jailprobe` style. | Results below, each DENIED or REACHED as stated. |
 
-Status (2026-12-14): K1, K2 and K3 are in; K4 is written and tested on the
-host, and waits for a guest reboot. K4: socket changes reach the mount as
+Status (2026-12-14): K1, K2 and K3 are in; K4 is in, tested on the host and
+the guest. K4: socket changes reach the mount as
 notices (`FileTreeNotice.ailang`: PID 1 writes records to a non-blocking
 pipe; a notifier process Init forks and restarts writes
 `FUSE_NOTIFY_INVAL_INODE` / `INVAL_ENTRY`, since that write can wait on a
@@ -181,7 +181,11 @@ report a link count of 1. Terminal's `HOME` is `/users/<name>` when the
 view answers. `kanso-home-setup`, run by Init as the account, links each
 dot entry of `/data/users/<name>` from the home and moves documents in
 once (originals kept in `.moved-to-filetree/<time>`); `Downloads` stays on
-ext4 for the browser jail's bind.
+ext4 for the browser jail's bind. `.local` and `.local/share` are folders
+of the home with links inside, so the trash (`.local/share/Trash`) holds
+trashed documents in FileTree. A program that later makes a new folder
+under `~/.local` makes it in FileTree (noexec): run kanso-home-setup's
+rule by hand, or install it in `/data/users/<name>/.local`.
 
 K1, K2 and K3: `init_ftk` (host, fusermount3) checks
 reads, writes, a 3 MB copy, a write in the middle, chmod, touch, rename,
