@@ -34,6 +34,7 @@ Import.Util
 Import.Login
 Import.OS.FileTree
 Import.OS.FileTreeEdit
+Import.FileTreeNotice
 
 FixedPool.FtK {
     "users_fd":    Initialize=0, CanChange=True
@@ -51,6 +52,9 @@ FixedPool.FtK {
     "stop_w":      Initialize=0, CanChange=True
     "name":        Initialize=0, CanChange=True
     "restarts":    Initialize=0, CanChange=True
+    "notice_r":    Initialize=0, CanChange=True
+    "notifier":    Initialize=0, CanChange=True
+    "nrestarts":   Initialize=0, CanChange=True
 }
 
 // IN_SIZE holds a WRITE of MAX_WRITE plus its headers (K2). OUT_SIZE holds
@@ -226,7 +230,10 @@ Function.FtK_PutAttr {
         t = FtK.started
         IfCondition EqualTo(isdir, 1) ThenBlock: {
             mode = Add(16384, BitwiseOr(perm, 73))
-            nlink = 2
+            // 1: the subfolder count is not kept, and find and other
+            // tools read a folder's 1 as "count unknown" (2 would say
+            // "no subfolders" and skip them).
+            nlink = 1
             size = 4096
         }
         IfCondition EqualTo(isdir, 0) ThenBlock: {
@@ -574,7 +581,51 @@ Function.FtK_PutDirent {
     }
 }
 
-// Children from the entry at offset, as many as fit in the asked size.
+// "." or ".." at dst, for the entry at index. Returns its size, or 0 when
+// it does not fit in room.
+Function.FtK_PutDot {
+    Input: dst: Address
+    Input: room: Integer
+    Input: index: Integer
+    Input: ino: Integer
+    Output: Integer
+    Body: {
+        IfCondition GreaterThan(32, room) ThenBlock: { ReturnValue(0) }
+        nlen = Add(index, 1)
+        MemorySet(dst, 0, 32)
+        WRMEM_64(dst, 0, ino)
+        WRMEM_64(dst, 8, Add(index, 1))
+        WRMEM_32(dst, 16, nlen)
+        WRMEM_32(dst, 20, 4)
+        WRMEM_8(dst, 24, 46)
+        IfCondition EqualTo(index, 1) ThenBlock: { WRMEM_8(dst, 25, 46) }
+        ReturnValue(32)
+    }
+}
+
+// The inode ".." shows in folder id: its parent's, or the mount root's
+// own at the root (the kernel answers the root's ".." itself).
+Function.FtK_DotDot {
+    Input: id: Integer
+    Input: root: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(id, root) ThenBlock: { ReturnValue(1) }
+        r = FileTree_GetInfo(FtK.conn, id)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(1) }
+        parent = 0
+        cnt = Array.Size(r)
+        IfCondition GreaterThan(cnt, 0) ThenBlock: {
+            parent = FtK_Num(Array.Get(r, 0), "parent_id")
+        }
+        PG_DestroyResult(r)
+        IfCondition LessEqual(parent, 0) ThenBlock: { ReturnValue(1) }
+        ReturnValue(FtK_Ino(parent, root))
+    }
+}
+
+// "." and "..", then the children from the entry at offset, as many as fit
+// in the asked size: offsets 0 and 1 are the two dots, child i is i + 2.
 // A name FileTree may not hold is skipped, and its offset with it.
 Function.FtK_DoReaddir {
     Input: fd: Integer
@@ -598,8 +649,24 @@ Function.FtK_DoReaddir {
         body = Add(FtK.outbuf, FtKConst.OUT_HDR)
         used = 0
         index = offset
-        WhileLoop LessThan(index, n) {
-            row = Array.Get(rows, index)
+        IfCondition EqualTo(index, 0) ThenBlock: {
+            put0 = FtK_PutDot(body, size, 0, node)
+            IfCondition GreaterThan(put0, 0) ThenBlock: {
+                used = put0
+                index = 1
+            }
+        }
+        IfCondition EqualTo(index, 1) ThenBlock: {
+            up = FtK_DotDot(id, root)
+            put1 = FtK_PutDot(Add(body, used), Subtract(size, used), 1, up)
+            IfCondition GreaterThan(put1, 0) ThenBlock: {
+                used = Add(used, put1)
+                index = 2
+            }
+        }
+        last = Add(n, 2)
+        WhileLoop And(GreaterEqual(index, 2), LessThan(index, last)) {
+            row = Array.Get(rows, Subtract(index, 2))
             put = FtK_PutDirent(Add(body, used), Subtract(size, used), row, index, root)
             IfCondition EqualTo(put, 0) ThenBlock: { BreakLoop }
             IfCondition GreaterThan(put, 0) ThenBlock: {
@@ -1681,7 +1748,140 @@ Function.FtK_MountAll {
         }
         live = Add(FtK.users_fd, FtK.shared_fd)
         IfCondition EqualTo(live, 0) ThenBlock: { ReturnValue(0) }
+        FtK_NoticePipe()
+        FtK_NotifierStart()
         ReturnValue(1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Notices: changes made through the FileTree socket (FileTreeNotice.ailang)
+// ---------------------------------------------------------------------------
+
+// The pipe PID 1 writes notices into. Init keeps the read end for the life
+// of the boot, so a notifier that restarts finds what was queued.
+Function.FtK_NoticePipe {
+    Output: Integer
+    Body: {
+        fds = Allocate(8)
+        MemorySet(fds, 0, 8)
+        rc = SystemCall(RkSys.SYS_PIPE2, fds, RkConst.O_CLOEXEC, 0)
+        r = RDMEM_32(fds, 0)
+        w = RDMEM_32(fds, 4)
+        Deallocate(fds, 8)
+        IfCondition LessThan(rc, 0) ThenBlock: {
+            PrintMessage("[INIT] kernel view: notice pipe failed\n")
+            ReturnValue(0)
+        }
+        flags = BitwiseOr(RkConst.O_NONBLOCK, 0)
+        SystemCall(RkSys.SYS_FCNTL, w, RkConst.F_SETFL, flags)
+        FtK.notice_r = r
+        FtN.fd = w
+        ReturnValue(1)
+    }
+}
+
+// FUSE_NOTIFY_INVAL_INODE (2) for node on one mount: its attributes and
+// every cached page.
+Function.FtK_InvalInode {
+    Input: fd: Integer
+    Input: root: Integer
+    Input: id: Integer
+    Input: out: Address
+    Body: {
+        MemorySet(out, 0, 40)
+        WRMEM_32(out, 0, 40)
+        WRMEM_32(out, 4, 2)
+        WRMEM_64(out, 16, FtK_Ino(id, root))
+        SystemCall(RkSys.SYS_WRITE, fd, out, 40)
+        ReturnValue(0)
+    }
+}
+
+// FUSE_NOTIFY_INVAL_ENTRY (3) for name in folder parent on one mount.
+Function.FtK_InvalEntry {
+    Input: fd: Integer
+    Input: root: Integer
+    Input: parent: Integer
+    Input: rec: Address
+    Input: out: Address
+    Body: {
+        n = RDMEM_32(rec, 4)
+        len = Add(33, n)
+        MemorySet(out, 0, 304)
+        WRMEM_32(out, 0, len)
+        WRMEM_32(out, 4, 3)
+        WRMEM_64(out, 16, FtK_Ino(parent, root))
+        WRMEM_32(out, 24, n)
+        MemoryCopy(Add(out, 32), Add(rec, 16), n)
+        SystemCall(RkSys.SYS_WRITE, fd, out, len)
+        ReturnValue(0)
+    }
+}
+
+// One notice to both mounts. A node the kernel has not cached answers
+// ENOENT, which is nothing to do.
+Function.FtK_Notice {
+    Input: rec: Address
+    Input: out: Address
+    Body: {
+        kind = RDMEM_32(rec, 0)
+        n = RDMEM_32(rec, 4)
+        id = RDMEM_64(rec, 8)
+        IfCondition LessEqual(id, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterThan(n, FtN.NAME_MAX) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(kind, FtN.INODE) ThenBlock: {
+            IfCondition GreaterThan(FtK.users_fd, 0) ThenBlock: {
+                FtK_InvalInode(FtK.users_fd, FtK.users_root, id, out)
+            }
+            IfCondition GreaterThan(FtK.shared_fd, 0) ThenBlock: {
+                FtK_InvalInode(FtK.shared_fd, FtK.shared_root, id, out)
+            }
+        }
+        IfCondition And(EqualTo(kind, FtN.ENTRY), GreaterThan(n, 0)) ThenBlock: {
+            IfCondition GreaterThan(FtK.users_fd, 0) ThenBlock: {
+                FtK_InvalEntry(FtK.users_fd, FtK.users_root, id, rec, out)
+            }
+            IfCondition GreaterThan(FtK.shared_fd, 0) ThenBlock: {
+                FtK_InvalEntry(FtK.shared_fd, FtK.shared_root, id, rec, out)
+            }
+        }
+        ReturnValue(0)
+    }
+}
+
+// The notifier's loop: one record at a time from the pipe. Never returns.
+Function.FtK_NotifierRun {
+    Body: {
+        SystemCall(RkSys.SYS_PRCTL, RkConst.PR_SET_PDEATHSIG, RkConst.SIGKILL, 0)
+        IfCondition GreaterThan(FtN.fd, 0) ThenBlock: {
+            SystemCall(RkSys.SYS_CLOSE, FtN.fd, 0, 0)
+            FtN.fd = 0
+        }
+        rec = Allocate(FtN.REC)
+        out = Allocate(304)
+        WhileLoop EqualTo(1, 1) {
+            MemorySet(rec, 0, FtN.REC)
+            n = SystemCall(RkSys.SYS_READ, FtK.notice_r, rec, FtN.REC)
+            IfCondition EqualTo(n, 0) ThenBlock: { SystemCall(RkSys.SYS_EXIT, 0, 0, 0) }
+            IfCondition EqualTo(n, FtN.REC) ThenBlock: { FtK_Notice(rec, out) }
+        }
+    }
+}
+
+// Forks the notifier. Returns its pid, or 0.
+Function.FtK_NotifierStart {
+    Output: Integer
+    Body: {
+        IfCondition LessEqual(FtK.notice_r, 0) ThenBlock: { ReturnValue(0) }
+        pid = SystemCall(RkSys.SYS_FORK, 0, 0, 0)
+        IfCondition EqualTo(pid, 0) ThenBlock: { FtK_NotifierRun() }
+        IfCondition LessThan(pid, 0) ThenBlock: {
+            PrintMessage("[INIT] kernel view: notifier fork failed\n")
+            ReturnValue(0)
+        }
+        FtK.notifier = pid
+        ReturnValue(pid)
     }
 }
 
@@ -1797,6 +1997,15 @@ Function.FtK_Reaped {
     Output: Integer
     Body: {
         IfCondition LessEqual(pid, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(pid, FtK.notifier) ThenBlock: {
+            FtK.notifier = 0
+            PrintMessage("[INIT] kernel view notifier exited\n")
+            IfCondition LessThan(FtK.nrestarts, 10) ThenBlock: {
+                FtK.nrestarts = Add(FtK.nrestarts, 1)
+                FtK_NotifierStart()
+            }
+            ReturnValue(1)
+        }
         IfCondition NotEqual(pid, FtK.child) ThenBlock: { ReturnValue(0) }
         FtK.child = 0
         IfCondition GreaterThan(FtK.stop_w, 0) ThenBlock: {

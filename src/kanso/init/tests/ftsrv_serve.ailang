@@ -7,7 +7,8 @@
 // It listens on KANSO_FTSRV_NAME (an abstract name, "@" first), not on
 // Init's @kanso/filetree, and serves the calling user's uid.
 // Env: KANSO_PG_HOST, KANSO_PG_PORT, KANSO_PG_DB, KANSO_PG_USER,
-// KANSO_FTK_BLOBS, KANSO_FTSRV_NAME.
+// KANSO_FTK_BLOBS, KANSO_FTSRV_NAME, KANSO_FTK_NOTICE (the FIFO ftk_serve
+// reads notices from).
 
 LibraryImport.Arena
 LibraryImport.Env
@@ -40,6 +41,11 @@ SubRoutine.Main {
     IfCondition LessThan(fd, 0) ThenBlock: {
         PrintMessage("ftsrv: listen failed\n")
         SystemCall(RkSys.SYS_EXIT, 1, 0, 0)
+    }
+    notice = Rk_EnvOr("KANSO_FTK_NOTICE", "")
+    IfCondition GreaterThan(StringLength(notice), 0) ThenBlock: {
+        wflags = BitwiseOr(RkConst.O_WRONLY, RkConst.O_NONBLOCK)
+        FtN.fd = SystemCall(RkSys.SYS_OPEN, notice, wflags, 0)
     }
     uid = SystemCall(RkSys.SYS_GETUID, 0, 0, 0)
     PrintMessage("ftsrv: ready\n")

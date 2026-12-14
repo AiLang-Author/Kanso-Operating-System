@@ -171,7 +171,19 @@ with the document mount granted) is outside phases K1–K5.
 | K4 | Invalidation notifications; server restart on the kept descriptor; `HOME=/users/<name>`; move of `/data/users/<name>` documents. | A file saved in StyledEdit shows in `cat` at once; killing the server loses no mount. |
 | K5 | Hostile tests in the `kanso-jailprobe` style. | Results below, each DENIED or REACHED as stated. |
 
-Status (2026-12-13): K1, K2 and K3 are in. `init_ftk` (host, fusermount3) checks
+Status (2026-12-14): K1, K2 and K3 are in; K4 is written and tested on the
+host, and waits for a guest reboot. K4: socket changes reach the mount as
+notices (`FileTreeNotice.ailang`: PID 1 writes records to a non-blocking
+pipe; a notifier process Init forks and restarts writes
+`FUSE_NOTIFY_INVAL_INODE` / `INVAL_ENTRY`, since that write can wait on a
+folder lock the server must first release). Folders list `.` and `..` and
+report a link count of 1. Terminal's `HOME` is `/users/<name>` when the
+view answers. `kanso-home-setup`, run by Init as the account, links each
+dot entry of `/data/users/<name>` from the home and moves documents in
+once (originals kept in `.moved-to-filetree/<time>`); `Downloads` stays on
+ext4 for the browser jail's bind.
+
+K1, K2 and K3: `init_ftk` (host, fusermount3) checks
 reads, writes, a 3 MB copy, a write in the middle, chmod, touch, rename,
 rm, rmdir, refused links and chown, save by rename keeping a Kanso
 attribute, vim, git init/commit/fsck, symlinks, xattrs both ways

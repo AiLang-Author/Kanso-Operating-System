@@ -10,7 +10,8 @@
 //   /users/tester/Documents/          empty folder
 //
 // Env: KANSO_PG_HOST, KANSO_PG_PORT, KANSO_PG_DB, KANSO_PG_USER,
-// KANSO_FTK_BLOBS (blob folder, with a trailing slash), KANSO_FTK_FD.
+// KANSO_FTK_BLOBS (blob folder, with a trailing slash), KANSO_FTK_FD,
+// KANSO_FTK_NOTICE (a FIFO of notices, optional).
 
 LibraryImport.Arena
 LibraryImport.Env
@@ -90,6 +91,13 @@ SubRoutine.Main {
     IfCondition LessEqual(FtK.users_fd, 0) ThenBlock: {
         PrintMessage("ftk: no KANSO_FTK_FD\n")
         SystemCall(RkSys.SYS_EXIT, 1, 0, 0)
+    }
+    // K4: notices from the socket test server, through a FIFO standing in
+    // for Init's pipe. O_RDWR so the open does not wait for a writer.
+    notice = Rk_EnvOr("KANSO_FTK_NOTICE", "")
+    IfCondition GreaterThan(StringLength(notice), 0) ThenBlock: {
+        FtK.notice_r = SystemCall(RkSys.SYS_OPEN, notice, RkConst.O_RDWR, 0)
+        FtK_NotifierStart()
     }
     PrintMessage("ftk: ready\n")
     FtK_Serve()

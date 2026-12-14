@@ -280,25 +280,40 @@ TermView::FrameResized(float, float)
 }
 
 
-// The account's on-disk home, /data/users/<name>, when it is a folder the
-// account owns. Init makes it (mode 0700). The session HOME /users/<name>
-// is a VFS path that Linux programs cannot write, so the shell and the
-// command-line programs it runs (bash, git, Claude Code, Grok) get this
-// one.
+// HOME for the shell and the command-line programs it runs (bash, git,
+// Claude Code, Grok): /users/<name>, the home Tracker shows, through
+// FileTree's kernel view. Their own programs and state stay in
+// /data/users/<name> (ext4, exec allowed), linked from the home by
+// kanso-home-setup. When the view does not answer, /data/users/<name>.
+// Either one must be a folder the account owns.
+static bool
+OwnedFolder(const BString& path)
+{
+	struct stat st;
+	return stat(path.String(), &st) == 0 && S_ISDIR(st.st_mode)
+		&& st.st_uid == getuid();
+}
+
+
 static bool
 PosixHome(BString* path)
 {
 	struct passwd* pw = getpwuid(getuid());
 	if (pw == NULL || pw->pw_name == NULL || pw->pw_name[0] == '\0')
 		return false;
-	BString candidate("/data/users/");
-	candidate << pw->pw_name;
-	struct stat st;
-	if (stat(candidate.String(), &st) != 0 || !S_ISDIR(st.st_mode)
-		|| st.st_uid != getuid())
-		return false;
-	*path = candidate;
-	return true;
+	BString view("/users/");
+	view << pw->pw_name;
+	if (OwnedFolder(view)) {
+		*path = view;
+		return true;
+	}
+	BString disk("/data/users/");
+	disk << pw->pw_name;
+	if (OwnedFolder(disk)) {
+		*path = disk;
+		return true;
+	}
+	return false;
 }
 
 

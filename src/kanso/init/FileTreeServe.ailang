@@ -27,6 +27,8 @@
 // link the path passes through (the last component only when follow is
 // 1): prefix is the length of the path up to the link's name. The client
 // splices the target in and walks again; FileTree never follows a link.
+// Every change also goes to the kernel view as a notice (FileTreeNotice),
+// so `cat` in /users sees what a Kanso app saved at once.
 // ID 0 is "no row". ERR is a failure. Names are the rest of the line
 // and may contain spaces. A blob or attribute above 1 MiB is ERR.
 // A directory listing stops at 4096 children.
@@ -47,6 +49,7 @@ Import.Syscalls
 Import.Util
 Import.OS.FileTree
 Import.OS.FileTreeEdit
+Import.FileTreeNotice
 
 Function.FtSrv_Utoa {
     Input: n: Integer
@@ -660,6 +663,7 @@ Function.FtSrv_DoSymlink {
             ReturnValue(0)
         }
         id = FileTree_CreateLink(conn, parent, name, target)
+        IfCondition GreaterThan(id, 0) ThenBlock: { FtN_Entry(parent, name) }
         Deallocate(target, 4097)
         Deallocate(name, 1024)
         FtSrv_SayNum(fd, "ID ", id, "\n")
@@ -889,6 +893,7 @@ Function.FtSrv_DoWrite {
         rc = FileTree_UpdateFile(conn, id, buf, sz)
         Deallocate(buf, hold)
         IfCondition EqualTo(rc, 0) ThenBlock: {
+            FtN_Inode(id)
             FtSrv_Write(fd, "OK\n")
             ReturnValue(0)
         }
@@ -953,6 +958,7 @@ Function.FtSrv_DoCreate {
             }
         }
         id = FileTree_CreateFile(conn, parent, name, buf, sz, 0)
+        IfCondition GreaterThan(id, 0) ThenBlock: { FtN_Entry(parent, name) }
         Deallocate(buf, hold)
         Deallocate(name, 1024)
         FtSrv_SayNum(fd, "ID ", id, "\n")
@@ -987,8 +993,32 @@ Function.FtSrv_DoMkdir {
             ReturnValue(0)
         }
         id = FileTree_CreateDir(conn, parent, name, 0)
+        IfCondition GreaterThan(id, 0) ThenBlock: { FtN_Entry(parent, name) }
         Deallocate(name, 1024)
         FtSrv_SayNum(fd, "ID ", id, "\n")
+        ReturnValue(0)
+    }
+}
+
+// Tells the kernel view the name id has now is about to change. Sent
+// before the change: a notice for a change that then fails only drops a
+// cache entry.
+Function.FtSrv_NoteName {
+    Input: conn: Integer
+    Input: id: Integer
+    Body: {
+        r = FileTree_GetInfo(conn, id)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        cnt = Array.Size(r)
+        IfCondition GreaterThan(cnt, 0) ThenBlock: {
+            row = Array.Get(r, 0)
+            pars = Hash.Get(row, "parent_id")
+            name = Hash.Get(row, "name")
+            IfCondition And(NotEqual(pars, 0), NotEqual(name, 0)) ThenBlock: {
+                FtN_Entry(StringToNumber(pars), name)
+            }
+        }
+        PG_DestroyResult(r)
         ReturnValue(0)
     }
 }
@@ -1012,6 +1042,7 @@ Function.FtSrv_DoDelete {
             FtSrv_Write(fd, "ERR\n")
             ReturnValue(0)
         }
+        FtSrv_NoteName(conn, id)
         rc = FileTree_Delete(conn, id)
         IfCondition EqualTo(rc, 0) ThenBlock: {
             FtSrv_Write(fd, "OK\n")
@@ -1059,7 +1090,12 @@ Function.FtSrv_DoRename {
             FtSrv_Write(fd, "ERR\n")
             ReturnValue(0)
         }
+        FtSrv_NoteName(conn, id)
         rc = FileTree_Move(conn, id, parent, name)
+        IfCondition EqualTo(rc, 0) ThenBlock: {
+            FtN_Entry(parent, name)
+            FtN_Inode(id)
+        }
         Deallocate(name, 1024)
         IfCondition EqualTo(rc, 0) ThenBlock: {
             FtSrv_Write(fd, "OK\n")

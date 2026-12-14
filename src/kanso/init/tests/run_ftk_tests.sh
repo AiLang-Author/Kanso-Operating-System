@@ -77,6 +77,10 @@ export KANSO_PG_DB=kanso
 export KANSO_PG_USER=$USER_NAME
 export PGCONNECT_TIMEOUT=5
 export KANSO_FTK_BLOBS=$WORKDIR/blobs/
+# K4: socket changes reach the mount as notices; a FIFO stands in for
+# Init's pipe between the two test servers.
+mkfifo "$WORKDIR/notice" || fail "mkfifo"
+export KANSO_FTK_NOTICE=$WORKDIR/notice
 
 # Mount with fusermount3, take the fd it sends back, and start the server
 # holding it. Prints the server's pid.
@@ -341,6 +345,16 @@ else
     echo "SKIP: unshare -rm not allowed here"
 fi
 
+# Folders list "." and ".." like any Linux folder, and report a link
+# count of 1 ("not counted"), so find never takes one for a leaf.
+dots=$($T ls -a "$MNT/tester" | head -2 | tr '\n' ' ')
+[ "$dots" = ". .. " ] || fail "ls -a dots: $dots"
+[ "$(stat -c %h "$MNT/tester")" = 1 ] || fail "folder link count"
+[ "$($T python3 -c 'import os,sys; print(len(os.listdir(sys.argv[1])))' "$MNT/tester")" = \
+  "$($T ls "$MNT/tester" | wc -l)" ] || fail "listdir hides the dots"
+$T find "$MNT/tester" -type d | grep -q "/tester/Desktop$" || fail "find walks subfolders"
+pass "folders list . and .., link count 1, find walks them"
+
 df_out=$($T df "$MNT") || fail "df"
 pass "statfs answers"
 
@@ -397,11 +411,48 @@ need(ask("WALK 0 /users/" + "x" * 300) == "ID 0\n", "a long name is no node")
 PY
     got=$($T readlink "$MNT/tester/Desktop/lnk") || fail "readlink in the mount"
     [ "$got" = "hello.txt" ] || fail "mount readlink: $got"
+    pass "the socket shows, walks to, reads and makes links; the mount agrees"
+
+    # K4: a change made through the socket shows in the mount at once,
+    # inside the kernel's one-second cache: each check first warms the
+    # cache through the mount.
+    D="$MNT/tester/Desktop"
+    printf 'short\n' >"$D/k4.txt" || fail "k4 create"
+    printf 'x\n' >"$D/k4-gone.txt" || fail "k4 create gone"
+    printf 'y\n' >"$D/k4-old.txt" || fail "k4 create old"
+    stat "$D/k4.txt" "$D/k4-gone.txt" "$D/k4-old.txt" >/dev/null || fail "k4 warm"
+    cat "$D/k4.txt" >/dev/null
+    ls "$D" >/dev/null
+    $T python3 -I - "${SOCKNAME#@}" <<'PY' || fail "k4 socket changes"
+import socket, sys
+name = b"\0" + sys.argv[1].encode()
+def ask(line, body=b""):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(name); s.sendall(line.encode() + b"\n" + body); out = b""
+    while True:
+        b = s.recv(65536)
+        if not b: break
+        out += b
+    return out.decode()
+desk = "/users/tester/Desktop"
+def idof(p):
+    r = ask("WALK 0 " + p); assert r.startswith("ID ") and r != "ID 0\n", (p, r)
+    return int(r.split()[1])
+body = b"a much longer body than before\n"
+assert ask("WRITE %d %d" % (idof(desk + "/k4.txt"), len(body)), body) == "OK\n"
+assert ask("DELETE %d" % idof(desk + "/k4-gone.txt")) == "OK\n"
+assert ask("RENAME %d %d k4-new.txt" % (idof(desk + "/k4-old.txt"), idof(desk))) == "OK\n"
+PY
+    got=$(cat "$D/k4.txt")
+    [ "$got" = "a much longer body than before" ] || fail "k4: the mount read stale bytes: $got"
+    [ ! -e "$D/k4-gone.txt" ] || fail "k4: a name removed through the socket still shows"
+    [ ! -e "$D/k4-old.txt" ] && [ -e "$D/k4-new.txt" ] || fail "k4: a rename through the socket does not show"
+    rm -f "$D/k4.txt" "$D/k4-new.txt"
+    pass "K4: socket writes, removals and renames show in the mount at once"
     $T cmp "$MNT/tester/Desktop/lnk" "$MNT/tester/Desktop/hello.txt" || fail "read through a socket-made link"
     [ -d "$MNT/tester/Desktop/docs/" ] || fail "folder link in the mount"
     $T rm "$MNT/tester/Desktop/lnk" "$MNT/tester/Desktop/docs" || fail "rm socket links"
     kill -9 "$SOCKPID" 2>/dev/null; SOCKPID=""
-    pass "the socket shows, walks to, reads and makes links; the mount agrees"
 fi
 
 fusermount3 -u "$MNT" || fail "unmount"

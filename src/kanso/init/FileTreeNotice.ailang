@@ -1,0 +1,74 @@
+// FileTreeNotice.ailang
+// Changes Kanso apps make through the FileTree socket, told to the kernel
+// view so the kernel drops what it cached (FILETREE_KERNEL_VIEW.md, K4).
+//
+// PID 1 writes one fixed record per change into a pipe it never blocks
+// on: the write end is O_NONBLOCK, and a full pipe drops the record (the
+// kernel's own one-second timeouts still bound how stale a view is). The
+// notifier (FileTreeKernel.ailang, FtK_Notifier) reads the records and
+// writes FUSE_NOTIFY_INVAL_INODE / INVAL_ENTRY to the mounts. That write
+// can wait on a folder lock held by a request the server has not answered
+// yet, so it runs in its own process, never in PID 1 or the server.
+//
+// Record, 272 bytes (a pipe write this size is atomic):
+//   0  u32 kind: 1 inode (its pages and attributes), 2 entry (a name)
+//   4  u32 name length, 0..255
+//   8  u64 node id (kind 1) or folder id (kind 2)
+//  16  name bytes
+
+LibraryImport.StringUtils
+
+Import.Syscalls
+
+FixedPool.FtN {
+    "fd":     Initialize=0, CanChange=True
+    "REC":    Initialize=272
+    "INODE":  Initialize=1
+    "ENTRY":  Initialize=2
+    "NAME_MAX": Initialize=255
+}
+
+Function.FtN_Send {
+    Input: kind: Integer
+    Input: id: Integer
+    Input: name: Address
+    Body: {
+        IfCondition LessEqual(FtN.fd, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition LessEqual(id, 0) ThenBlock: { ReturnValue(0) }
+        n = 0
+        IfCondition NotEqual(name, 0) ThenBlock: { n = StringLength(name) }
+        IfCondition GreaterThan(n, FtN.NAME_MAX) ThenBlock: { ReturnValue(0) }
+        rec = Allocate(FtN.REC)
+        MemorySet(rec, 0, FtN.REC)
+        WRMEM_32(rec, 0, kind)
+        WRMEM_32(rec, 4, n)
+        WRMEM_64(rec, 8, id)
+        IfCondition GreaterThan(n, 0) ThenBlock: {
+            MemoryCopy(Add(rec, 16), name, n)
+        }
+        SystemCall(RkSys.SYS_WRITE, FtN.fd, rec, FtN.REC)
+        Deallocate(rec, FtN.REC)
+        ReturnValue(0)
+    }
+}
+
+// A node's bytes or attributes changed.
+Function.FtN_Inode {
+    Input: id: Integer
+    Body: {
+        FtN_Send(FtN.INODE, id, 0)
+        ReturnValue(0)
+    }
+}
+
+// The name in folder parent now means something else (made, removed,
+// renamed), and the folder itself changed.
+Function.FtN_Entry {
+    Input: parent: Integer
+    Input: name: Address
+    Body: {
+        FtN_Send(FtN.ENTRY, parent, name)
+        FtN_Send(FtN.INODE, parent, 0)
+        ReturnValue(0)
+    }
+}

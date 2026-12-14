@@ -1362,6 +1362,7 @@ Function.Init_KernelView {
         mounted = FtK_MountAll(InitRun.sys_conn)
         IfCondition EqualTo(mounted, 1) ThenBlock: {
             FtK_Follow(InitRun.session, InitRun.session_uid)
+            Init_HomeSetup(InitRun.session, InitRun.session_uid)
         }
         ReturnValue(0)
     }
@@ -1379,6 +1380,35 @@ Function.Init_Activate {
         Init_SessionFiles(InitRun.session_uid)
         Init_WriteSessionUser(InitRun.session)
         FtK_Follow(InitRun.session, InitRun.session_uid)
+        Init_HomeSetup(InitRun.session, InitRun.session_uid)
+    }
+}
+
+// The account's home /users/<name> in FileTree: links to the tool state
+// kept in /data/users/<name>, and documents left there moved in once
+// (scripts/kanso-home-setup.sh). Runs as the account, so a link the
+// account planted reads nothing it could not read itself. Init does not
+// wait: the reaper collects it.
+Function.Init_HomeSetup {
+    Input: name: Address
+    Input: uid: Integer
+    Body: {
+        IfCondition EqualTo(name, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition LessEqual(uid, 0) ThenBlock: { ReturnValue(0) }
+        path = "/usr/lib/kanso/kanso-home-setup"
+        there = SystemCall(RkSys.SYS_ACCESS, path, 1, 0)
+        IfCondition LessThan(there, 0) ThenBlock: { ReturnValue(0) }
+        argv = Allocate(24)
+        MemorySet(argv, 0, 24)
+        WRMEM_64(argv, 0, path)
+        WRMEM_64(argv, 8, name)
+        envp = Allocate(16)
+        MemorySet(envp, 0, 16)
+        WRMEM_64(envp, 0, "PATH=/usr/bin:/bin:/usr/sbin:/sbin")
+        Init_Exec(path, argv, envp, uid, uid, 0)
+        Deallocate(envp, 16)
+        Deallocate(argv, 24)
+        ReturnValue(0)
     }
 }
 
@@ -1445,6 +1475,7 @@ Function.Init_StartSession {
         }
         Sess_SetConn(row, c)
         FtK_Follow(name, uid)
+        Init_HomeSetup(name, uid)
         PrintMessage("[INIT] switch: new session for ")
         PrintString(name)
         PrintMessage(" on console ")
