@@ -9,6 +9,7 @@
 #include <IconUtils.h>
 #include <Menu.h>
 #include <Message.h>
+#include <MimeType.h>
 #include <Node.h>
 #include <NodeInfo.h>
 #include <Path.h>
@@ -61,7 +62,7 @@ SectionIcon(const std::string& section)
 
 // One program: a click sends B_REFS_RECEIVED with its ref to target, as
 // the folder menu's items do. The icon is the entry's vector icon; without
-// one, the icon of its signature's type.
+// one, the icon of its signature's type, else the generic program icon.
 BMenuItem*
 ProgramItem(const kanso::fs::AppListEntry& entry, const BMessenger& target)
 {
@@ -80,8 +81,16 @@ ProgramItem(const kanso::fs::AppListEntry& entry, const BMessenger& target)
 		}
 	}
 	if (item == NULL) {
-		const char* type = entry.signature.empty()
-			? kProgramType : entry.signature.c_str();
+		// The signature's type often has no icon of its own (Iceweasel,
+		// the media servers): then the generic program icon, as the
+		// folder menu shows, not the type's supertype.
+		const char* type = kProgramType;
+		if (!entry.signature.empty()) {
+			BMimeType mime(entry.signature.c_str());
+			BBitmap probe(MenuIconFrame(), B_RGBA32);
+			if (mime.GetIcon(&probe, B_MINI_ICON) == B_OK)
+				type = entry.signature.c_str();
+		}
 		item = new IconMenuItem(entry.name.c_str(), message, type);
 	}
 	item->SetTarget(target);
