@@ -2,8 +2,11 @@
 // Shared, per-user, and sandbox directory layout from VFS_Schema_SeedData.
 // Build from a directory where OS/ is this folder:
 //   ./ailang.x OS/TestFolderLayout.ailang -o test_folder.x
+// Connects to KANSO_PG_HOST/PORT/DB/USER when set (a private cluster),
+// else 127.0.0.1:5432 ailang_system as bob.
 
 LibraryImport.Arena
+LibraryImport.Env
 LibraryImport.Socket
 LibraryImport.Hash
 LibraryImport.Arrays
@@ -86,7 +89,16 @@ SubRoutine.Main {
     PrintMessage("=== Folder Layout Test ===\n")
     TFL.fails = 0
 
-    conn = PG_Connect("127.0.0.1", 5432, "ailang_system", "bob", "")
+    host = Env.Get("KANSO_PG_HOST")
+    IfCondition EqualTo(host, 0) ThenBlock: { host = "127.0.0.1" }
+    port = 5432
+    port_s = Env.Get("KANSO_PG_PORT")
+    IfCondition NotEqual(port_s, 0) ThenBlock: { port = StringToNumber(port_s) }
+    db = Env.Get("KANSO_PG_DB")
+    IfCondition EqualTo(db, 0) ThenBlock: { db = "ailang_system" }
+    user = Env.Get("KANSO_PG_USER")
+    IfCondition EqualTo(user, 0) ThenBlock: { user = "bob" }
+    conn = PG_Connect(host, port, db, user, "")
     IfCondition EqualTo(conn, 0) ThenBlock: {
         PrintMessage("[FAIL] Cannot connect to PostgreSQL\n")
         HaltProgram
@@ -109,6 +121,10 @@ SubRoutine.Main {
     TFL_ResolveOk(conn, "/users/admin/Downloads", "/users/admin/Downloads")
     TFL_ResolveOk(conn, "/users/admin/Desktop", "/users/admin/Desktop")
     TFL_ResolveOk(conn, "/users/admin/Projects", "/users/admin/Projects")
+    TFL_ResolveOk(conn, "/users/admin/Music", "/users/admin/Music")
+    TFL_ResolveOk(conn, "/users/admin/Pictures", "/users/admin/Pictures")
+    TFL_ResolveOk(conn, "/users/admin/Videos", "/users/admin/Videos")
+    TFL_ResolveOk(conn, "/users/guest/Videos", "/users/guest/Videos")
     TFL_ResolveOk(conn, "/sandboxes", "/sandboxes")
     TFL_ResolveOk(conn, "/sandboxes/chrome/private", "/sandboxes/chrome/private")
     TFL_ResolveOk(conn, "/sandboxes/chrome/shared", "/sandboxes/chrome/shared")
@@ -143,6 +159,9 @@ SubRoutine.Main {
     TFL_ResolveOk(conn, "/users/testuser/Downloads", "/users/testuser/Downloads")
     TFL_ResolveOk(conn, "/users/testuser/Desktop", "/users/testuser/Desktop")
     TFL_ResolveOk(conn, "/users/testuser/Projects", "/users/testuser/Projects")
+    TFL_ResolveOk(conn, "/users/testuser/Music", "/users/testuser/Music")
+    TFL_ResolveOk(conn, "/users/testuser/Pictures", "/users/testuser/Pictures")
+    TFL_ResolveOk(conn, "/users/testuser/Videos", "/users/testuser/Videos")
 
     home_id2 = VFS_Schema_CreateUser(conn, "testuser")
     same_home = EqualTo(home_id, home_id2)
@@ -151,10 +170,26 @@ SubRoutine.Main {
     list_ok = 0
     IfCondition NotEqual(listing, 0) ThenBlock: {
         nchild = Array.Size(listing)
-        list_ok = EqualTo(nchild, 4)
+        list_ok = EqualTo(nchild, 7)
         PG_DestroyResult(listing)
     }
-    TFL_Check(list_ok, "testuser has four subdirectories")
+    TFL_Check(list_ok, "testuser has seven subdirectories")
+
+    // A home made before Music joined the set gets it at the next boot.
+    gone = PG_Query(conn, "DELETE FROM files WHERE name = 'Music' AND parent_id = (SELECT id FROM files WHERE name = 'testuser' AND type = 'dir' LIMIT 1)")
+    IfCondition NotEqual(gone, 0) ThenBlock: { PG_DestroyResult(gone) }
+    VFS_Schema_HomeFolders(conn)
+    TFL_ResolveOk(conn, "/users/testuser/Music", "home folders top up a missing Music")
+    music_role = PG_Query(conn, "SELECT m.owner_role = h.owner_role AS same FROM files m JOIN files h ON m.parent_id = h.id WHERE h.name = 'testuser' AND m.name = 'Music'")
+    role_ok = 0
+    IfCondition NotEqual(music_role, 0) ThenBlock: {
+        IfCondition GreaterThan(Array.Size(music_role), 0) ThenBlock: {
+            same = Hash.Get(Array.Get(music_role, 0), "same")
+            role_ok = TFL_Eq(same, "t")
+        }
+        PG_DestroyResult(music_role)
+    }
+    TFL_Check(role_ok, "a topped-up folder takes its home's owner role")
 
     PrintMessage("\n[TEST 3] VFS_Schema_CreateSandbox\n")
     box_rc = VFS_Schema_CreateSandbox(conn, "testbox", "testpkg")

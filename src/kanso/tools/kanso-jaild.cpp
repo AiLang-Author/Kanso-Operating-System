@@ -77,10 +77,15 @@ struct Peer {
 	int pidfd = -1;
 };
 
+// A folder of the account's FileTree home (its Downloads) shown inside the
+// jail. fd is the folder opened in the host mount namespace (O_PATH): the
+// reaper binds it through /proc/self/fd, so it never walks the kernel
+// view outside the folder, where FileTree answers a jail nothing.
 struct Share {
 	std::string source;
 	std::string target;
 	bool write = false;
+	int fd = -1;
 };
 
 struct Row {
@@ -389,7 +394,7 @@ FindRow(const std::string& id, const Account& account, Row* row,
 		*why = "no catalog";
 		return false;
 	}
-	const std::string own = "/data/users/" + account.name;
+	const std::string own = "/users/" + account.name;
 	bool found = false;
 	for (const std::string& line : Split(text, '\n')) {
 		if (line.empty() || line[0] == '#')
@@ -405,7 +410,7 @@ FindRow(const std::string& id, const Account& account, Row* row,
 			// Another account's folder is never this account's share.
 			if (!Under(f[2], own) || !Under(f[3], "/root"))
 				continue;
-			row->shares.push_back({f[2], f[3], f[4] == "rw"});
+			row->shares.push_back({f[2], f[3], f[4] == "rw", -1});
 			continue;
 		}
 		if (found || f[1].empty())
@@ -491,9 +496,11 @@ PrepareTree(Plan* plan, std::string* why)
 			return false;
 		}
 	}
-	for (const Share& share : plan->row.shares) {
+	for (Share& share : plan->row.shares) {
+		share.fd = open(share.source.c_str(),
+			O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 		struct stat st;
-		if (lstat(share.source.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)
+		if (share.fd < 0 || fstat(share.fd, &st) != 0 || !S_ISDIR(st.st_mode)
 			|| st.st_uid != plan->account.uid) {
 			*why = "share is not the account's folder";
 			return false;
@@ -679,8 +686,10 @@ BuildRoot(const Plan& plan, std::string* failed)
 		return false;
 	*failed = "shares";
 	for (const Share& share : plan.row.shares) {
-		if (!BindDir(share.source, root + share.target, !share.write, true))
+		std::string held = "/proc/self/fd/" + std::to_string(share.fd);
+		if (share.fd < 0 || !BindDir(held, root + share.target, !share.write, true))
 			return false;
+		close(share.fd);
 	}
 	*failed = "/dev";
 	if (!BuildDev(root))

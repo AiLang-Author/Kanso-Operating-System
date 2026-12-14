@@ -14,7 +14,7 @@
 #    are copied into the home once, attributes included, never over a name
 #    the home already has. The originals then move to
 #    /data/users/NAME/.moved-to-filetree/<time>/ and stay there.
-#    Downloads stays: the browser jail binds that folder.
+#    Downloads moves too: the browser jail binds the FileTree one now.
 set -u
 name=${1:?account name}
 case "$name" in */*|.*|"") exit 2 ;; esac
@@ -78,7 +78,9 @@ moved=""
 for src in "$data"/*; do
 	[ -e "$src" ] || [ -L "$src" ] || continue
 	base=${src##*/}
-	[ "$base" = Downloads ] && continue
+	# Init used to bind /data/users/NAME/Downloads for the browser jail;
+	# a folder still mounted waits for the next boot.
+	grep -q " $src " /proc/self/mountinfo && continue
 	# --update=none: a name the home already has keeps the home's version
 	# (the original stays in the moved folder) and is not an error, as
 	# -n is in coreutils 9.3.

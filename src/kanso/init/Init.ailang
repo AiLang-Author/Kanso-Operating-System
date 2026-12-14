@@ -1384,6 +1384,25 @@ Function.Init_Activate {
     }
 }
 
+// /data/users/<name>, the account's programs and their state (Claude
+// Code, Grok, ~/.local/bin): owned by the account, mode 0700. The home
+// links into it; documents live in FileTree.
+Function.Init_DataHome {
+    Input: name: Address
+    Input: uid: Integer
+    Body: {
+        ok = VFS_Schema_IdentOk(name)
+        IfCondition EqualTo(ok, 0) ThenBlock: { ReturnValue(0) }
+        Rk_Mkdir("/data")
+        Rk_Mkdir("/data/users")
+        dir = StringConcat("/data/users/", name)
+        Rk_Mkdir(dir)
+        SystemCall(RkSys.SYS_CHOWN, dir, uid, uid)
+        SystemCall(RkSys.SYS_CHMOD, dir, 448, 0)
+        ReturnValue(0)
+    }
+}
+
 // The account's home /users/<name> in FileTree: links to the tool state
 // kept in /data/users/<name>, and documents left there moved in once
 // (scripts/kanso-home-setup.sh). Runs as the account, so a link the
@@ -1395,6 +1414,7 @@ Function.Init_HomeSetup {
     Body: {
         IfCondition EqualTo(name, 0) ThenBlock: { ReturnValue(0) }
         IfCondition LessEqual(uid, 0) ThenBlock: { ReturnValue(0) }
+        Init_DataHome(name, uid)
         path = "/usr/lib/kanso/kanso-home-setup"
         there = SystemCall(RkSys.SYS_ACCESS, path, 1, 0)
         IfCondition LessThan(there, 0) ThenBlock: { ReturnValue(0) }
@@ -1716,71 +1736,6 @@ Function.Init_SandboxDirs {
     }
 }
 
-// The account name in "/users/<name>/Downloads/", or 0.
-Function.Init_DownloadName {
-    Input: object: Address
-    Output: Address
-    Body: {
-        ok = Init_DownloadUser(object)
-        IfCondition EqualTo(ok, 0) ThenBlock: { ReturnValue(0) }
-        n = StringLength(object)
-        mid = Subtract(n, 18)
-        buf = Allocate(Add(mid, 1))
-        i = 0
-        WhileLoop LessThan(i, mid) {
-            b = RDMEM_8(object, Add(7, i))
-            WRMEM_8(buf, i, b)
-            i = Add(i, 1)
-        }
-        WRMEM_8(buf, mid, 0)
-        ReturnValue(buf)
-    }
-}
-
-// The account owns its Downloads folder; no other account reads it.
-Function.Init_OwnDownload {
-    Input: conn: Integer
-    Input: object: Address
-    Input: kernel: Address
-    Body: {
-        name = Init_DownloadName(object)
-        IfCondition EqualTo(name, 0) ThenBlock: { ReturnValue(0) }
-        uid = Pw_SessionUid(conn, name)
-        nlen = StringLength(name)
-        Deallocate(name, Add(nlen, 1))
-        IfCondition LessEqual(uid, 0) ThenBlock: { ReturnValue(0) }
-        SystemCall(RkSys.SYS_CHOWN, kernel, uid, uid)
-        SystemCall(RkSys.SYS_CHMOD, kernel, 448, 0)
-        Init_OwnHome(kernel, uid)
-    }
-}
-
-// The account owns /data/users/<name>, the parent of its Downloads, mode
-// 0700. Terminal uses it as HOME for Linux command-line programs (bash,
-// git, Claude Code, Grok), which keep their files there.
-Function.Init_OwnHome {
-    Input: kernel: Address
-    Input: uid: Integer
-    Body: {
-        tail = Init_Suffix(kernel, "/Downloads")
-        IfCondition EqualTo(tail, 0) ThenBlock: { ReturnValue(0) }
-        n = StringLength(kernel)
-        keep = Subtract(n, 10)
-        IfCondition LessEqual(keep, 0) ThenBlock: { ReturnValue(0) }
-        home = Allocate(Add(keep, 1))
-        i = 0
-        WhileLoop LessThan(i, keep) {
-            b = RDMEM_8(kernel, i)
-            WRMEM_8(home, i, b)
-            i = Add(i, 1)
-        }
-        WRMEM_8(home, keep, 0)
-        SystemCall(RkSys.SYS_CHOWN, home, uid, uid)
-        SystemCall(RkSys.SYS_CHMOD, home, 448, 0)
-        Deallocate(home, Add(keep, 1))
-    }
-}
-
 // 1 when text begins with prefix.
 Function.Init_Prefix {
     Input: text: Address
@@ -1854,10 +1809,10 @@ Function.Init_DownloadUser {
     }
 }
 
-// Kernel directory for a user Downloads grant. /users/admin/Downloads/
-// becomes /data/users/admin/Downloads. Returns 0 when the grant is not
+// The share source for a user Downloads grant: "/users/admin/Downloads/"
+// is the folder /users/admin/Downloads. Returns 0 when the grant is not
 // that shape. The caller frees the path.
-Function.Init_KernelDownload {
+Function.Init_ViewDownload {
     Input: object: Address
     Output: Address
     Body: {
@@ -1865,83 +1820,19 @@ Function.Init_KernelDownload {
         IfCondition EqualTo(ok, 0) ThenBlock: { ReturnValue(0) }
         n = StringLength(object)
         keep = Subtract(n, 1)
-        room = Add(keep, 6)
-        IfCondition GreaterThan(room, 240) ThenBlock: { ReturnValue(0) }
-        dest = Allocate(room)
-        mark = "/data"
-        plen = StringLength(mark)
-        p = 0
-        WhileLoop LessThan(p, plen) {
-            b = RDMEM_8(mark, p)
-            WRMEM_8(dest, p, b)
-            p = Add(p, 1)
-        }
-        j = 0
-        WhileLoop LessThan(j, keep) {
-            c = RDMEM_8(object, j)
-            WRMEM_8(dest, Add(plen, j), c)
-            j = Add(j, 1)
-        }
-        WRMEM_8(dest, Add(plen, keep), 0)
+        dest = Allocate(Add(keep, 1))
+        MemoryCopy(dest, object, keep)
+        WRMEM_8(dest, keep, 0)
         ReturnValue(dest)
     }
 }
 
-// Create each directory in an absolute path. Rk_Mkdir does not walk parents.
-Function.Init_MkdirTree {
-    Input: path: Address
-    Body: {
-        IfCondition EqualTo(path, 0) ThenBlock: { ReturnValue(0) }
-        n = StringLength(path)
-        IfCondition LessThan(n, 2) ThenBlock: { ReturnValue(0) }
-        room = Add(n, 1)
-        buf = Allocate(room)
-        i = 0
-        WhileLoop LessThan(i, n) {
-            b = RDMEM_8(path, i)
-            WRMEM_8(buf, i, b)
-            i = Add(i, 1)
-        }
-        WRMEM_8(buf, n, 0)
-        k = 1
-        WhileLoop LessThan(k, n) {
-            c = RDMEM_8(buf, k)
-            IfCondition EqualTo(c, 47) ThenBlock: {
-                WRMEM_8(buf, k, 0)
-                Rk_Mkdir(buf)
-                WRMEM_8(buf, k, 47)
-            }
-            k = Add(k, 1)
-        }
-        Rk_Mkdir(buf)
-        Deallocate(buf, room)
-        ReturnValue(1)
-    }
-}
-
-// Bind the directory onto itself and remount it noexec.
-// MS_BIND is 4096. The remount flags are
-// MS_BIND|MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC = 4142.
-// A failure is printed and ignored. The jail sets noexec again, and a
-// test run of init is not PID 1.
-Function.Init_NoexecTree {
-    Input: path: Address
-    Body: {
-        IfCondition EqualTo(path, 0) ThenBlock: { ReturnValue(0) }
-        SystemCall(RkSys.SYS_MOUNT, path, path, 0, 4096, 0)
-        rc = SystemCall(RkSys.SYS_MOUNT, 0, path, 0, 4142, 0)
-        IfCondition LessThan(rc, 0) ThenBlock: {
-            PrintMessage("[INIT] download noexec mount failed for ")
-            PrintString(path)
-            PrintMessage("\n")
-        }
-        ReturnValue(1)
-    }
-}
-
 // Catalog mount rows for write grants on /users/<name>/Downloads/.
-// Each row is: id, @, /data/users/<name>/Downloads, /root/Downloads, rw.
-// The jail mounts that directory noexec. Returns "" when there are none.
+// Each row is: id, @, /users/<name>/Downloads, /root/Downloads, rw. The
+// source is the folder in FileTree's kernel view: the account's one
+// Downloads, the one Tracker shows. kanso-jaild binds it noexec, and the
+// view answers a jail for that folder's subtree only. Returns "" when
+// there are none.
 Function.Init_AppendDownloadMounts {
     Input: conn: Integer
     Output: Address
@@ -1964,11 +1855,8 @@ Function.Init_AppendDownloadMounts {
             object = Hash.Get(row, "object")
             id_ok = VFS_Schema_IdentOk(id)
             IfCondition EqualTo(id_ok, 1) ThenBlock: {
-                kernel = Init_KernelDownload(object)
+                kernel = Init_ViewDownload(object)
                 IfCondition NotEqual(kernel, 0) ThenBlock: {
-                    Init_MkdirTree(kernel)
-                    Init_NoexecTree(kernel)
-                    Init_OwnDownload(conn, object, kernel)
                     line = StringConcat(id, tab)
                     line = StringConcat(line, "@")
                     line = StringConcat(line, tab)
@@ -1996,7 +1884,7 @@ Function.Init_AppendDownloadMounts {
 // /run/kanso/sandboxes.tab is what load_image reads. A program row is
 // id, binary, root, separated by tabs. An empty binary is a VFS
 // sandbox with no program (chrome, grok) and is not jailed.
-// A mount row is id, @, kernel source, jail target, rw. The jail mounts
+// A mount row is id, @, source folder, jail target, rw. The jail mounts
 // that row noexec. A catalog flag cannot turn execute on.
 Function.Init_PrepareSandboxes {
     Input: conn: Integer

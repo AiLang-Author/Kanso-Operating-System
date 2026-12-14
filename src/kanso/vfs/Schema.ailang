@@ -449,6 +449,7 @@ Function.VFS_Schema_SeedData {
         r = PG_Query(conn, "UPDATE users SET is_admin = true WHERE username = 'admin' AND NOT EXISTS (SELECT 1 FROM users a WHERE a.is_admin = true)")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
         PrintMessage("[SCHEMA]   guest user seeded\n")
+        VFS_Schema_HomeFolders(conn)
         VFS_Schema_ActivatePending(conn)
     }
 }
@@ -841,7 +842,37 @@ Function.Schema_DirChild {
     }
 }
 
-// Create /users/{username}/ and Documents, Downloads, Desktop, Projects.
+// Every home holds the private half of the folder set /shared holds:
+// Documents, Downloads, Music, Pictures, Videos, plus Desktop and
+// Projects. VFS_Schema_CreateUser makes them for a new account; this tops
+// up homes made before a folder joined the set. A new folder takes its
+// home's owner role.
+Function.VFS_Schema_HomeFolder {
+    Input: conn: Integer
+    Input: name: Integer
+    Body: {
+        params = Array.Create(1)
+        Array.Push(params, name)
+        r = PG_QueryParamsText(conn, "INSERT INTO files (parent_id, name, type, owner_role) SELECT h.id, $1, 'dir', h.owner_role FROM files h JOIN files u ON h.parent_id = u.id WHERE u.name = 'users' AND u.parent_id = 1 AND h.type = 'dir' AND NOT EXISTS (SELECT 1 FROM files c WHERE c.parent_id = h.id AND c.name = $1)", 1, params)
+        Array.Destroy(params)
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+    }
+}
+
+Function.VFS_Schema_HomeFolders {
+    Input: conn: Integer
+    Body: {
+        VFS_Schema_HomeFolder(conn, "Documents")
+        VFS_Schema_HomeFolder(conn, "Downloads")
+        VFS_Schema_HomeFolder(conn, "Music")
+        VFS_Schema_HomeFolder(conn, "Pictures")
+        VFS_Schema_HomeFolder(conn, "Videos")
+        VFS_Schema_HomeFolder(conn, "Desktop")
+        VFS_Schema_HomeFolder(conn, "Projects")
+    }
+}
+
+// Create /users/{username}/ and its folder set (VFS_Schema_HomeFolders).
 // Returns the home directory id, or 0 on error.
 // Sets users.home_dir_id when that account row already exists.
 Function.VFS_Schema_CreateUser {
@@ -861,6 +892,12 @@ Function.VFS_Schema_CreateUser {
         IfCondition EqualTo(desk, 0) ThenBlock: { ReturnValue(0) }
         projs = Schema_DirChild(conn, home_id, "Projects", 0)
         IfCondition EqualTo(projs, 0) ThenBlock: { ReturnValue(0) }
+        music = Schema_DirChild(conn, home_id, "Music", 0)
+        IfCondition EqualTo(music, 0) ThenBlock: { ReturnValue(0) }
+        pics = Schema_DirChild(conn, home_id, "Pictures", 0)
+        IfCondition EqualTo(pics, 0) ThenBlock: { ReturnValue(0) }
+        vids = Schema_DirChild(conn, home_id, "Videos", 0)
+        IfCondition EqualTo(vids, 0) ThenBlock: { ReturnValue(0) }
         VFS_Schema_SetTreeRole(conn, home_id, username)
 
         hid_s = NumberToString(home_id)

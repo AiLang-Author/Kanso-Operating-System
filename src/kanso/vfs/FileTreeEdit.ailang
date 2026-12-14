@@ -438,3 +438,24 @@ Function.FileTree_Walk {
         ReturnValue(current_id)
     }
 }
+
+// 1 when id is ancestor or inside it, following parent_id upward.
+Function.FileTree_IsWithin {
+    Input: conn:     Integer
+    Input: id:       Integer
+    Input: ancestor: Integer
+    Output: Integer
+    Body: {
+        IfCondition LessEqual(id, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition LessEqual(ancestor, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(id, ancestor) ThenBlock: { ReturnValue(1) }
+        id_s = NumberToString(id)
+        an_s = NumberToString(ancestor)
+        r = FT_Text2(conn, "WITH RECURSIVE up(id, parent_id, depth) AS (SELECT id, parent_id, 0 FROM files WHERE id = $1::bigint UNION ALL SELECT f.id, f.parent_id, up.depth + 1 FROM files f JOIN up ON f.id = up.parent_id WHERE up.depth < 256) SELECT 1 AS hit FROM up WHERE id = $2::bigint LIMIT 1", id_s, an_s)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        cnt = Array.Size(r)
+        PG_DestroyResult(r)
+        IfCondition GreaterThan(cnt, 0) ThenBlock: { ReturnValue(1) }
+        ReturnValue(0)
+    }
+}

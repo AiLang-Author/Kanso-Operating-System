@@ -8,6 +8,7 @@
 //                                     META:note = "keep me"
 //   /users/tester/Desktop/big.bin     300000 bytes, byte i = i mod 251
 //   /users/tester/Documents/          empty folder
+//   /users/tester/Downloads/          empty folder, the one a jail reaches
 //
 // Env: KANSO_PG_HOST, KANSO_PG_PORT, KANSO_PG_DB, KANSO_PG_USER,
 // KANSO_FTK_BLOBS (blob folder, with a trailing slash), KANSO_FTK_FD,
@@ -75,6 +76,7 @@ SubRoutine.Main {
     me = Ftt_Dir(conn, users, "tester")
     desk = Ftt_Dir(conn, me, "Desktop")
     Ftt_Dir(conn, me, "Documents")
+    Ftt_Dir(conn, me, "Downloads")
     hello = FileTree_Lookup(conn, desk, "hello.txt")
     IfCondition EqualTo(hello, 0) ThenBlock: {
         hid = FileTree_CreateFile(conn, desk, "hello.txt", "hello kanso\n", 12, 0)
@@ -87,6 +89,7 @@ SubRoutine.Main {
     FtK.conn = conn
     FtK.uid = SystemCall(RkSys.SYS_GETUID, 0, 0, 0)
     FtK.users_root = users
+    FtK_FindDownloads("tester")
     FtK.users_fd = Rk_EnvInt("KANSO_FTK_FD", 0)
     IfCondition LessEqual(FtK.users_fd, 0) ThenBlock: {
         PrintMessage("ftk: no KANSO_FTK_FD\n")

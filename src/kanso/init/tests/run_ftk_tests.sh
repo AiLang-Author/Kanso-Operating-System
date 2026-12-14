@@ -120,7 +120,7 @@ grep -q "ftk: ready" "$WORKDIR/server.log" || { cat "$WORKDIR/server.log" >&2; f
 T="timeout 10"
 
 out=$($T ls "$MNT/tester") || fail "ls tester"
-[ "$out" = "$(printf 'Desktop\nDocuments')" ] || fail "ls tester: $out"
+[ "$out" = "$(printf 'Desktop\nDocuments\nDownloads')" ] || fail "ls tester: $out"
 pass "ls lists a folder"
 
 out=$($T ls -la "$MNT/tester/Desktop") || fail "ls -la"
@@ -341,6 +341,25 @@ if unshare -rm true 2>/dev/null; then
     err=$($T unshare -rm cat "$MNT/tester/Desktop/hello.txt" 2>&1) && fail "another mount namespace read: $err"
     echo "$err" | grep -q "Permission denied" || fail "another mount namespace: $err"
     pass "a caller in another mount namespace is refused"
+    # A jail sees only its Downloads: kanso-jaild binds that folder from a
+    # descriptor opened outside the jail, so the jail's walks start there.
+    # Starting in it (cd) and then unsharing does the same here.
+    printf 'from the host\n' >"$MNT/tester/Downloads/d.txt" || fail "downloads seed"
+    out=$(cd "$MNT/tester/Downloads" && $T unshare -rm sh -c '
+        cat d.txt || exit 11
+        printf "saved\n" > n.part || exit 12
+        mv n.part n.txt || exit 13
+        mkdir sub && printf x > sub/y || exit 14
+        ls | tr "\n" " "
+        cat ../Desktop/hello.txt >/dev/null 2>&1 && exit 21
+        ls .. >/dev/null 2>&1 && exit 22
+        mv n.txt ../Desktop/n.txt 2>/dev/null && exit 23
+        exit 0' 2>&1) || fail "jail-like caller in Downloads: $out (exit $?)"
+    echo "$out" | grep -q "from the host" || fail "jail read: $out"
+    echo "$out" | grep -q "n.txt" || fail "jail listing: $out"
+    [ "$(cat "$MNT/tester/Downloads/n.txt")" = saved ] || fail "jail write not in FileTree"
+    rm -rf "$MNT/tester/Downloads/"*
+    pass "another mount namespace reaches Downloads only: read, write, rename, mkdir; not the folder above"
 else
     echo "SKIP: unshare -rm not allowed here"
 fi

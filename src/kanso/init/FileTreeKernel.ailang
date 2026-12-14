@@ -55,6 +55,7 @@ FixedPool.FtK {
     "notice_r":    Initialize=0, CanChange=True
     "notifier":    Initialize=0, CanChange=True
     "nrestarts":   Initialize=0, CanChange=True
+    "downloads":   Initialize=0, CanChange=True
 }
 
 // IN_SIZE holds a WRITE of MAX_WRITE plus its headers (K2). OUT_SIZE holds
@@ -316,7 +317,9 @@ Function.FtK_NsOf {
 }
 
 // 1 when the caller may use the view: uid 0 or the signed-in account,
-// and in the server's (Init's) mount namespace.
+// in the server's (Init's) mount namespace. 2 when it is uid 0 or the
+// account in another mount namespace (a jail): FtK_InScope then decides
+// each request. 0 otherwise.
 Function.FtK_Allowed {
     Input: uid: Integer
     Input: pid: Integer
@@ -334,7 +337,33 @@ Function.FtK_Allowed {
             same = Rk_StrEq(buf, FtK.selfns)
         }
         Deallocate(buf, FtKConst.NS_LEN)
-        ReturnValue(same)
+        IfCondition EqualTo(same, 1) ThenBlock: { ReturnValue(1) }
+        ReturnValue(2)
+    }
+}
+
+// A jail reaches the view only through its share: the account's
+// Downloads folder, bound into the jail by kanso-jaild from a descriptor
+// opened outside it. 1 when the request touches nothing but that folder
+// and what is inside it (for a rename, the target folder too), or is
+// STATFS, which tells volume totals only. The jail's mount namespace
+// already holds nothing else; this is the server holding the same line.
+Function.FtK_InScope {
+    Input: op: Integer
+    Input: node: Integer
+    Input: root: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(op, 17) ThenBlock: { ReturnValue(1) }
+        IfCondition LessEqual(FtK.downloads, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(root, FtK.users_root) ThenBlock: { ReturnValue(0) }
+        id = FtK_Id(node, root)
+        inside = FileTree_IsWithin(FtK.conn, id, FtK.downloads)
+        IfCondition EqualTo(inside, 0) ThenBlock: { ReturnValue(0) }
+        renames = Add(EqualTo(op, 12), EqualTo(op, 45))
+        IfCondition EqualTo(renames, 0) ThenBlock: { ReturnValue(1) }
+        newdir = FtK_Id(RDMEM_64(FtK.inbuf, 40), root)
+        ReturnValue(FileTree_IsWithin(FtK.conn, newdir, FtK.downloads))
     }
 }
 
@@ -1566,6 +1595,9 @@ Function.FtK_Handle {
             ReturnValue(-1)
         }
         allowed = FtK_Allowed(uid, pid)
+        IfCondition EqualTo(allowed, 2) ThenBlock: {
+            allowed = FtK_InScope(op, node, root)
+        }
         IfCondition EqualTo(allowed, 0) ThenBlock: {
             FtK_Reply(fd, unique, FtKErr.EACCES, 0)
             ReturnValue(0)
@@ -1923,6 +1955,17 @@ Function.FtK_Stop {
     }
 }
 
+// FtK.downloads: the id of /users/<name>/Downloads, the one folder a jail
+// may reach (FtK_InScope). 0 when there is none.
+Function.FtK_FindDownloads {
+    Input: name: Address
+    Body: {
+        a = StringConcat("/users/", name)
+        path = StringConcat(a, "/Downloads")
+        FtK.downloads = FileTree_Resolve(FtK.conn, path)
+    }
+}
+
 // The child's side of FtK_Follow: its own FileTree connection as name,
 // then the server loop. Never returns.
 Function.FtK_ChildRun {
@@ -1938,6 +1981,7 @@ Function.FtK_ChildRun {
             SystemCall(RkSys.SYS_EXIT, 1, 0, 0)
         }
         FtK.conn = c
+        FtK_FindDownloads(name)
         FtK_Serve()
         SystemCall(RkSys.SYS_EXIT, 0, 0, 0)
     }

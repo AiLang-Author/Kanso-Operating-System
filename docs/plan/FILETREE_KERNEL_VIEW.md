@@ -145,8 +145,18 @@ the affected node, so the kernel's caches drop stale names and pages.
 - With the mount, `HOME` becomes `/users/<name>`, the same home Tracker
   shows. Files in `/data/users/<name>` move into FileTree once, at first
   boot with the mount.
-- `/data/users/<name>/Downloads` (the noexec bind) moves with it. The
-  mount gets `noexec,nosuid,nodev`: documents are not programs.
+- Every account has a private folder set in its home and the machine a
+  shared one in `/shared`: Documents, Downloads, Music, Pictures, Videos
+  (the home adds Desktop and Projects). The schema bootstrap tops up
+  homes made before a folder joined the set.
+- Downloads is one folder, `/users/<name>/Downloads`. The browser jail's
+  grant names it, and kanso-jaild binds it into the jail from a
+  descriptor opened in Init's mount namespace. The server answers a
+  caller from another mount namespace (uid 0 or the account) only for
+  that folder's subtree (`FtK_InScope`), plus STATFS. The old
+  `/data/users/<name>/Downloads` and its noexec bind are gone; its files
+  move in like the rest. The mount gets `noexec,nosuid,nodev`: documents
+  are not programs.
 - Per-account tool installs (`~/.local/bin`, Grok's and Claude's own
   folders) need exec. They live in `/data/users/<name>/.local`, outside
   the document tree. That folder holds programs and their state, not
@@ -180,8 +190,8 @@ folder lock the server must first release). Folders list `.` and `..` and
 report a link count of 1. Terminal's `HOME` is `/users/<name>` when the
 view answers. `kanso-home-setup`, run by Init as the account, links each
 dot entry of `/data/users/<name>` from the home and moves documents in
-once (originals kept in `.moved-to-filetree/<time>`); `Downloads` stays on
-ext4 for the browser jail's bind. `.local` and `.local/share` are folders
+once (originals kept in `.moved-to-filetree/<time>`), Downloads too.
+`.local` and `.local/share` are folders
 of the home with links inside, so the trash (`.local/share/Trash`) holds
 trashed documents in FileTree. A program that later makes a new folder
 under `~/.local` makes it in FileTree (noexec): run kanso-home-setup's
