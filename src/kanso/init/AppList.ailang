@@ -1,0 +1,200 @@
+// AppList.ailang
+// The Deskbar's application menus as rows of PG's applications table
+// (vfs/Schema.ailang). The stage step writes the list it made the menu
+// links from, /usr/share/kanso/deskbar/applications.tab, one line per
+// entry: section, menu name, program, separated by tabs. At boot,
+// after kanso-bootattrs has put each program's resources on it as
+// attributes, AOS Init replaces the 'system' rows with that list, each
+// row carrying the program's signature (BEOS:APP_SIG) and vector icon
+// (BEOS:ICON). Deskbar then asks FileTree once (APPS, FileTreeServe)
+// and reads no menu folder, link, MIME file or icon to show the menus.
+//
+// An attribute value is its 4-byte type code, then the bytes. A program
+// without the attribute gets an empty signature or icon; Deskbar shows
+// the generic program icon then.
+// KANSO_APPLIST names another list, for tests.
+
+LibraryImport.Arena
+LibraryImport.Arrays
+LibraryImport.StringUtils
+LibraryImport.PostgreSQL_Complete
+
+Import.Syscalls
+Import.Util
+
+FixedPool.AppList {
+    "LIST_CAP": Initialize=262144
+    "ATTR_CAP": Initialize=262144
+    "TYPE_LEN": Initialize=4
+}
+
+// The whole list file, NUL-terminated, in a buffer of LIST_CAP bytes;
+// 0 when it is missing or empty.
+Function.AppList_ReadList {
+    Input: path: Address
+    Output: Address
+    Body: {
+        fd = SystemCall(RkSys.SYS_OPEN, path, RkConst.O_RDONLY, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        cap = AppList.LIST_CAP
+        buf = Allocate(cap)
+        MemorySet(buf, 0, cap)
+        n = SystemCall(RkSys.SYS_READ, fd, buf, Subtract(cap, 1))
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        IfCondition LessEqual(n, 0) ThenBlock: {
+            Deallocate(buf, cap)
+            ReturnValue(0)
+        }
+        WRMEM_8(buf, n, 0)
+        ReturnValue(buf)
+    }
+}
+
+// Attribute user.kanso.<name> of path, without its type code, copied to
+// out (ATTR_CAP bytes, NUL-terminated). The byte count, 0 when absent.
+Function.AppList_Attr {
+    Input: path: Address
+    Input: name: Address
+    Input: out: Address
+    Output: Integer
+    Body: {
+        cap = AppList.ATTR_CAP
+        MemorySet(out, 0, cap)
+        full = StringConcat("user.kanso.", name)
+        raw = Allocate(cap)
+        MemorySet(raw, 0, cap)
+        got = SystemCall(RkSys.SYS_GETXATTR, path, full, raw, Subtract(cap, 1))
+        IfCondition LessEqual(got, AppList.TYPE_LEN) ThenBlock: {
+            Deallocate(raw, cap)
+            ReturnValue(0)
+        }
+        n = Subtract(got, AppList.TYPE_LEN)
+        i = 0
+        WhileLoop LessThan(i, n) {
+            b = RDMEM_8(raw, Add(i, AppList.TYPE_LEN))
+            WRMEM_8(out, i, b)
+            i = Add(i, 1)
+        }
+        Deallocate(raw, cap)
+        ReturnValue(n)
+    }
+}
+
+// One row. entry is the array section, name, path; sig is NUL-terminated
+// text; icon is icon_len raw bytes.
+Function.AppList_Insert {
+    Input: conn: Integer
+    Input: entry: Integer
+    Input: sig: Address
+    Input: icon: Address
+    Input: icon_len: Integer
+    Output: Integer
+    Body: {
+        vals = Array.Create(5)
+        Array.Push(vals, Array.Get(entry, 0))
+        Array.Push(vals, Array.Get(entry, 1))
+        Array.Push(vals, Array.Get(entry, 2))
+        Array.Push(vals, sig)
+        Array.Push(vals, icon)
+        lens = Array.Create(5)
+        Array.Push(lens, 0)
+        Array.Push(lens, 0)
+        Array.Push(lens, 0)
+        Array.Push(lens, 0)
+        Array.Push(lens, icon_len)
+        fmts = Array.Create(5)
+        Array.Push(fmts, 0)
+        Array.Push(fmts, 0)
+        Array.Push(fmts, 0)
+        Array.Push(fmts, 0)
+        Array.Push(fmts, 1)
+        sql = "INSERT INTO applications (section, name, path, signature, icon, origin) VALUES ($1, $2, $3, $4, $5, 'system') ON CONFLICT (section, name) DO UPDATE SET path = $3, signature = $4, icon = $5, origin = 'system'"
+        r = PG_QueryParams(conn, sql, 5, vals, lens, fmts)
+        Array.Destroy(vals)
+        Array.Destroy(lens)
+        Array.Destroy(fmts)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        PG_DestroyResult(r)
+        ReturnValue(1)
+    }
+}
+
+// The 'system' rows become the list. Returns the rows written, -1 when
+// the list or the database fails (the old rows stay then).
+Function.AppList_Load {
+    Input: conn: Integer
+    Output: Integer
+    Body: {
+        path = Rk_EnvOr("KANSO_APPLIST", "/usr/share/kanso/deskbar/applications.tab")
+        text = AppList_ReadList(path)
+        IfCondition EqualTo(text, 0) ThenBlock: {
+            PrintMessage("[INIT] application list missing\n")
+            ReturnValue(-1)
+        }
+        sig = Allocate(AppList.ATTR_CAP)
+        icon = Allocate(AppList.ATTR_CAP)
+        r = PG_Query(conn, "BEGIN")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        r = PG_Query(conn, "DELETE FROM applications WHERE origin = 'system'")
+        ok = 1
+        IfCondition EqualTo(r, 0) ThenBlock: { ok = 0 }
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        rows = 0
+        // Each line is cut in place: tabs and the newline become NULs.
+        at = 0
+        WhileLoop EqualTo(ok, 1) {
+            c = RDMEM_8(text, at)
+            IfCondition EqualTo(c, 0) ThenBlock: { BreakLoop }
+            f0 = Add(text, at)
+            f1 = 0
+            f2 = 0
+            WhileLoop EqualTo(1, 1) {
+                c = RDMEM_8(text, at)
+                IfCondition EqualTo(c, 0) ThenBlock: { BreakLoop }
+                IfCondition EqualTo(c, 10) ThenBlock: {
+                    WRMEM_8(text, at, 0)
+                    at = Add(at, 1)
+                    BreakLoop
+                }
+                IfCondition EqualTo(c, 9) ThenBlock: {
+                    WRMEM_8(text, at, 0)
+                    IfCondition EqualTo(f1, 0) ThenBlock: {
+                        f1 = Add(Add(text, at), 1)
+                    } ElseBlock: {
+                        IfCondition EqualTo(f2, 0) ThenBlock: {
+                            f2 = Add(Add(text, at), 1)
+                        }
+                    }
+                }
+                at = Add(at, 1)
+            }
+            IfCondition NotEqual(f2, 0) ThenBlock: {
+                AppList_Attr(f2, "BEOS:APP_SIG", sig)
+                n = AppList_Attr(f2, "BEOS:ICON", icon)
+                entry = Array.Create(3)
+                Array.Push(entry, f0)
+                Array.Push(entry, f1)
+                Array.Push(entry, f2)
+                done = AppList_Insert(conn, entry, sig, icon, n)
+                Array.Destroy(entry)
+                IfCondition EqualTo(done, 0) ThenBlock: { ok = 0 }
+                rows = Add(rows, done)
+            }
+        }
+        Deallocate(sig, AppList.ATTR_CAP)
+        Deallocate(icon, AppList.ATTR_CAP)
+        Deallocate(text, AppList.LIST_CAP)
+        IfCondition EqualTo(ok, 0) ThenBlock: {
+            r = PG_Query(conn, "ROLLBACK")
+            IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            PrintMessage("[INIT] application list not loaded\n")
+            ReturnValue(-1)
+        }
+        r = PG_Query(conn, "COMMIT")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        PrintMessage("[INIT] applications ")
+        PrintNumber(rows)
+        PrintMessage("\n")
+        ReturnValue(rows)
+    }
+}

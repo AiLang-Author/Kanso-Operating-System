@@ -10,6 +10,13 @@
 # /usr/share/kanso/deskbar/menu/<submenu> is three levels above
 # /usr/share/kanso. Kanso's menu is one level deeper.
 #
+# It also writes $SHARE/deskbar/applications.tab, one line per menu entry:
+#   <section>\t<menu name>\t/usr/bin/<binary>
+# section is the menu folder (Applications, Preferences, ...). AOS Init
+# loads it into PG's applications table at boot, with each binary's
+# signature and icon, and Deskbar builds those menus from one FileTree
+# request (APPS) instead of reading every entry.
+#
 # usage: kanso-deskbar-links.sh DEST CATEGORIES
 set -eu
 
@@ -21,6 +28,7 @@ APPS=$SHARE/apps
 PREFS=$SHARE/preferences
 DEMOS=$SHARE/demos
 MENU=$SHARE/deskbar/menu
+LIST=$SHARE/deskbar/applications.tab
 
 mkdir -p "$APPS" "$PREFS" "$DEMOS" \
 	"$MENU/Applications" "$MENU/Desktop applets" \
@@ -32,7 +40,8 @@ find "$APPS" "$PREFS" "$DEMOS" "$MENU/Applications" "$MENU/Desktop applets" \
 	"$MENU/Preferences" "$MENU/Demos" -mindepth 1 -maxdepth 1 -type l -delete
 
 map=$(mktemp)
-trap 'rm -f "$map"' EXIT
+rows=$(mktemp)
+trap 'rm -f "$map" "$rows"' EXIT
 awk '
 	/^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
 	{
@@ -58,6 +67,7 @@ link_one() {
 	# $4 binary name, $5 menu name
 	ln -sfn "../../../bin/$4" "$1/$5"
 	ln -sfn "../../../$3/$5" "$2/$5"
+	printf '%s\t%s\t/usr/bin/%s\n' "${2##*/}" "$5" "$4" >>"$rows"
 }
 
 for path in "$BIN"/*; do
@@ -94,3 +104,4 @@ for path in "$BIN"/*; do
 			exit 1 ;;
 	esac
 done
+LC_ALL=C sort "$rows" >"$LIST"

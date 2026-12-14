@@ -22,6 +22,7 @@
 //   DELETE id                    -> OK
 //   RENAME id newParent newName  -> OK
 //   QUERY op attr value          -> COUNT n / HIT id parent path / END
+//   APPS                         -> APPS n + bytes (the Deskbar menus)
 //
 // A link's size is its target's length. WALK stops at the first symbolic
 // link the path passes through (the last component only when follow is
@@ -1428,6 +1429,167 @@ Function.FtSrv_DoQuery {
     }
 }
 
+// The Deskbar menus' entries, PG's applications table (AppList.ailang),
+// as one body: APPS n, then n bytes. Each entry is the line
+// "section<TAB>name<TAB>path<TAB>signature<TAB>size" and size icon bytes.
+// Sections, then names, in byte order. A row with a tab or newline in a
+// text field is left out.
+Function.FtSrv_DoApps {
+    Input: fd: Integer
+    Input: conn: Integer
+    Body: {
+        r = PG_Query(conn, "SELECT section, name, path, signature, icon FROM applications ORDER BY convert_to(section, 'UTF8'), convert_to(name, 'UTF8')")
+        IfCondition EqualTo(r, 0) ThenBlock: {
+            FtSrv_Write(fd, "ERR\n")
+            ReturnValue(0)
+        }
+        n = Array.Size(r)
+        cap = 1
+        i = 0
+        WhileLoop LessThan(i, n) {
+            row = Array.Get(r, i)
+            cap = Add(cap, FtSrv_AppRoom(row))
+            i = Add(i, 1)
+        }
+        buf = Allocate(cap)
+        MemorySet(buf, 0, cap)
+        used = 0
+        i = 0
+        WhileLoop LessThan(i, n) {
+            row = Array.Get(r, i)
+            used = FtSrv_AppEntry(row, buf, used, cap)
+            i = Add(i, 1)
+        }
+        PG_DestroyResult(r)
+        FtSrv_SayNum(fd, "APPS ", used, "\n")
+        IfCondition GreaterThan(used, 0) ThenBlock: {
+            FtSrv_WriteAll(fd, buf, used)
+        }
+        Deallocate(buf, cap)
+        ReturnValue(0)
+    }
+}
+
+// 1 when text is a field APPS can carry: no tab, no newline.
+Function.FtSrv_AppField {
+    Input: text: Address
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(text, 0) ThenBlock: { ReturnValue(0) }
+        i = 0
+        WhileLoop EqualTo(1, 1) {
+            c = RDMEM_8(text, i)
+            IfCondition EqualTo(c, 0) ThenBlock: { ReturnValue(1) }
+            IfCondition EqualTo(c, 9) ThenBlock: { ReturnValue(0) }
+            IfCondition EqualTo(c, 10) ThenBlock: { ReturnValue(0) }
+            IfCondition EqualTo(c, 13) ThenBlock: { ReturnValue(0) }
+            i = Add(i, 1)
+        }
+        ReturnValue(1)
+    }
+}
+
+// The most bytes one row can take in the APPS body.
+Function.FtSrv_AppRoom {
+    Input: row: Integer
+    Output: Integer
+    Body: {
+        room = 32
+        keys = Array.Create(4)
+        Array.Push(keys, "section")
+        Array.Push(keys, "name")
+        Array.Push(keys, "path")
+        Array.Push(keys, "signature")
+        k = 0
+        WhileLoop LessThan(k, 4) {
+            v = Hash.Get(row, Array.Get(keys, k))
+            IfCondition NotEqual(v, 0) ThenBlock: {
+                room = Add(room, StringLength(v))
+            }
+            k = Add(k, 1)
+        }
+        Array.Destroy(keys)
+        hex = Hash.Get(row, "icon")
+        IfCondition NotEqual(hex, 0) ThenBlock: {
+            room = Add(room, Divide(StringLength(hex), 2))
+        }
+        ReturnValue(room)
+    }
+}
+
+// Appends text at buf+at; returns the new end.
+Function.FtSrv_Put {
+    Input: buf: Address
+    Input: at: Integer
+    Input: text: Address
+    Output: Integer
+    Body: {
+        len = StringLength(text)
+        i = 0
+        WhileLoop LessThan(i, len) {
+            WRMEM_8(buf, Add(at, i), RDMEM_8(text, i))
+            i = Add(i, 1)
+        }
+        ReturnValue(Add(at, len))
+    }
+}
+
+// Appends one row's entry at buf+at; returns the new end. A row that
+// cannot be carried leaves at as it was.
+Function.FtSrv_AppEntry {
+    Input: row: Integer
+    Input: buf: Address
+    Input: at: Integer
+    Input: cap: Integer
+    Output: Integer
+    Body: {
+        section = Hash.Get(row, "section")
+        name = Hash.Get(row, "name")
+        path = Hash.Get(row, "path")
+        sig = Hash.Get(row, "signature")
+        IfCondition EqualTo(sig, 0) ThenBlock: { sig = "" }
+        ok = FtSrv_AppField(section)
+        IfCondition EqualTo(FtSrv_AppField(name), 0) ThenBlock: { ok = 0 }
+        IfCondition EqualTo(FtSrv_AppField(path), 0) ThenBlock: { ok = 0 }
+        IfCondition EqualTo(FtSrv_AppField(sig), 0) ThenBlock: { ok = 0 }
+        IfCondition EqualTo(ok, 0) ThenBlock: { ReturnValue(at) }
+        hex = Hash.Get(row, "icon")
+        hold = 1
+        IfCondition NotEqual(hex, 0) ThenBlock: {
+            hold = Add(Divide(StringLength(hex), 2), 1)
+        }
+        icon = Allocate(hold)
+        MemorySet(icon, 0, hold)
+        isz = 0
+        IfCondition NotEqual(hex, 0) ThenBlock: {
+            isz = FT_HexDecode(hex, icon, hold)
+        }
+        IfCondition LessThan(isz, 0) ThenBlock: { isz = 0 }
+        end = FtSrv_Put(buf, at, section)
+        WRMEM_8(buf, end, 9)
+        end = Add(end, 1)
+        end = FtSrv_Put(buf, end, name)
+        WRMEM_8(buf, end, 9)
+        end = Add(end, 1)
+        end = FtSrv_Put(buf, end, path)
+        WRMEM_8(buf, end, 9)
+        end = Add(end, 1)
+        end = FtSrv_Put(buf, end, sig)
+        WRMEM_8(buf, end, 9)
+        end = Add(end, 1)
+        end = Add(end, FtSrv_Utoa(isz, Add(buf, end)))
+        WRMEM_8(buf, end, 10)
+        end = Add(end, 1)
+        i = 0
+        WhileLoop LessThan(i, isz) {
+            WRMEM_8(buf, Add(end, i), RDMEM_8(icon, i))
+            i = Add(i, 1)
+        }
+        Deallocate(icon, hold)
+        ReturnValue(Add(end, isz))
+    }
+}
+
 // 1 for a verb that may change the tree: its reply bumps the counter.
 Function.FtSrv_Changes {
     Input: verb: Address
@@ -1561,6 +1723,12 @@ Function.FtSrv_Dispatch {
         IfCondition EqualTo(hit, 1) ThenBlock: {
             Deallocate(verb, 32)
             FtSrv_DoSymlink(fd, conn, line, at)
+            ReturnValue(0)
+        }
+        hit = Rk_StrEq(verb, "APPS")
+        IfCondition EqualTo(hit, 1) ThenBlock: {
+            Deallocate(verb, 32)
+            FtSrv_DoApps(fd, conn)
             ReturnValue(0)
         }
         hit = Rk_StrEq(verb, "QUERY")

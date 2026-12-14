@@ -45,6 +45,7 @@ All rights reserved.
 #include <MenuItem.h>
 #include <Roster.h>
 
+#include "AppListMenu.h"
 #include "BarApp.h"
 #include "BarView.h"
 #include "DeskbarUtils.h"
@@ -84,7 +85,8 @@ TDeskbarMenu::TDeskbarMenu(TBarView* barView)
 	:
 	BNavMenu("DeskbarMenu", B_REFS_RECEIVED, DefaultTarget()),
 	fAddState(kStart),
-	fBarView(barView)
+	fBarView(barView),
+	fAppList(false)
 {
 }
 
@@ -134,6 +136,7 @@ TDeskbarMenu::StartBuildingItemList()
 {
 	RemoveItems(0, CountItems(), true);
 	fAddState = kStart;
+	fAppList = false;
 	return BNavMenu::StartBuildingItemList();
 }
 
@@ -141,6 +144,8 @@ TDeskbarMenu::StartBuildingItemList()
 void
 TDeskbarMenu::DoneBuildingItemList()
 {
+	if (fAppList)
+		return;
 	if (fItemList->CountItems() <= 0) {
 		BMenuItem* item
 			= new BMenuItem(B_TRANSLATE("<Deskbar folder is empty>"), 0);
@@ -207,6 +212,14 @@ TDeskbarMenu::AddNextItem()
 	}
 
 	if (fAddState == kAddingDeskbarMenu) {
+		// The program sections from one FileTree answer. A drag needs the
+		// folder menus: they take what is dropped on them.
+		if (!fBarView->Dragging() && AddAppListSections(this, Target())) {
+			fAppList = true;
+			fAddState = kDone;
+			return false;
+		}
+
 		// keep reentering and adding items
 		// until this returns false
 		bool done = BNavMenu::AddNextItem();

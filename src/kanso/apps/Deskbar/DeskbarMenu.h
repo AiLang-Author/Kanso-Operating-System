@@ -129,6 +129,9 @@ class TDeskbarMenu : public BNavMenu {
 		// to keep track of the menu building state
 		State 			fAddState;
 		TBarView*		fBarView;
+		// The program sections came from FileTree's list (AppListMenu.h),
+		// not from reading the menu folders.
+		bool			fAppList;
 };
 
 

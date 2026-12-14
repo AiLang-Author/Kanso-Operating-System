@@ -401,7 +401,22 @@ pass "statfs answers"
 if [ -n "$SOCKSERVER" ]; then
     [ -x "$SOCKSERVER" ] || fail "missing $SOCKSERVER"
     SOCKNAME="@kanso/filetree-test-$$"
-    KANSO_FTSRV_NAME=$SOCKNAME "$SOCKSERVER" >"$WORKDIR/sock.log" 2>&1 &
+    # The application list Init loads at boot (AppList.ailang): two
+    # programs, one with a signature and an icon as kanso-bootattrs leaves
+    # them, one with neither. A package's row stays; an old system row goes.
+    mkdir -p "$WORKDIR/apps"
+    : >"$WORKDIR/apps/alpha"; : >"$WORKDIR/apps/beta"
+    python3 -I - "$WORKDIR/apps/alpha" <<'PY' || fail "application attributes"
+import os, sys
+os.setxattr(sys.argv[1], "user.kanso.BEOS:APP_SIG", b"SMIMapplication/x-vnd.Test-Alpha\0")
+os.setxattr(sys.argv[1], "user.kanso.BEOS:ICON", b"NCIVncif\x00\x01\x02\t\n\xff")
+PY
+    printf 'Applications\tAlpha\t%s\nApplications\tBeta\t%s\nPreferences\tAlpha prefs\t%s\n' \
+        "$WORKDIR/apps/alpha" "$WORKDIR/apps/beta" "$WORKDIR/apps/alpha" >"$WORKDIR/applications.tab"
+    psql -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" -d kanso -qAtc \
+        "INSERT INTO applications (section, name, path, origin) VALUES ('Applications', 'Zed', '/opt/zed', 'zedpkg'), ('Demos', 'Stale', '/gone', 'system')" \
+        || fail "application rows"
+    KANSO_APPLIST=$WORKDIR/applications.tab KANSO_FTSRV_NAME=$SOCKNAME "$SOCKSERVER" >"$WORKDIR/sock.log" 2>&1 &
     SOCKPID=$!
     for _ in $(seq 1 50); do
         grep -q "ftsrv: ready" "$WORKDIR/sock.log" && break
@@ -465,6 +480,36 @@ PY
     got=$($T readlink "$MNT/tester/Desktop/lnk") || fail "readlink in the mount"
     [ "$got" = "hello.txt" ] || fail "mount readlink: $got"
     pass "the socket shows, walks to, reads and makes links; the mount agrees"
+
+    grep -q "applications 3" "$WORKDIR/sock.log" || { cat "$WORKDIR/sock.log" >&2; fail "application list load"; }
+    $T python3 -I - "${SOCKNAME#@}" "$WORKDIR/apps" <<'PY' || fail "APPS"
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(b"\0" + sys.argv[1].encode()); s.sendall(b"APPS\n")
+out = b""
+while True:
+    b = s.recv(65536)
+    if not b: break
+    out += b
+head, _, body = out.partition(b"\n")
+assert head.startswith(b"APPS "), head
+assert int(head.split()[1]) == len(body), (head, len(body))
+rows = []
+while body:
+    line, _, body = body.partition(b"\n")
+    section, name, path, sig, size = line.decode().split("\t")
+    icon, body = body[:int(size)], body[int(size):]
+    rows.append((section, name, path, sig, icon))
+d = sys.argv[2]
+want = [
+    ("Applications", "Alpha", d + "/alpha", "application/x-vnd.Test-Alpha", b"ncif\x00\x01\x02\t\n\xff"),
+    ("Applications", "Beta", d + "/beta", "", b""),
+    ("Applications", "Zed", "/opt/zed", "", b""),
+    ("Preferences", "Alpha prefs", d + "/alpha", "application/x-vnd.Test-Alpha", b"ncif\x00\x01\x02\t\n\xff"),
+]
+assert rows == want, rows
+PY
+    pass "APPS: Init's list with signatures and icons, a package's row, no stale row, one reply"
 
     # K4: a change made through the socket shows in the mount at once,
     # inside the kernel's one-second cache: each check first warms the

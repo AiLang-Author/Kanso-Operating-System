@@ -3,6 +3,7 @@
 #include "fs/path_cache.h"
 #include "fs/query_scan.h"
 #include "fs/vfs_session.h"
+#include "fs/app_list.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -448,6 +449,12 @@ private:
 			WriteAll(fd, empty, strlen(empty));
 			return;
 		}
+		if (verb == "APPS") {
+			std::string header = "APPS " + std::to_string(apps.size()) + "\n";
+			WriteAll(fd, header.data(), header.size());
+			WriteAll(fd, apps.data(), apps.size());
+			return;
+		}
 		if (verb == "READ") {
 			int64_t id = 0;
 			int64_t offset = 0;
@@ -481,6 +488,8 @@ private:
 public:
 	// Requests that reached this server.
 	std::atomic<int> served{0};
+	// The APPS body. Set it before Start.
+	std::string apps;
 
 private:
 	std::map<int64_t, FakeNode> nodes_;
@@ -766,6 +775,51 @@ TEST(VfsSession, AnswersKeptUntilTheTreeChanges)
 	_kern_close(made);
 	EXPECT_EQ(_kern_read_stat(AT_FDCWD, "/users/none", true, &st, sizeof(st)), B_OK);
 	EXPECT_TRUE(S_ISREG(st.st_mode));
+
+	tree.Stop();
+	unsetenv("KANSO_FTGEN");
+	close(gen);
+	unlink(genPath);
+}
+
+TEST(VfsSession, AppListIsOneKeptAnswer)
+{
+	char genPath[] = "/tmp/kanso-ftgen-XXXXXX";
+	int gen = mkstemp(genPath);
+	ASSERT_GE(gen, 0);
+	ASSERT_EQ(ftruncate(gen, 4096), 0);
+	setenv("KANSO_FTGEN", genPath, 1);
+
+	FakeTree tree;
+	const std::string icon("ncif\t\n\0\xff", 8);
+	tree.apps = "Applications\tStyledEdit\t/usr/bin/StyledEdit\tapplication/x-vnd.Kanso-StyledEdit\t"
+		+ std::to_string(icon.size()) + "\n" + icon
+		+ "Preferences\tTime zone\t/usr/bin/Time\t\t0\n";
+	ASSERT_TRUE(tree.Start());
+
+	std::vector<kanso::fs::AppListEntry> entries;
+	ASSERT_EQ(kanso::fs::app_list(&entries), B_OK);
+	ASSERT_EQ(entries.size(), 2u);
+	EXPECT_EQ(entries[0].section, "Applications");
+	EXPECT_EQ(entries[0].name, "StyledEdit");
+	EXPECT_EQ(entries[0].path, "/usr/bin/StyledEdit");
+	EXPECT_EQ(entries[0].signature, "application/x-vnd.Kanso-StyledEdit");
+	EXPECT_EQ(std::string(entries[0].icon.begin(), entries[0].icon.end()), icon);
+	EXPECT_EQ(entries[1].name, "Time zone");
+	EXPECT_TRUE(entries[1].signature.empty());
+	EXPECT_TRUE(entries[1].icon.empty());
+
+	int before = tree.served;
+	ASSERT_EQ(kanso::fs::app_list(&entries), B_OK);
+	EXPECT_EQ(tree.served - before, 0) << "a repeat went to the server";
+	EXPECT_EQ(entries.size(), 2u);
+
+	// A body cut short is an error, with no entries.
+	tree.apps = "Applications\tBroken\t/usr/bin/x\t\t99\nshort";
+	uint64_t moved = 1;
+	ASSERT_EQ(pwrite(gen, &moved, sizeof(moved), 0), static_cast<ssize_t>(sizeof(moved)));
+	EXPECT_NE(kanso::fs::app_list(&entries), B_OK);
+	EXPECT_TRUE(entries.empty());
 
 	tree.Stop();
 	unsetenv("KANSO_FTGEN");

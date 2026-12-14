@@ -1,6 +1,7 @@
 // Client for the \0kanso/filetree socket. The rules are in vfs_session.h.
 #include "fs/vfs_session.h"
 
+#include "fs/app_list.h"
 #include "fs/path_cache.h"
 #include "fs/posix_status.h"
 
@@ -433,6 +434,8 @@ read_generation(Generation* out)
 static bool
 keeps_answer(const std::string& request)
 {
+	if (request == "APPS")
+		return true;
 	static const char* const kVerbs[] = {"RESOLVE ", "WALK ", "STAT ", "STATATTR ",
 		"READLINK ", "GETATTR ", "LIST ", "LISTATTR "};
 	for (const char* verb : kVerbs) {
@@ -451,7 +454,9 @@ reads_only(const std::string& request)
 }
 
 constexpr size_t kAnswerLimit = 8192;
-constexpr size_t kAnswerBytesLimit = 64 * 1024;
+// Bodies above this go to the server each time. APPS, every menu entry
+// with its icon, is the largest kept answer.
+constexpr size_t kAnswerBytesLimit = 256 * 1024;
 
 // The answers of this process, valid while the counter reads gAnswersAt.
 static std::unordered_map<std::string, Reply> gAnswers;
@@ -1228,6 +1233,69 @@ vfs_document_path(const std::string& path)
 		}
 	}
 	return false;
+}
+
+// The APPS body: per entry "section\tname\tpath\tsignature\tsize\n" and
+// size icon bytes (init/FileTreeServe.ailang, FtSrv_DoApps).
+static bool
+parse_app_list(const std::vector<char>& body, std::vector<AppListEntry>* entries)
+{
+	size_t at = 0;
+	while (at < body.size()) {
+		size_t end = at;
+		while (end < body.size() && body[end] != '\n')
+			++end;
+		if (end >= body.size())
+			return false;
+		std::string line(body.data() + at, end - at);
+		at = end + 1;
+		std::string field[5];
+		size_t from = 0;
+		for (int i = 0; i < 5; i++) {
+			size_t tab = i < 4 ? line.find('\t', from) : line.size();
+			if (tab == std::string::npos)
+				return false;
+			field[i] = line.substr(from, tab - from);
+			from = tab + 1;
+		}
+		char* tail = nullptr;
+		errno = 0;
+		unsigned long long size = strtoull(field[4].c_str(), &tail, 10);
+		if (field[4].empty() || *tail != '\0' || errno != 0
+			|| size > body.size() - at) {
+			return false;
+		}
+		AppListEntry entry;
+		entry.section = field[0];
+		entry.name = field[1];
+		entry.path = field[2];
+		entry.signature = field[3];
+		entry.icon.assign(body.begin() + at, body.begin() + at + size);
+		at += size;
+		entries->push_back(std::move(entry));
+	}
+	return true;
+}
+
+status_t
+app_list(std::vector<AppListEntry>* entries)
+{
+	if (entries == nullptr)
+		return B_BAD_VALUE;
+	entries->clear();
+	Reply reply;
+	{
+		std::lock_guard<std::mutex> rpc(gRpc);
+		exchange("APPS", nullptr, 0, Body::Bytes, EIO, &reply);
+	}
+	if (reply.err != 0)
+		return posix_status(reply.err);
+	if (reply.line.compare(0, 5, "APPS ") != 0
+		|| !parse_app_list(reply.bytes, entries)) {
+		entries->clear();
+		return posix_status(EIO);
+	}
+	return B_OK;
 }
 
 status_t

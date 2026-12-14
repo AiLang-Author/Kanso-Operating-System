@@ -8,7 +8,8 @@
 // Init's @kanso/filetree, and serves the calling user's uid.
 // Env: KANSO_PG_HOST, KANSO_PG_PORT, KANSO_PG_DB, KANSO_PG_USER,
 // KANSO_FTK_BLOBS, KANSO_FTSRV_NAME, KANSO_FTK_NOTICE (the FIFO ftk_serve
-// reads notices from).
+// reads notices from), KANSO_APPLIST (an application list to load, as
+// Init does at boot).
 
 LibraryImport.Arena
 LibraryImport.Env
@@ -22,6 +23,7 @@ Import.Syscalls
 Import.Util
 Import.Control
 Import.FileTreeServe
+Import.AppList
 
 SubRoutine.Main {
     Arena_Init()
@@ -46,6 +48,9 @@ SubRoutine.Main {
     IfCondition GreaterThan(StringLength(notice), 0) ThenBlock: {
         wflags = BitwiseOr(RkConst.O_WRONLY, RkConst.O_NONBLOCK)
         FtN.fd = SystemCall(RkSys.SYS_OPEN, notice, wflags, 0)
+    }
+    IfCondition EqualTo(Rk_EnvSet("KANSO_APPLIST"), 1) ThenBlock: {
+        AppList_Load(conn)
     }
     uid = SystemCall(RkSys.SYS_GETUID, 0, 0, 0)
     FtG_Open(0)

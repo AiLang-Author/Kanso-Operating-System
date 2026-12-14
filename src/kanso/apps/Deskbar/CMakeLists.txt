@@ -8,6 +8,7 @@ target_include_directories(kanso_deskbar PRIVATE
 	${KANSO_SOURCE_DIR}/kits/support
 	${KANSO_SOURCE_DIR}/kits/app
 	${KANSO_SOURCE_DIR}/kits/shared
+	${KANSO_SOURCE_DIR}/libs/libkanso/fs
 )
 target_compile_definitions(kanso_deskbar PRIVATE
 	KANSO_STATIC_ARCHIVE
@@ -30,6 +31,7 @@ if(KANSO_LINK_PROGRAMS)
 		${KANSO_SOURCE_DIR}/kits/support
 		${KANSO_SOURCE_DIR}/kits/app
 		${KANSO_SOURCE_DIR}/kits/shared
+		${KANSO_SOURCE_DIR}/libs/libkanso/fs
 	)
 	target_compile_definitions(Deskbar PRIVATE
 		DB_ADDONS

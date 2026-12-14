@@ -45,6 +45,7 @@ Import.Util
 Import.Seed
 Import.Control
 Import.FileTreeServe
+Import.AppList
 Import.FileTreeKernel
 Import.Schema
 Import.VFS_Schema
@@ -1994,6 +1995,7 @@ Function.Init_Boot {
             Schema_Bootstrap(conn)
             VFS_Schema_Bootstrap(conn)
             VFS_Schema_SeedData(conn)
+            AppList_Load(conn)
             Pw_Sync(conn)
             Pw_PgIdent(conn)
             InitRun.acct_key = Init_AccountsKey(conn)

@@ -51,6 +51,7 @@ FixedPool.RkSys {
     "SYS_SETSID":      Initialize=112
     "SYS_SETGROUPS":   Initialize=116
     "SYS_SYNC":        Initialize=162
+    "SYS_GETXATTR":    Initialize=191
     "SYS_MOUNT":       Initialize=165
     "SYS_REBOOT":      Initialize=169
     "SYS_SETHOSTNAME": Initialize=170

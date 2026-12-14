@@ -273,6 +273,19 @@ Function.VFS_Schema_Bootstrap {
         PrintMessage("[SCHEMA]   applets table OK\n")
 
         // =====================================================================
+        // TABLE: applications — what the Deskbar menus list. A row is one
+        // menu entry: section (the menu: Applications, Preferences, ...),
+        // the name shown, the program, its signature and its vector icon
+        // (HVIF). origin 'system' rows are AOS Init's, reloaded each boot
+        // from /usr/share/kanso/deskbar/applications.tab (AppList.ailang);
+        // a package installer adds its own rows with origin = the package.
+        // Catalog only: who may run a program is not here.
+        // =====================================================================
+        r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS applications (section TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, signature TEXT NOT NULL DEFAULT '', icon BYTEA NOT NULL DEFAULT ''::bytea, origin TEXT NOT NULL DEFAULT 'system', PRIMARY KEY (section, name))")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        PrintMessage("[SCHEMA]   applications table OK\n")
+
+        // =====================================================================
         // TABLE: sandboxes — POSIX jail catalog (quarantine roots).
         // Catalog only. No ACL columns. Capabilities join this id later.
         // =====================================================================
@@ -788,6 +801,12 @@ Function.VFS_Schema_EnableRLS {
         VFS_Schema_Exec(conn, "CREATE POLICY sandboxes_read ON sandboxes FOR SELECT TO app_user USING (true)")
         VFS_Schema_Exec(conn, "DROP POLICY IF EXISTS sandboxes_system ON sandboxes")
         VFS_Schema_Exec(conn, "CREATE POLICY sandboxes_system ON sandboxes FOR ALL TO ailang_system_role USING (true)")
+
+        VFS_Schema_Exec(conn, "ALTER TABLE applications ENABLE ROW LEVEL SECURITY")
+        VFS_Schema_Exec(conn, "DROP POLICY IF EXISTS apps_read ON applications")
+        VFS_Schema_Exec(conn, "CREATE POLICY apps_read ON applications FOR SELECT TO app_user USING (true)")
+        VFS_Schema_Exec(conn, "DROP POLICY IF EXISTS apps_system ON applications")
+        VFS_Schema_Exec(conn, "CREATE POLICY apps_system ON applications FOR ALL TO ailang_system_role USING (true)")
 
         VFS_Schema_Exec(conn, "DROP POLICY IF EXISTS caps_read ON capabilities")
         VFS_Schema_Exec(conn, "CREATE POLICY caps_read ON capabilities FOR SELECT TO app_user USING (true)")

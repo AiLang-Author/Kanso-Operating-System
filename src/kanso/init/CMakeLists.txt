@@ -65,6 +65,7 @@ if(EXISTS "${AILANG_COMPILER}")
             FileTreeKernel.ailang
             FileTreeNotice.ailang
             FileTreeGate.ailang
+            AppList.ailang
             Util.ailang
             Syscalls.ailang
             Seed.ailang
@@ -150,6 +151,7 @@ if(EXISTS "${AILANG_COMPILER}")
             FileTreeServe.ailang
             FileTreeNotice.ailang
             FileTreeGate.ailang
+            AppList.ailang
             Control.ailang
             Util.ailang
             Syscalls.ailang
