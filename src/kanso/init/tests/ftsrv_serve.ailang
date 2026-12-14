@@ -48,6 +48,7 @@ SubRoutine.Main {
         FtN.fd = SystemCall(RkSys.SYS_OPEN, notice, wflags, 0)
     }
     uid = SystemCall(RkSys.SYS_GETUID, 0, 0, 0)
+    FtG_Open(0)
     PrintMessage("ftsrv: ready\n")
     WhileLoop EqualTo(1, 1) {
         FtSrv_Accept(fd, conn, uid)

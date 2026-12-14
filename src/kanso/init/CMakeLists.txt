@@ -172,7 +172,8 @@ if(EXISTS "${AILANG_COMPILER}")
             REQUIRED_FILES "${KANSO_INIT_BIN};${KANSO_SVC_BIN};${KANSO_STUB_BIN}")
         add_test(
             NAME init_ftk
-            COMMAND "${KANSO_INIT_DIR}/tests/run_ftk_tests.sh" "${KANSO_FTK_SERVE_BIN}" "${KANSO_FTSRV_SERVE_BIN}")
+            COMMAND "${KANSO_INIT_DIR}/tests/run_ftk_tests.sh" "${KANSO_FTK_SERVE_BIN}" "${KANSO_FTSRV_SERVE_BIN}"
+                    $<TARGET_FILE:kanso-jailshare-check>)
         set_tests_properties(init_ftk PROPERTIES
             TIMEOUT 120
             REQUIRED_FILES "${KANSO_FTK_SERVE_BIN};${KANSO_FTSRV_SERVE_BIN}")

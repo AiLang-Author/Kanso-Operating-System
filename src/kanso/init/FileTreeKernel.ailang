@@ -293,6 +293,7 @@ Function.FtK_Reply {
         WRMEM_32(out, 0, total)
         WRMEM_32(out, 4, Subtract(0, err))
         WRMEM_64(out, 8, unique)
+        FtG_Flush()
         SystemCall(RkSys.SYS_WRITE, fd, out, total)
     }
 }
@@ -1564,6 +1565,32 @@ Function.FtK_HandleWrite {
 }
 
 // One request from fd. Returns -1 when the mount is gone.
+// 1 for an opcode that may change the tree: SETATTR, SYMLINK, MKNOD,
+// MKDIR, UNLINK, RMDIR, RENAME, LINK, WRITE, SETXATTR, REMOVEXATTR,
+// CREATE, FALLOCATE, RENAME2. Its reply bumps the change counter.
+Function.FtK_Changes {
+    Input: op: Integer
+    Output: Integer
+    Body: {
+        hit = 0
+        IfCondition EqualTo(op, 4) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(op, 6) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(op, 8) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(op, 9) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(op, 10) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(op, 11) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(op, 12) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(op, 13) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(op, 16) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(op, 21) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(op, 24) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(op, 35) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(op, 43) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(op, 45) ThenBlock: { hit = 1 }
+        ReturnValue(hit)
+    }
+}
+
 Function.FtK_Handle {
     Input: fd: Integer
     Input: root: Integer
@@ -1602,6 +1629,8 @@ Function.FtK_Handle {
             FtK_Reply(fd, unique, FtKErr.EACCES, 0)
             ReturnValue(0)
         }
+        changes = FtK_Changes(op)
+        IfCondition EqualTo(changes, 1) ThenBlock: { FtG_Mark() }
         IfCondition EqualTo(op, 1) ThenBlock: {
             FtK_DoLookup(fd, unique, node, root)
             ReturnValue(0)
@@ -1981,6 +2010,7 @@ Function.FtK_ChildRun {
             SystemCall(RkSys.SYS_EXIT, 1, 0, 0)
         }
         FtK.conn = c
+        FtG_Open(1)
         FtK_FindDownloads(name)
         FtK_Serve()
         SystemCall(RkSys.SYS_EXIT, 0, 0, 0)
@@ -2000,6 +2030,7 @@ Function.FtK_Follow {
         IfCondition EqualTo(name, 0) ThenBlock: { ReturnValue(0) }
         FtK.name = name
         FtK.uid = uid
+        FtG_Own(uid)
         fds = Allocate(8)
         MemorySet(fds, 0, 8)
         rc = SystemCall(RkSys.SYS_PIPE2, fds, RkConst.O_CLOEXEC, 0)

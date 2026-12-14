@@ -12,6 +12,7 @@
 set -u
 SERVER=${1:?ftk_serve binary}
 SOCKSERVER=${2:-}
+SHARECHECK=${3:-}
 PGDIR=""
 WORKDIR=""
 MNT=""
@@ -81,6 +82,7 @@ export KANSO_FTK_BLOBS=$WORKDIR/blobs/
 # Init's pipe between the two test servers.
 mkfifo "$WORKDIR/notice" || fail "mkfifo"
 export KANSO_FTK_NOTICE=$WORKDIR/notice
+export KANSO_FTGEN=$WORKDIR/filetree.gen
 
 # Mount with fusermount3, take the fd it sends back, and start the server
 # holding it. Prints the server's pid.
@@ -360,6 +362,22 @@ if unshare -rm true 2>/dev/null; then
     [ "$(cat "$MNT/tester/Downloads/n.txt")" = saved ] || fail "jail write not in FileTree"
     rm -rf "$MNT/tester/Downloads/"*
     pass "another mount namespace reaches Downloads only: read, write, rename, mkdir; not the folder above"
+    if [ -n "$SHARECHECK" ]; then
+        # kanso-jaild's own sequence: clone the folder's mount, then attach
+        # it inside a second mount namespace, as the jail reaper does.
+        mkdir -p "$WORKDIR/jroot"
+        out=$(cd "$MNT/tester/Downloads" && $T unshare -rm "$SHARECHECK" "$WORKDIR/jroot" sh -c '
+            printf "kept\n" > j.txt || { echo "step 11"; exit 11; }
+            cat j.txt || { echo "step 12"; exit 12; }
+            mkdir d && mv j.txt d/j.txt || { echo "step 13"; exit 13; }
+            [ "$(ls ..)" = Downloads ] || { echo "step 21"; exit 21; }
+            grep " $(pwd -P) " /proc/self/mountinfo | grep -q noexec || { echo "step 22"; exit 22; }
+            exit 0' 2>&1) || fail "jaild share sequence: $out (exit $?)"
+        echo "$out" | grep -q "kept" || fail "jaild share read: $out"
+        [ "$(cat "$MNT/tester/Downloads/d/j.txt")" = kept ] || fail "jaild share write not in FileTree"
+        rm -rf "$MNT/tester/Downloads/"*
+        pass "kanso-jaild's share: a cloned mount attached in the jail namespace, noexec, Downloads only"
+    fi
 else
     echo "SKIP: unshare -rm not allowed here"
 fi
@@ -468,6 +486,39 @@ PY
     [ ! -e "$D/k4-old.txt" ] && [ -e "$D/k4-new.txt" ] || fail "k4: a rename through the socket does not show"
     rm -f "$D/k4.txt" "$D/k4-new.txt"
     pass "K4: socket writes, removals and renames show in the mount at once"
+    # The change counter libkanso keeps answers by: reads leave it, a
+    # change through either door moves that door's slot before its reply.
+    $T python3 -I - "${SOCKNAME#@}" "$KANSO_FTGEN" "$D" <<'PY' || fail "change counter"
+import os, socket, struct, sys
+name = b"\0" + sys.argv[1].encode()
+def ask(line, body=b""):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(name); s.sendall(line.encode() + b"\n" + body); out = b""
+    while True:
+        b = s.recv(65536)
+        if not b: break
+        out += b
+    return out.decode()
+def gen():
+    with open(sys.argv[2], "rb") as f:
+        return struct.unpack("<QQ", f.read(16))
+desk = "/users/tester/Desktop"
+start = gen()
+ask("WALK 0 " + desk); ask("STAT 1"); ask("WALK 0 " + desk + "/nothing-here")
+os.stat(sys.argv[3]); os.listdir(sys.argv[3])
+assert gen() == start, ("reads moved the counter", start, gen())
+r = ask("MKDIR %s gen-probe" % ask("WALK 0 " + desk).split()[1])
+assert r.startswith("ID "), r
+after = gen()
+assert after[0] == start[0] + 1 and after[1] == start[1], ("socket change", start, after)
+with open(os.path.join(sys.argv[3], "gen-probe", "f"), "w") as f:
+    f.write("x")
+moved = gen()
+assert moved[0] == after[0] and moved[1] > after[1], ("mount change", after, moved)
+PY
+    rm -rf "$D/gen-probe"
+    [ "$(stat -c %a "$KANSO_FTGEN")" = 640 ] || fail "counter mode $(stat -c %a "$KANSO_FTGEN")"
+    pass "change counter: reads leave it, socket and mount changes move their slot"
     $T cmp "$MNT/tester/Desktop/lnk" "$MNT/tester/Desktop/hello.txt" || fail "read through a socket-made link"
     [ -d "$MNT/tester/Desktop/docs/" ] || fail "folder link in the mount"
     $T rm "$MNT/tester/Desktop/lnk" "$MNT/tester/Desktop/docs" || fail "rm socket links"

@@ -2031,6 +2031,7 @@ Function.Init_Boot {
             }
             IfCondition GreaterThan(ffd, 0) ThenBlock: {
                 PrintMessage("[INIT] filetree socket\n")
+                FtG_Open(0)
             }
             InitRun.ft_fd = ffd
         }

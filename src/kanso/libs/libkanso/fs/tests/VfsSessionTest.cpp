@@ -281,6 +281,7 @@ private:
 		std::string line;
 		if (!ReadLine(fd, &line))
 			return;
+		served++;
 		size_t at = 0;
 		std::string verb;
 		if (!TakeWord(line, &at, &verb)) {
@@ -476,6 +477,12 @@ private:
 	int listen_ = -1;
 	std::atomic<bool> stop_{false};
 	std::thread thread_;
+
+public:
+	// Requests that reached this server.
+	std::atomic<int> served{0};
+
+private:
 	std::map<int64_t, FakeNode> nodes_;
 	std::map<std::string, int64_t> by_path_;
 	int64_t next_id_ = 2;
@@ -712,6 +719,58 @@ TEST(VfsSession, SocketLinksRouteThroughTree)
 
 	tree.Stop();
 	unlink(templ);
+}
+
+// libkanso keeps read-only answers while FileTree's change counter stands
+// still: a repeat, found or not, is not asked again; a counter move or a
+// change this process makes sends it to the server again.
+TEST(VfsSession, AnswersKeptUntilTheTreeChanges)
+{
+	char genPath[] = "/tmp/kanso-ftgen-XXXXXX";
+	int gen = mkstemp(genPath);
+	ASSERT_GE(gen, 0);
+	ASSERT_EQ(ftruncate(gen, 4096), 0);
+	setenv("KANSO_FTGEN", genPath, 1);
+
+	FakeTree tree;
+	tree.Add("/users/kept", false, "body");
+	ASSERT_TRUE(tree.Start());
+	struct stat st;
+
+	int before = tree.served;
+	ASSERT_EQ(_kern_read_stat(AT_FDCWD, "/users/kept", true, &st, sizeof(st)), B_OK);
+	int first = tree.served - before;
+	EXPECT_GT(first, 0);
+	before = tree.served;
+	ASSERT_EQ(_kern_read_stat(AT_FDCWD, "/users/kept", true, &st, sizeof(st)), B_OK);
+	EXPECT_EQ(tree.served - before, 0) << "a repeat went to the server";
+	EXPECT_EQ(st.st_size, 4);
+
+	before = tree.served;
+	EXPECT_NE(_kern_read_stat(AT_FDCWD, "/users/none", true, &st, sizeof(st)), B_OK);
+	EXPECT_GT(tree.served - before, 0);
+	before = tree.served;
+	EXPECT_NE(_kern_read_stat(AT_FDCWD, "/users/none", true, &st, sizeof(st)), B_OK);
+	EXPECT_EQ(tree.served - before, 0) << "a repeated miss went to the server";
+
+	// The kernel view changed something: slot 1 moves.
+	uint64_t moved = 1;
+	ASSERT_EQ(pwrite(gen, &moved, sizeof(moved), 8), static_cast<ssize_t>(sizeof(moved)));
+	before = tree.served;
+	ASSERT_EQ(_kern_read_stat(AT_FDCWD, "/users/kept", true, &st, sizeof(st)), B_OK);
+	EXPECT_EQ(tree.served - before, first) << "a counter move did not reach the server";
+
+	// A change this process makes drops what it kept, counter or not.
+	int made = _kern_open(AT_FDCWD, "/users/none", O_RDWR | O_CREAT, 0644);
+	ASSERT_GE(made, 0);
+	_kern_close(made);
+	EXPECT_EQ(_kern_read_stat(AT_FDCWD, "/users/none", true, &st, sizeof(st)), B_OK);
+	EXPECT_TRUE(S_ISREG(st.st_mode));
+
+	tree.Stop();
+	unsetenv("KANSO_FTGEN");
+	close(gen);
+	unlink(genPath);
 }
 
 TEST(VfsSession, DocumentQueryMergesSimpleHits)

@@ -93,6 +93,7 @@ Function.FtSrv_WriteAll {
     Input: n: Integer
     Output: Integer
     Body: {
+        FtG_Flush()
         off = 0
         WhileLoop LessThan(off, n) {
             left = Subtract(n, off)
@@ -1486,6 +1487,24 @@ Function.FtSrv_DoQuery {
     }
 }
 
+// 1 for a verb that may change the tree: its reply bumps the counter.
+Function.FtSrv_Changes {
+    Input: verb: Address
+    Output: Integer
+    Body: {
+        hit = 0
+        IfCondition EqualTo(Rk_StrEq(verb, "WRITE"), 1) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(Rk_StrEq(verb, "CREATE"), 1) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(Rk_StrEq(verb, "MKDIR"), 1) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(Rk_StrEq(verb, "SETATTR"), 1) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(Rk_StrEq(verb, "DELATTR"), 1) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(Rk_StrEq(verb, "DELETE"), 1) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(Rk_StrEq(verb, "RENAME"), 1) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(Rk_StrEq(verb, "SYMLINK"), 1) ThenBlock: { hit = 1 }
+        ReturnValue(hit)
+    }
+}
+
 Function.FtSrv_Dispatch {
     Input: fd: Integer
     Input: conn: Integer
@@ -1499,6 +1518,8 @@ Function.FtSrv_Dispatch {
             FtSrv_Write(fd, "ERR\n")
             ReturnValue(0)
         }
+        changes = FtSrv_Changes(verb)
+        IfCondition EqualTo(changes, 1) ThenBlock: { FtG_Mark() }
         hit = Rk_StrEq(verb, "RESOLVE")
         IfCondition EqualTo(hit, 1) ThenBlock: {
             Deallocate(verb, 32)

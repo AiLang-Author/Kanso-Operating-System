@@ -10,10 +10,13 @@
 #include <stddef.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 
+#include <cstdlib>
 #include <mutex>
+#include <unordered_map>
 #include <utility>
 
 #include <NodeMonitor.h>
@@ -65,6 +68,7 @@ enum class Body {
 
 struct Reply {
 	int err = 0;
+	bool answered = false;
 	std::string line;
 	std::vector<std::string> lines;
 	std::vector<char> bytes;
@@ -302,8 +306,9 @@ dial()
 }
 
 // Caller holds gRpc. One short connection. plain is the errno for a bare ERR.
+// answered is set once the server's reply line arrived.
 static int
-exchange(const std::string& request, const void* payload, size_t payloadLen,
+exchange_wire(const std::string& request, const void* payload, size_t payloadLen,
 	Body body, int plain, Reply* out)
 {
 	Socket socket = dial();
@@ -329,6 +334,7 @@ exchange(const std::string& request, const void* payload, size_t payloadLen,
 	}
 	if (out->line == "ERR" || out->line.compare(0, 4, "ERR ") == 0) {
 		out->err = errno_of_err_line(out->line, plain);
+		out->answered = true;
 		return out->err;
 	}
 	if (body == Body::Bytes) {
@@ -343,6 +349,7 @@ exchange(const std::string& request, const void* payload, size_t payloadLen,
 			out->err = EIO;
 			return EIO;
 		}
+		out->answered = true;
 		return 0;
 	}
 	if (body == Body::Lines) {
@@ -359,12 +366,130 @@ exchange(const std::string& request, const void* payload, size_t payloadLen,
 			}
 			if (current == "ERR" || current.compare(0, 4, "ERR ") == 0) {
 				out->err = errno_of_err_line(current, plain);
+				out->answered = true;
 				return out->err;
 			}
 		}
+		out->answered = true;
 		return 0;
 	}
+	out->answered = true;
 	return 0;
+}
+
+// FileTree's change counter (init/FileTreeNotice.ailang, FtG): one page,
+// u64 slot 0 for the socket server, slot 1 for the kernel view. Each
+// server bumps its slot before it replies to a request that may change
+// the tree. KANSO_FTGEN names another page, for tests.
+struct Generation {
+	uint64_t socket = 0;
+	uint64_t view = 0;
+
+	bool operator==(const Generation& other) const
+	{
+		return socket == other.socket && view == other.view;
+	}
+};
+
+static const uint64_t* gGenPage = nullptr;
+static std::string gGenPath;
+
+static std::string
+generation_path()
+{
+	const char* path = getenv("KANSO_FTGEN");
+	if (path == nullptr || path[0] == '\0')
+		return "/run/kanso/filetree.gen";
+	return path;
+}
+
+// Caller holds gRpc. false when the page cannot be read: then nothing is
+// kept and every request goes to the server.
+static bool
+read_generation(Generation* out)
+{
+	std::string path = generation_path();
+	if (gGenPage != nullptr && path != gGenPath) {
+		munmap(const_cast<uint64_t*>(gGenPage), 4096);
+		gGenPage = nullptr;
+	}
+	if (gGenPage == nullptr) {
+		int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+		if (fd < 0)
+			return false;
+		void* page = mmap(nullptr, 4096, PROT_READ, MAP_SHARED, fd, 0);
+		::close(fd);
+		if (page == MAP_FAILED)
+			return false;
+		gGenPage = static_cast<const uint64_t*>(page);
+		gGenPath = path;
+	}
+	out->socket = __atomic_load_n(&gGenPage[0], __ATOMIC_ACQUIRE);
+	out->view = __atomic_load_n(&gGenPage[1], __ATOMIC_ACQUIRE);
+	return true;
+}
+
+// Read-only requests whose answers are kept until the counter moves.
+static bool
+keeps_answer(const std::string& request)
+{
+	static const char* const kVerbs[] = {"RESOLVE ", "WALK ", "STAT ", "STATATTR ",
+		"READLINK ", "GETATTR ", "LIST ", "LISTATTR "};
+	for (const char* verb : kVerbs) {
+		if (request.compare(0, strlen(verb), verb) == 0)
+			return true;
+	}
+	return false;
+}
+
+// Read-only requests that are not kept (bytes and query hits): they leave
+// the kept answers alone. Every other verb may change the tree.
+static bool
+reads_only(const std::string& request)
+{
+	return request.compare(0, 5, "READ ") == 0 || request.compare(0, 6, "QUERY ") == 0;
+}
+
+constexpr size_t kAnswerLimit = 8192;
+constexpr size_t kAnswerBytesLimit = 64 * 1024;
+
+// The answers of this process, valid while the counter reads gAnswersAt.
+static std::unordered_map<std::string, Reply> gAnswers;
+static Generation gAnswersAt;
+
+// Caller holds gRpc. A read-only request is answered from what this
+// process was told since the tree last changed; the first ask of each
+// goes to the server, which decides it. Any other request goes to the
+// server and drops every kept answer.
+static int
+exchange(const std::string& request, const void* payload, size_t payloadLen,
+	Body body, int plain, Reply* out)
+{
+	bool keep = payloadLen == 0 && keeps_answer(request);
+	if (!keep) {
+		if (!reads_only(request))
+			gAnswers.clear();
+		return exchange_wire(request, payload, payloadLen, body, plain, out);
+	}
+	Generation now;
+	if (!read_generation(&now))
+		return exchange_wire(request, payload, payloadLen, body, plain, out);
+	if (!(now == gAnswersAt)) {
+		gAnswers.clear();
+		gAnswersAt = now;
+	}
+	auto kept = gAnswers.find(request);
+	if (kept != gAnswers.end()) {
+		*out = kept->second;
+		return out->err;
+	}
+	int err = exchange_wire(request, payload, payloadLen, body, plain, out);
+	if (out->answered && out->bytes.size() <= kAnswerBytesLimit) {
+		if (gAnswers.size() >= kAnswerLimit)
+			gAnswers.clear();
+		gAnswers.emplace(request, *out);
+	}
+	return err;
 }
 
 static bool

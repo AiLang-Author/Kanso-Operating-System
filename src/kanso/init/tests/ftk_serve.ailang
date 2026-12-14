@@ -102,6 +102,7 @@ SubRoutine.Main {
         FtK.notice_r = SystemCall(RkSys.SYS_OPEN, notice, RkConst.O_RDWR, 0)
         FtK_NotifierStart()
     }
+    FtG_Open(1)
     PrintMessage("ftk: ready\n")
     FtK_Serve()
     PrintMessage("ftk: unmounted\n")

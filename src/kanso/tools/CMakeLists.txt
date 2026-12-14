@@ -20,9 +20,14 @@ endif()
 
 # JAIL-001: the jail launcher, the hostile probe, and a load_image runner.
 # The launcher and the probe use glibc only.
-add_executable(kanso-jaild kanso-jaild.cpp)
+add_executable(kanso-jaild kanso-jaild.cpp jail_share.cpp)
 target_compile_features(kanso-jaild PRIVATE cxx_std_17)
 target_compile_options(kanso-jaild PRIVATE -Wall -Wextra)
+
+# jaild's share sequence, run by init_ftk against the kernel view.
+add_executable(kanso-jailshare-check kanso-jailshare-check.cpp jail_share.cpp)
+target_compile_features(kanso-jailshare-check PRIVATE cxx_std_17)
+target_compile_options(kanso-jailshare-check PRIVATE -Wall -Wextra)
 
 add_executable(kanso-jailprobe kanso-jailprobe.cpp)
 target_compile_features(kanso-jailprobe PRIVATE cxx_std_17)

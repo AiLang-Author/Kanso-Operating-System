@@ -19,6 +19,7 @@
 LibraryImport.StringUtils
 
 Import.Syscalls
+Import.Util
 
 FixedPool.FtN {
     "fd":     Initialize=0, CanChange=True
@@ -69,6 +70,90 @@ Function.FtN_Entry {
     Body: {
         FtN_Send(FtN.ENTRY, parent, name)
         FtN_Send(FtN.INODE, parent, 0)
+        ReturnValue(0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The change counter: what lets libkanso keep FileTree answers
+// ---------------------------------------------------------------------------
+//
+// /run/kanso/filetree.gen (KANSO_FTGEN in tests) is one page, root:<the
+// account's group>, mode 0640. u64 slot 0 counts the socket server's
+// (PID 1's) changes, slot 1 the kernel view's. Each slot has one writer,
+// and an aligned 8-byte store is one store. A request that may change
+// the tree marks the counter; the server bumps it before the reply
+// leaves. libkanso keeps the answers to read-only requests while both
+// slots read as they did when it asked, so a cached answer never
+// outlives a change that was answered. Every first answer is still the
+// server's, with its checks.
+
+FixedPool.FtG {
+    "page":  Initialize=0, CanChange=True
+    "slot":  Initialize=0, CanChange=True
+    "dirty": Initialize=0, CanChange=True
+    "SIZE":  Initialize=4096
+}
+
+Function.FtG_Path {
+    Output: Address
+    Body: {
+        ReturnValue(Rk_EnvOr("KANSO_FTGEN", "/run/kanso/filetree.gen"))
+    }
+}
+
+// Maps the counter page once per process (a forked server keeps its
+// parent's mapping) and selects this process's slot. 1 when mapped.
+Function.FtG_Open {
+    Input: slot: Integer
+    Output: Integer
+    Body: {
+        FtG.slot = slot
+        IfCondition NotEqual(FtG.page, 0) ThenBlock: { ReturnValue(1) }
+        flags = BitwiseOr(BitwiseOr(RkConst.O_RDWR, RkConst.O_CREAT), RkConst.O_CLOEXEC)
+        fd = SystemCall(RkSys.SYS_OPEN, FtG_Path(), flags, 416)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        sized = SystemCall(RkSys.SYS_FTRUNCATE, fd, FtG.SIZE, 0)
+        page = -1
+        IfCondition EqualTo(sized, 0) ThenBlock: {
+            // PROT_READ|PROT_WRITE, MAP_SHARED
+            page = SystemCall(RkSys.SYS_MMAP, 0, FtG.SIZE, 3, 1, fd, 0)
+        }
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        IfCondition LessThan(page, 0) ThenBlock: { ReturnValue(0) }
+        FtG.page = page
+        ReturnValue(1)
+    }
+}
+
+// The signed-in account reads the counter; nobody else does.
+Function.FtG_Own {
+    Input: uid: Integer
+    Body: {
+        path = FtG_Path()
+        SystemCall(RkSys.SYS_CHOWN, path, 0, uid)
+        SystemCall(RkSys.SYS_CHMOD, path, 416, 0)
+        ReturnValue(0)
+    }
+}
+
+// The request being served may change the tree.
+Function.FtG_Mark {
+    Body: {
+        FtG.dirty = 1
+        ReturnValue(0)
+    }
+}
+
+// Before a reply: a marked request bumps this process's slot.
+Function.FtG_Flush {
+    Body: {
+        IfCondition EqualTo(FtG.dirty, 0) ThenBlock: { ReturnValue(0) }
+        FtG.dirty = 0
+        IfCondition EqualTo(FtG.page, 0) ThenBlock: { ReturnValue(0) }
+        at = Multiply(FtG.slot, 8)
+        v = RDMEM_64(FtG.page, at)
+        WRMEM_64(FtG.page, at, Add(v, 1))
         ReturnValue(0)
     }
 }

@@ -13,6 +13,7 @@ FixedPool.RkSys {
     "SYS_WRITE":       Initialize=1
     "SYS_OPEN":        Initialize=2
     "SYS_CLOSE":       Initialize=3
+    "SYS_MMAP":        Initialize=9
     "SYS_STAT":        Initialize=4
     "SYS_POLL":        Initialize=7
     "SYS_RT_SIGACTION": Initialize=13
@@ -34,6 +35,7 @@ FixedPool.RkSys {
     "SYS_UNAME":       Initialize=63
     "SYS_STATFS":      Initialize=137
     "SYS_FCNTL":       Initialize=72
+    "SYS_FTRUNCATE":   Initialize=77
     "SYS_MKDIR":       Initialize=83
     "SYS_SYMLINK":     Initialize=88
     "SYS_UNLINK":      Initialize=87

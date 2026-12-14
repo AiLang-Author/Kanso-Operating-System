@@ -138,6 +138,18 @@ mount. Both go through FileTree, so FileTree knows every change. After a
 socket-side change it sends `FUSE_NOTIFY_INVAL_ENTRY` / `INVAL_INODE` for
 the affected node, so the kernel's caches drop stale names and pages.
 
+Kanso apps keep answers too. `/run/kanso/filetree.gen` is one page,
+root-owned, group the signed-in account, mode 0640: u64 slot 0 counts the
+socket server's changes, slot 1 the kernel view's. A request that may
+change the tree bumps its server's slot before the reply leaves. libkanso
+keeps the answers to read-only requests (RESOLVE, WALK, STAT, STATATTR,
+READLINK, GETATTR, LIST, LISTATTR, misses included) while both slots
+read as they did when it asked, and drops them after any change of its
+own. Every first answer is the server's, under the same peer checks;
+the counter tells a reader only that something changed. A Deskbar
+Applications menu asked the socket about 2100 times per open without
+this, most of it the same Trash and MIME-folder lookups per item.
+
 ## Homes
 
 - Today Terminal gives Linux programs `HOME=/data/users/<name>`: an

@@ -22,6 +22,8 @@
 //   EXIT <status>      the jail ended (status as from waitpid)
 // The client may send TERM; closing the connection kills the jail.
 
+#include "jail_share.h"
+
 #include <fcntl.h>
 #include <grp.h>
 #include <linux/capability.h>
@@ -78,9 +80,11 @@ struct Peer {
 };
 
 // A folder of the account's FileTree home (its Downloads) shown inside the
-// jail. fd is the folder opened in the host mount namespace (O_PATH): the
-// reaper binds it through /proc/self/fd, so it never walks the kernel
-// view outside the folder, where FileTree answers a jail nothing.
+// jail. fd is a detached copy of the folder's mount, cloned in the host
+// mount namespace (open_tree): the reaper attaches it in the jail's own
+// namespace with move_mount, so it never walks the kernel view outside
+// the folder, where FileTree answers a jail nothing. A plain bind of a
+// host-namespace path from the jail's namespace is EINVAL.
 struct Share {
 	std::string source;
 	std::string target;
@@ -497,11 +501,9 @@ PrepareTree(Plan* plan, std::string* why)
 		}
 	}
 	for (Share& share : plan->row.shares) {
-		share.fd = open(share.source.c_str(),
-			O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-		struct stat st;
-		if (share.fd < 0 || fstat(share.fd, &st) != 0 || !S_ISDIR(st.st_mode)
-			|| st.st_uid != plan->account.uid) {
+		share.fd = kanso::jail::OpenShare(AT_FDCWD, share.source.c_str(),
+			plan->account.uid, !share.write);
+		if (share.fd < 0) {
 			*why = "share is not the account's folder";
 			return false;
 		}
@@ -686,8 +688,9 @@ BuildRoot(const Plan& plan, std::string* failed)
 		return false;
 	*failed = "shares";
 	for (const Share& share : plan.row.shares) {
-		std::string held = "/proc/self/fd/" + std::to_string(share.fd);
-		if (share.fd < 0 || !BindDir(held, root + share.target, !share.write, true))
+		std::string target = root + share.target;
+		if (share.fd < 0 || !MakeDirs(target, 0755)
+			|| kanso::jail::AttachShare(share.fd, target.c_str()) != 0)
 			return false;
 		close(share.fd);
 	}
