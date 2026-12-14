@@ -76,9 +76,8 @@ first. Its rules apply, especially "DEV MODE bypasses FileTree".
 ## How to work
 - Dev loop: `scripts/kanso-dev.sh --no-tests build push` (guest SSH 2223).
 - A new `/sbin/init` needs a guest reboot. Ask first.
-- Host tests: `ctest --test-dir build`. There are 3 known failures:
-  `init_syscalls`, `init_lane`, `MOUNT.ProbeFilesystemImages`.
-  `CodecPlugin.H264StaysYuv` sometimes fails under `-j8`; rerun it alone.
+- Host tests: `ctest --test-dir build -j8` passes clean (337, 3 skipped).
+  `CodecPlugin.H264StaysYuv` has failed once under `-j8`; rerun it alone.
 - AILang functions take at most 6 inputs. There is no `\t` escape: write byte 9.
 - Code style:
   - One function per operation.

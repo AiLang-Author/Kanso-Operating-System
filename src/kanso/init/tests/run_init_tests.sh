@@ -76,11 +76,22 @@ case "$USER_NAME" in
     *\'*) fail "user name contains a quote" ;;
 esac
 
-echo "postgres on 127.0.0.1:$PORT as $USER_NAME"
 "$INITDB" -D "$PGDIR" -A trust -U "$USER_NAME" --no-instructions >"$WORKDIR/initdb.log" 2>&1 \
     || { cat "$WORKDIR/initdb.log" >&2; fail "initdb"; }
-"$PGCTL" -D "$PGDIR" -l "$WORKDIR/pg.log" -w -o "-c listen_addresses=127.0.0.1 -c port=$PORT -c unix_socket_directories=$PGDIR" start \
-    >/dev/null || { cat "$WORKDIR/pg.log" >&2; fail "pg_ctl start"; }
+# Tests run in parallel and may pick the same free port: a start that
+# loses the race moves on to the next port.
+started=""
+while [ "$PORT" -le 54339 ]; do
+    if ! port_busy "$PORT" && "$PGCTL" -D "$PGDIR" -l "$WORKDIR/pg.log" -w \
+        -o "-c listen_addresses=127.0.0.1 -c port=$PORT -c unix_socket_directories=$PGDIR" \
+        start >/dev/null 2>&1; then
+        started=1
+        break
+    fi
+    PORT=$((PORT + 1))
+done
+[ -n "$started" ] || { cat "$WORKDIR/pg.log" >&2; fail "pg_ctl start"; }
+echo "postgres on 127.0.0.1:$PORT as $USER_NAME"
 "$CREATEDB" -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" kanso \
     || fail "createdb kanso"
 
@@ -233,6 +244,13 @@ check_stub "$SLOG" "$USER_UID" || { cat "$SLOG" >&2; fail "phase A stub"; }
 pass "phase A order, env, run_as, reverse stop"
 
 echo "permission deny (registrar uid 0, peer $USER_UID)"
+# The signed-in account may also use the control socket (Ctrl_Allowed:
+# Deskbar's Shutdown runs as it). The seeded admin's unix_uid can equal
+# this runner's uid, which would make the runner that account: no
+# account holds the runner's uid in this phase.
+"$PSQL" -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" -d kanso -v ON_ERROR_STOP=1 -qc \
+    "UPDATE users SET unix_uid = NULL WHERE unix_uid = $USER_UID" \
+    >"$WORKDIR/deny-sql.log" 2>&1 || { cat "$WORKDIR/deny-sql.log" >&2; fail "deny phase account uid"; }
 DENY_ACTION=$WORKDIR/deny.action
 rm -f "$DENY_ACTION"
 export KANSO_INIT_ACTION=$DENY_ACTION
@@ -250,7 +268,7 @@ kill -0 "$IPID" 2>/dev/null || fail "init exited after a denied command"
 [ ! -f "$DENY_ACTION" ] || fail "action file written on a denied command"
 kill "$IPID" 2>/dev/null || true
 wait "$IPID" 2>/dev/null || true
-pass "control socket denies a non-root, non-registrar peer"
+pass "control socket denies a peer that is not root, the registrar or the signed-in account"
 
 echo "allowed registrar uid $USER_UID"
 ALLOW_ACTION=$WORKDIR/allow.action

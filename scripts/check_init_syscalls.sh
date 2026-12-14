@@ -5,11 +5,20 @@ set -eu
 cd "$(dirname "$0")/.."
 src=src/kanso/init/Syscalls.ailang
 tbl=src/linux-upstream/arch/x86/entry/syscalls/syscall_64.tbl
+# Without a checkout of the submodule, read the table at the commit the
+# superproject pins, from the submodule's git data.
 if [ ! -f "$tbl" ]; then
-    tbl=/home/bob/Kanso/src/linux-upstream/arch/x86/entry/syscalls/syscall_64.tbl
+    pin=$(git ls-tree HEAD src/linux-upstream 2>/dev/null | awk '{print $3}')
+    mod=$(git rev-parse --git-common-dir 2>/dev/null)/modules/src/linux-upstream
+    tmp=$(mktemp)
+    trap 'rm -f "$tmp"' EXIT
+    if [ -n "$pin" ] && git --git-dir="$mod" show \
+        "$pin:arch/x86/entry/syscalls/syscall_64.tbl" >"$tmp" 2>/dev/null; then
+        tbl=$tmp
+    fi
 fi
-if [ ! -f "$tbl" ]; then
-    echo "syscall table missing" >&2
+if [ ! -s "$tbl" ]; then
+    echo "syscall table missing: check out src/linux-upstream" >&2
     exit 1
 fi
 if [ ! -f "$src" ]; then

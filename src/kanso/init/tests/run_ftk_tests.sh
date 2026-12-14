@@ -70,8 +70,19 @@ USER_NAME=$(id -un)
 
 "$PGBASE/initdb" -D "$PGDIR" -A trust -U "$USER_NAME" --no-instructions >"$WORKDIR/initdb.log" 2>&1 \
     || { cat "$WORKDIR/initdb.log" >&2; fail "initdb"; }
-"$PGCTL" -D "$PGDIR" -l "$WORKDIR/pg.log" -w -o "-c listen_addresses=127.0.0.1 -c port=$PORT -c unix_socket_directories=$PGDIR" start \
-    >/dev/null || { cat "$WORKDIR/pg.log" >&2; fail "pg_ctl start"; }
+# Tests run in parallel and may pick the same free port: a start that
+# loses the race moves on to the next port.
+started=""
+while [ "$PORT" -le 54339 ]; do
+    if ! port_busy "$PORT" && "$PGCTL" -D "$PGDIR" -l "$WORKDIR/pg.log" -w \
+        -o "-c listen_addresses=127.0.0.1 -c port=$PORT -c unix_socket_directories=$PGDIR" \
+        start >/dev/null 2>&1; then
+        started=1
+        break
+    fi
+    PORT=$((PORT + 1))
+done
+[ -n "$started" ] || { cat "$WORKDIR/pg.log" >&2; fail "pg_ctl start"; }
 "$PGBASE/createdb" -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" kanso || fail "createdb kanso"
 
 export KANSO_PG_HOST=127.0.0.1
