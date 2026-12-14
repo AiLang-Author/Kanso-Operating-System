@@ -670,7 +670,11 @@ BuildRoot(const Plan& plan, std::string* failed)
 			return false;
 	}
 	*failed = "shared data";
-	for (const char* dir : {"/usr/share/fonts", "/usr/share/zoneinfo"}) {
+	// The system MIME database is public, root-owned type data. A jailed
+	// app reads it to hand a link to the preferred app (https -> Iceweasel)
+	// instead of Gecko's empty chooser. It holds nothing of the user's.
+	for (const char* dir : {"/usr/share/fonts", "/usr/share/zoneinfo",
+			"/usr/share/kanso/mime_db"}) {
 		struct stat st;
 		if (stat(dir, &st) != 0)
 			continue;
