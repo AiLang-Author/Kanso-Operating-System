@@ -122,14 +122,41 @@ joined_path(int dirfd, const char* path, const std::string& symlinkBase)
 	return absolute_from(dirfd, path);
 }
 
+// A FileTree path through the links it holds (vfs_route). *document says
+// whether it still names a FileTree node; *moved, that a link led it out,
+// so the kernel call that follows uses *full, absolute.
+static status_t
+route_path(std::string* full, bool followLast, bool* document, bool* moved)
+{
+	*document = false;
+	*moved = false;
+	if (full->empty() || !vfs_document_path(*full))
+		return B_OK;
+	std::string routed;
+	status_t error = vfs_route(*full, followLast, &routed);
+	if (error != B_OK)
+		return error;
+	*full = routed;
+	*document = vfs_document_path(routed);
+	*moved = !*document;
+	return B_OK;
+}
+
 static int
 open_node(int dirfd, const char* path, int openMode, int perms, bool knownDir)
 {
-	std::string document = absolute_from(dirfd, path);
-	if (!document.empty() && vfs_document_path(document))
-		return vfs_open_document(document, openMode, knownDir);
-
 	bool noTraverse = (openMode & kOpenNoTraverse) != 0;
+	std::string document = absolute_from(dirfd, path);
+	bool inTree = false;
+	bool moved = false;
+	status_t routeError = route_path(&document, !noTraverse, &inTree, &moved);
+	if (routeError != B_OK)
+		return routeError;
+	if (inTree)
+		return vfs_open_document(document, openMode, knownDir);
+	if (moved)
+		return open_node(AT_FDCWD, document.c_str(), openMode, perms, knownDir);
+
 	int flags = linux_flags(openMode, noTraverse);
 	if (knownDir)
 		flags |= O_DIRECTORY;
@@ -744,8 +771,12 @@ _kern_read_stat(int fd, const char* path, bool traverseLink, struct stat* stat,
 		auto descriptor = kanso::fs::lookup(fd);
 		if (!descriptor)
 			return B_FILE_ERROR;
-		if (kanso::fs::vfs_session_node(*descriptor))
+		if (kanso::fs::vfs_session_node(*descriptor)
+			&& !(traverseLink && descriptor->kind == kanso::fs::Kind::Symlink)) {
 			return kanso::fs::vfs_stat_node(*descriptor, stat);
+		}
+		if (kanso::fs::vfs_session_node(*descriptor))
+			return _kern_read_stat(AT_FDCWD, descriptor->path.c_str(), true, stat, statSize);
 		if (descriptor->kind == kanso::fs::Kind::Symlink || descriptor->linux_fd < 0)
 			return kanso::fs::stat_at(AT_FDCWD, descriptor->path.c_str(), traverseLink, stat);
 		return kanso::fs::stat_at(descriptor->linux_fd, nullptr, traverseLink, stat);
@@ -757,9 +788,14 @@ _kern_read_stat(int fd, const char* path, bool traverseLink, struct stat* stat,
 	if (error != B_OK)
 		return error;
 	std::string full = kanso::fs::joined_path(dirfd, path, symlinkBase);
-	if (kanso::fs::vfs_document_path(full))
+	bool document = false;
+	bool moved = false;
+	error = kanso::fs::route_path(&full, traverseLink, &document, &moved);
+	if (error != B_OK)
+		return error;
+	if (document)
 		return kanso::fs::vfs_stat_path(full, stat);
-	if (!symlinkBase.empty())
+	if (!symlinkBase.empty() || moved)
 		return kanso::fs::stat_at(AT_FDCWD, full.c_str(), traverseLink, stat);
 	error = kanso::fs::stat_at(dirfd, path, traverseLink, stat);
 	if (error == B_OK) {
@@ -795,9 +831,14 @@ _kern_write_stat(int fd, const char* path, bool traverseLink, const struct stat*
 	if (error != B_OK)
 		return error;
 	std::string full = kanso::fs::joined_path(dirfd, path, symlinkBase);
-	if (kanso::fs::vfs_document_path(full))
+	bool document = false;
+	bool moved = false;
+	error = kanso::fs::route_path(&full, traverseLink, &document, &moved);
+	if (error != B_OK)
+		return error;
+	if (document)
 		return kanso::fs::vfs_write_stat_path(full, stat, statMask);
-	if (!symlinkBase.empty())
+	if (!symlinkBase.empty() || moved)
 		return kanso::fs::write_stat_at(AT_FDCWD, full.c_str(), traverseLink, stat, statMask);
 	return kanso::fs::write_stat_at(dirfd, path, traverseLink, stat, statMask);
 }
@@ -812,6 +853,8 @@ _kern_read_link(int fd, const char* path, char* buffer, size_t* bufferSize)
 		auto descriptor = kanso::fs::lookup(fd);
 		if (!descriptor)
 			return B_FILE_ERROR;
+		if (kanso::fs::vfs_session_node(*descriptor))
+			return kanso::fs::vfs_read_link_node(*descriptor, buffer, bufferSize);
 		if (descriptor->kind == kanso::fs::Kind::Symlink)
 			full = descriptor->path;
 		else if (descriptor->linux_fd >= 0)
@@ -831,6 +874,13 @@ _kern_read_link(int fd, const char* path, char* buffer, size_t* bufferSize)
 	}
 	if (full.empty())
 		return B_ENTRY_NOT_FOUND;
+	bool document = false;
+	bool moved = false;
+	status_t routeError = kanso::fs::route_path(&full, false, &document, &moved);
+	if (routeError != B_OK)
+		return routeError;
+	if (document)
+		return kanso::fs::vfs_read_link(full, buffer, bufferSize);
 
 	size_t capacity = *bufferSize;
 	ssize_t n = -1;
@@ -868,10 +918,15 @@ _kern_create_symlink(int fd, const char* path, const char* toPath, int /*mode*/)
 	if (error != B_OK)
 		return error;
 	std::string full = kanso::fs::joined_path(dirfd, path, symlinkBase);
-	if (kanso::fs::vfs_document_path(full))
-		return B_NOT_SUPPORTED;
+	bool document = false;
+	bool moved = false;
+	error = kanso::fs::route_path(&full, false, &document, &moved);
+	if (error != B_OK)
+		return error;
+	if (document)
+		return kanso::fs::vfs_create_symlink(full, toPath);
 	int rc;
-	if (!symlinkBase.empty())
+	if (!symlinkBase.empty() || moved)
 		rc = symlink(toPath, full.c_str());
 	else
 		rc = symlinkat(toPath, dirfd, path);
@@ -893,10 +948,15 @@ _kern_create_dir(int fd, const char* path, int perms)
 	if (error != B_OK)
 		return error;
 	std::string full = kanso::fs::joined_path(dirfd, path, symlinkBase);
-	if (kanso::fs::vfs_document_path(full))
+	bool document = false;
+	bool moved = false;
+	error = kanso::fs::route_path(&full, false, &document, &moved);
+	if (error != B_OK)
+		return error;
+	if (document)
 		return kanso::fs::vfs_mkdir(full);
 	int rc;
-	if (!symlinkBase.empty())
+	if (!symlinkBase.empty() || moved)
 		rc = mkdir(full.c_str(), static_cast<mode_t>(perms));
 	else
 		rc = mkdirat(dirfd, path, static_cast<mode_t>(perms));
@@ -918,10 +978,15 @@ _kern_remove_dir(int fd, const char* path)
 	if (error != B_OK)
 		return error;
 	std::string full = kanso::fs::joined_path(dirfd, path, symlinkBase);
-	if (kanso::fs::vfs_document_path(full))
+	bool document = false;
+	bool moved = false;
+	error = kanso::fs::route_path(&full, false, &document, &moved);
+	if (error != B_OK)
+		return error;
+	if (document)
 		return kanso::fs::vfs_unlink(full, true);
 	int rc;
-	if (!symlinkBase.empty())
+	if (!symlinkBase.empty() || moved)
 		rc = rmdir(full.c_str());
 	else
 		rc = unlinkat(dirfd, path, AT_REMOVEDIR);
@@ -943,10 +1008,15 @@ _kern_unlink(int fd, const char* path)
 	if (error != B_OK)
 		return error;
 	std::string full = kanso::fs::joined_path(dirfd, path, symlinkBase);
-	if (kanso::fs::vfs_document_path(full))
+	bool document = false;
+	bool moved = false;
+	error = kanso::fs::route_path(&full, false, &document, &moved);
+	if (error != B_OK)
+		return error;
+	if (document)
 		return kanso::fs::vfs_unlink(full, false);
 	int rc;
-	if (!symlinkBase.empty())
+	if (!symlinkBase.empty() || moved)
 		rc = unlink(full.c_str());
 	else
 		rc = unlinkat(dirfd, path, 0);
@@ -979,11 +1049,21 @@ _kern_rename(int oldDir, const char* oldPath, int newDir, const char* newPath)
 	std::string to = !newBase.empty()
 		? kanso::fs::normalize_path(newBase + "/" + newPath)
 		: kanso::fs::absolute_from(newFd, newPath);
-	if (kanso::fs::vfs_document_path(from) || kanso::fs::vfs_document_path(to))
+	bool fromDocument = false;
+	bool fromMoved = false;
+	bool toDocument = false;
+	bool toMoved = false;
+	error = kanso::fs::route_path(&from, false, &fromDocument, &fromMoved);
+	if (error != B_OK)
+		return error;
+	error = kanso::fs::route_path(&to, false, &toDocument, &toMoved);
+	if (error != B_OK)
+		return error;
+	if (fromDocument || toDocument)
 		return kanso::fs::vfs_rename(from, to);
 
 	int rc;
-	if (!oldBase.empty() || !newBase.empty())
+	if (!oldBase.empty() || !newBase.empty() || fromMoved || toMoved)
 		rc = rename(from.c_str(), to.c_str());
 	else
 		rc = renameat2(oldFd, oldPath, newFd, newPath, 0);

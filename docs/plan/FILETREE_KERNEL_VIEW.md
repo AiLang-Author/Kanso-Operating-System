@@ -176,8 +176,13 @@ reads, writes, a 3 MB copy, a write in the middle, chmod, touch, rename,
 rm, rmdir, refused links and chown, save by rename keeping a Kanso
 attribute, vim, git init/commit/fsck, symlinks, xattrs both ways
 (including `cp --preserve=xattr` from a host file), and that no blob is
-left behind. Tracker does not show symlinks as links yet: libkanso maps
-every type but `dir` to a regular file. On
+left behind. Kanso apps see the same links through the FileTree socket,
+not the mount: STAT and LIST say `link`, `WALK` stops at the first link a
+path passes through and gives its target, libkanso splices the target in
+and walks again (40 links at most, then ELOOP), and `READLINK` and
+`SYMLINK` read and make them. A link out of FileTree leads to a kernel
+path. `init_ftk` checks the socket side against the mount; the
+`VfsSession` tests check libkanso. On
 the guest Init mounts both views and restarts a server that dies.
 `files` has no unique index on `(parent_id, name)`: the view checks a name
 is free before it creates or moves, but a Kanso app saving the same name at

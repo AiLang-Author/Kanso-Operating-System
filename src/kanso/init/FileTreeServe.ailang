@@ -5,8 +5,11 @@
 // newline as raw bytes.
 //
 //   RESOLVE path                 -> ID n
-//   LIST id                      -> COUNT n / ENT dir|file id name / END
-//   STAT id                      -> STAT file|dir size parent
+//   LIST id                      -> COUNT n / ENT dir|file|link id name / END
+//   STAT id                      -> STAT file|dir|link size parent
+//   WALK follow path             -> ID n, or LINK prefix target
+//   READLINK id                  -> TARGET target
+//   SYMLINK parent size name + target -> ID n
 //   READ id offset max           -> DATA n + bytes
 //   WRITE id size + bytes        -> OK     (replaces the whole blob)
 //   CREATE parent size name + bytes -> ID n
@@ -20,6 +23,10 @@
 //   RENAME id newParent newName  -> OK
 //   QUERY op attr value          -> COUNT n / HIT id parent path / END
 //
+// A link's size is its target's length. WALK stops at the first symbolic
+// link the path passes through (the last component only when follow is
+// 1): prefix is the length of the path up to the link's name. The client
+// splices the target in and walks again; FileTree never follows a link.
 // ID 0 is "no row". ERR is a failure. Names are the rest of the line
 // and may contain spaces. A blob or attribute above 1 MiB is ERR.
 // A directory listing stops at 4096 children.
@@ -39,6 +46,7 @@ LibraryImport.StringUtils
 Import.Syscalls
 Import.Util
 Import.OS.FileTree
+Import.OS.FileTreeEdit
 
 Function.FtSrv_Utoa {
     Input: n: Integer
@@ -488,6 +496,177 @@ Function.FtSrv_DoResolve {
     }
 }
 
+// The protocol's word for a files.type value: dir, link or file.
+Function.FtSrv_KindWord {
+    Input: kind: Address
+    Output: Address
+    Body: {
+        IfCondition EqualTo(kind, 0) ThenBlock: { ReturnValue("file") }
+        isdir = StringStartsWith(kind, "dir")
+        IfCondition EqualTo(isdir, 1) ThenBlock: { ReturnValue("dir") }
+        islink = StringStartsWith(kind, "symlink")
+        IfCondition EqualTo(islink, 1) ThenBlock: { ReturnValue("link") }
+        ReturnValue("file")
+    }
+}
+
+// A node's size: a link's target length, else its blob size.
+Function.FtSrv_NodeSize {
+    Input: word: Address
+    Input: szs: Address
+    Input: target: Address
+    Output: Integer
+    Body: {
+        islink = Rk_StrEq(word, "link")
+        IfCondition EqualTo(islink, 1) ThenBlock: {
+            IfCondition EqualTo(target, 0) ThenBlock: { ReturnValue(0) }
+            ReturnValue(StringLength(target))
+        }
+        IfCondition EqualTo(szs, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(StringToNumber(szs))
+    }
+}
+
+// Replies "<head>[<num> ]<target>\n" for link id (num only when it is
+// not negative), or ERR when it is not a readable link or its target
+// holds a newline.
+Function.FtSrv_SayTarget {
+    Input: fd: Integer
+    Input: conn: Integer
+    Input: id: Integer
+    Input: head: Address
+    Input: num: Integer
+    Body: {
+        buf = Allocate(4097)
+        MemorySet(buf, 0, 4097)
+        n = FileTree_ReadLink(conn, id, buf, 4096)
+        plain = FtSrv_Plain(buf)
+        IfCondition LessThan(n, 1) ThenBlock: { plain = 0 }
+        IfCondition EqualTo(plain, 0) ThenBlock: {
+            Deallocate(buf, 4097)
+            FtSrv_Write(fd, "ERR\n")
+            ReturnValue(0)
+        }
+        FtSrv_Write(fd, head)
+        IfCondition GreaterEqual(num, 0) ThenBlock: {
+            FtSrv_WriteNum(fd, num)
+            FtSrv_Write(fd, " ")
+        }
+        FtSrv_Write(fd, buf)
+        FtSrv_Write(fd, "\n")
+        Deallocate(buf, 4097)
+        ReturnValue(0)
+    }
+}
+
+Function.FtSrv_DoWalk {
+    Input: fd: Integer
+    Input: conn: Integer
+    Input: line: Address
+    Input: at: Integer
+    Body: {
+        slot = Allocate(16)
+        MemorySet(slot, 0, 16)
+        nxt = FtSrv_Num(line, at, slot)
+        follow = RDMEM_64(slot, 0)
+        path = Allocate(4096)
+        MemorySet(path, 0, 4096)
+        n = FtSrv_Rest(line, nxt, path, 4096)
+        IfCondition LessThan(nxt, 0) ThenBlock: { n = Subtract(0, 1) }
+        IfCondition GreaterThan(follow, 1) ThenBlock: { n = Subtract(0, 1) }
+        IfCondition LessThan(n, 0) ThenBlock: {
+            Deallocate(path, 4096)
+            Deallocate(slot, 16)
+            FtSrv_Write(fd, "ERR\n")
+            ReturnValue(0)
+        }
+        id = FileTree_Walk(conn, path, follow, Add(slot, 8))
+        prefix = RDMEM_64(slot, 8)
+        Deallocate(path, 4096)
+        Deallocate(slot, 16)
+        IfCondition GreaterEqual(id, 0) ThenBlock: {
+            FtSrv_SayNum(fd, "ID ", id, "\n")
+            ReturnValue(0)
+        }
+        FtSrv_SayTarget(fd, conn, Subtract(0, id), "LINK ", prefix)
+        ReturnValue(0)
+    }
+}
+
+Function.FtSrv_DoReadLink {
+    Input: fd: Integer
+    Input: conn: Integer
+    Input: line: Address
+    Input: at: Integer
+    Body: {
+        slot = Allocate(8)
+        MemorySet(slot, 0, 8)
+        nxt = FtSrv_Num(line, at, slot)
+        id = RDMEM_64(slot, 0)
+        Deallocate(slot, 8)
+        IfCondition LessThan(nxt, 0) ThenBlock: { id = 0 }
+        IfCondition LessEqual(id, 0) ThenBlock: {
+            FtSrv_Write(fd, "ERR\n")
+            ReturnValue(0)
+        }
+        FtSrv_SayTarget(fd, conn, id, "TARGET ", Subtract(0, 1))
+        ReturnValue(0)
+    }
+}
+
+Function.FtSrv_DoSymlink {
+    Input: fd: Integer
+    Input: conn: Integer
+    Input: line: Address
+    Input: at: Integer
+    Body: {
+        slot = Allocate(16)
+        MemorySet(slot, 0, 16)
+        nxt = FtSrv_Num(line, at, slot)
+        IfCondition GreaterEqual(nxt, 0) ThenBlock: {
+            nxt = FtSrv_Num(line, nxt, Add(slot, 8))
+        }
+        parent = RDMEM_64(slot, 0)
+        sz = RDMEM_64(slot, 8)
+        Deallocate(slot, 16)
+        IfCondition LessThan(nxt, 0) ThenBlock: {
+            FtSrv_Write(fd, "ERR\n")
+            ReturnValue(0)
+        }
+        name = Allocate(1024)
+        MemorySet(name, 0, 1024)
+        nlen = FtSrv_Rest(line, nxt, name, 1024)
+        plain = FtSrv_Plain(name)
+        IfCondition LessEqual(parent, 0) ThenBlock: { plain = 0 }
+        IfCondition LessThan(sz, 1) ThenBlock: { plain = 0 }
+        IfCondition GreaterThan(sz, 4095) ThenBlock: { plain = 0 }
+        IfCondition LessThan(nlen, 1) ThenBlock: { plain = 0 }
+        IfCondition EqualTo(plain, 0) ThenBlock: {
+            Deallocate(name, 1024)
+            FtSrv_Write(fd, "ERR\n")
+            ReturnValue(0)
+        }
+        target = Allocate(4097)
+        MemorySet(target, 0, 4097)
+        got = FtSrv_ReadExact(fd, target, sz)
+        tlen = StringLength(target)
+        tplain = FtSrv_Plain(target)
+        IfCondition EqualTo(got, 0) ThenBlock: { tplain = 0 }
+        IfCondition NotEqual(tlen, sz) ThenBlock: { tplain = 0 }
+        IfCondition EqualTo(tplain, 0) ThenBlock: {
+            Deallocate(target, 4097)
+            Deallocate(name, 1024)
+            FtSrv_Write(fd, "ERR\n")
+            ReturnValue(0)
+        }
+        id = FileTree_CreateLink(conn, parent, name, target)
+        Deallocate(target, 4097)
+        Deallocate(name, 1024)
+        FtSrv_SayNum(fd, "ID ", id, "\n")
+        ReturnValue(0)
+    }
+}
+
 Function.FtSrv_DoStat {
     Input: fd: Integer
     Input: conn: Integer
@@ -522,21 +701,12 @@ Function.FtSrv_DoStat {
         kind = Hash.Get(row, "type")
         szs = Hash.Get(row, "blob_size")
         pars = Hash.Get(row, "parent_id")
-        isdir = 0
-        IfCondition NotEqual(kind, 0) ThenBlock: {
-            isdir = StringStartsWith(kind, "dir")
-        }
-        sz = 0
-        IfCondition NotEqual(szs, 0) ThenBlock: {
-            sz = StringToNumber(szs)
-        }
+        target = Hash.Get(row, "link_target")
+        word = FtSrv_KindWord(kind)
+        sz = FtSrv_NodeSize(word, szs, target)
         parent = 0
         IfCondition NotEqual(pars, 0) ThenBlock: {
             parent = StringToNumber(pars)
-        }
-        word = "file"
-        IfCondition EqualTo(isdir, 1) ThenBlock: {
-            word = "dir"
         }
         FtSrv_Write(fd, "STAT ")
         FtSrv_Write(fd, word)
@@ -585,13 +755,7 @@ Function.FtSrv_DoList {
             plain = FtSrv_Plain(name)
             IfCondition EqualTo(plain, 1) ThenBlock: {
                 IfCondition NotEqual(id_s, 0) ThenBlock: {
-                    word = "file"
-                    IfCondition NotEqual(kind, 0) ThenBlock: {
-                        hit = StringStartsWith(kind, "dir")
-                        IfCondition EqualTo(hit, 1) ThenBlock: {
-                            word = "dir"
-                        }
-                    }
+                    word = FtSrv_KindWord(kind)
                     FtSrv_Write(fd, "ENT ")
                     FtSrv_Write(fd, word)
                     FtSrv_Write(fd, " ")
@@ -1381,6 +1545,24 @@ Function.FtSrv_Dispatch {
         IfCondition EqualTo(hit, 1) ThenBlock: {
             Deallocate(verb, 32)
             FtSrv_DoRename(fd, conn, line, at)
+            ReturnValue(0)
+        }
+        hit = Rk_StrEq(verb, "WALK")
+        IfCondition EqualTo(hit, 1) ThenBlock: {
+            Deallocate(verb, 32)
+            FtSrv_DoWalk(fd, conn, line, at)
+            ReturnValue(0)
+        }
+        hit = Rk_StrEq(verb, "READLINK")
+        IfCondition EqualTo(hit, 1) ThenBlock: {
+            Deallocate(verb, 32)
+            FtSrv_DoReadLink(fd, conn, line, at)
+            ReturnValue(0)
+        }
+        hit = Rk_StrEq(verb, "SYMLINK")
+        IfCondition EqualTo(hit, 1) ThenBlock: {
+            Deallocate(verb, 32)
+            FtSrv_DoSymlink(fd, conn, line, at)
             ReturnValue(0)
         }
         hit = Rk_StrEq(verb, "QUERY")

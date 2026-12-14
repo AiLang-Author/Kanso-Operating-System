@@ -141,7 +141,18 @@ struct FakeNode {
 	int64_t parent = 0;
 	std::string path;
 	std::string data;
+	std::string link;
 };
+
+const char*
+KindWord(const FakeNode& node)
+{
+	if (node.dir)
+		return "dir ";
+	if (!node.link.empty())
+		return "link ";
+	return "file ";
+}
 
 // In-process stand-in for Init. No postgres. Speaks the filetree socket.
 class FakeTree {
@@ -151,6 +162,21 @@ public:
 		nodes_[1] = FakeNode{true, 0, "/users", ""};
 		by_path_["/users"] = 1;
 		next_id_ = 2;
+	}
+
+	// Before Start: a folder or document at path, whose parent exists.
+	int64_t Add(const std::string& path, bool dir, const std::string& data)
+	{
+		int64_t id = next_id_++;
+		std::string parent = path.substr(0, path.find_last_of('/'));
+		nodes_[id] = FakeNode{dir, by_path_[parent], path, data, ""};
+		by_path_[path] = id;
+		return id;
+	}
+
+	bool Has(const std::string& path) const
+	{
+		return by_path_.count(path) != 0;
 	}
 
 	bool Start()
@@ -211,6 +237,45 @@ private:
 		}
 	}
 
+	// FileTree_Walk: stop at the first link the path passes through.
+	void Walk(int fd, const std::string& line, size_t at)
+	{
+		int64_t follow = 0;
+		if (!TakeI64(line, &at, &follow) || follow < 0 || follow > 1) {
+			WriteAll(fd, "ERR\n", 4);
+			return;
+		}
+		std::string path = Rest(line, at);
+		std::string prefix;
+		int64_t id = 1;
+		size_t pos = 0;
+		while (pos < path.size()) {
+			size_t start = path.find_first_not_of('/', pos);
+			if (start == std::string::npos)
+				break;
+			size_t end = path.find('/', start);
+			if (end == std::string::npos)
+				end = path.size();
+			prefix += "/" + path.substr(start, end - start);
+			pos = end;
+			auto it = by_path_.find(prefix);
+			if (it == by_path_.end()) {
+				WriteAll(fd, "ID 0\n", 5);
+				return;
+			}
+			id = it->second;
+			const FakeNode& node = nodes_[id];
+			bool last = path.find_first_not_of('/', end) == std::string::npos;
+			if (!node.link.empty() && (!last || follow == 1)) {
+				std::string reply = "LINK " + std::to_string(end) + " " + node.link + "\n";
+				WriteAll(fd, reply.data(), reply.size());
+				return;
+			}
+		}
+		std::string reply = "ID " + std::to_string(id) + "\n";
+		WriteAll(fd, reply.data(), reply.size());
+	}
+
 	void Serve(int fd)
 	{
 		std::string line;
@@ -232,6 +297,51 @@ private:
 			WriteAll(fd, reply.data(), reply.size());
 			return;
 		}
+		if (verb == "WALK") {
+			Walk(fd, line, at);
+			return;
+		}
+		if (verb == "READLINK") {
+			int64_t id = 0;
+			auto it = nodes_.end();
+			if (TakeI64(line, &at, &id))
+				it = nodes_.find(id);
+			if (it == nodes_.end() || it->second.link.empty()) {
+				WriteAll(fd, "ERR\n", 4);
+				return;
+			}
+			std::string reply = "TARGET " + it->second.link + "\n";
+			WriteAll(fd, reply.data(), reply.size());
+			return;
+		}
+		if (verb == "SYMLINK") {
+			int64_t parent = 0;
+			int64_t size = 0;
+			if (!TakeI64(line, &at, &parent) || !TakeI64(line, &at, &size)
+				|| size < 1 || size > 4095) {
+				WriteAll(fd, "ERR\n", 4);
+				return;
+			}
+			std::string name = Rest(line, at);
+			std::string target(static_cast<size_t>(size), '\0');
+			auto parentNode = nodes_.find(parent);
+			if (!ReadExact(fd, target.data(), target.size()) || parentNode == nodes_.end()
+				|| target.find('\n') != std::string::npos) {
+				WriteAll(fd, "ERR\n", 4);
+				return;
+			}
+			std::string path = parentNode->second.path + "/" + name;
+			if (by_path_.count(path) != 0) {
+				WriteAll(fd, "ID 0\n", 5);
+				return;
+			}
+			int64_t id = next_id_++;
+			nodes_[id] = FakeNode{false, parent, path, "", target};
+			by_path_[path] = id;
+			std::string reply = "ID " + std::to_string(id) + "\n";
+			WriteAll(fd, reply.data(), reply.size());
+			return;
+		}
 		if (verb == "STAT") {
 			int64_t id = 0;
 			if (!TakeI64(line, &at, &id) || nodes_.find(id) == nodes_.end()) {
@@ -239,8 +349,9 @@ private:
 				return;
 			}
 			const FakeNode& node = nodes_[id];
-			std::string reply = std::string("STAT ") + (node.dir ? "dir " : "file ")
-				+ std::to_string(node.data.size()) + " " + std::to_string(node.parent) + "\n";
+			size_t size = node.link.empty() ? node.data.size() : node.link.size();
+			std::string reply = std::string("STAT ") + KindWord(node)
+				+ std::to_string(size) + " " + std::to_string(node.parent) + "\n";
 			WriteAll(fd, reply.data(), reply.size());
 			return;
 		}
@@ -259,7 +370,7 @@ private:
 			for (int64_t child : kids) {
 				const FakeNode& node = nodes_[child];
 				reply += "ENT ";
-				reply += node.dir ? "dir " : "file ";
+				reply += KindWord(node);
 				reply += std::to_string(child);
 				reply += " ";
 				reply += Leaf(node.path);
@@ -512,6 +623,95 @@ TEST(VfsSession, SocketOpenListsAndReads)
 	_kern_close(file);
 	_kern_close(dir);
 	tree.Stop();
+}
+
+// Links are FileTree rows: made, read and followed through the socket,
+// never through a kernel mount.
+TEST(VfsSession, SocketLinksRouteThroughTree)
+{
+	char templ[] = "/tmp/kanso-vfs-out-XXXXXX";
+	int raw = mkstemp(templ);
+	ASSERT_GE(raw, 0);
+	ASSERT_EQ(write(raw, "host", 4), 4);
+	close(raw);
+
+	FakeTree tree;
+	tree.Add("/users/docs", true, "");
+	tree.Add("/users/docs/a.txt", false, "abc");
+	ASSERT_TRUE(tree.Start());
+	constexpr int kNoTraverse = 0x2000;
+
+	ASSERT_EQ(_kern_create_symlink(AT_FDCWD, "/users/l", "docs/a.txt", 0777), B_OK);
+	ASSERT_EQ(_kern_create_symlink(AT_FDCWD, "/users/d", "/users/docs", 0777), B_OK);
+	ASSERT_EQ(_kern_create_symlink(AT_FDCWD, "/users/out", templ, 0777), B_OK);
+	ASSERT_EQ(_kern_create_symlink(AT_FDCWD, "/users/loop", "loop", 0777), B_OK);
+	EXPECT_NE(_kern_create_symlink(AT_FDCWD, "/users/l", "again", 0777), B_OK);
+	EXPECT_NE(_kern_create_symlink(AT_FDCWD, "/users/bad", "a\nb", 0777), B_OK);
+	EXPECT_FALSE(tree.Has("/users/bad"));
+
+	char target[64] = {};
+	size_t size = sizeof(target);
+	ASSERT_EQ(_kern_read_link(AT_FDCWD, "/users/l", target, &size), B_OK);
+	EXPECT_EQ(std::string(target, size), "docs/a.txt");
+
+	struct stat st;
+	ASSERT_EQ(_kern_read_stat(AT_FDCWD, "/users/l", false, &st, sizeof(st)), B_OK);
+	EXPECT_TRUE(S_ISLNK(st.st_mode));
+	EXPECT_EQ(st.st_size, 10);
+	ASSERT_EQ(_kern_read_stat(AT_FDCWD, "/users/l", true, &st, sizeof(st)), B_OK);
+	EXPECT_TRUE(S_ISREG(st.st_mode));
+	EXPECT_EQ(st.st_size, 3);
+
+	char got[8] = {};
+	int file = _kern_open(AT_FDCWD, "/users/l", O_RDONLY, 0);
+	ASSERT_GE(file, 0);
+	EXPECT_EQ(_kern_read(file, -1, got, 3), 3);
+	EXPECT_EQ(std::string(got, 3), "abc");
+	_kern_close(file);
+
+	file = _kern_open(AT_FDCWD, "/users/d/a.txt", O_RDONLY, 0);
+	ASSERT_GE(file, 0);
+	EXPECT_EQ(_kern_read(file, -1, got, 3), 3);
+	EXPECT_EQ(std::string(got, 3), "abc");
+	_kern_close(file);
+
+	int link = _kern_open(AT_FDCWD, "/users/l", O_RDONLY | kNoTraverse, 0);
+	ASSERT_GE(link, 0);
+	ASSERT_EQ(_kern_read_stat(link, nullptr, false, &st, sizeof(st)), B_OK);
+	EXPECT_TRUE(S_ISLNK(st.st_mode));
+	size = sizeof(target);
+	ASSERT_EQ(_kern_read_link(link, nullptr, target, &size), B_OK);
+	EXPECT_EQ(std::string(target, size), "docs/a.txt");
+	_kern_close(link);
+
+	file = _kern_open(AT_FDCWD, "/users/out", O_RDONLY, 0);
+	ASSERT_GE(file, 0);
+	EXPECT_EQ(_kern_read(file, -1, got, 4), 4);
+	EXPECT_EQ(std::string(got, 4), "host");
+	ASSERT_EQ(_kern_read_stat(file, nullptr, false, &st, sizeof(st)), B_OK);
+	EXPECT_NE(st.st_dev, kanso::fs::vfs_node_dev());
+	_kern_close(file);
+
+	EXPECT_EQ(_kern_open(AT_FDCWD, "/users/loop", O_RDONLY, 0), B_LINK_LIMIT);
+
+	file = _kern_open(AT_FDCWD, "/users/d/new.txt", O_RDWR | O_CREAT, 0644);
+	ASSERT_GE(file, 0);
+	_kern_close(file);
+	EXPECT_TRUE(tree.Has("/users/docs/new.txt"));
+	EXPECT_FALSE(tree.Has("/users/d/new.txt"));
+
+	int dir = _kern_open(AT_FDCWD, "/users", O_RDONLY, 0);
+	ASSERT_GE(dir, 0);
+	char buffer[4096];
+	ssize_t count = _kern_read_dir(dir, reinterpret_cast<struct dirent*>(buffer),
+		sizeof(buffer), 16);
+	std::vector<std::string> names = DirNames(buffer, count);
+	EXPECT_NE(std::find(names.begin(), names.end(), "l"), names.end());
+	EXPECT_NE(std::find(names.begin(), names.end(), "out"), names.end());
+	_kern_close(dir);
+
+	tree.Stop();
+	unlink(templ);
 }
 
 TEST(VfsSession, DocumentQueryMergesSimpleHits)

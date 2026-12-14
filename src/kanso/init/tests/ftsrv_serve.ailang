@@ -1,0 +1,51 @@
+// ftsrv_serve.ailang
+// Test server for FileTree's socket protocol (FileTreeServe.ailang).
+// run_ftk_tests.sh starts it on the private FileTree the kernel view test
+// filled, and a client checks the verbs: links show as links, WALK stops
+// at a link and says where, READLINK and SYMLINK.
+//
+// It listens on KANSO_FTSRV_NAME (an abstract name, "@" first), not on
+// Init's @kanso/filetree, and serves the calling user's uid.
+// Env: KANSO_PG_HOST, KANSO_PG_PORT, KANSO_PG_DB, KANSO_PG_USER,
+// KANSO_FTK_BLOBS, KANSO_FTSRV_NAME.
+
+LibraryImport.Arena
+LibraryImport.Env
+LibraryImport.Socket
+LibraryImport.Arrays
+LibraryImport.Hash
+LibraryImport.StringUtils
+LibraryImport.PostgreSQL_Complete
+
+Import.Syscalls
+Import.Util
+Import.Control
+Import.FileTreeServe
+
+SubRoutine.Main {
+    Arena_Init()
+    UUIDStore.base_path = Rk_EnvOr("KANSO_FTK_BLOBS", "/tmp/ftk-blobs/")
+    UUID_Init()
+    host = Rk_EnvOr("KANSO_PG_HOST", "127.0.0.1")
+    port = Rk_EnvInt("KANSO_PG_PORT", 54329)
+    db = Rk_EnvOr("KANSO_PG_DB", "kanso")
+    user = Rk_EnvOr("KANSO_PG_USER", "postgres")
+    conn = PG_Connect(host, port, db, user, "")
+    IfCondition EqualTo(conn, 0) ThenBlock: {
+        PrintMessage("ftsrv: no postgres\n")
+        SystemCall(RkSys.SYS_EXIT, 1, 0, 0)
+    }
+    name = Rk_EnvOr("KANSO_FTSRV_NAME", "@kanso/filetree-test")
+    fd = Ctrl_Listen(name)
+    IfCondition LessThan(fd, 0) ThenBlock: {
+        PrintMessage("ftsrv: listen failed\n")
+        SystemCall(RkSys.SYS_EXIT, 1, 0, 0)
+    }
+    uid = SystemCall(RkSys.SYS_GETUID, 0, 0, 0)
+    PrintMessage("ftsrv: ready\n")
+    WhileLoop EqualTo(1, 1) {
+        FtSrv_Accept(fd, conn, uid)
+    }
+}
+
+RunTask(Main)

@@ -42,6 +42,8 @@ namespace kanso {
 namespace fs {
 
 constexpr int64_t kVfsIoCap = 1048576;
+// Kanso's open flag for "the link itself, not what it points at".
+constexpr int kVfsNoTraverse = 0x2000;
 
 inline dev_t
 vfs_node_dev()
@@ -56,6 +58,18 @@ vfs_session_node(const Descriptor& descriptor)
 }
 
 bool vfs_document_path(const std::string& path);
+// path with every symbolic link FileTree holds in it taken, the last one
+// too when followLast: a FileTree path free of links (the last component
+// may be a link when followLast is false, or missing), or the kernel path
+// a link leads out to. B_LINK_LIMIT past 40 links. Paths outside FileTree
+// come back normalized.
+status_t vfs_route(const std::string& path, bool followLast,
+	std::string* routed);
+status_t vfs_read_link(const std::string& path, char* buffer,
+	size_t* bufferSize);
+status_t vfs_read_link_node(const Descriptor& descriptor, char* buffer,
+	size_t* bufferSize);
+status_t vfs_create_symlink(const std::string& path, const std::string& target);
 
 // QUERY op attr value. Hits use vfs_node_dev, and the parent path is
 // cached so an entry_ref opens without a volume. On failure hits is

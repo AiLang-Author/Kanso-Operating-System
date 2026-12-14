@@ -315,3 +315,126 @@ Function.FileTree_ReadLink {
         ReturnValue(n)
     }
 }
+
+// The id of the root folder, or 0.
+Function.FTE_RootId {
+    Input: conn: Integer
+    Output: Integer
+    Body: {
+        r = PG_Query(conn, "SELECT id FROM files WHERE name='/' AND parent_id IS NULL")
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        cnt = Array.Size(r)
+        IfCondition EqualTo(cnt, 0) ThenBlock: {
+            PG_DestroyResult(r)
+            ReturnValue(0)
+        }
+        row = Array.Get(r, 0)
+        id_str = Hash.Get(row, "id")
+        root_id = StringToNumber(id_str)
+        PG_DestroyResult(r)
+        ReturnValue(root_id)
+    }
+}
+
+// The child of parent_id named name: its id, negated when it is a
+// symbolic link. 0 when there is none.
+Function.FTE_ChildStep {
+    Input: conn:      Integer
+    Input: parent_id: Integer
+    Input: name:      Integer
+    Output: Integer
+    Body: {
+        id_s = NumberToString(parent_id)
+        r = FT_Text2(conn, "SELECT id, type FROM files WHERE parent_id=$1 AND name=$2", id_s, name)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        cnt = Array.Size(r)
+        IfCondition EqualTo(cnt, 0) ThenBlock: {
+            PG_DestroyResult(r)
+            ReturnValue(0)
+        }
+        row = Array.Get(r, 0)
+        id_str = Hash.Get(row, "id")
+        kind = Hash.Get(row, "type")
+        child = StringToNumber(id_str)
+        link = 0
+        IfCondition NotEqual(kind, 0) ThenBlock: {
+            link = StringStartsWith(kind, "symlink")
+        }
+        PG_DestroyResult(r)
+        IfCondition EqualTo(link, 1) ThenBlock: {
+            ReturnValue(Subtract(0, child))
+        }
+        ReturnValue(child)
+    }
+}
+
+// =============================================================================
+// WALK — resolve path the way Resolve does, and stop at the first symbolic
+// link the walk has to pass through. A link that is the last component is
+// passed through only when follow_last is 1.
+// Returns the node's id; 0 when the path names nothing or the caller may
+// not read it; or the link's id negated, with the length of the path up to
+// and including the link's name written to the 8 bytes at prefix_slot.
+// The caller splices the link's target into the path and walks again.
+// =============================================================================
+Function.FileTree_Walk {
+    Input: conn:        Integer
+    Input: path:        Integer
+    Input: follow_last: Integer
+    Input: prefix_slot: Integer
+    Output: Integer
+    Body: {
+        plen = StringLength(path)
+        IfCondition LessEqual(plen, 0) ThenBlock: { ReturnValue(0) }
+        path0 = RDMEM_8(path, 0)
+        IfCondition NotEqual(path0, 47) ThenBlock: { ReturnValue(0) }
+        allowed = FT_CheckAccess(conn, path, "read")
+        IfCondition EqualTo(allowed, 0) ThenBlock: { ReturnValue(0) }
+        current_id = FTE_RootId(conn)
+        IfCondition EqualTo(current_id, 0) ThenBlock: { ReturnValue(0) }
+        comp_buf = Allocate(256)
+        pos = 1
+        WhileLoop LessThan(pos, plen) {
+            clen = 0
+            WhileLoop LessThan(pos, plen) {
+                ch = RDMEM_8(path, pos)
+                IfCondition EqualTo(ch, 47) ThenBlock: { BreakLoop }
+                IfCondition GreaterEqual(clen, 255) ThenBlock: {
+                    Deallocate(comp_buf, 256)
+                    ReturnValue(0)
+                }
+                WRMEM_8(comp_buf, clen, ch)
+                clen = Add(clen, 1)
+                pos = Add(pos, 1)
+            }
+            cend = pos
+            WhileLoop LessThan(pos, plen) {
+                ch2 = RDMEM_8(path, pos)
+                IfCondition NotEqual(ch2, 47) ThenBlock: { BreakLoop }
+                pos = Add(pos, 1)
+            }
+            IfCondition EqualTo(clen, 0) ThenBlock: { ContinueLoop }
+            WRMEM_8(comp_buf, clen, 0)
+            step = FTE_ChildStep(conn, current_id, comp_buf)
+            IfCondition EqualTo(step, 0) ThenBlock: {
+                Deallocate(comp_buf, 256)
+                ReturnValue(0)
+            }
+            IfCondition LessThan(step, 0) ThenBlock: {
+                last = GreaterEqual(pos, plen)
+                keep = Multiply(last, Subtract(1, follow_last))
+                stop = Subtract(1, keep)
+                IfCondition EqualTo(stop, 1) ThenBlock: {
+                    WRMEM_64(prefix_slot, 0, cend)
+                    Deallocate(comp_buf, 256)
+                    ReturnValue(step)
+                }
+                Deallocate(comp_buf, 256)
+                ReturnValue(Subtract(0, step))
+            }
+            current_id = step
+        }
+        Deallocate(comp_buf, 256)
+        ReturnValue(current_id)
+    }
+}

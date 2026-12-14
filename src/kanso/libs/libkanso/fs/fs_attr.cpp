@@ -1033,6 +1033,20 @@ _kern_rename_attr(int fromFile, const char* fromName, int toFile, const char* to
 	return B_OK;
 }
 
+// A FileTree path's attribute folder, through the links it holds. A link
+// out of FileTree opens the kernel file's.
+static int
+open_document_attr_dir(const std::string& full, bool traverseLeafLink)
+{
+	std::string routed;
+	status_t error = kanso::fs::vfs_route(full, traverseLeafLink, &routed);
+	if (error != B_OK)
+		return error;
+	if (kanso::fs::vfs_document_path(routed))
+		return kanso::fs::vfs_session_open_attr_path(routed);
+	return _kern_open_attr_dir(-1, routed.c_str(), traverseLeafLink);
+}
+
 extern "C" int
 _kern_open_attr_dir(int fd, const char* path, bool traverseLeafLink)
 {
@@ -1045,13 +1059,13 @@ _kern_open_attr_dir(int fd, const char* path, bool traverseLeafLink)
 				return kanso::fs::vfs_session_open_attr_dir(*base);
 			std::string full = kanso::fs::absolute_leaf(fd, path);
 			if (kanso::fs::vfs_document_path(full))
-				return kanso::fs::vfs_session_open_attr_path(full);
+				return open_document_attr_dir(full, traverseLeafLink);
 		}
 	}
 	if (path != nullptr) {
 		std::string full = kanso::fs::absolute_leaf(fd, path);
 		if (kanso::fs::vfs_document_path(full))
-			return kanso::fs::vfs_session_open_attr_path(full);
+			return open_document_attr_dir(full, traverseLeafLink);
 	}
 
 	struct stat st;

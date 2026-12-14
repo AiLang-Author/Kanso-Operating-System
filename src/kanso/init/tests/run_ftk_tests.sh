@@ -11,10 +11,12 @@
 # is not used.
 set -u
 SERVER=${1:?ftk_serve binary}
+SOCKSERVER=${2:-}
 PGDIR=""
 WORKDIR=""
 MNT=""
 SRVPID=""
+SOCKPID=""
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
@@ -23,6 +25,7 @@ cleanup() {
     if [ -n "$MNT" ] && mountpoint -q "$MNT" 2>/dev/null; then
         fusermount3 -u -z "$MNT" 2>/dev/null || true
     fi
+    if [ -n "$SOCKPID" ]; then kill -9 "$SOCKPID" 2>/dev/null || true; fi
     if [ -n "$SRVPID" ]; then
         kill "$SRVPID" 2>/dev/null || true
         sleep 0.2
@@ -340,6 +343,66 @@ fi
 
 df_out=$($T df "$MNT") || fail "df"
 pass "statfs answers"
+
+# --- The FileTree socket speaks links too (FileTreeServe.ailang) ---------
+# libkanso reaches documents through the socket, never the mount. A link
+# made there is a link in the mount, and the reverse.
+if [ -n "$SOCKSERVER" ]; then
+    [ -x "$SOCKSERVER" ] || fail "missing $SOCKSERVER"
+    SOCKNAME="@kanso/filetree-test-$$"
+    KANSO_FTSRV_NAME=$SOCKNAME "$SOCKSERVER" >"$WORKDIR/sock.log" 2>&1 &
+    SOCKPID=$!
+    for _ in $(seq 1 50); do
+        grep -q "ftsrv: ready" "$WORKDIR/sock.log" && break
+        sleep 0.1
+    done
+    grep -q "ftsrv: ready" "$WORKDIR/sock.log" || { cat "$WORKDIR/sock.log" >&2; fail "socket server start"; }
+    $T python3 -I - "${SOCKNAME#@}" <<'PY' || fail "socket links"
+import socket, sys
+name = b"\0" + sys.argv[1].encode()
+def ask(line, body=b""):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(name)
+    s.sendall(line.encode() + b"\n" + body)
+    out = b""
+    while True:
+        b = s.recv(65536)
+        if not b: break
+        out += b
+    s.close()
+    return out.decode()
+def need(cond, what):
+    if not cond:
+        print("socket check failed:", what, file=sys.stderr); sys.exit(1)
+desk = "/users/tester/Desktop"
+r = ask("WALK 0 " + desk); need(r.startswith("ID ") and r != "ID 0\n", "walk desktop: %r" % r)
+d = int(r.split()[1])
+r = ask("SYMLINK %d 9 lnk" % d, b"hello.txt"); need(r.startswith("ID ") and r != "ID 0\n", "symlink: %r" % r)
+l = int(r.split()[1])
+r = ask("SYMLINK %d 12 docs" % d, b"../Documents"); need(r.startswith("ID ") and r != "ID 0\n", "symlink dir: %r" % r)
+need(ask("STAT %d" % l) == "STAT link 9 %d\n" % d, "stat link")
+need(("ENT link %d lnk\n" % l) in ask("LIST %d" % d), "list shows link")
+need(ask("WALK 0 %s/lnk" % desk) == "ID %d\n" % l, "walk stops at a last link")
+need(ask("WALK 1 %s/lnk" % desk) == "LINK %d hello.txt\n" % len(desk + "/lnk"), "walk follows a last link")
+r = ask("WALK 0 %s/docs//x" % desk)
+need(r == "LINK %d ../Documents\n" % len(desk + "/docs"), "walk through a middle link: %r" % r)
+need(ask("READLINK %d" % l) == "TARGET hello.txt\n", "readlink")
+h = int(ask("WALK 1 %s/hello.txt" % desk).split()[1])
+need(ask("READLINK %d" % h) == "ERR\n", "readlink of a file")
+need(ask("SYMLINK %d 3 bad" % d, b"a\nb") == "ERR\n", "newline target refused")
+need(ask("SYMLINK %d 0 bad" % d) == "ERR\n", "empty target refused")
+need(ask("SYMLINK %d 3 bad" % d, b"a\0b") == "ERR\n", "NUL target refused")
+need(ask("WALK 2 /users") == "ERR\n", "walk follow is 0 or 1")
+need(ask("WALK 0 /users/" + "x" * 300) == "ID 0\n", "a long name is no node")
+PY
+    got=$($T readlink "$MNT/tester/Desktop/lnk") || fail "readlink in the mount"
+    [ "$got" = "hello.txt" ] || fail "mount readlink: $got"
+    $T cmp "$MNT/tester/Desktop/lnk" "$MNT/tester/Desktop/hello.txt" || fail "read through a socket-made link"
+    [ -d "$MNT/tester/Desktop/docs/" ] || fail "folder link in the mount"
+    $T rm "$MNT/tester/Desktop/lnk" "$MNT/tester/Desktop/docs" || fail "rm socket links"
+    kill -9 "$SOCKPID" 2>/dev/null; SOCKPID=""
+    pass "the socket shows, walks to, reads and makes links; the mount agrees"
+fi
 
 fusermount3 -u "$MNT" || fail "unmount"
 for _ in $(seq 1 50); do

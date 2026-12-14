@@ -72,6 +72,7 @@ struct Reply {
 
 struct NodeInfo {
 	bool is_dir = false;
+	bool is_link = false;
 	int64_t size = 0;
 	int64_t parent = 0;
 };
@@ -81,6 +82,11 @@ struct Listed {
 	int64_t id = 0;
 	std::string name;
 };
+
+// Links in one path before the walk gives up (ELOOP), as Linux.
+constexpr int kVfsLinkHops = 40;
+// The longest link target FileTree keeps, as the kernel view.
+constexpr size_t kVfsLinkMax = 4095;
 
 static int
 fail_fd(int err)
@@ -396,11 +402,9 @@ stat_unlocked(int64_t id, NodeInfo* info)
 		return EIO;
 	if (!take_word(reply.line, &at, &word))
 		return EIO;
-	if (word == "dir")
-		info->is_dir = true;
-	else if (word == "file")
-		info->is_dir = false;
-	else
+	info->is_dir = word == "dir";
+	info->is_link = word == "link";
+	if (!info->is_dir && !info->is_link && word != "file")
 		return EIO;
 	if (!take_i64(reply.line, &at, &info->size) || !take_i64(reply.line, &at, &info->parent))
 		return EIO;
@@ -514,7 +518,7 @@ list_unlocked(int64_t id, std::vector<Listed>* out)
 		if (!take_word(line, &at, &word))
 			continue;
 		bool isDir = word == "dir";
-		if (!isDir && word != "file")
+		if (!isDir && word != "file" && word != "link")
 			continue;
 		int64_t child = 0;
 		if (!take_i64(line, &at, &child) || child <= 0)
@@ -647,6 +651,8 @@ resize_unlocked(int64_t id, int64_t newSize)
 		return err;
 	if (info.is_dir)
 		return EISDIR;
+	if (info.is_link)
+		return EINVAL;
 	if (info.size > kVfsIoCap)
 		return EFBIG;
 	std::vector<char> bytes;
@@ -660,14 +666,18 @@ resize_unlocked(int64_t id, int64_t newSize)
 }
 
 static void
-fill_node_stat(struct stat* st, int64_t id, bool isDir, int64_t size)
+fill_node_stat(struct stat* st, int64_t id, const NodeInfo& info)
 {
 	memset(st, 0, sizeof(*st));
 	st->st_dev = vfs_node_dev();
 	st->st_ino = static_cast<ino_t>(id);
-	st->st_mode = isDir ? static_cast<mode_t>(S_IFDIR | 0755)
-		: static_cast<mode_t>(S_IFREG | 0644);
-	st->st_nlink = isDir ? 2 : 1;
+	st->st_mode = static_cast<mode_t>(S_IFREG | 0644);
+	if (info.is_dir)
+		st->st_mode = static_cast<mode_t>(S_IFDIR | 0755);
+	if (info.is_link)
+		st->st_mode = static_cast<mode_t>(S_IFLNK | 0777);
+	st->st_nlink = info.is_dir ? 2 : 1;
+	int64_t size = info.size;
 	st->st_size = static_cast<off_t>(size);
 	st->st_blksize = 4096;
 	if (size > 0)
@@ -872,7 +882,211 @@ query_unlocked(const std::string& op, const std::string& attr,
 	return 0;
 }
 
+// One WALK: the node's id, or the link the walk stops at (where its name
+// ends in path, and its target).
+static int
+walk_unlocked(const std::string& path, bool followLast, int64_t* id,
+	size_t* prefix, std::string* target)
+{
+	Reply reply;
+	std::string request = std::string("WALK ") + (followLast ? "1 " : "0 ") + path;
+	int err = exchange(request, nullptr, 0, Body::None, EIO, &reply);
+	if (err != 0)
+		return err;
+	*id = 0;
+	target->clear();
+	if (reply.line.compare(0, 3, "ID ") == 0)
+		return parse_id(reply.line, id) ? 0 : EIO;
+	size_t at = 0;
+	std::string word;
+	int64_t length = 0;
+	if (!take_word(reply.line, &at, &word) || word != "LINK"
+		|| !take_i64(reply.line, &at, &length)) {
+		return EIO;
+	}
+	if (length <= 0 || static_cast<size_t>(length) > path.size()
+		|| at >= reply.line.size() || reply.line[at] != ' ') {
+		return EIO;
+	}
+	*prefix = static_cast<size_t>(length);
+	*target = reply.line.substr(at + 1);
+	if (target->empty() || target->size() > kVfsLinkMax)
+		return EIO;
+	return 0;
+}
+
+// The path with the link at prefix replaced by its target: an absolute
+// target stands alone, a relative one is read from the link's folder.
+static std::string
+splice_link(const std::string& path, size_t prefix, const std::string& target)
+{
+	std::string rest = path.substr(prefix);
+	if (target[0] == '/')
+		return normalize_path(target + rest);
+	std::string folder = parent_path(path.substr(0, prefix));
+	return normalize_path(folder + "/" + target + rest);
+}
+
+static int
+route_unlocked(const std::string& path, bool followLast, std::string* out)
+{
+	std::string current = path;
+	for (int hop = 0; hop <= kVfsLinkHops; hop++) {
+		if (!vfs_document_path(current)) {
+			*out = current;
+			return 0;
+		}
+		int64_t id = 0;
+		size_t prefix = 0;
+		std::string target;
+		int err = walk_unlocked(current, followLast, &id, &prefix, &target);
+		if (err != 0)
+			return err;
+		if (target.empty()) {
+			// An id, or no node: in both the path before the missing
+			// name holds no link, so it is the path to use.
+			*out = current;
+			return 0;
+		}
+		current = splice_link(current, prefix, target);
+	}
+	return ELOOP;
+}
+
+static int
+readlink_unlocked(int64_t id, std::string* target)
+{
+	Reply reply;
+	int err = exchange("READLINK " + std::to_string(id), nullptr, 0, Body::None, EINVAL,
+		&reply);
+	if (err != 0)
+		return err;
+	if (reply.line.compare(0, 7, "TARGET ") != 0 || reply.line.size() <= 7)
+		return EIO;
+	*target = reply.line.substr(7);
+	return 0;
+}
+
+static int
+symlink_unlocked(int64_t parent, const std::string& name, const std::string& target,
+	int64_t* id)
+{
+	Reply reply;
+	std::string request = "SYMLINK " + std::to_string(parent) + " "
+		+ std::to_string(target.size()) + " " + name;
+	int err = exchange(request, target.data(), target.size(), Body::None, EIO, &reply);
+	if (err != 0)
+		return err;
+	if (!parse_id(reply.line, id))
+		return EIO;
+	return 0;
+}
+
+static status_t
+copy_link_target(const std::string& target, char* buffer, size_t* bufferSize)
+{
+	size_t capacity = *bufferSize;
+	*bufferSize = target.size();
+	if (buffer == nullptr || capacity == 0)
+		return B_OK;
+	size_t n = target.size() < capacity ? target.size() : capacity;
+	memcpy(buffer, target.data(), n);
+	if (n < capacity)
+		buffer[n] = '\0';
+	return B_OK;
+}
+
 }  // namespace
+
+status_t
+vfs_route(const std::string& path, bool followLast, std::string* routed)
+{
+	if (routed == nullptr)
+		return B_BAD_VALUE;
+	std::string normal = normalize_path(path);
+	if (!vfs_document_path(normal)) {
+		*routed = normal;
+		return B_OK;
+	}
+	std::lock_guard<std::mutex> rpc(gRpc);
+	int err = route_unlocked(normal, followLast, routed);
+	if (err != 0)
+		return fail_status(err);
+	return B_OK;
+}
+
+status_t
+vfs_read_link_node(const Descriptor& descriptor, char* buffer, size_t* bufferSize)
+{
+	if (bufferSize == nullptr)
+		return B_BAD_VALUE;
+	if (descriptor.kind != Kind::Symlink)
+		return fail_status(EINVAL);
+	std::lock_guard<std::mutex> rpc(gRpc);
+	std::string target;
+	int err = readlink_unlocked(descriptor.vfs_file_id, &target);
+	if (err != 0)
+		return fail_status(err);
+	return copy_link_target(target, buffer, bufferSize);
+}
+
+status_t
+vfs_read_link(const std::string& path, char* buffer, size_t* bufferSize)
+{
+	if (bufferSize == nullptr)
+		return B_BAD_VALUE;
+	std::string normal = normalize_path(path);
+	std::lock_guard<std::mutex> rpc(gRpc);
+	int64_t id = 0;
+	int err = resolve_unlocked(normal, &id);
+	if (err != 0)
+		return fail_status(err);
+	if (id <= 0)
+		return fail_status(ENOENT);
+	std::string target;
+	err = readlink_unlocked(id, &target);
+	if (err != 0)
+		return fail_status(err);
+	return copy_link_target(target, buffer, bufferSize);
+}
+
+status_t
+vfs_create_symlink(const std::string& path, const std::string& target)
+{
+	std::string normal = normalize_path(path);
+	if (!vfs_document_path(normal))
+		return fail_status(EIO);
+	std::string name = leaf_of(normal);
+	if (!plain_name(name))
+		return fail_status(EINVAL);
+	if (target.empty())
+		return fail_status(ENOENT);
+	if (target.size() > kVfsLinkMax)
+		return fail_status(ENAMETOOLONG);
+	if (target.find('\n') != std::string::npos || target.find('\0') != std::string::npos)
+		return fail_status(EINVAL);
+	std::lock_guard<std::mutex> rpc(gRpc);
+	int64_t existing = 0;
+	int err = resolve_unlocked(normal, &existing);
+	if (err != 0)
+		return fail_status(err);
+	if (existing > 0)
+		return fail_status(EEXIST);
+	int64_t parent = 0;
+	err = resolve_unlocked(parent_path(normal), &parent);
+	if (err != 0)
+		return fail_status(err);
+	if (parent <= 0)
+		return fail_status(ENOENT);
+	int64_t id = 0;
+	err = symlink_unlocked(parent, name, target, &id);
+	if (err != 0)
+		return fail_status(err);
+	if (id <= 0)
+		return fail_status(EACCES);
+	remember_node(vfs_node_dev(), static_cast<ino_t>(id), normal);
+	return B_OK;
+}
 
 bool
 vfs_document_path(const std::string& path)
@@ -941,12 +1155,22 @@ vfs_open_document(const std::string& path, int openMode, bool knownDir)
 	err = stat_unlocked(id, &info);
 	if (err != 0)
 		return fail_fd(err);
+	if ((openMode & O_CREAT) != 0 && (openMode & O_EXCL) != 0 && !created)
+		return fail_fd(EEXIST);
+	if (info.is_link) {
+		// The caller routed the path, so a link is left only when it
+		// asked not to follow one: the descriptor is the link itself.
+		if ((openMode & kVfsNoTraverse) == 0 || knownDir)
+			return fail_fd(ELOOP);
+		int linkFd = add_vfs_node(Kind::Symlink, normal, vfs_node_dev(), id);
+		if (linkFd >= 0)
+			remember_node(vfs_node_dev(), static_cast<ino_t>(id), normal);
+		return linkFd;
+	}
 	if (knownDir && !info.is_dir)
 		return B_NOT_A_DIRECTORY;
 	if ((openMode & O_DIRECTORY) != 0 && !info.is_dir)
 		return fail_fd(ENOTDIR);
-	if ((openMode & O_CREAT) != 0 && (openMode & O_EXCL) != 0 && !created)
-		return fail_fd(EEXIST);
 	if ((openMode & O_TRUNC) != 0) {
 		if (info.is_dir)
 			return fail_fd(EISDIR);
@@ -1082,7 +1306,7 @@ vfs_stat_node(const Descriptor& descriptor, struct stat* stat)
 	int err = stat_unlocked(descriptor.vfs_file_id, &info);
 	if (err != 0)
 		return fail_status(err);
-	fill_node_stat(stat, descriptor.vfs_file_id, info.is_dir, info.size);
+	fill_node_stat(stat, descriptor.vfs_file_id, info);
 	return B_OK;
 }
 
@@ -1103,7 +1327,7 @@ vfs_stat_path(const std::string& path, struct stat* stat)
 	err = stat_unlocked(id, &info);
 	if (err != 0)
 		return fail_status(err);
-	fill_node_stat(stat, id, info.is_dir, info.size);
+	fill_node_stat(stat, id, info);
 	remember_node(vfs_node_dev(), static_cast<ino_t>(id), normal);
 	return B_OK;
 }

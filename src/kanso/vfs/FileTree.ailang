@@ -769,7 +769,7 @@ Function.FileTree_GetInfo {
         gate = FT_Gate(conn, file_id, "read")
         IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(0) }
         id_s = NumberToString(file_id)
-        r = FT_Text1(conn, "SELECT id, parent_id, name, type, blob_uuid, blob_size, owner, permissions FROM files WHERE id=$1", id_s)
+        r = FT_Text1(conn, "SELECT id, parent_id, name, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE id=$1", id_s)
         ReturnValue(r)
     }
 }

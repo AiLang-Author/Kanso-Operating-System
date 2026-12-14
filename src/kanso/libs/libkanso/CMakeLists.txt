@@ -49,7 +49,9 @@ if(KANSO_BUILD_TESTS AND TARGET GTest::gtest_main)
 	target_link_libraries(libkanso_tests PRIVATE kanso GTest::gtest_main)
 	target_compile_options(libkanso_tests PRIVATE -Wall -Wextra -Wno-multichar)
 	include(GoogleTest)
-	gtest_discover_tests(libkanso_tests)
+	# VfsSession tests serve the one abstract name libkanso dials,
+	# \0kanso/filetree: two at once would answer each other's requests.
+	gtest_discover_tests(libkanso_tests PROPERTIES RESOURCE_LOCK kanso_filetree_socket)
 
 	# Replicant probe: a real kanso_port_program app, not a libkanso source.
 	# GLOB_RECURSE also matches image/tests/probe and image/tests/repl;
