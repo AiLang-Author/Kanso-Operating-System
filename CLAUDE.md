@@ -36,6 +36,14 @@ config/             # Buildroot defconfig, CMake toolchain files
 
 ## Rules
 
+### DEV MODE bypasses FileTree
+`kanso.dev` on the kernel command line (passed only by the QEMU dev loop's
+`run-qemu.sh`) makes `kanso-home-setup` link agent state (`.claude`,
+`.grok`, `.local/bin`, ...) from `/users/<name>` into ext4
+`/data/users/<name>`. Those links bypass FileTree's gate, catalog and row
+security. Never make a shipped boot pass `kanso.dev`, and never build on
+those links as if they were FileTree. See `docs/plan/FILETREE_KERNEL_VIEW.md`.
+
 ### Never modify the submodules
 `src/haiku-upstream/` and `src/linux-upstream/` are read-only references.
 Never commit changes inside them. Read from them, write to `src/kanso/`.

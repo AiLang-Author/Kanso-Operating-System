@@ -5,11 +5,17 @@
 # Tracker shows (docs/plan/FILETREE_KERNEL_VIEW.md, K4). AOS Init runs this
 # as the account each time it starts serving the account's mounts.
 #
-# 1. Programs and their state stay on ext4 in /data/users/NAME: .claude,
-#    .grok, .local/bin (which needs exec; /users is noexec) and any other
-#    dot entry there. The home links to each one it does not already
-#    hold. .local and .local/share are folders of the home, so the trash,
-#    .local/share/Trash, keeps trashed documents in FileTree.
+# 1. DEV MODE ONLY (kanso.dev on the kernel command line, which the QEMU
+#    dev loop's run-qemu.sh passes): programs and their state stay on ext4
+#    in /data/users/NAME: .claude, .grok, .local/bin (which needs exec;
+#    /users is noexec) and any other dot entry there. The home links to
+#    each one it does not already hold. THOSE LINKS BYPASS FILETREE: what
+#    is behind them is plain ext4 with Unix permissions, outside the
+#    catalog, its row security and its change notices. Without kanso.dev
+#    no link is made, and links an earlier dev boot made are removed (the
+#    data stays in /data/users/NAME). .local and .local/share are folders
+#    of the home either way, so the trash, .local/share/Trash, keeps
+#    trashed documents in FileTree.
 # 2. Documents left in /data/users/NAME (anything without a leading dot)
 #    are copied into the home once, attributes included, never over a name
 #    the home already has. The originals then move to
@@ -18,8 +24,10 @@
 set -u
 name=${1:?account name}
 case "$name" in */*|.*|"") exit 2 ;; esac
-data=/data/users/$name
-home=/users/$name
+# Tests point these elsewhere; Init leaves them unset.
+data=${KANSO_HOME_DATA:-/data/users}/$name
+home=${KANSO_HOME_ROOT:-/users}/$name
+cmdline=${KANSO_CMDLINE:-/proc/cmdline}
 
 # The server for this account has just started: wait for the home.
 i=0
@@ -30,7 +38,24 @@ done
 [ -d "$home" ] || { echo "kanso-home-setup: $home is not there" >&2; exit 1; }
 [ -d "$data" ] || exit 0
 
-mkdir -p "$data/.local/bin" "$data/.local/share"
+# DEV MODE: kanso.dev on the kernel command line.
+dev=0
+for word in $(cat "$cmdline" 2>/dev/null); do
+	[ "$word" = kanso.dev ] && dev=1
+done
+if [ "$dev" = 1 ]; then
+	echo "kanso-home-setup: DEV MODE (kanso.dev): $home links agent state into $data; those links bypass FileTree" >&2
+	mkdir -p "$data/.local/bin" "$data/.local/share"
+fi
+
+# unlink_data FOLDER: removes the links in FOLDER that point into $data,
+# the ones a dev boot made. What they point at stays.
+unlink_data() {
+	for link in "$1"/.[!.]* "$1"/..?* "$1"/*; do
+		[ -L "$link" ] || continue
+		case "$(readlink "$link")" in "$data"/*) rm "$link" ;; esac
+	done
+}
 
 # link_entries FROM TO SKIP: a link in folder TO for each entry of FROM that
 # TO does not hold already, but SKIP.
@@ -55,21 +80,27 @@ real_folder() {
 	[ -d "$1" ] || mkdir "$1"
 }
 
-# Dot entries of /data/users/NAME, but .local, which holds .local/share/
-# Trash: trashed documents stay in FileTree. Its other entries (bin, the
-# programs' own folders under share) are links like the rest.
-for src in "$data"/.[!.]* "$data"/..?*; do
-	[ -e "$src" ] || [ -L "$src" ] || continue
-	base=${src##*/}
-	case "$base" in .moved-to-filetree|.local) continue ;; esac
-	if [ ! -e "$home/$base" ] && [ ! -L "$home/$base" ]; then
-		ln -s "$src" "$home/$base" \
-			|| echo "kanso-home-setup: cannot link $home/$base" >&2
-	fi
-done
 real_folder "$home/.local" && real_folder "$home/.local/share" || exit 1
-link_entries "$data/.local" "$home/.local" share
-link_entries "$data/.local/share" "$home/.local/share" Trash
+if [ "$dev" = 1 ]; then
+	# Dot entries of /data/users/NAME, but .local, which holds .local/share/
+	# Trash: trashed documents stay in FileTree. Its other entries (bin, the
+	# programs' own folders under share) are links like the rest.
+	for src in "$data"/.[!.]* "$data"/..?*; do
+		[ -e "$src" ] || [ -L "$src" ] || continue
+		base=${src##*/}
+		case "$base" in .moved-to-filetree|.local) continue ;; esac
+		if [ ! -e "$home/$base" ] && [ ! -L "$home/$base" ]; then
+			ln -s "$src" "$home/$base" \
+				|| echo "kanso-home-setup: cannot link $home/$base" >&2
+		fi
+	done
+	link_entries "$data/.local" "$home/.local" share
+	link_entries "$data/.local/share" "$home/.local/share" Trash
+else
+	unlink_data "$home"
+	unlink_data "$home/.local"
+	unlink_data "$home/.local/share"
+fi
 # A trash an earlier run made on ext4, still empty, goes.
 rmdir "$data/.local/share/Trash/files" "$data/.local/share/Trash/info" \
 	"$data/.local/share/Trash" 2>/dev/null

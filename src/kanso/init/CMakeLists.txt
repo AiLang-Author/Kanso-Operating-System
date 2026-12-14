@@ -64,6 +64,7 @@ if(EXISTS "${AILANG_COMPILER}")
             FileTreeServe.ailang
             FileTreeKernel.ailang
             FileTreeNotice.ailang
+            FileTreeGate.ailang
             Util.ailang
             Syscalls.ailang
             Seed.ailang
@@ -127,6 +128,7 @@ if(EXISTS "${AILANG_COMPILER}")
             tests/ftk_serve.ailang
             FileTreeKernel.ailang
             FileTreeNotice.ailang
+            FileTreeGate.ailang
             VFS_Schema.ailang
             Login.ailang
             Util.ailang
@@ -147,6 +149,7 @@ if(EXISTS "${AILANG_COMPILER}")
             tests/ftsrv_serve.ailang
             FileTreeServe.ailang
             FileTreeNotice.ailang
+            FileTreeGate.ailang
             Control.ailang
             Util.ailang
             Syscalls.ailang
@@ -180,4 +183,12 @@ if(EXISTS "${AILANG_COMPILER}")
     endif()
 else()
     message(STATUS "ailang.x not found at ${AILANG_COMPILER}; skipping Kanso init")
+endif()
+
+# kanso-home-setup in dev mode (kanso.dev) and without it.
+if(KANSO_BUILD_TESTS)
+    add_test(
+        NAME init_home_setup
+        COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tests/home_setup_test.sh"
+                "${CMAKE_SOURCE_DIR}/scripts/kanso-home-setup.sh")
 endif()

@@ -1,0 +1,81 @@
+// FileTreeGate.ailang
+// The one gate of FileTree's two doors: the socket Kanso apps use
+// (FileTreeServe) and the kernel view Linux programs use
+// (FileTreeKernel). Both ask FtGate_Who and nothing else, so the doors
+// cannot disagree about who is let in (FILETREE_KERNEL_VIEW.md, "Who is
+// asking"). What a caller may then touch is the account's Postgres role
+// and its row security, the same for both doors.
+//
+// FtGate_Who answers:
+//   0  refused: any other uid, a caller with no pid, or a mount namespace
+//      that cannot be read (the caller is gone, or /proc is hidden)
+//   1  root or the signed-in account, in the server's mount namespace
+//   2  root or the signed-in account, in another mount namespace: a jail.
+//      The socket refuses it. The kernel view answers it for the jail's
+//      share only (FtK_InScope).
+// An account uid of 0 or less means no account is signed in: root alone.
+
+LibraryImport.StringUtils
+
+Import.Syscalls
+Import.Util
+
+FixedPool.FtGate {
+    "REFUSED": Initialize=0
+    "HOST":    Initialize=1
+    "JAIL":    Initialize=2
+    "NS_LEN":  Initialize=64
+}
+
+// readlink of a mount-namespace link into buf; its length, or <= 0.
+Function.FtGate_Ns {
+    Input: path: Address
+    Input: buf: Address
+    Output: Integer
+    Body: {
+        MemorySet(buf, 0, FtGate.NS_LEN)
+        n = SystemCall(RkSys.SYS_READLINK, path, buf, Subtract(FtGate.NS_LEN, 1))
+        ReturnValue(n)
+    }
+}
+
+// 1 when uid is root or the signed-in account.
+Function.FtGate_Uid {
+    Input: uid: Integer
+    Input: account: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(uid, 0) ThenBlock: { ReturnValue(1) }
+        IfCondition LessEqual(account, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(uid, account) ThenBlock: { ReturnValue(1) }
+        ReturnValue(0)
+    }
+}
+
+Function.FtGate_Who {
+    Input: uid: Integer
+    Input: pid: Integer
+    Input: account: Integer
+    Output: Integer
+    Body: {
+        known = FtGate_Uid(uid, account)
+        IfCondition EqualTo(known, 0) ThenBlock: { ReturnValue(FtGate.REFUSED) }
+        IfCondition LessEqual(pid, 0) ThenBlock: { ReturnValue(FtGate.REFUSED) }
+        selfb = Allocate(FtGate.NS_LEN)
+        peerb = Allocate(FtGate.NS_LEN)
+        sn = FtGate_Ns("/proc/self/ns/mnt", selfb)
+        ps = NumberToString(pid)
+        head = StringConcat("/proc/", ps)
+        path = StringConcat(head, "/ns/mnt")
+        pn = FtGate_Ns(path, peerb)
+        verdict = FtGate.REFUSED
+        IfCondition And(GreaterThan(sn, 0), GreaterThan(pn, 0)) ThenBlock: {
+            verdict = FtGate.JAIL
+            same = Rk_StrEq(selfb, peerb)
+            IfCondition EqualTo(same, 1) ThenBlock: { verdict = FtGate.HOST }
+        }
+        Deallocate(selfb, FtGate.NS_LEN)
+        Deallocate(peerb, FtGate.NS_LEN)
+        ReturnValue(verdict)
+    }
+}

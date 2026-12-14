@@ -35,6 +35,7 @@ Import.Login
 Import.OS.FileTree
 Import.OS.FileTreeEdit
 Import.FileTreeNotice
+Import.FileTreeGate
 
 FixedPool.FtK {
     "users_fd":    Initialize=0, CanChange=True
@@ -45,7 +46,6 @@ FixedPool.FtK {
     "uid":         Initialize=0, CanChange=True
     "inbuf":       Initialize=0, CanChange=True
     "outbuf":      Initialize=0, CanChange=True
-    "selfns":      Initialize=0, CanChange=True
     "started":     Initialize=0, CanChange=True
     "child":       Initialize=0, CanChange=True
     "stop_r":      Initialize=0, CanChange=True
@@ -66,7 +66,6 @@ FixedPool.FtKConst {
     "MAX_WRITE": Initialize=131072
     "HDR":       Initialize=40
     "OUT_HDR":   Initialize=16
-    "NS_LEN":    Initialize=64
 }
 
 // errno values the replies use.
@@ -299,53 +298,12 @@ Function.FtK_Reply {
 }
 
 // ---------------------------------------------------------------------------
-// Who is asking
+// Who is asking: FtGate_Who (FileTreeGate.ailang), shared with the socket
 // ---------------------------------------------------------------------------
 
-// readlink of /proc/<pid>/ns/mnt into buf; returns its length or <= 0.
-Function.FtK_NsOf {
-    Input: pid: Integer
-    Input: buf: Address
-    Output: Integer
-    Body: {
-        MemorySet(buf, 0, FtKConst.NS_LEN)
-        ps = NumberToString(pid)
-        a = StringConcat("/proc/", ps)
-        path = StringConcat(a, "/ns/mnt")
-        n = SystemCall(RkSys.SYS_READLINK, path, buf, Subtract(FtKConst.NS_LEN, 1))
-        ReturnValue(n)
-    }
-}
-
-// 1 when the caller may use the view: uid 0 or the signed-in account,
-// in the server's (Init's) mount namespace. 2 when it is uid 0 or the
-// account in another mount namespace (a jail): FtK_InScope then decides
-// each request. 0 otherwise.
-Function.FtK_Allowed {
-    Input: uid: Integer
-    Input: pid: Integer
-    Output: Integer
-    Body: {
-        ok = 0
-        IfCondition EqualTo(uid, 0) ThenBlock: { ok = 1 }
-        IfCondition EqualTo(uid, FtK.uid) ThenBlock: { ok = 1 }
-        IfCondition EqualTo(ok, 0) ThenBlock: { ReturnValue(0) }
-        IfCondition LessEqual(pid, 0) ThenBlock: { ReturnValue(0) }
-        buf = Allocate(FtKConst.NS_LEN)
-        n = FtK_NsOf(pid, buf)
-        same = 0
-        IfCondition GreaterThan(n, 0) ThenBlock: {
-            same = Rk_StrEq(buf, FtK.selfns)
-        }
-        Deallocate(buf, FtKConst.NS_LEN)
-        IfCondition EqualTo(same, 1) ThenBlock: { ReturnValue(1) }
-        ReturnValue(2)
-    }
-}
-
 // A jail reaches the view only through its share: the account's
-// Downloads folder, bound into the jail by kanso-jaild from a descriptor
-// opened outside it. 1 when the request touches nothing but that folder
+// Downloads folder, a mount kanso-jaild cloned outside the jail and
+// attached inside it. 1 when the request touches nothing but that folder
 // and what is inside it (for a rename, the target folder too), or is
 // STATFS, which tells volume totals only. The jail's mount namespace
 // already holds nothing else; this is the server holding the same line.
@@ -1621,8 +1579,8 @@ Function.FtK_Handle {
             FtK_Reply(fd, unique, 0, 0)
             ReturnValue(-1)
         }
-        allowed = FtK_Allowed(uid, pid)
-        IfCondition EqualTo(allowed, 2) ThenBlock: {
+        allowed = FtGate_Who(uid, pid, FtK.uid)
+        IfCondition EqualTo(allowed, FtGate.JAIL) ThenBlock: {
             allowed = FtK_InScope(op, node, root)
         }
         IfCondition EqualTo(allowed, 0) ThenBlock: {
@@ -1694,8 +1652,6 @@ Function.FtK_Serve {
     Body: {
         FtK.inbuf = Allocate(FtKConst.IN_SIZE)
         FtK.outbuf = Allocate(FtKConst.OUT_SIZE)
-        FtK.selfns = Allocate(FtKConst.NS_LEN)
-        FtK_NsOf(SystemCall(RkSys.SYS_GETPID, 0, 0, 0), FtK.selfns)
         FtK.started = FtK_WallSecs()
         pfd = Allocate(24)
         running = 1

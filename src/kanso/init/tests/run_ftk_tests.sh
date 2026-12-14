@@ -408,6 +408,22 @@ if [ -n "$SOCKSERVER" ]; then
         sleep 0.1
     done
     grep -q "ftsrv: ready" "$WORKDIR/sock.log" || { cat "$WORKDIR/sock.log" >&2; fail "socket server start"; }
+    # One gate for both doors (FtGate_Who): the same caller in another
+    # mount namespace that the mount answers only inside a share is
+    # refused outright by the socket.
+    if unshare -rm true 2>/dev/null; then
+        cat >"$WORKDIR/ask.py" <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(b"\0" + sys.argv[1].encode()); s.sendall(b"STAT 1\n")
+print(s.recv(100).decode().strip())
+PY
+        out=$($T python3 -I "$WORKDIR/ask.py" "${SOCKNAME#@}")
+        [ "${out#STAT}" != "$out" ] || fail "socket from the host namespace: $out"
+        out=$($T unshare -rm python3 -I "$WORKDIR/ask.py" "${SOCKNAME#@}")
+        [ "$out" = "ERR permission" ] || fail "socket from another mount namespace: $out"
+        pass "one gate: the socket refuses another mount namespace"
+    fi
     $T python3 -I - "${SOCKNAME#@}" <<'PY' || fail "socket links"
 import socket, sys
 name = b"\0" + sys.argv[1].encode()

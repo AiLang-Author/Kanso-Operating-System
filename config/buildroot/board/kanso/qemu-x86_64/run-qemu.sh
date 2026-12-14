@@ -48,6 +48,11 @@
 #   and a monitor socket (screendump).
 # SSH: ssh -p 2223 root@127.0.0.1   (2222 belonged to the old Kanso guest)
 #
+# DEV MODE: kanso.dev on the append line below. With it, kanso-home-setup
+# links agent state (.claude, .grok, .local/bin, ...) from /users/<name>
+# into ext4 /data/users/<name>, which BYPASSES FILETREE. Firmware boots
+# (run-firmware.sh, real PCs) use the built-in command line: no kanso.dev.
+#
 # PID 1 is /sbin/init (the AOS Init fork). There is no init= on the append
 # line below, so the kernel uses that default. To skip it and get a shell
 # instead, add init=/bin/sh to -append. /bin/sh is BusyBox. Do not set
@@ -255,7 +260,7 @@ exec qemu-system-x86_64 $ACCEL \
 	-kernel "$KERNEL" \
 	-drive file="$ROOTFS",format=raw,if=virtio \
 	$EXTRA_DRIVES \
-	-append "root=/dev/vda rw console=ttyS0,115200 quiet loglevel=0 vt.global_cursor_default=0 amdgpu.si_support=1 amdgpu.cik_support=1 radeon.si_support=0 radeon.cik_support=0" \
+	-append "root=/dev/vda rw kanso.dev console=ttyS0,115200 quiet loglevel=0 vt.global_cursor_default=0 amdgpu.si_support=1 amdgpu.cik_support=1 radeon.si_support=0 radeon.cik_support=0" \
 	-global PIIX4_PM.disable_s3=0 -global PIIX4_PM.disable_s4=0 \
 	$DISPLAY_OPTS \
 	-device virtio-keyboard-pci $POINTER \

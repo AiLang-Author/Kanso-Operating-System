@@ -3,6 +3,19 @@
 Status: design, for review. Nothing here is built yet.
 Kernel option: `CONFIG_FUSE_FS=y` in `linux-sandbox.fragment`.
 
+> **DEV MODE BYPASSES FILETREE.** When the kernel command line has
+> `kanso.dev` (the QEMU dev loop's `run-qemu.sh` passes it; firmware boots
+> and real PCs do not), `kanso-home-setup` links each dot entry of
+> `/data/users/<name>` (`.claude`, `.grok`, `.cache`, `.local/bin`,
+> `.local/state`, ...) from `/users/<name>`. What is behind those links is
+> plain ext4 with Unix permissions: no catalog row, no row security, no
+> change notices, no FileTree gate. It exists so the CLI agents keep
+> their state and executables while FileTree is built. It is announced on
+> the console at every session start ("DEV MODE (kanso.dev)"). Without
+> `kanso.dev` no such link is made and the ones a dev boot left are
+> removed; agent state then lives in FileTree like any document (noexec).
+> Do not ship an image whose boot passes `kanso.dev`.
+
 ## The rule
 
 Every access to a document goes through FileTree. That includes bash, git,
@@ -87,10 +100,16 @@ Init ── forks ──> kanso-filetree-fuse (AILang, FileTree library linked i
 `fuse_in_header` carries the caller's `uid`, `gid` and `pid`. For each
 request:
 
-1. `uid` must be 0 or the signed-in account, as on the socket.
-2. The caller must be in Init's mount namespace (`/proc/<pid>/ns/mnt`),
-   as `FtSrv_SameMount` checks today. A jailed process sees no `/users`
-   unless its jail grants a path, and then through its own capability.
+1. `FtGate_Who` (`init/FileTreeGate.ailang`) decides who is asking. It is
+   the only door check, and the socket calls the same function: `uid` 0
+   or the signed-in account, from Init's mount namespace
+   (`/proc/<pid>/ns/mnt`). Another uid, no pid, or a namespace that
+   cannot be read is refused. Root or the account from another namespace
+   is a jail: the socket refuses it; the kernel view answers it inside
+   the jail's share only (`FtK_InScope`). Do not add a second door check
+   anywhere: change this one.
+2. A jailed process sees no `/users` unless its jail grants a path, and
+   then through the cloned share mount kanso-jaild attaches.
 3. `FT_Gate(conn, id, "read" | "write")` decides, as for Kanso apps.
 
 A denied lookup answers `ENOENT` where FileTree hides the node (sandbox
@@ -170,16 +189,17 @@ this, most of it the same Trash and MIME-folder lookups per item.
   move in like the rest. The mount gets `noexec,nosuid,nodev`: documents
   are not programs.
 - Per-account tool installs (`~/.local/bin`, Grok's and Claude's own
-  folders) need exec. They live in `/data/users/<name>/.local`, outside
-  the document tree. That folder holds programs and their state, not
-  documents.
+  folders) need exec. In dev mode only (see the top of this note) they
+  live in `/data/users/<name>/.local`, outside the document tree and
+  outside FileTree's checks. Without dev mode there is no per-account
+  exec: tools are system-installed.
 
 ## Agents and the rest of the filesystem
 
 The mount makes documents reachable only through FileTree. Claude Code and
 Grok stay unjailed (decided 2026-12-13): they are trusted development
 tools and reach whatever else their uid can, such as `/tmp`, the system
-files and `/data/users/<name>/.local`. Their documents go through
+files and, in dev mode only, `/data/users/<name>/.local`. Their documents go through
 FileTree like everyone's. A jailed agent view (the jail's mount namespace
 with the document mount granted) is outside phases K1–K5.
 
@@ -201,7 +221,8 @@ pipe; a notifier process Init forks and restarts writes
 folder lock the server must first release). Folders list `.` and `..` and
 report a link count of 1. Terminal's `HOME` is `/users/<name>` when the
 view answers. `kanso-home-setup`, run by Init as the account, links each
-dot entry of `/data/users/<name>` from the home and moves documents in
+dot entry of `/data/users/<name>` from the home (DEV MODE only,
+`kanso.dev`; otherwise it removes such links) and moves documents in
 once (originals kept in `.moved-to-filetree/<time>`), Downloads too.
 `.local` and `.local/share` are folders
 of the home with links inside, so the trash (`.local/share/Trash`) holds

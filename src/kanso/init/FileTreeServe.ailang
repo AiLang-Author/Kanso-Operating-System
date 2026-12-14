@@ -33,9 +33,10 @@
 // and may contain spaces. A blob or attribute above 1 MiB is ERR.
 // A directory listing stops at 4096 children.
 //
-// The peer must be uid 0 or the signed-in account's uid, and in this
-// process's mount namespace. The connection is the session's role. A
-// jailed process is uid 0 too, so a different mount namespace is refused.
+// Who may ask is FtGate_Who (FileTreeGate.ailang), the gate the kernel
+// view uses too: uid 0 or the signed-in account, in this process's mount
+// namespace. A jailed process is uid 0 too, so another mount namespace is
+// refused here. The connection is the session's role.
 //
 // Disk decryption and pgcrypto unwrap are not this file. Init_Handoff
 // is the seam. They run before the connection this server uses.
@@ -50,6 +51,7 @@ Import.Util
 Import.OS.FileTree
 Import.OS.FileTreeEdit
 Import.FileTreeNotice
+Import.FileTreeGate
 
 Function.FtSrv_Utoa {
     Input: n: Integer
@@ -352,24 +354,6 @@ Function.FtSrv_Peer {
     }
 }
 
-Function.FtSrv_Link {
-    Input: path: Address
-    Input: buf: Address
-    Input: cap: Integer
-    Output: Integer
-    Body: {
-        n = SystemCall(RkSys.SYS_READLINK, path, buf, cap)
-        IfCondition LessThan(n, 0) ThenBlock: {
-            ReturnValue(-1)
-        }
-        IfCondition GreaterEqual(n, cap) ThenBlock: {
-            ReturnValue(-1)
-        }
-        WRMEM_8(buf, n, 0)
-        ReturnValue(n)
-    }
-}
-
 // Copies src at dest[at] and returns the new end. The loop variable is
 // the only index: a second counter in the same loop is not written back,
 // so every byte would land on the first slot and the path would stay
@@ -388,49 +372,6 @@ Function.FtSrv_Append {
             i = Add(i, 1)
         }
         ReturnValue(Add(at, n))
-    }
-}
-
-Function.FtSrv_ProcNs {
-    Input: pid: Integer
-    Input: buf: Address
-    Body: {
-        MemorySet(buf, 0, 64)
-        at = FtSrv_Append(buf, 0, "/proc/")
-        digs = Allocate(24)
-        MemorySet(digs, 0, 24)
-        nd = FtSrv_Utoa(pid, digs)
-        WRMEM_8(digs, nd, 0)
-        at = FtSrv_Append(buf, at, digs)
-        Deallocate(digs, 24)
-        at = FtSrv_Append(buf, at, "/ns/mnt")
-        WRMEM_8(buf, at, 0)
-    }
-}
-
-Function.FtSrv_SameMount {
-    Input: pid: Integer
-    Output: Integer
-    Body: {
-        selfb = Allocate(64)
-        peerb = Allocate(64)
-        path = Allocate(64)
-        MemorySet(selfb, 0, 64)
-        MemorySet(peerb, 0, 64)
-        MemorySet(path, 0, 64)
-        sn = FtSrv_Link("/proc/self/ns/mnt", selfb, 63)
-        FtSrv_ProcNs(pid, path)
-        pn = FtSrv_Link(path, peerb, 63)
-        same = 0
-        IfCondition GreaterThan(sn, 0) ThenBlock: {
-            IfCondition EqualTo(sn, pn) ThenBlock: {
-                same = Rk_StrEq(selfb, peerb)
-            }
-        }
-        Deallocate(selfb, 64)
-        Deallocate(peerb, 64)
-        Deallocate(path, 64)
-        ReturnValue(same)
     }
 }
 
@@ -1651,16 +1592,13 @@ Function.FtSrv_Accept {
         pid = RDMEM_32(cred, 0)
         uid = RDMEM_32(cred, 4)
         Deallocate(cred, 8)
-        allowed = 0
+        // The socket answers the host namespace only: a jail (JAIL) is
+        // refused here, its share is the kernel view's.
+        who = FtGate.REFUSED
         IfCondition EqualTo(ok, 1) ThenBlock: {
-            IfCondition EqualTo(uid, 0) ThenBlock: {
-                allowed = FtSrv_SameMount(pid)
-            }
-            IfCondition And(GreaterThan(session_uid, 0), EqualTo(uid, session_uid)) ThenBlock: {
-                allowed = FtSrv_SameMount(pid)
-            }
+            who = FtGate_Who(uid, pid, session_uid)
         }
-        IfCondition EqualTo(allowed, 0) ThenBlock: {
+        IfCondition NotEqual(who, FtGate.HOST) ThenBlock: {
             FtSrv_Write(client, "ERR permission\n")
             SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
             ReturnValue(0)
