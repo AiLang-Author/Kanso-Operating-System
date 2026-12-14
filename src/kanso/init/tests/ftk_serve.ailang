@@ -5,7 +5,7 @@
 // and serves it with FtK_Serve as the /users mount:
 //
 //   /users/tester/Desktop/hello.txt   "hello kanso\n", attribute
-//                                     user.kanso.note = "keep me"
+//                                     META:note = "keep me"
 //   /users/tester/Desktop/big.bin     300000 bytes, byte i = i mod 251
 //   /users/tester/Documents/          empty folder
 //
@@ -77,7 +77,7 @@ SubRoutine.Main {
     hello = FileTree_Lookup(conn, desk, "hello.txt")
     IfCondition EqualTo(hello, 0) ThenBlock: {
         hid = FileTree_CreateFile(conn, desk, "hello.txt", "hello kanso\n", 12, 0)
-        FileTree_SetAttr(conn, hid, "user.kanso.note", 1129534035, "keep me", 7)
+        FileTree_SetAttr(conn, hid, "META:note", 1129534546, "keep me", 7)
     }
     big = FileTree_Lookup(conn, desk, "big.bin")
     IfCondition EqualTo(big, 0) ThenBlock: {

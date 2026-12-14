@@ -11,8 +11,9 @@
 //
 // K1 reads: LOOKUP, GETATTR, OPEN, OPENDIR, READ, READDIR, STATFS.
 // K2 writes: CREATE, WRITE, SETATTR, MKDIR, UNLINK, RMDIR, RENAME,
-// RENAME2, FSYNC. Hard links, device nodes and (until K3) symlinks answer
-// EPERM.
+// RENAME2, FSYNC.
+// K3: SYMLINK, READLINK, and GETXATTR, SETXATTR, LISTXATTR, REMOVEXATTR
+// on file_attributes. Hard links and device nodes answer EPERM.
 //
 // Every request passes FileTree's gate on the child's connection. The
 // caller (fuse_in_header uid and pid) must be uid 0 or the signed-in
@@ -77,6 +78,25 @@ FixedPool.FtKErr {
     "EROFS":   Initialize=30
     "ENOSYS":  Initialize=38
     "ENOTEMPTY": Initialize=39
+    "E2BIG":   Initialize=7
+    "ERANGE":  Initialize=34
+    "ENAMETOOLONG": Initialize=36
+    "ENODATA": Initialize=61
+    "EOPNOTSUPP": Initialize=95
+}
+
+// Extended attributes. A Kanso attribute is user.kanso.<mangled name> with
+// a native-endian uint32 type code before its bytes, exactly as on ext4
+// (docs/plan/FILESYSTEM_LAYOUT.md), so cp --preserve=xattr and rsync -X
+// carry attributes between the two. Any other user.* name is stored under
+// its own name as B_RAW_TYPE bytes.
+FixedPool.FtKX {
+    "PREFIX_LEN": Initialize=11
+    "NAME_MAX":   Initialize=255
+    "VALUE_MAX":  Initialize=65536
+    "RAW_TYPE":   Initialize=1380013908
+    "CREATE":     Initialize=1
+    "REPLACE":    Initialize=2
 }
 
 // fuse_setattr_in valid bits, and utimensat's special nanoseconds.
@@ -154,6 +174,17 @@ Function.FtK_WallSecs {
     }
 }
 
+// 1 when the row is a symbolic link.
+Function.FtK_IsLink {
+    Input: row: Integer
+    Output: Integer
+    Body: {
+        kind = Hash.Get(row, "type")
+        IfCondition EqualTo(kind, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(StringStartsWith(kind, "symlink"))
+    }
+}
+
 // The blob's modification time in seconds; FileTree writes the blob, so it
 // is the file's. 0 when the blob is missing.
 Function.FtK_BlobTime {
@@ -201,6 +232,14 @@ Function.FtK_PutAttr {
         IfCondition EqualTo(isdir, 0) ThenBlock: {
             bt = FtK_BlobTime(row)
             IfCondition GreaterThan(bt, 0) ThenBlock: { t = bt }
+        }
+        islink = FtK_IsLink(row)
+        IfCondition EqualTo(islink, 1) ThenBlock: {
+            // S_IFLNK 0777; the size is the target's length.
+            mode = 41471
+            size = 0
+            target = Hash.Get(row, "link_target")
+            IfCondition NotEqual(target, 0) ThenBlock: { size = StringLength(target) }
         }
         WRMEM_64(dst, 0, ino)
         WRMEM_64(dst, 8, size)
@@ -523,6 +562,8 @@ Function.FtK_PutDirent {
         dtype = 8
         isdir = FtK_IsDir(row)
         IfCondition EqualTo(isdir, 1) ThenBlock: { dtype = 4 }
+        islink = FtK_IsLink(row)
+        IfCondition EqualTo(islink, 1) ThenBlock: { dtype = 10 }
         MemorySet(dst, 0, size)
         WRMEM_64(dst, 0, FtK_Ino(id, root))
         WRMEM_64(dst, 8, Add(index, 1))
@@ -943,6 +984,393 @@ Function.FtK_DoFsync {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Symbolic links (K3)
+// ---------------------------------------------------------------------------
+
+// SYMLINK: the new name, a zero byte, then the target.
+Function.FtK_DoSymlink {
+    Input: fd: Integer
+    Input: unique: Integer
+    Input: node: Integer
+    Input: root: Integer
+    Body: {
+        name = Add(FtK.inbuf, FtKConst.HDR)
+        target = Add(name, Add(StringLength(name), 1))
+        tlen = StringLength(target)
+        IfCondition Or(EqualTo(tlen, 0), GreaterThan(tlen, 4095)) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.EINVAL, 0)
+            ReturnValue(0)
+        }
+        parent = FtK_Id(node, root)
+        err = FtK_NameFree(parent, name)
+        IfCondition NotEqual(err, 0) ThenBlock: {
+            FtK_Reply(fd, unique, err, 0)
+            ReturnValue(0)
+        }
+        id = FileTree_CreateLink(FtK.conn, parent, name, target)
+        IfCondition EqualTo(id, 0) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.EACCES, 0)
+            ReturnValue(0)
+        }
+        FtK_EntryReply(fd, unique, id, root, 0)
+        ReturnValue(0)
+    }
+}
+
+Function.FtK_DoReadlink {
+    Input: fd: Integer
+    Input: unique: Integer
+    Input: node: Integer
+    Input: root: Integer
+    Body: {
+        id = FtK_Id(node, root)
+        body = Add(FtK.outbuf, FtKConst.OUT_HDR)
+        n = FileTree_ReadLink(FtK.conn, id, body, 4096)
+        IfCondition LessThan(n, 0) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.EINVAL, 0)
+            ReturnValue(0)
+        }
+        FtK_Reply(fd, unique, 0, n)
+        ReturnValue(0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Extended attributes (K3)
+// ---------------------------------------------------------------------------
+
+// The FileTree attribute name for xattr name xname, written to out (at
+// least 256 bytes). Returns 1 for a Kanso attribute (user.kanso., name
+// demangled), 2 for another user.* name (kept whole), 0 for any other
+// namespace, -1 for a Kanso name that does not demangle.
+Function.FtK_XName {
+    Input: xname: Address
+    Input: out: Address
+    Output: Integer
+    Body: {
+        n = StringLength(xname)
+        IfCondition GreaterThan(n, FtKX.NAME_MAX) ThenBlock: { ReturnValue(-1) }
+        isuser = StringStartsWith(xname, "user.")
+        IfCondition EqualTo(isuser, 0) ThenBlock: { ReturnValue(0) }
+        iskanso = StringStartsWith(xname, "user.kanso.")
+        IfCondition EqualTo(iskanso, 0) ThenBlock: {
+            MemoryCopy(out, xname, Add(n, 1))
+            ReturnValue(2)
+        }
+        i = FtKX.PREFIX_LEN
+        o = 0
+        WhileLoop LessThan(i, n) {
+            b = RDMEM_8(xname, i)
+            IfCondition EqualTo(b, 37) ThenBlock: {
+                nb = RDMEM_8(xname, Add(i, 1))
+                IfCondition EqualTo(nb, 37) ThenBlock: { b = 37 }
+                IfCondition EqualTo(nb, 92) ThenBlock: { b = 47 }
+                IfCondition And(NotEqual(nb, 37), NotEqual(nb, 92)) ThenBlock: { ReturnValue(-1) }
+                i = Add(i, 1)
+            }
+            WRMEM_8(out, o, b)
+            o = Add(o, 1)
+            i = Add(i, 1)
+        }
+        WRMEM_8(out, o, 0)
+        IfCondition EqualTo(o, 0) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(1)
+    }
+}
+
+// The xattr name for FileTree attribute name, at dst with its zero byte. A
+// name from Linux (user.*, not user.kanso.*) is listed as it is; every
+// other name is a Kanso one and gets the prefix and the mangling.
+// Returns the bytes written including the zero, or 0 when it would pass
+// 255 bytes (such a name is not listed).
+Function.FtK_XNameOf {
+    Input: name: Address
+    Input: dst: Address
+    Output: Integer
+    Body: {
+        n = StringLength(name)
+        isuser = StringStartsWith(name, "user.")
+        iskanso = StringStartsWith(name, "user.kanso.")
+        plain = 0
+        IfCondition And(EqualTo(isuser, 1), EqualTo(iskanso, 0)) ThenBlock: { plain = 1 }
+        IfCondition EqualTo(plain, 1) ThenBlock: {
+            IfCondition GreaterThan(n, FtKX.NAME_MAX) ThenBlock: { ReturnValue(0) }
+            MemoryCopy(dst, name, Add(n, 1))
+            ReturnValue(Add(n, 1))
+        }
+        MemoryCopy(dst, "user.kanso.", FtKX.PREFIX_LEN)
+        o = FtKX.PREFIX_LEN
+        i = 0
+        WhileLoop LessThan(i, n) {
+            b = RDMEM_8(name, i)
+            IfCondition EqualTo(b, 37) ThenBlock: {
+                WRMEM_8(dst, o, 37)
+                o = Add(o, 1)
+            }
+            IfCondition EqualTo(b, 47) ThenBlock: {
+                WRMEM_8(dst, o, 37)
+                o = Add(o, 1)
+                b = 92
+            }
+            WRMEM_8(dst, o, b)
+            o = Add(o, 1)
+            i = Add(i, 1)
+        }
+        IfCondition GreaterThan(o, FtKX.NAME_MAX) ThenBlock: { ReturnValue(0) }
+        WRMEM_8(dst, o, 0)
+        ReturnValue(Add(o, 1))
+    }
+}
+
+// Reply to a size-0 query (getxattr_out: the size, padding) or with
+// the bytes at body when they fit in asked.
+Function.FtK_SizedReply {
+    Input: fd: Integer
+    Input: unique: Integer
+    Input: asked: Integer
+    Input: have: Integer
+    Body: {
+        body = Add(FtK.outbuf, FtKConst.OUT_HDR)
+        IfCondition EqualTo(asked, 0) ThenBlock: {
+            MemorySet(body, 0, 8)
+            WRMEM_32(body, 0, have)
+            FtK_Reply(fd, unique, 0, 8)
+            ReturnValue(0)
+        }
+        IfCondition GreaterThan(have, asked) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.ERANGE, 0)
+            ReturnValue(0)
+        }
+        FtK_Reply(fd, unique, 0, have)
+        ReturnValue(0)
+    }
+}
+
+// GETXATTR: getxattr_in is size, padding; the name follows. The value
+// is built at the reply body even for a size query, to learn its length.
+Function.FtK_DoGetxattr {
+    Input: fd: Integer
+    Input: unique: Integer
+    Input: node: Integer
+    Input: root: Integer
+    Body: {
+        ib = FtK.inbuf
+        asked = RDMEM_32(ib, 40)
+        aname = Allocate(256)
+        kind = FtK_XName(Add(ib, 48), aname)
+        IfCondition LessEqual(kind, 0) ThenBlock: {
+            Deallocate(aname, 256)
+            FtK_Reply(fd, unique, FtKErr.EOPNOTSUPP, 0)
+            ReturnValue(0)
+        }
+        id = FtK_Id(node, root)
+        gate = FT_Gate(FtK.conn, id, "read")
+        body = Add(FtK.outbuf, FtKConst.OUT_HDR)
+        tc = Allocate(8)
+        MemorySet(tc, 0, 8)
+        head = 0
+        IfCondition EqualTo(kind, 1) ThenBlock: { head = 4 }
+        got = Subtract(0, 1)
+        vbuf = Add(body, head)
+        vmax = Subtract(FtKX.VALUE_MAX, head)
+        conn = FtK.conn
+        IfCondition EqualTo(gate, 1) ThenBlock: {
+            got = FileTree_GetAttr(conn, id, aname, vbuf, vmax, tc)
+        }
+        typecode = RDMEM_64(tc, 0)
+        Deallocate(tc, 8)
+        Deallocate(aname, 256)
+        IfCondition LessThan(got, 0) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.ENODATA, 0)
+            ReturnValue(0)
+        }
+        IfCondition EqualTo(kind, 1) ThenBlock: { WRMEM_32(body, 0, typecode) }
+        FtK_SizedReply(fd, unique, asked, Add(got, head))
+        ReturnValue(0)
+    }
+}
+
+// The errno SETXATTR's flags give for an attribute that exists (have 1)
+// or not (have 0): XATTR_CREATE wants none, XATTR_REPLACE wants one.
+Function.FtK_XFlagsErr {
+    Input: flags: Integer
+    Input: have: Integer
+    Output: Integer
+    Body: {
+        IfCondition And(EqualTo(have, 1), NotEqual(BitwiseAnd(flags, FtKX.CREATE), 0)) ThenBlock: { ReturnValue(FtKErr.EEXIST) }
+        IfCondition And(EqualTo(have, 0), NotEqual(BitwiseAnd(flags, FtKX.REPLACE), 0)) ThenBlock: { ReturnValue(FtKErr.ENODATA) }
+        ReturnValue(0)
+    }
+}
+
+// Stores one xattr value as a FileTree attribute: a Kanso value (kind 1)
+// is its type code and the bytes after it, any other value is B_RAW_TYPE
+// bytes. Straight-line on purpose: the same steps written as nested
+// conditional assignments inside FtK_DoSetxattr left the length holding a
+// stack address (AILang codegen). Returns 0 or an errno.
+Function.FtK_XStore {
+    Input: id: Integer
+    Input: aname: Address
+    Input: kind: Integer
+    Input: value: Address
+    Input: vsize: Integer
+    Output: Integer
+    Body: {
+        head = 0
+        typecode = FtKX.RAW_TYPE
+        IfCondition EqualTo(kind, 1) ThenBlock: {
+            head = 4
+            typecode = RDMEM_32(value, 0)
+        }
+        payload = Add(value, head)
+        plen = Subtract(vsize, head)
+        conn = FtK.conn
+        rc = FileTree_SetAttr(conn, id, aname, typecode, payload, plen)
+        IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(FtKErr.EIO) }
+        ReturnValue(0)
+    }
+}
+
+// SETXATTR: setxattr_in is size, flags; the name and its zero byte, then
+// the value.
+Function.FtK_DoSetxattr {
+    Input: fd: Integer
+    Input: unique: Integer
+    Input: node: Integer
+    Input: root: Integer
+    Body: {
+        ib = FtK.inbuf
+        vsize = RDMEM_32(ib, 40)
+        flags = RDMEM_32(ib, 44)
+        xname = Add(ib, 48)
+        value = Add(xname, Add(StringLength(xname), 1))
+        IfCondition GreaterThan(vsize, FtKX.VALUE_MAX) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.E2BIG, 0)
+            ReturnValue(0)
+        }
+        aname = Allocate(256)
+        kind = FtK_XName(xname, aname)
+        err = 0
+        IfCondition LessEqual(kind, 0) ThenBlock: { err = FtKErr.EOPNOTSUPP }
+        IfCondition And(EqualTo(kind, 1), LessThan(vsize, 4)) ThenBlock: { err = FtKErr.EINVAL }
+        id = FtK_Id(node, root)
+        IfCondition EqualTo(err, 0) ThenBlock: {
+            gate = FT_Gate(FtK.conn, id, "write")
+            IfCondition EqualTo(gate, 0) ThenBlock: { err = FtKErr.EACCES }
+        }
+        IfCondition EqualTo(err, 0) ThenBlock: {
+            st = FileTree_StatAttr(FtK.conn, id, aname, 0, 0)
+            have = 0
+            IfCondition EqualTo(st, 0) ThenBlock: { have = 1 }
+            err = FtK_XFlagsErr(flags, have)
+        }
+        IfCondition EqualTo(err, 0) ThenBlock: {
+            err = FtK_XStore(id, aname, kind, value, vsize)
+        }
+        Deallocate(aname, 256)
+        FtK_Reply(fd, unique, err, 0)
+        ReturnValue(0)
+    }
+}
+
+// LISTXATTR: every attribute's xattr name, each ending in a zero byte.
+Function.FtK_DoListxattr {
+    Input: fd: Integer
+    Input: unique: Integer
+    Input: node: Integer
+    Input: root: Integer
+    Body: {
+        asked = RDMEM_32(FtK.inbuf, 40)
+        id = FtK_Id(node, root)
+        gate = FT_Gate(FtK.conn, id, "read")
+        IfCondition EqualTo(gate, 0) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.EACCES, 0)
+            ReturnValue(0)
+        }
+        rows = FileTree_ListAttrs(FtK.conn, id)
+        IfCondition EqualTo(rows, 0) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.EIO, 0)
+            ReturnValue(0)
+        }
+        body = Add(FtK.outbuf, FtKConst.OUT_HDR)
+        n = Array.Size(rows)
+        used = 0
+        i = 0
+        WhileLoop LessThan(i, n) {
+            row = Array.Get(rows, i)
+            nm = Hash.Get(row, "name")
+            IfCondition And(NotEqual(nm, 0), LessThan(used, Subtract(FtKX.VALUE_MAX, 300))) ThenBlock: {
+                put = FtK_XNameOf(nm, Add(body, used))
+                used = Add(used, put)
+            }
+            i = Add(i, 1)
+        }
+        PG_DestroyResult(rows)
+        FtK_SizedReply(fd, unique, asked, used)
+        ReturnValue(0)
+    }
+}
+
+// REMOVEXATTR: the name is the whole body.
+Function.FtK_DoRemovexattr {
+    Input: fd: Integer
+    Input: unique: Integer
+    Input: node: Integer
+    Input: root: Integer
+    Body: {
+        aname = Allocate(256)
+        kind = FtK_XName(Add(FtK.inbuf, FtKConst.HDR), aname)
+        err = 0
+        IfCondition LessEqual(kind, 0) ThenBlock: { err = FtKErr.EOPNOTSUPP }
+        id = FtK_Id(node, root)
+        IfCondition EqualTo(err, 0) ThenBlock: {
+            gate = FT_Gate(FtK.conn, id, "write")
+            IfCondition EqualTo(gate, 0) ThenBlock: { err = FtKErr.EACCES }
+        }
+        IfCondition EqualTo(err, 0) ThenBlock: {
+            st = FileTree_StatAttr(FtK.conn, id, aname, 0, 0)
+            IfCondition NotEqual(st, 0) ThenBlock: { err = FtKErr.ENODATA }
+        }
+        IfCondition EqualTo(err, 0) ThenBlock: {
+            rc = FileTree_RemoveAttr(FtK.conn, id, aname)
+            IfCondition LessThan(rc, 0) ThenBlock: { err = FtKErr.EIO }
+        }
+        Deallocate(aname, 256)
+        FtK_Reply(fd, unique, err, 0)
+        ReturnValue(0)
+    }
+}
+
+// The xattr opcodes. Returns 1 when op was one of them and is answered.
+Function.FtK_HandleXattr {
+    Input: fd: Integer
+    Input: op: Integer
+    Input: unique: Integer
+    Input: node: Integer
+    Input: root: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(op, 22) ThenBlock: {
+            FtK_DoGetxattr(fd, unique, node, root)
+            ReturnValue(1)
+        }
+        IfCondition EqualTo(op, 21) ThenBlock: {
+            FtK_DoSetxattr(fd, unique, node, root)
+            ReturnValue(1)
+        }
+        IfCondition EqualTo(op, 23) ThenBlock: {
+            FtK_DoListxattr(fd, unique, node, root)
+            ReturnValue(1)
+        }
+        IfCondition EqualTo(op, 24) ThenBlock: {
+            FtK_DoRemovexattr(fd, unique, node, root)
+            ReturnValue(1)
+        }
+        ReturnValue(0)
+    }
+}
+
 // Totals of the volume that holds the blobs.
 Function.FtK_DoStatfs {
     Input: fd: Integer
@@ -968,12 +1396,11 @@ Function.FtK_DoStatfs {
     }
 }
 
-// Opcodes the view refuses: SYMLINK (until K3), MKNOD, LINK.
+// Opcodes the view refuses: MKNOD and LINK. A document has one name.
 Function.FtK_IsRefused {
     Input: op: Integer
     Output: Integer
     Body: {
-        IfCondition EqualTo(op, 6) ThenBlock: { ReturnValue(1) }
         IfCondition EqualTo(op, 8) ThenBlock: { ReturnValue(1) }
         IfCondition EqualTo(op, 13) ThenBlock: { ReturnValue(1) }
         ReturnValue(0)
@@ -1027,7 +1454,16 @@ Function.FtK_HandleWrite {
             FtK_DoFsync(fd, unique, node, root)
             ReturnValue(1)
         }
-        ReturnValue(0)
+        IfCondition EqualTo(op, 6) ThenBlock: {
+            FtK_DoSymlink(fd, unique, node, root)
+            ReturnValue(1)
+        }
+        IfCondition EqualTo(op, 5) ThenBlock: {
+            FtK_DoReadlink(fd, unique, node, root)
+            ReturnValue(1)
+        }
+        xop = FtK_HandleXattr(fd, op, unique, node, root)
+        ReturnValue(xop)
     }
 }
 

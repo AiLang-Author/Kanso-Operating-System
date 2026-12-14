@@ -113,9 +113,9 @@ rule: hidden and missing take the same path), otherwise `EACCES`.
 | `MKDIR`, `RMDIR` | `FileTree_CreateDir`, `FileTree_Delete` | `RMDIR` refuses a non-empty folder. |
 | `UNLINK` | `FileTree_Delete` | Blob removed with the row. |
 | `RENAME`, `RENAME2` | `FileTree_Move` | Replacing an existing name: see below. `RENAME_EXCHANGE` is refused. |
-| `GETXATTR`, `SETXATTR`, `LISTXATTR`, `REMOVEXATTR` | `FileTree_GetAttr` ... | `user.*` names map to `file_attributes`, so Linux tools' xattrs land in the VFS. |
+| `GETXATTR`, `SETXATTR`, `LISTXATTR`, `REMOVEXATTR` | `FileTree_GetAttr` ... | `user.kanso.<name>` is the Kanso attribute `<name>` with the ext4 encoding (`FILESYSTEM_LAYOUT.md`: name mangling, a native-endian type code before the bytes), so `cp --preserve=xattr` and `rsync -X` carry attributes both ways. Any other `user.*` name is stored under its own name as `B_RAW_TYPE`. Other namespaces: `EOPNOTSUPP`. |
 | `STATFS` | — | Totals of the volume holding `/data/blobs`. |
-| `SYMLINK`, `READLINK` | `link_target` column | Phase K3. |
+| `SYMLINK`, `READLINK` | `FileTree_CreateLink`, `FileTree_ReadLink` | A link is a row: `type 'symlink'`, the target in `link_target`, no blob. FileTree never follows it; the kernel does, as the caller. |
 | `LINK`, `MKNOD` | refused | No hard links, no device nodes. |
 
 ### Save by rename
@@ -171,10 +171,13 @@ with the document mount granted) is outside phases K1–K5.
 | K4 | Invalidation notifications; server restart on the kept descriptor; `HOME=/users/<name>`; move of `/data/users/<name>` documents. | A file saved in StyledEdit shows in `cat` at once; killing the server loses no mount. |
 | K5 | Hostile tests in the `kanso-jailprobe` style. | Results below, each DENIED or REACHED as stated. |
 
-Status (2026-12-13): K1 and K2 are in. `init_ftk` (host, fusermount3) checks
+Status (2026-12-13): K1, K2 and K3 are in. `init_ftk` (host, fusermount3) checks
 reads, writes, a 3 MB copy, a write in the middle, chmod, touch, rename,
 rm, rmdir, refused links and chown, save by rename keeping a Kanso
-attribute, vim, git init/commit/fsck, and that no blob is left behind. On
+attribute, vim, git init/commit/fsck, symlinks, xattrs both ways
+(including `cp --preserve=xattr` from a host file), and that no blob is
+left behind. Tracker does not show symlinks as links yet: libkanso maps
+every type but `dir` to a regular file. On
 the guest Init mounts both views and restarts a server that dies.
 `files` has no unique index on `(parent_id, name)`: the view checks a name
 is free before it creates or moves, but a Kanso app saving the same name at

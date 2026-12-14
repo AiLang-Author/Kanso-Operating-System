@@ -1,6 +1,6 @@
 // FileTreeEdit.ailang
 // Changes to a document in place: write at an offset, truncate, sync,
-// times, mode, and save by rename. FileTree's kernel view (K2, see
+// times, mode, and save by rename; symbolic links. FileTree's kernel view (K2, see
 // docs/plan/FILETREE_KERNEL_VIEW.md) calls these for Linux programs; each
 // passes FileTree's gate for "write" first, as the socket's calls do.
 
@@ -245,5 +245,73 @@ Function.FileTree_Replace {
             FT_FreeStr(old_blob)
         }
         ReturnValue(0)
+    }
+}
+
+// =============================================================================
+// CREATE LINK — a symbolic link named name in parent_id, pointing at
+// target. A link is a row: type 'symlink', the target in link_target, no
+// blob. FileTree never follows it; the kernel does, as the caller.
+// Returns the new id, or 0 when the caller may not write there.
+// =============================================================================
+Function.FileTree_CreateLink {
+    Input: conn:      Integer
+    Input: parent_id: Integer
+    Input: name:      Integer
+    Input: target:    Integer
+    Output: Integer
+    Body: {
+        parent_path = FT_IdPath(conn, parent_id)
+        child_path = FT_JoinChild(parent_path, name)
+        allowed = FT_CheckAccess(conn, child_path, "write")
+        IfCondition EqualTo(allowed, 0) ThenBlock: { ReturnValue(0) }
+        id_s = NumberToString(parent_id)
+        r = FT_Text3(conn, "INSERT INTO files (parent_id, name, type, link_target, owner_role) VALUES ($1::bigint, $2, 'symlink', $3, COALESCE((SELECT owner_role FROM files WHERE id = $1::bigint), 'system')) RETURNING id", id_s, name, target)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        cnt = Array.Size(r)
+        IfCondition EqualTo(cnt, 0) ThenBlock: {
+            PG_DestroyResult(r)
+            ReturnValue(0)
+        }
+        row = Array.Get(r, 0)
+        id_str = Hash.Get(row, "id")
+        new_id = StringToNumber(id_str)
+        PG_DestroyResult(r)
+        ReturnValue(new_id)
+    }
+}
+
+// =============================================================================
+// READ LINK — a symbolic link's target into buf (at most max bytes, no
+// terminating zero). Returns its length, or -1 when the node is not a link
+// or the caller may not read it.
+// =============================================================================
+Function.FileTree_ReadLink {
+    Input: conn:    Integer
+    Input: file_id: Integer
+    Input: buf:     Integer
+    Input: max:     Integer
+    Output: Integer
+    Body: {
+        gate = FT_Gate(conn, file_id, "read")
+        IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(-1) }
+        id_s = NumberToString(file_id)
+        r = FT_Text1(conn, "SELECT link_target FROM files WHERE id=$1::bigint AND type='symlink'", id_s)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        cnt = Array.Size(r)
+        IfCondition EqualTo(cnt, 0) ThenBlock: {
+            PG_DestroyResult(r)
+            ReturnValue(-1)
+        }
+        row = Array.Get(r, 0)
+        t = Hash.Get(row, "link_target")
+        n = Subtract(0, 1)
+        IfCondition NotEqual(t, 0) ThenBlock: {
+            n = StringLength(t)
+            IfCondition GreaterThan(n, max) ThenBlock: { n = max }
+            MemoryCopy(buf, t, n)
+        }
+        PG_DestroyResult(r)
+        ReturnValue(n)
     }
 }

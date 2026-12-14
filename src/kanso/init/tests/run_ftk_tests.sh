@@ -200,10 +200,8 @@ pass "rm, and rmdir only of an empty folder"
 
 err=$($T ln "$W/rand.bin" "$W/hard" 2>&1) && fail "hard link succeeded"
 echo "$err" | grep -q "Operation not permitted" || fail "ln: $err"
-err=$($T ln -s rand.bin "$W/soft" 2>&1) && fail "symlink succeeded"
-echo "$err" | grep -q "Operation not permitted" || fail "ln -s: $err"
 err=$($T chown 4242 "$W/rand.bin" 2>&1) && fail "chown succeeded"
-pass "hard links, symlinks and chown to another uid are refused"
+pass "hard links and chown to another uid are refused"
 
 # Save by rename, as editors do: the document keeps its Kanso attribute.
 H=$MNT/tester/Desktop/hello.txt
@@ -219,7 +217,7 @@ os.replace(tmp, path)
 PYEOF
 [ "$($T cat "$H")" = "hello again" ] || fail "save by rename content: $($T cat "$H")"
 attr=$(psql -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" -d kanso -Atc \
-    "SELECT convert_from(a.value, 'UTF8') FROM file_attributes a JOIN files f ON f.id = a.file_id WHERE f.name = 'hello.txt' AND a.name = 'user.kanso.note'")
+    "SELECT convert_from(a.value, 'UTF8') FROM file_attributes a JOIN files f ON f.id = a.file_id WHERE f.name = 'hello.txt' AND a.name = 'META:note'")
 [ "$attr" = "keep me" ] || fail "save by rename lost the attribute: '$attr'"
 n=$(psql -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" -d kanso -Atc "SELECT count(*) FROM files WHERE name LIKE '%hello.txt%'")
 [ "$n" = 1 ] || fail "save by rename left $n rows"
@@ -249,6 +247,83 @@ gitc commit -q -am second || fail "git commit -a"
 gitc fsck --strict >/dev/null 2>&1 || fail "git fsck"
 [ -z "$(gitc status --porcelain)" ] || fail "git status: $(gitc status --porcelain)"
 pass "git init, add, commit, log, fsck and a clean status"
+
+# --- K3: symbolic links ---------------------------------------------------
+$T sh -c "printf 'target text\n' > '$W/t.txt'"
+$T ln -s t.txt "$W/l" || fail "ln -s"
+[ "$($T readlink "$W/l")" = "t.txt" ] || fail "readlink: $($T readlink "$W/l")"
+[ "$($T stat -c %F "$W/l")" = "symbolic link" ] || fail "stat link: $($T stat -c %F "$W/l")"
+[ "$($T cat "$W/l")" = "target text" ] || fail "cat through link"
+$T ln -s /etc/hostname "$W/abs" || fail "ln -s absolute"
+[ "$($T readlink "$W/abs")" = "/etc/hostname" ] || fail "readlink absolute"
+kind=$(psql -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" -d kanso -Atc "SELECT type || ' ' || link_target FROM files WHERE name = 'l'")
+[ "$kind" = "symlink t.txt" ] || fail "link row: $kind"
+$T rm "$W/l" "$W/abs" || fail "rm link"
+[ "$($T cat "$W/t.txt")" = "target text" ] || fail "rm of a link touched its target"
+pass "symlinks: ln -s, readlink, stat, cat through, a row with link_target, rm"
+
+# --- K3: extended attributes ----------------------------------------------
+python3 -I - "$MNT/tester/Desktop/hello.txt" "$W/t.txt" "$WORKDIR" <<'PYEOF' || fail "xattrs"
+import errno, os, struct, sys
+hello, t, work = sys.argv[1:4]
+CSTR = 0x43535452
+def kanso(type_code, payload):
+    return struct.pack("<I", type_code) + payload
+def expect_err(code, fn, *args):
+    codes = code if isinstance(code, tuple) else (code,)
+    try:
+        fn(*args)
+    except OSError as e:
+        if e.errno not in codes:
+            sys.exit("%s: errno %d, wanted %r" % (fn.__name__, e.errno, codes))
+        return
+    sys.exit("%s%r succeeded" % (fn.__name__, args))
+
+# A Kanso attribute set in FileTree shows as user.kanso.<name>, typed.
+names = os.listxattr(hello)
+if "user.kanso.META:note" not in names:
+    sys.exit("listxattr: %r" % names)
+if os.getxattr(hello, "user.kanso.META:note") != kanso(CSTR, b"keep me"):
+    sys.exit("getxattr: %r" % os.getxattr(hello, "user.kanso.META:note"))
+
+# And the reverse: a typed value set from Linux, a name with a slash, and
+# a plain user.* name from Linux tools.
+os.setxattr(t, "user.kanso.META:email", kanso(CSTR, b"a@b.invalid"))
+os.setxattr(t, "user.kanso.dir%\\name", kanso(CSTR, b"slash"))
+os.setxattr(t, "user.xdg.origin.url", b"https://example.invalid/")
+got = sorted(os.listxattr(t))
+want = sorted(["user.kanso.META:email", "user.kanso.dir%\\name", "user.xdg.origin.url"])
+if got != want:
+    sys.exit("listxattr t: %r" % got)
+if os.getxattr(t, "user.xdg.origin.url") != b"https://example.invalid/":
+    sys.exit("plain user xattr")
+
+expect_err(errno.EEXIST, os.setxattr, t, "user.kanso.META:email", kanso(CSTR, b"x"), os.XATTR_CREATE)
+expect_err(errno.ENODATA, os.setxattr, t, "user.kanso.none", kanso(CSTR, b"x"), os.XATTR_REPLACE)
+expect_err(errno.ENODATA, os.getxattr, t, "user.kanso.none")
+# The kernel refuses trusted.* from a non-root caller itself (EPERM); a
+# namespace that reaches the server answers EOPNOTSUPP.
+expect_err((errno.EPERM, errno.EOPNOTSUPP), os.setxattr, t, "trusted.x", b"x")
+expect_err(errno.EINVAL, os.setxattr, t, "user.kanso.short", b"ab")
+os.removexattr(t, "user.kanso.dir%\\name")
+expect_err(errno.ENODATA, os.removexattr, t, "user.kanso.dir%\\name")
+
+# cp --preserve=xattr from a host file carries Kanso attributes in.
+src = os.path.join(work, "host.txt")
+with open(src, "w") as f:
+    f.write("from the host\n")
+os.setxattr(src, "user.kanso.BEOS:TYPE", kanso(0x4D494D53, b"text/plain\0"))
+dst = os.path.join(os.path.dirname(t), "copied.txt")
+import subprocess
+subprocess.run(["cp", "--preserve=xattr", src, dst], check=True, timeout=10)
+if os.getxattr(dst, "user.kanso.BEOS:TYPE") != kanso(0x4D494D53, b"text/plain\0"):
+    sys.exit("cp --preserve=xattr")
+PYEOF
+rows=$(psql -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" -d kanso -Atc \
+    "SELECT a.name || '=' || a.type_code || '=' || replace(encode(a.value, 'escape'), '\\000', '') FROM file_attributes a JOIN files f ON f.id = a.file_id WHERE f.name IN ('t.txt', 'copied.txt') ORDER BY a.name")
+want=$(printf 'BEOS:TYPE=1296649555=text/plain\nMETA:email=1129534546=a@b.invalid\nuser.xdg.origin.url=1380013908=https://example.invalid/')
+[ "$rows" = "$want" ] || fail "attribute rows: $rows"
+pass "xattrs: Kanso attributes both ways, plain user.*, flags, refusals, cp --preserve=xattr"
 
 rows=$(psql -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" -d kanso -Atc "SELECT count(*) FROM files WHERE coalesce(blob_uuid, '') <> ''")
 blobs=$(find "$WORKDIR/blobs" -name '*.blob' | wc -l)

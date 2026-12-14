@@ -702,7 +702,7 @@ Function.FileTree_Lookup {
 
 // =============================================================================
 // STAT NODE — what the kernel view reports for a node: type, blob, size,
-// owner and mode bits. Caller must PG_DestroyResult. Returns 0
+// owner, mode bits and a symlink's target. Caller must PG_DestroyResult. Returns 0
 // when the node is missing or the caller may not read it.
 // =============================================================================
 Function.FileTree_StatNode {
@@ -713,7 +713,7 @@ Function.FileTree_StatNode {
         gate = FT_Gate(conn, file_id, "read")
         IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(0) }
         id_s = NumberToString(file_id)
-        r = FT_Text1(conn, "SELECT id, type, blob_uuid, blob_size, owner, permissions FROM files WHERE id=$1::bigint", id_s)
+        r = FT_Text1(conn, "SELECT id, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE id=$1::bigint", id_s)
         ReturnValue(r)
     }
 }
