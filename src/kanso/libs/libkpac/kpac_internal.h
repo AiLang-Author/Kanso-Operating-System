@@ -152,7 +152,7 @@ void kpac_hex_encode(const uint8_t *p, size_t n, std::string &out);
 bool kpac_add_u64(uint64_t &acc, uint64_t n);
 
 kpac_status kpac_read_whole(const char *path, std::vector<uint8_t> &out,
-	uint64_t max_size, bool over_is_format);
+	uint64_t max_size, kpac_status over_status);
 kpac_status kpac_write_file(const char *path, const uint8_t *data, size_t n);
 
 bool kpac_zstd_compress(const uint8_t *src, size_t n, std::vector<uint8_t> &out);

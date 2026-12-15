@@ -917,6 +917,27 @@ test_meta(void)
 		"applet\tNotASection\tX\t/usr/bin/aa\n");
 	expect_st(kpac_create(stage.c_str(), meta.c_str(), out.c_str()),
 		KPAC_ERR_META, "bad section");
+
+	std::string big = g_dir + "/big.meta";
+	int fd = open(big.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0)
+		die(big.c_str());
+	if (ftruncate(fd, 17 * 1024 * 1024) != 0)
+		die("ftruncate");
+	if (close(fd) != 0)
+		die("close");
+	expect_st(kpac_create(stage.c_str(), big.c_str(), out.c_str()),
+		KPAC_ERR_META, "meta above 16MiB");
+
+	fd = open(big.c_str(), O_WRONLY | O_CLOEXEC);
+	if (fd < 0)
+		die(big.c_str());
+	if (ftruncate(fd, (off_t)1280 * 1024 * 1024 + 1) != 0)
+		die("ftruncate cap");
+	if (close(fd) != 0)
+		die("close");
+	expect_st(kpac_create(stage.c_str(), big.c_str(), out.c_str()),
+		KPAC_ERR_META, "meta above container");
 }
 
 static void

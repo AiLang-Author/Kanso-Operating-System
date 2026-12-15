@@ -96,31 +96,34 @@ kpac_sha256(const uint8_t *data, size_t n, uint8_t out[32])
 }
 
 void
+kpac_put_bytes(std::vector<uint8_t> &o, const void *p, size_t n)
+{
+	const uint8_t *b = static_cast<const uint8_t *>(p);
+	o.insert(o.end(), b, b + n);
+}
+
+void
 kpac_put_u16(std::vector<uint8_t> &o, uint16_t v)
 {
-	o.push_back((uint8_t)(v & 0xff));
-	o.push_back((uint8_t)((v >> 8) & 0xff));
+	uint8_t b[2];
+	kpac_store_u16(b, v);
+	kpac_put_bytes(o, b, 2);
 }
 
 void
 kpac_put_u32(std::vector<uint8_t> &o, uint32_t v)
 {
-	for (int i = 0; i < 4; i++)
-		o.push_back((uint8_t)((v >> (8 * i)) & 0xff));
+	uint8_t b[4];
+	kpac_store_u32(b, v);
+	kpac_put_bytes(o, b, 4);
 }
 
 void
 kpac_put_u64(std::vector<uint8_t> &o, uint64_t v)
 {
-	for (int i = 0; i < 8; i++)
-		o.push_back((uint8_t)((v >> (8 * i)) & 0xff));
-}
-
-void
-kpac_put_bytes(std::vector<uint8_t> &o, const void *p, size_t n)
-{
-	const uint8_t *b = static_cast<const uint8_t *>(p);
-	o.insert(o.end(), b, b + n);
+	uint8_t b[8];
+	kpac_store_u64(b, v);
+	kpac_put_bytes(o, b, 8);
 }
 
 uint16_t
@@ -488,7 +491,7 @@ kpac_add_u64(uint64_t &acc, uint64_t n)
 
 kpac_status
 kpac_read_whole(const char *path, std::vector<uint8_t> &out, uint64_t max_size,
-	bool over_is_format)
+	kpac_status over_status)
 {
 	if (path == nullptr)
 		return KPAC_ERR_USAGE;
@@ -503,7 +506,7 @@ kpac_read_whole(const char *path, std::vector<uint8_t> &out, uint64_t max_size,
 	uint64_t sz = (uint64_t)st.st_size;
 	if (sz > max_size) {
 		close(fd);
-		return over_is_format ? KPAC_ERR_FORMAT : KPAC_ERR_IO;
+		return over_status;
 	}
 	out.resize((size_t)sz);
 	size_t off = 0;

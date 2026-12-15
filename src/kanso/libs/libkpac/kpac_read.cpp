@@ -594,6 +594,17 @@ check_files(kpac *pkg, int only, std::vector<std::vector<uint8_t> > *keep)
 }
 
 kpac_status
+close_fd(int fd)
+{
+	for (;;) {
+		if (close(fd) == 0)
+			return KPAC_OK;
+		if (errno != EINTR)
+			return KPAC_ERR_IO;
+	}
+}
+
+kpac_status
 write_all(int fd, const uint8_t *data, size_t n)
 {
 	size_t off = 0;
@@ -743,18 +754,7 @@ extract_one_at(int root, const KpacMember &m, const std::vector<uint8_t> &data)
 			return st;
 		}
 	}
-	close(fd);
-	return KPAC_OK;
-}
-
-void
-fhex(FILE *out, const uint8_t *p, size_t n)
-{
-	static const char *kHex = "0123456789abcdef";
-	for (size_t i = 0; i < n; i++) {
-		fputc(kHex[p[i] >> 4], out);
-		fputc(kHex[p[i] & 0xf], out);
-	}
+	return close_fd(fd);
 }
 
 void
@@ -775,7 +775,9 @@ write_member_line(FILE *out, const KpacMember &m)
 	}
 	fprintf(out, "member\tfile\t%04o\t%llu\t", mode,
 		(unsigned long long)m.raw_size);
-	fhex(out, m.sha256, 32);
+	std::string hex;
+	kpac_hex_encode(m.sha256, 32, hex);
+	fputs(hex.c_str(), out);
 	fprintf(out, "\t%s\n", m.path.c_str());
 }
 
@@ -788,8 +790,10 @@ write_attr_line(FILE *out, const std::string &path, const KpacAttr &attr)
 		if (!attr.value.empty())
 			fwrite(attr.value.data(), 1, attr.value.size(), out);
 	} else {
+		std::string hex;
+		kpac_hex_encode(attr.value.data(), attr.value.size(), hex);
 		fputs("hex:", out);
-		fhex(out, attr.value.data(), attr.value.size());
+		fputs(hex.c_str(), out);
 	}
 	fputc('\n', out);
 }
@@ -813,13 +817,15 @@ kpac_open(const char *path, kpac **out)
 		*out = nullptr;
 	if (path == nullptr || out == nullptr)
 		return KPAC_ERR_USAGE;
+	kpac *pkg = nullptr;
 	try {
-		kpac *pkg = new kpac();
+		pkg = new kpac();
 		pkg->flags = 0;
 		pkg->compression = 0;
 		pkg->signature_offset = 0;
 		memset(&pkg->identity, 0, sizeof(pkg->identity));
-		kpac_status st = kpac_read_whole(path, pkg->bytes, kKpacMaxFile, true);
+		kpac_status st = kpac_read_whole(path, pkg->bytes, kKpacMaxFile,
+			KPAC_ERR_FORMAT);
 		if (st != KPAC_OK) {
 			delete pkg;
 			return st;
@@ -832,6 +838,7 @@ kpac_open(const char *path, kpac **out)
 		*out = pkg;
 		return KPAC_OK;
 	} catch (const std::bad_alloc &) {
+		delete pkg;
 		return KPAC_ERR_IO;
 	}
 }
@@ -899,8 +906,7 @@ kpac_extract(kpac *pkg, const char *member_path, const char *output_path)
 			close(fd);
 			return KPAC_ERR_IO;
 		}
-		close(fd);
-		return KPAC_OK;
+		return close_fd(fd);
 	} catch (const std::bad_alloc &) {
 		return KPAC_ERR_IO;
 	}
@@ -926,8 +932,7 @@ kpac_extract_tree(kpac *pkg, const char *dest_dir)
 				return st;
 			}
 		}
-		close(root);
-		return KPAC_OK;
+		return close_fd(root);
 	} catch (const std::bad_alloc &) {
 		return KPAC_ERR_IO;
 	}

@@ -606,8 +606,8 @@ kpac_create_impl(const char *stage_dir, const char *meta_path,
 	if (stage_dir == nullptr || meta_path == nullptr || output_path == nullptr)
 		return KPAC_ERR_USAGE;
 	std::vector<uint8_t> meta_bytes;
-	kpac_status st = kpac_read_whole(meta_path, meta_bytes, 16ull * 1024ull * 1024ull,
-		false);
+	kpac_status st = kpac_read_whole(meta_path, meta_bytes, kKpacMaxFile,
+		KPAC_ERR_META);
 	if (st != KPAC_OK)
 		return st;
 	Meta meta;

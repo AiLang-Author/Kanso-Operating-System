@@ -168,7 +168,8 @@ kpac_rsrc_impl(const char *rsrc_path, const char *member, FILE *out)
 	if (!kpac_path_ok(member))
 		return KPAC_ERR_USAGE;
 	std::vector<uint8_t> file;
-	kpac_status st = kpac_read_whole(rsrc_path, file, kKpacMaxFile, true);
+	kpac_status st = kpac_read_whole(rsrc_path, file, kKpacMaxFile,
+		KPAC_ERR_FORMAT);
 	if (st != KPAC_OK)
 		return st;
 	if (file.size() < 4)
