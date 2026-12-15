@@ -226,10 +226,12 @@ it blocks 7 milestones. Prioritize it above all else.
   OK / NOWIN / EXIT / CRASH per app with a screenshot. The bar for a ported app
 - `scripts/kanso-bootattrs.sh` (guest: `/usr/lib/kanso/kanso-bootattrs`) — builds
   the MIME database at boot from Kanso's compiled type definitions
-  (`src/kanso/data/mime_db`) with `resattr` and `mimeset`, and writes the Deskbar
-  directory attributes (`src/kanso/data/directory_attrs`) the same way. AOS Init
-  runs it before kanso-svc. Both are xattrs, which the image build can't carry.
-  The rootfs needs ext4 `ea_inode` for attributes over 4 KB (big icons)
+  (`src/kanso/data/mime_db`) with `resattr` and `mimeset`, writes the Deskbar
+  directory attributes (`src/kanso/data/directory_attrs`) the same way, and
+  applies `src/kanso/data/default-apps` where `META:PREF_APP` is empty or a
+  placeholder. AOS Init runs it before kanso-svc. Both are xattrs, which the
+  image build can't carry. The rootfs needs ext4 `ea_inode` for attributes
+  over 4 KB (big icons)
 - `docs/plan/MASTER_PLAN.md` — full plan with all 84 tasks
 - `docs/plan/TASK_GRAPH.json` — machine-readable task graph
 - `docs/plan/DEPENDENCY_GRAPH.json` — dependency edges

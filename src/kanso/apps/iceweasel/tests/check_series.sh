@@ -80,14 +80,27 @@ if grep -q '^+.*"unix/nsGNOMERegistry.cpp"' \
 	"$ROOT/patches/0007-haiku-exthandler.patch"; then
 	fail "exthandler patch adds the GNOME registry"
 fi
+grep -q 'GetPossibleLocalHandlers' "$ROOT/patches/0007-haiku-exthandler.patch"
+grep -q 'GetSupportingApps' "$ROOT/patches/0007-haiku-exthandler.patch"
+grep -q 'file.name' "$ROOT/patches/0007-haiku-exthandler.patch"
+if grep -q 'SetPreferredApp\|FindApp' "$ROOT/patches/0007-haiku-exthandler.patch"; then
+	fail "chooser writes the Kanso database or looks the binary up by signature"
+fi
 grep -q 'application/x-vnd.Be.URL.http' "$ROOT/Iceweasel.rdef"
 grep -q 'application/x-vnd.Be.URL.https' "$ROOT/Iceweasel.rdef"
 grep -q 'text/html' "$ROOT/Iceweasel.rdef"
 grep -q 'text/xml' "$ROOT/Iceweasel.rdef"
 grep -q 'application/xhtml+xml' "$ROOT/Iceweasel.rdef"
-grep -q 'ensure_browser' "$ROOT/../../../../scripts/kanso-bootattrs.sh"
+grep -q 'apply_defaults' "$ROOT/../../../../scripts/kanso-bootattrs.sh"
+if grep -q 'ensure_browser' "$ROOT/../../../../scripts/kanso-bootattrs.sh"; then
+	fail "bootattrs still hardcodes the browser"
+fi
 grep -q 'application/x-vnd.Kanso-Iceweasel' \
-	"$ROOT/../../../../scripts/kanso-bootattrs.sh"
+	"$ROOT/../../data/default-apps"
+grep -q 'text/html application/x-vnd.Kanso-Iceweasel' \
+	"$ROOT/../../data/default-apps"
+grep -q 'application/x-vnd.be.url.https application/x-vnd.Kanso-Iceweasel' \
+	"$ROOT/../../data/default-apps"
 grep -q 'application/x-vnd.Kanso-Iceweasel' \
 	"$ROOT/../../data/mime_db/text/html"
 grep -q 'application/x-vnd.Kanso-Iceweasel' \

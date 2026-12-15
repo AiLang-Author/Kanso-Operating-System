@@ -196,6 +196,31 @@ from the app never counts as the user's choice.
 Descriptors, not bind mounts: a bind follows the old inode after an
 atomic replace, and a descriptor names exactly one file.
 
+### Opening a file the jail already has
+
+Iceweasel's "open the downloaded file" calls `BRoster::Launch(&ref)`
+from inside the jail (`nsMIMEInfoHaiku::LaunchDefaultWithFile`). The
+ref names a jail path, for example `/root/Downloads/report.pdf`. The
+viewer's binary is not in the jail, and the path is not a host path.
+That call stays broken on purpose. The jail is not widened, `/usr/bin`
+is not bind-mounted, and the app is not given the host path.
+
+A later change would do three things, and nothing else:
+
+1. The app sends the jail path to the registrar or jaild. The reply
+   carries no host path.
+2. The receiver accepts the path only when every component stays inside
+   a share that app was granted. Downloads is such a share. It refuses
+   `..`, a symlink that leaves the share, a host absolute path, and any
+   path that resolves outside the granted shares.
+3. The receiver maps the jail path back to the one host file that share
+   was bound from, and opens it the way a file panel does. The preferred
+   app is launched outside the jail with a host ref, or it is handed a
+   descriptor. The jailed app receives neither the host path, nor a new
+   bind, nor a wider root.
+
+This is a design note only. No code for it is in the tree.
+
 ## Links out of a jail
 
 A jailed app opens a link (an OAuth sign-in, a "privacy policy" link,

@@ -1,0 +1,65 @@
+# Preferred applications. kanso-bootattrs writes META:PREF_APP from this
+# file only where that attribute is empty or a placeholder. Any other
+# signature is a FileTypes choice and is kept.
+#
+# A line is a MIME database path and an application signature. The path
+# is the node under /usr/share/kanso/mime_db (the on-disk name, which is
+# lowercased except where the type file itself is mixed case).
+# PDF is omitted: this image has no PDF viewer.
+
+# Browser
+application/x-vnd.be.url.http application/x-vnd.Kanso-Iceweasel
+application/x-vnd.be.url.https application/x-vnd.Kanso-Iceweasel
+text/html application/x-vnd.Kanso-Iceweasel
+text/xml application/x-vnd.Kanso-Iceweasel
+application/xhtml+xml application/x-vnd.Kanso-Iceweasel
+
+# Mail. The signature is the launcher. It forwards to the engine.
+application/x-vnd.be.url.mailto application/x-vnd.kanso-mailhound
+message/rfc822 application/x-vnd.kanso-mailhound
+text/x-email application/x-vnd.kanso-mailhound
+text/x-partial-email application/x-vnd.kanso-mailhound
+text/x-vnd.Be-MailDraft application/x-vnd.kanso-mailhound
+
+# Text editor
+text application/x-vnd.Kanso-StyledEdit
+text/plain application/x-vnd.Kanso-StyledEdit
+
+# Image viewer. svg+xml ships as the WebPositive placeholder.
+image application/x-vnd.Kanso-ShowImage
+image/png application/x-vnd.Kanso-ShowImage
+image/jpeg application/x-vnd.Kanso-ShowImage
+image/gif application/x-vnd.Kanso-ShowImage
+image/bmp application/x-vnd.Kanso-ShowImage
+image/tiff application/x-vnd.Kanso-ShowImage
+image/webp application/x-vnd.Kanso-ShowImage
+image/svg+xml application/x-vnd.Kanso-ShowImage
+
+# Music. midi and mid keep MidiPlayer; they are not listed here.
+audio application/x-vnd.Kanso-MediaPlayer
+audio/mpeg application/x-vnd.Kanso-MediaPlayer
+audio/x-wav application/x-vnd.Kanso-MediaPlayer
+audio/ogg application/x-vnd.Kanso-MediaPlayer
+audio/x-flac application/x-vnd.Kanso-MediaPlayer
+audio/mp4 application/x-vnd.Kanso-MediaPlayer
+
+# Video
+video application/x-vnd.Kanso-MediaPlayer
+video/mp4 application/x-vnd.Kanso-MediaPlayer
+video/mpeg application/x-vnd.Kanso-MediaPlayer
+video/quicktime application/x-vnd.Kanso-MediaPlayer
+video/x-msvideo application/x-vnd.Kanso-MediaPlayer
+video/ogg application/x-vnd.Kanso-MediaPlayer
+video/x-matroska application/x-vnd.Kanso-MediaPlayer
+
+# Archives
+application/zip application/x-vnd.Kanso-Expander
+application/x-zip-compressed application/x-vnd.Kanso-Expander
+application/x-gzip application/x-vnd.Kanso-Expander
+application/x-tar application/x-vnd.Kanso-Expander
+application/x-bzip2 application/x-vnd.Kanso-Expander
+application/x-rar application/x-vnd.Kanso-Expander
+application/x-7z-compressed application/x-vnd.Kanso-Expander
+application/x-xz application/x-vnd.Kanso-Expander
+application/x-lharc application/x-vnd.Kanso-Expander
+application/x-xar application/x-vnd.Kanso-Expander

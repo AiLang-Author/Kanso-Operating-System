@@ -302,7 +302,7 @@ diff --git a/uriloader/exthandler/haiku/nsMIMEInfoHaiku.h b/uriloader/exthandler
 new file mode 100644
 --- /dev/null
 +++ b/uriloader/exthandler/haiku/nsMIMEInfoHaiku.h
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,25 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -320,6 +320,7 @@ new file mode 100644
 +      : nsMIMEInfoImpl(aType, aClass) {}
 +
 +  NS_IMETHOD GetHasDefaultHandler(bool* aHasDefault) override;
++  NS_IMETHOD GetPossibleLocalHandlers(nsIArray** aHandlers) override;
 +
 + protected:
 +  virtual nsresult LoadUriInternal(nsIURI* aURI) override;
@@ -331,18 +332,24 @@ diff --git a/uriloader/exthandler/haiku/nsMIMEInfoHaiku.cpp b/uriloader/exthandl
 new file mode 100644
 --- /dev/null
 +++ b/uriloader/exthandler/haiku/nsMIMEInfoHaiku.cpp
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,240 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +#include "nsMIMEInfoHaiku.h"
 +
++#include "nsComponentManagerUtils.h"
 +#include "nsIFile.h"
++#include "nsIMutableArray.h"
 +#include "nsIURI.h"
++#include "nsLocalHandlerApp.h"
++#include "nsReadableUtils.h"
++#include "nsXPCOM.h"
 +
 +#pragma GCC visibility push(default)
 +#include <Errors.h>
++#include <app/Message.h>
 +#include <app/Roster.h>
 +#include <storage/Entry.h>
 +// storage/Mime.h includes <MimeType.h>, which resolves to Gecko's
@@ -456,3 +463,157 @@ new file mode 100644
 +  }
 +  return NS_ERROR_FILE_NOT_FOUND;
 +}
++
++namespace {
++
++void AppendUnique(nsTArray<nsCString>& aList, const char* aSignature) {
++  if (!aSignature || !aSignature[0]) {
++    return;
++  }
++  for (uint32_t i = 0; i < aList.Length(); ++i) {
++    if (aList[i].Equals(aSignature)) {
++      return;
++    }
++  }
++  aList.AppendElement(nsCString(aSignature));
++}
++
++// Preferred app first, then the registrar's supporting apps (subtype,
++// then supertype). The name comes from the system database, which the
++// jail can read. The executable is filled only when GetAppHint can see
++// the binary. A roster lookup by signature is not used: a miss would
++// try to clear the hint.
++void CollectHandlers(const char* aMimeType, nsTArray<nsCString>& aSignatures) {
++  if (!aMimeType || !aMimeType[0]) {
++    return;
++  }
++  BMimeType type(aMimeType);
++  if (type.InitCheck() != B_OK) {
++    return;
++  }
++  char preferred[B_MIME_TYPE_LENGTH];
++  preferred[0] = '\0';
++  if (type.GetPreferredApp(preferred) == B_OK) {
++    preferred[B_MIME_TYPE_LENGTH - 1] = '\0';
++    AppendUnique(aSignatures, preferred);
++  }
++  BMessage supporting;
++  if (type.GetSupportingApps(&supporting) != B_OK) {
++    return;
++  }
++  const char* signature = nullptr;
++  for (int32 index = 0;
++       supporting.FindString("applications", index, &signature) == B_OK;
++       ++index) {
++    AppendUnique(aSignatures, signature);
++  }
++}
++
++}  // namespace
++
++NS_IMETHODIMP
++nsMIMEInfoHaiku::GetPossibleLocalHandlers(nsIArray** aHandlers) {
++  if (!aHandlers) {
++    return NS_ERROR_INVALID_POINTER;
++  }
++  *aHandlers = nullptr;
++
++  nsCOMPtr<nsIMutableArray> handlers =
++      do_CreateInstance("@mozilla.org/array;1");
++  if (!handlers) {
++    return NS_ERROR_OUT_OF_MEMORY;
++  }
++
++  nsAutoCString mime;
++  if (mClass == eProtocolInfo) {
++    if (SchemeOk(mSchemeOrType)) {
++      mime.AssignLiteral("application/x-vnd.Be.URL.");
++      mime.Append(mSchemeOrType);
++    }
++  } else {
++    mime = mSchemeOrType;
++  }
++
++  nsTArray<nsCString> signatures;
++  CollectHandlers(mime.get(), signatures);
++  for (uint32_t i = 0; i < signatures.Length(); ++i) {
++    const nsCString& signature = signatures[i];
++    BMimeType app(signature.get());
++    nsAutoString name;
++    char description[B_MIME_TYPE_LENGTH];
++    description[0] = '\0';
++    if (app.InitCheck() == B_OK &&
++        app.GetShortDescription(description) == B_OK) {
++      description[B_MIME_TYPE_LENGTH - 1] = '\0';
++    }
++    if (description[0]) {
++      name = NS_ConvertUTF8toUTF16(description);
++    } else {
++      name = NS_ConvertUTF8toUTF16(signature);
++    }
++
++    nsCOMPtr<nsIFile> executable;
++    entry_ref ref;
++    if (app.InitCheck() == B_OK && app.GetAppHint(&ref) == B_OK) {
++      BPath path(&ref);
++      if (path.InitCheck() == B_OK && path.Path() && path.Path()[0]) {
++        nsresult fileRv = NS_NewNativeLocalFile(
++            nsDependentCString(path.Path()), getter_AddRefs(executable));
++        if (NS_FAILED(fileRv)) {
++          executable = nullptr;
++        }
++      }
++    }
++
++    nsCOMPtr<nsIHandlerApp> handler = new nsLocalHandlerApp(name, executable);
++    handlers->AppendElement(handler);
++  }
++
++  nsCOMPtr<nsIArray> result = handlers.get();
++  result.forget(aHandlers);
++  return NS_OK;
++}
+diff --git a/toolkit/components/apppicker/content/appPicker.js b/toolkit/components/apppicker/content/appPicker.js
+--- a/toolkit/components/apppicker/content/appPicker.js
++++ b/toolkit/components/apppicker/content/appPicker.js
+@@ -86,11 +86,15 @@
+ 
+     for (var idx = 0; idx < fileList.length; idx++) {
+       var file = fileList.queryElementAt(idx, nsILocalHandlerApp);
++      // A jailed engine cannot see /usr/bin, so the executable is often
++      // missing. The handler name still names a real app.
++      var haveFile = false;
+       try {
+-        if (!file.executable || !file.executable.isFile()) {
+-          continue;
+-        }
++        haveFile = !!(file.executable && file.executable.isFile());
+       } catch (err) {
++        haveFile = false;
++      }
++      if (!haveFile && !file.name) {
+         continue;
+       }
+ 
+@@ -98,12 +102,17 @@
+       item.handlerApp = file;
+       list.appendChild(item);
+ 
+-      var image = document.createXULElement("image");
+-      image.setAttribute("src", this.getFileIconURL(file.executable));
+-      item.appendChild(image);
++      if (haveFile) {
++        var image = document.createXULElement("image");
++        image.setAttribute("src", this.getFileIconURL(file.executable));
++        item.appendChild(image);
++      }
+ 
+       var label = document.createXULElement("label");
+-      label.setAttribute("value", this.getFileDisplayName(file.executable));
++      label.setAttribute(
++        "value",
++        haveFile ? this.getFileDisplayName(file.executable) : file.name
++      );
+       item.appendChild(label);
+ 
+       primaryCount++;

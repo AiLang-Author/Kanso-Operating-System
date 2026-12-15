@@ -224,7 +224,10 @@ TEST(L4Paths, SessionFileRedirectsDocuments)
 
 	EXPECT_EQ(lookup(B_USER_DIRECTORY), "/users/pathprobe");
 	EXPECT_EQ(lookup(B_DESKTOP_DIRECTORY), "/users/pathprobe/Desktop");
-	EXPECT_EQ(lookup(B_USER_SETTINGS_DIRECTORY), tree.root + "/config/kanso");
+	EXPECT_EQ(lookup(B_USER_SETTINGS_DIRECTORY),
+		"/users/pathprobe/.config/kanso");
+	EXPECT_EQ(lookup(B_USER_CONFIG_DIRECTORY),
+		"/users/pathprobe/.config/kanso");
 	EXPECT_EQ(lookup(B_USER_CACHE_DIRECTORY), tree.root + "/cache/kanso");
 	EXPECT_EQ(lookup(B_TRASH_DIRECTORY), tree.root + "/data/Trash");
 	EXPECT_EQ(lookup(B_USER_FONTS_DIRECTORY), tree.root + "/data/kanso/fonts");

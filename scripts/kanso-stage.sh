@@ -167,6 +167,10 @@ if [ -f "$DATA/deskbar/categories" ]; then
 	"$(dirname "$0")/kanso-deskbar-links.sh" "$DEST" \
 		"$DATA/deskbar/categories"
 fi
+if [ -f "$DATA/default-apps" ]; then
+	install -D -m 0644 "$DATA/default-apps" \
+		"$DEST/usr/share/kanso/default-apps"
+fi
 
 # MIME types and directory attributes. xattrs are applied at boot.
 need_bootattrs=0

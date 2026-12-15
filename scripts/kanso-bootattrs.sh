@@ -14,8 +14,11 @@
 #   3. resattr the directory-attrs resources onto the Deskbar menu
 #      directories, the apps and preferences directories, and
 #      BEOS:TYPE on menu_entries.
+#   4. apply /usr/share/kanso/default-apps: META:PREF_APP for the
+#      shipped defaults, only where the current signature is empty
+#      or a placeholder. A FileTypes choice is kept.
 # It rebuilds only when those sources or /usr/bin changed since the
-# last run. An unchanged boot returns before doing any work.
+# last run. An unchanged boot still applies the defaults file.
 #
 # usage: kanso-bootattrs [--force]
 set -eu
@@ -26,25 +29,20 @@ ATTR=/usr/share/kanso/directory_attrs-src
 DESK=/usr/share/kanso/deskbar
 MENU=$DESK/menu
 STAMP=$DB/.kanso-built
-BROWSER_SIG=application/x-vnd.Kanso-Iceweasel
+# Overridable so a host test can source this script.
+CATATTR=${KANSO_CATATTR:-/usr/bin/catattr}
+ADDATTR=${KANSO_ADDATTR:-/usr/bin/addattr}
+DEFAULTS=${KANSO_DEFAULT_APPS:-/usr/share/kanso/default-apps}
 # Shipped placeholders. They name apps this image does not install, so
 # they are not a FileTypes choice. Any other signature is kept.
 # Haiku-WebPositive is the name from before the Kanso rename.
-PLACEHOLDERS="application/x-vnd.Haiku-WebPositive application/x-vnd.Kanso-WebPositive application/x-vnd.beunited.pe"
-
-# text/html is the file text/html. URL types are stored lowercased.
-BROWSER_TYPES="
-application/x-vnd.be.url.http
-application/x-vnd.be.url.https
-text/html
-text/xml
-application/xhtml+xml
-"
+# Be-MAIL is the mailto handler from before Mail Hound.
+PLACEHOLDERS="application/x-vnd.Haiku-WebPositive application/x-vnd.Kanso-WebPositive application/x-vnd.beunited.pe application/x-vnd.Be-MAIL"
 
 pref_sig() {
 	# catattr fails when the attribute is absent. set -e must not abort.
 	out=""
-	out=$(/usr/bin/catattr -d META:PREF_APP "$1" 2>/dev/null) || return 0
+	out=$("$CATATTR" -d META:PREF_APP "$1" 2>/dev/null) || return 0
 	printf '%s' "$out" | tr -d '\000\n'
 }
 
@@ -55,32 +53,68 @@ is_placeholder() {
 	return 1
 }
 
-# Write Iceweasel only where the preferred app is empty or a placeholder.
-# A signature FileTypes wrote later stays.
-ensure_browser() {
+# Write one default only where the preferred app is empty or a placeholder.
+# A signature FileTypes wrote later stays. set is not used: it would
+# replace the script's own arguments.
+apply_defaults() {
 	root=$1
 	[ -d "$root" ] || return 0
-	for t in $BROWSER_TYPES; do
-		node=$root/$t
+	[ -f "$DEFAULTS" ] || return 0
+	while IFS= read -r line || [ -n "$line" ]; do
+		case $line in
+			''|\#*) continue ;;
+		esac
+		type=${line%%[[:space:]]*}
+		sig=${line#*"$type"}
+		sig=${sig#[[:space:]]}
+		[ -n "$type" ] && [ -n "$sig" ] || continue
+		case $sig in
+			*[[:space:]]*) continue ;;
+		esac
+		node=$root/$type
 		[ -e "$node" ] || continue
-		sig=$(pref_sig "$node")
-		if [ -n "$sig" ] && ! is_placeholder "$sig"; then
+		cur=$(pref_sig "$node")
+		if [ -n "$cur" ] && ! is_placeholder "$cur"; then
 			continue
 		fi
-		/usr/bin/addattr -c MSIG META:PREF_APP "$BROWSER_SIG" "$node"
-	done
+		"$ADDATTR" -c MSIG META:PREF_APP "$sig" "$node"
+	done <"$DEFAULTS"
 }
 
-# A rebuild replaces the database. Carry a preferred app forward first,
-# then ensure_browser replaces only the placeholders.
+# A rebuild replaces the database. Carry every preferred app forward
+# first, then apply_defaults replaces only the placeholders.
 copy_pref() {
+	# Names here must not be old or new: this runs inside carry_prefs,
+	# and a /bin/sh function shares the caller's variables.
+	srcnode=$1
+	dstnode=$2
+	[ -e "$srcnode" ] && [ -e "$dstnode" ] || return 0
+	sig=$(pref_sig "$srcnode")
+	[ -n "$sig" ] || return 0
+	"$ADDATTR" -c MSIG META:PREF_APP "$sig" "$dstnode"
+}
+
+carry_prefs() {
 	old=$1
 	new=$2
-	[ -e "$old" ] && [ -e "$new" ] || return 0
-	sig=$(pref_sig "$old")
-	[ -n "$sig" ] || return 0
-	/usr/bin/addattr -c MSIG META:PREF_APP "$sig" "$new"
+	[ -d "$old" ] || return 0
+	list=$(mktemp)
+	find "$old" -mindepth 1 \( -type f -o -type d \) ! -name '.*' >"$list" || {
+		rm -f "$list"
+		return 0
+	}
+	while IFS= read -r node; do
+		[ -n "$node" ] || continue
+		rel=${node#"$old"/}
+		copy_pref "$node" "$new/$rel" || true
+	done <"$list"
+	rm -f "$list"
 }
+
+# A test sources the script to call the functions above.
+if [ "${KANSO_BOOTATTRS_LIB:-}" = 1 ]; then
+	return 0
+fi
 
 [ -d "$SRC" ] || [ -d "$ATTR" ] || exit 0
 
@@ -91,7 +125,7 @@ if [ "${1:-}" != "--force" ] && [ -f "$STAMP" ]; then
 	[ -d "$ATTR" ] && set -- "$@" "$ATTR"
 	[ -e "$DESK" ] && set -- "$@" "$DESK"
 	if [ $# -gt 0 ] && [ -z "$(find "$@" -newer "$STAMP" | head -n 1)" ]; then
-		ensure_browser "$DB"
+		apply_defaults "$DB"
 		exit 0
 	fi
 fi
@@ -117,11 +151,9 @@ if [ -d "$SRC" ]; then
 		mimeset --mimedb "$NEW" --all -f /usr/bin
 	fi
 	if [ -d "$DB" ]; then
-		for t in $BROWSER_TYPES; do
-			copy_pref "$DB/$t" "$NEW/$t"
-		done
+		carry_prefs "$DB" "$NEW"
 	fi
-	ensure_browser "$NEW"
+	apply_defaults "$NEW"
 	rm -rf "$DB.old"
 	[ -d "$DB" ] && mv "$DB" "$DB.old"
 	mv "$NEW" "$DB"

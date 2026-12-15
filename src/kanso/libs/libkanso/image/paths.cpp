@@ -214,6 +214,11 @@ roots()
 	if (!session.empty()) {
 		r.home = "/users/" + session;
 		r.desktop = r.home + "/Desktop";
+		// FileTypes and the registrar both read this. A process whose
+		// HOME is still a rootfs path must write the same user database,
+		// under the session home, so a choice survives the next login.
+		r.config = r.home + "/.config/kanso";
+		r.config_np = r.config + "/non-packaged";
 	} else {
 		r.desktop = desktop_dir(config_home);
 	}

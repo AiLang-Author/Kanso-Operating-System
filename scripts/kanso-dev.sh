@@ -148,7 +148,7 @@ do_push() {
 	# the xattrs (Init does it at boot). The running registrar caches
 	# types; restarting the desktop picks them up.
 	if grep -q \
-		'^usr/bin/\|^usr/share/kanso/mime_db-src/\|^usr/share/kanso/directory_attrs-src/\|^usr/share/kanso/deskbar/\|^usr/lib/kanso/kanso-bootattrs$' \
+		'^usr/bin/\|^usr/share/kanso/mime_db-src/\|^usr/share/kanso/directory_attrs-src/\|^usr/share/kanso/deskbar/\|^usr/share/kanso/default-apps$\|^usr/lib/kanso/kanso-bootattrs$' \
 		"$CHANGED"; then
 		$SSH 'rm -f /usr/lib/kanso/kanso-mimedb; [ -x /usr/lib/kanso/kanso-bootattrs ] && /usr/lib/kanso/kanso-bootattrs' ||
 			echo "push: kanso-bootattrs failed" >&2
