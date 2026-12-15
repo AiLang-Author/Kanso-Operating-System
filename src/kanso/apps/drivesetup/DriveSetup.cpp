@@ -21,7 +21,7 @@
 
 
 DriveSetup::DriveSetup()
-	: BApplication("application/x-vnd.Haiku-DriveSetup"),
+	: BApplication("application/x-vnd.Kanso-DriveSetup"),
 	fWindow(new MainWindow()),
 	fSettings((uint32)0)
 {
