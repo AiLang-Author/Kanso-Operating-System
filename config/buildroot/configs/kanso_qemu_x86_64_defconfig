@@ -98,6 +98,9 @@ BR2_PACKAGE_KANSO_KITS=y
 # does not install S50postgresql).
 BR2_PACKAGE_POSTGRESQL=y
 
+# KPac solver. Stock libsolv. The pool does not use solv/repo_haiku.h.
+BR2_PACKAGE_LIBSOLV=y
+
 # ALSA and PipeWire. spa-alsa is forced on in external.mk: this image
 # has no udev, and PipeWire's package disables the hardware plugin then.
 BR2_PACKAGE_ALSA_LIB=y
