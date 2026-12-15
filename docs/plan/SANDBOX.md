@@ -196,6 +196,50 @@ from the app never counts as the user's choice.
 Descriptors, not bind mounts: a bind follows the old inode after an
 atomic replace, and a descriptor names exactly one file.
 
+## Links out of a jail
+
+A jailed app opens a link (an OAuth sign-in, a "privacy policy" link,
+a mailto) by handing the URL to the registrar. It never starts a
+program itself: the other app's binary is not in its jail, and must
+not be.
+
+1. The app reads the system MIME database, which jaild binds read-only
+   at `/usr/share/kanso/mime_db` in every jail. It holds public type
+   data only. `application/x-vnd.Be.URL.<scheme>` has `META:PREF_APP`,
+   so the app knows a handler exists.
+2. The app calls `BRoster::OpenURL(url)`. The roster sends
+   `B_REG_OPEN_URL` with one string, `url`.
+3. The registrar (`servers/registrar/UrlOpener.cpp`) accepts http,
+   https and mailto, at most 8 KiB, no spaces or control characters.
+   Anything else is `B_BAD_VALUE`. It calls
+   `BRoster::Launch("application/x-vnd.Be.URL.<scheme>", 1, {url})` on
+   its own thread (`Launch` talks to the registrar and would deadlock
+   on the looper).
+4. `Launch` starts the preferred app, or sends the URL as
+   `B_ARGV_RECEIVED` to the running one. A jailed preferred app starts
+   in its own jail through jaild, as from the Deskbar.
+
+The registrar runs as the session user, so the user's own FileTypes
+choices apply here even though the jail sees only the system database.
+Only the link text crosses: no files, environment or other arguments.
+Opening a file from a jail is a different problem (the path is a jail
+path); see Documents.
+
+In Gecko, `uriloader/exthandler/haiku/nsMIMEInfoHaiku.cpp` (`LaunchSpec`)
+calls `OpenURL`. The patch is `0007-haiku-exthandler.patch` (Iceweasel)
+and `0003-haiku-exthandler.patch` (Mail Hound, in Kanso-Ports).
+
+When a link from a jailed app misbehaves:
+
+| Symptom | Cause |
+|---------|-------|
+| Gecko's empty "Choose Application" box | The jail has no `/usr/share/kanso/mime_db`, or the scheme's type has no `META:PREF_APP`. Check `getfattr -n user.kanso.META:PREF_APP /proc/<pid>/root/usr/share/kanso/mime_db/application/x-vnd.be.url.https` |
+| Nothing happens | The engine predates `OpenURL` (it still calls `Launch`, which fails inside the jail without a message), or the registrar refused the URL. The registrar logs `registrar: open url via ...` on a failed launch. |
+| Opens, but the browser stays behind | Expected: a running browser gets a new tab and does not raise itself. |
+
+Tests: `RosterLaunch.OpenUrlReachesPreferredApp` and
+`RosterLaunch.OpenUrlRefusesOtherText` run a real registrar.
+
 ## Firefox's own sandbox (J4)
 
 Firefox separates its content processes with user namespaces and

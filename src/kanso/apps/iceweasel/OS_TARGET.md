@@ -28,9 +28,12 @@ External protocol and MIME lookup uses the Haiku handler in
 `nsMIMEInfoHaiku`). `OS_TARGET` is Linux and the widget is kanso, so
 the Unix helper would ask GNOME GIO for a default application. Kanso
 has no GIO service (`@mozilla.org/gio-service;1` is not registered).
-The handler reads the preferred application with `BMimeType` and
-launches it with `BRoster::Launch` of
-`application/x-vnd.Be.URL.<scheme>`, passing the URL as the argument.
+The handler reads the preferred application with `BMimeType` and hands
+the URL to `BRoster::OpenURL`. The registrar launches
+`application/x-vnd.Be.URL.<scheme>` with the URL as the argument, or
+passes it to the running app. The engine runs in a jail and cannot see
+the other app's binary, so it must not call `BRoster::Launch` for a
+link. See "Links out of a jail" in `docs/plan/SANDBOX.md` (Kanso OS).
 `unix/nsGNOMERegistry.cpp` and `unix/nsMIMEInfoUnix.cpp` are not built
 for this widget. `toolkit/system/gnome` stays in the tree and is not
 registered.
