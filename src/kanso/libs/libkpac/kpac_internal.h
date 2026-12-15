@@ -1,0 +1,166 @@
+#ifndef KANSO_KPAC_INTERNAL_H
+#define KANSO_KPAC_INTERNAL_H
+
+#include "kpac.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <string>
+#include <vector>
+
+static const uint32_t kKpacFlagSignature = 0x1;
+static const uint64_t kKpacHeaderSize = 176;
+static const uint64_t kKpacMaxFile = 1280ull * 1024ull * 1024ull;
+static const uint64_t kKpacMaxRaw = 256ull * 1024ull * 1024ull;
+static const uint64_t kKpacMaxRawSum = 1024ull * 1024ull * 1024ull;
+static const uint32_t kKpacMaxToc = 4096;
+static const uint32_t kKpacMaxResolvable = 256;
+static const uint32_t kKpacMaxApplet = 64;
+static const uint32_t kKpacMaxAttr = 64;
+static const uint32_t kKpacMaxAttrValue = 1048576;
+static const size_t kKpacMaxPath = 1024;
+static const size_t kKpacMaxComponent = 255;
+static const size_t kKpacMaxName = 128;
+static const size_t kKpacMaxVersion = 64;
+static const size_t kKpacMaxSummary = 200;
+static const size_t kKpacMaxMenu = 128;
+static const size_t kKpacMaxSection = 64;
+static const size_t kKpacMaxAttrName = 255;
+static const unsigned kKpacWindowLog = 23;
+
+enum {
+	kOffMagic = 0,
+	kOffVersion = 4,
+	kOffHeaderSize = 6,
+	kOffFlags = 8,
+	kOffTocCount = 12,
+	kOffTocOff = 16,
+	kOffTocBytes = 24,
+	kOffResCount = 32,
+	kOffAppCount = 36,
+	kOffResOff = 40,
+	kOffResBytes = 48,
+	kOffAppletOff = 56,
+	kOffAppletBytes = 64,
+	kOffIdOff = 72,
+	kOffIdBytes = 80,
+	kOffSigOff = 88,
+	kOffPayloadBytes = 96,
+	kOffCompression = 104,
+	kOffReserved0 = 106,
+	kOffReserved1 = 108,
+	kOffHeaderSha = 112,
+	kOffBodySha = 144
+};
+
+struct KpacAttr {
+	std::string name;
+	uint32_t type_code;
+	std::vector<uint8_t> value;
+};
+
+struct KpacMember {
+	std::string path;
+	uint8_t kind;
+	uint8_t entry_compression;
+	uint32_t mode;
+	uint64_t raw_size;
+	uint64_t payload_offset;
+	uint64_t payload_size;
+	uint8_t sha256[32];
+	std::string link_target;
+	std::vector<KpacAttr> attrs;
+	std::vector<uint8_t> raw;
+	std::vector<uint8_t> payload;
+};
+
+struct KpacResolvable {
+	uint8_t kind;
+	uint8_t op;
+	std::string name;
+	std::string version;
+};
+
+struct KpacApplet {
+	std::string section;
+	std::string menu_name;
+	std::string exec_path;
+};
+
+struct kpac {
+	std::vector<uint8_t> bytes;
+	uint32_t flags;
+	uint16_t compression;
+	uint64_t signature_offset;
+	std::string name;
+	std::string version;
+	std::string architecture;
+	std::string summary;
+	kpac_identity identity;
+	std::vector<KpacMember> members;
+	std::vector<KpacResolvable> resolvables;
+	std::vector<KpacApplet> applets;
+	std::string fail_kind;
+	std::string fail_path;
+};
+
+struct KpacSpan {
+	const uint8_t *p;
+	const uint8_t *end;
+	bool fail;
+
+	bool need(size_t n);
+	uint8_t u8();
+	uint16_t u16();
+	uint32_t u32();
+	uint64_t u64();
+	bool bytes_into(uint8_t *dst, size_t n);
+	std::string str(size_t n);
+};
+
+bool kpac_sha256(const uint8_t *data, size_t n, uint8_t out[32]);
+void kpac_put_u16(std::vector<uint8_t> &o, uint16_t v);
+void kpac_put_u32(std::vector<uint8_t> &o, uint32_t v);
+void kpac_put_u64(std::vector<uint8_t> &o, uint64_t v);
+void kpac_put_bytes(std::vector<uint8_t> &o, const void *p, size_t n);
+uint16_t kpac_load_u16(const uint8_t *p);
+uint32_t kpac_load_u32(const uint8_t *p);
+uint64_t kpac_load_u64(const uint8_t *p);
+void kpac_store_u16(uint8_t *p, uint16_t v);
+void kpac_store_u32(uint8_t *p, uint32_t v);
+void kpac_store_u64(uint8_t *p, uint64_t v);
+
+bool kpac_utf8_ok(const char *s, size_t n);
+bool kpac_name_ok(const std::string &s);
+bool kpac_version_ok(const std::string &s);
+bool kpac_summary_ok(const std::string &s);
+bool kpac_path_ok(const std::string &s);
+bool kpac_menu_ok(const std::string &s);
+bool kpac_section_ok(const std::string &s);
+bool kpac_attr_name_ok(const std::string &s);
+bool kpac_text_value(const uint8_t *p, size_t n);
+bool kpac_resolve_link(const std::string &link_path, const std::string &target,
+	std::string &resolved);
+bool kpac_is_exec_member(const std::string &exec, const std::string &path,
+	uint8_t kind, uint32_t mode);
+
+bool kpac_parse_hex_u32(const std::string &s, uint32_t &v);
+bool kpac_hex_decode(const std::string &s, std::vector<uint8_t> &out);
+void kpac_hex_encode(const uint8_t *p, size_t n, std::string &out);
+
+bool kpac_add_u64(uint64_t &acc, uint64_t n);
+
+kpac_status kpac_read_whole(const char *path, std::vector<uint8_t> &out,
+	uint64_t max_size, bool over_is_format);
+kpac_status kpac_write_file(const char *path, const uint8_t *data, size_t n);
+
+bool kpac_zstd_compress(const uint8_t *src, size_t n, std::vector<uint8_t> &out);
+kpac_status kpac_zstd_decode(const uint8_t *src, size_t src_n, uint64_t raw_size,
+	std::vector<uint8_t> &out);
+
+const char *kpac_kind_word(uint8_t kind);
+const char *kpac_op_word(uint8_t op);
+int kpac_parse_op(const std::string &s);
+
+#endif

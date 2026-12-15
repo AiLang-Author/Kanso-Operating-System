@@ -1,0 +1,103 @@
+#ifndef KANSO_KPAC_H
+#define KANSO_KPAC_H
+
+#include <stdint.h>
+#include <stdio.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum kpac_status {
+	KPAC_OK = 0,
+	KPAC_ERR_USAGE = 1,
+	KPAC_ERR_IO = 2,
+	KPAC_ERR_FORMAT = 3,
+	KPAC_ERR_CHECKSUM = 4,
+	KPAC_ERR_NOT_FOUND = 5,
+	KPAC_ERR_META = 6
+};
+
+typedef struct kpac kpac;
+
+typedef struct kpac_identity {
+	const char *name;
+	const char *version;
+	const char *architecture;
+	const char *summary;
+} kpac_identity;
+
+typedef struct kpac_member {
+	const char *path;
+	uint8_t kind;
+	uint32_t mode;
+	uint64_t raw_size;
+	const uint8_t *sha256;
+	const char *link_target;
+	uint32_t attr_count;
+} kpac_member;
+
+typedef struct kpac_attr {
+	const char *name;
+	uint32_t type_code;
+	const uint8_t *value;
+	uint32_t value_len;
+} kpac_attr;
+
+typedef struct kpac_resolvable {
+	uint8_t kind;
+	uint8_t op;
+	const char *name;
+	const char *version;
+} kpac_resolvable;
+
+typedef struct kpac_applet {
+	const char *section;
+	const char *menu_name;
+	const char *exec_path;
+} kpac_applet;
+
+kpac_status kpac_create(const char *stage_dir, const char *meta_path,
+	const char *output_path);
+kpac_status kpac_open(const char *path, kpac **out);
+void kpac_close(kpac *pkg);
+kpac_status kpac_verify(kpac *pkg);
+kpac_status kpac_extract(kpac *pkg, const char *member_path,
+	const char *output_path);
+kpac_status kpac_extract_tree(kpac *pkg, const char *dest_dir);
+const kpac_identity *kpac_get_identity(const kpac *pkg);
+uint32_t kpac_member_count(const kpac *pkg);
+kpac_status kpac_member_at(const kpac *pkg, uint32_t index, kpac_member *out);
+kpac_status kpac_member_attr_at(const kpac *pkg, uint32_t member_index,
+	uint32_t attr_index, kpac_attr *out);
+uint32_t kpac_resolvable_count(const kpac *pkg);
+kpac_status kpac_resolvable_at(const kpac *pkg, uint32_t index,
+	kpac_resolvable *out);
+uint32_t kpac_applet_count(const kpac *pkg);
+kpac_status kpac_applet_at(const kpac *pkg, uint32_t index, kpac_applet *out);
+
+/* 1 if a well-formed signature block is present, 0 if the flag is clear.
+   Only meaningful after kpac_open succeeded. v1 does not check Ed25519. */
+int kpac_signature_present(const kpac *pkg);
+
+/* After kpac_verify returns KPAC_ERR_CHECKSUM: kind is "header", "body",
+   "zstd", or "member". path is "header", "body", or the member path. */
+kpac_status kpac_checksum_failure(const kpac *pkg, const char **kind,
+	const char **path);
+
+/* Print attr lines for one member. A member path that breaks the TOC
+   rules is KPAC_ERR_USAGE. */
+kpac_status kpac_rsrc_attrs(const char *rsrc_path, const char *member,
+	FILE *out);
+
+/* TAB records. info and list do not decompress and do not recompute hashes. */
+void kpac_write_info(const kpac *pkg, FILE *out);
+void kpac_write_list(const kpac *pkg, FILE *out);
+void kpac_write_info_human(const kpac *pkg, FILE *out);
+void kpac_write_list_human(const kpac *pkg, FILE *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
