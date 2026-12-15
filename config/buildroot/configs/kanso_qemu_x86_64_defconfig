@@ -115,6 +115,7 @@ BR2_PACKAGE_GDB=y
 BR2_PACKAGE_EVTEST=y
 BR2_PACKAGE_ATTR=y
 BR2_PACKAGE_E2FSPROGS=y
+BR2_PACKAGE_E2FSPROGS_RESIZE2FS=y
 
 # G27: ffmpeg libraries only. Programs, avfilter, avdevice and postproc
 # stay off. swresample is on by default in ffmpeg 4.4 and has no Config.in
