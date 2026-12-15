@@ -101,6 +101,7 @@ if(KANSO_BUILD_KITS)
     add_subdirectory(src/kanso/servers/net_server)
     add_subdirectory(src/kanso/servers/mount)
     add_subdirectory(src/kanso/servers/media)
+    add_subdirectory(src/kanso/servers/bluetooth)
 
     # Tracker kit before the Tracker and Deskbar archives that link it.
     add_subdirectory(src/kanso/kits/tracker)
@@ -135,7 +136,7 @@ if(KANSO_BUILD_KITS)
     set(KANSO_TIER1_PREFS
         appearance backgrounds datatranslations deskbar filetypes input keymap
         locale media network notifications screen shortcuts sounds time
-        tracker virtualmemory users)
+        tracker virtualmemory users bluetooth)
     foreach(pref IN LISTS KANSO_TIER1_PREFS)
         add_subdirectory(src/kanso/preferences/${pref})
     endforeach()

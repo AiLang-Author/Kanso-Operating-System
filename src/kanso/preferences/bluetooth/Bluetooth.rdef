@@ -1,0 +1,15 @@
+resource app_signature "application/x-vnd.Kanso-Bluetooth";
+
+resource app_flags B_SINGLE_LAUNCH;
+
+resource app_version {
+	major  = 1,
+	middle = 0,
+	minor  = 0,
+
+	variety = B_APPV_DEVELOPMENT,
+	internal = 1,
+
+	short_info = "Bluetooth",
+	long_info = "Bluetooth"
+};

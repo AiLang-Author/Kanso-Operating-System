@@ -1,0 +1,25 @@
+add_library(kanso_bluetooth_server STATIC
+	BluetoothServerApp.cpp
+	MgmtLink.cpp
+)
+target_include_directories(kanso_bluetooth_server PUBLIC
+	${CMAKE_CURRENT_SOURCE_DIR}
+	${KANSO_SOURCE_DIR}/libs/include/flat
+	${KANSO_SOURCE_DIR}/kits/bluetooth
+)
+kanso_configure_kit(kanso_bluetooth_server)
+
+if(KANSO_LINK_PROGRAMS)
+	add_executable(bluetooth_server main.cpp)
+	target_include_directories(bluetooth_server PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR}
+		${KANSO_SOURCE_DIR}/libs/include/flat
+	)
+	kanso_add_resources(bluetooth_server bluetooth_server.rdef)
+
+	add_executable(bluetooth_check bluetooth_check.cpp)
+	target_include_directories(bluetooth_check PRIVATE
+		${KANSO_SOURCE_DIR}/libs/include/flat
+		${KANSO_SOURCE_DIR}/kits/bluetooth
+	)
+endif()

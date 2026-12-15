@@ -192,6 +192,23 @@ kanso_whole_archive(mount_server kanso_mount)
 target_link_libraries(mount_server PRIVATE
 	kanso_be kanso ${KANSO_BLKID_LIBRARIES} Threads::Threads)
 
+# bluetooth_server speaks the kernel management socket. It runs as root
+# because changing an adapter requires CAP_NET_ADMIN. bluetooth_check stays
+# out of /usr/bin so a later deskbar stage does not menu it.
+if(TARGET bluetooth_server)
+	kanso_program(bluetooth_server)
+	kanso_adopt_build(bluetooth_server kanso_bluetooth_server)
+	kanso_whole_archive(bluetooth_server kanso_bluetooth_server)
+	target_link_libraries(bluetooth_server PRIVATE kanso_be kanso)
+endif()
+if(TARGET bluetooth_check)
+	set_target_properties(bluetooth_check PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/kanso")
+	target_link_options(bluetooth_check PRIVATE "-Wl,-z,defs")
+	kanso_configure_kit(bluetooth_check)
+	target_link_libraries(bluetooth_check PRIVATE kanso_be kanso)
+endif()
+
 if(TARGET media_server)
 	kanso_program(media_server)
 	kanso_adopt_build(media_server kanso_media_server)
