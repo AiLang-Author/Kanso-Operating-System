@@ -1,5 +1,7 @@
 # PKG-001: KansoPorts, hpkg, static apps, and the AOS VFS
 
+The shipping container for first-class native apps is KPac, specified in `docs/plan/KPAC.md`. The hpkg format and the `/var/kanso/packages` layout in this document are historical.
+
 Part A only. No package kit, no converter, no sandbox, no guest.
 The four decisions below are binding. The open choices are in
 "Decisions to pick" at the end. Part B starts after those are picked.

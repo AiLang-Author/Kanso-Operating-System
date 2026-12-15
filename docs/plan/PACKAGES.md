@@ -1,5 +1,7 @@
 # PKG-002: Packages, the blob cache, and kanso-pack
 
+The shipping container for first-class native apps is KPac, specified in `docs/plan/KPAC.md`. The hpkg format and the `/var/kanso/packages` layout in this document are historical.
+
 This builds on PKG-001 (`PORTS_DESIGN.md`) and settles its first open
 decision, activation. It keeps PKG-001's binding decisions: hpkg is
 the format, apps link the kits statically, and apps `open()` real

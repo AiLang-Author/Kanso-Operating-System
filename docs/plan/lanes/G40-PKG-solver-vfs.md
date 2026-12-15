@@ -1,5 +1,7 @@
 # Grok 40: packages on the VFS — dependency solving, install scope, trust (lane PKGSOLVE)
 
+The shipping container for first-class native apps is KPac, specified in `docs/plan/KPAC.md`. The hpkg format and the `/var/kanso/packages` layout in this document are historical.
+
 Lane: `PKGSOLVE`. Task IDs: PKG-100 and up.
 **Builds on**: the VFS branch `vfs` (Phase 1 chunk E `packages` /
 `package_files`, Phase 2 roles J, RLS K, capabilities L, visibility N), and
