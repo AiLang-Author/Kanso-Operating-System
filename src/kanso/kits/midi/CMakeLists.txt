@@ -1,7 +1,19 @@
-# MIDI roster. One object, backed by the Linux sequencer. PipeWire when
-# its sequencer name exists, otherwise the ALSA sequencer. No midi_server
-# and no kernel drivers.
-add_library(kanso_midi STATIC linux/MidiRoster.cpp)
+# MIDI roster on the Linux sequencer, plus the old BSynth / BMidiSynth
+# classes MidiPlayer speaks. The synth is a tone generator. There is no
+# midi_server and no soundfont.
+add_library(kanso_midi STATIC
+	linux/MidiRoster.cpp
+	Midi.cpp
+	MidiGlue.cpp
+	MidiPort.cpp
+	MidiSettings.cpp
+	MidiStore.cpp
+	MidiSynth.cpp
+	MidiSynthFile.cpp
+	MidiText.cpp
+	Samples.cpp
+	Synth.cpp
+	SoftSynth.cpp)
 target_include_directories(kanso_midi PRIVATE
 	${KANSO_SOURCE_DIR}/libs/include/flat
 	${CMAKE_CURRENT_SOURCE_DIR}
