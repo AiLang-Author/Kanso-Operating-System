@@ -94,6 +94,9 @@ if(KANSO_BUILD_KITS)
     # MIDI roster. The sequencer is PipeWire or ALSA. Drivers stay in Linux.
     add_subdirectory(src/kanso/kits/midi)
 
+    # Print store. The server and the Printers preflet share it.
+    add_subdirectory(src/kanso/kits/print)
+
     # --- Servers ---
     add_subdirectory(src/kanso/servers/app_server)
     add_subdirectory(src/kanso/servers/registrar)
@@ -101,6 +104,7 @@ if(KANSO_BUILD_KITS)
     add_subdirectory(src/kanso/servers/net_server)
     add_subdirectory(src/kanso/servers/mount)
     add_subdirectory(src/kanso/servers/media)
+    add_subdirectory(src/kanso/servers/print)
     add_subdirectory(src/kanso/servers/bluetooth)
 
     # Tracker kit before the Tracker and Deskbar archives that link it.
@@ -136,7 +140,7 @@ if(KANSO_BUILD_KITS)
     set(KANSO_TIER1_PREFS
         appearance backgrounds datatranslations deskbar filetypes input keymap
         locale media network notifications screen shortcuts sounds time
-        tracker virtualmemory users bluetooth)
+        tracker virtualmemory users printers bluetooth)
     foreach(pref IN LISTS KANSO_TIER1_PREFS)
         add_subdirectory(src/kanso/preferences/${pref})
     endforeach()

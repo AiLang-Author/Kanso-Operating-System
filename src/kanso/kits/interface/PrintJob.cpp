@@ -658,8 +658,10 @@ BPrintJob::_AddPicture(BPicture& picture, BRect& rect, BPoint& where)
 	ASSERT(fSpoolFile != NULL);
 
 	fCurrentPageHeader->number_of_pictures++;
-	fSpoolFile->Write(&where, sizeof(BRect));
-	fSpoolFile->Write(&rect, sizeof(BPoint));
+	// Point, then rect, then the picture. The sizes match the header
+	// comment above. A later driver reads this layout.
+	fSpoolFile->Write(&where, sizeof(BPoint));
+	fSpoolFile->Write(&rect, sizeof(BRect));
 	picture.Flatten(fSpoolFile);
 }
 

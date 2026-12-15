@@ -49,6 +49,11 @@
 #define PSRV_PRINT_SPOOLED_JOB				'psns'
 #define PSRV_GET_DEFAULT_SETTINGS      'pdef'
 
+// Kanso. The open page or print window handles these. They are how a
+// test accepts the dialog without a pointer grab.
+#define PSRV_ACCEPT_SETUP					'pacy'
+#define PSRV_CANCEL_SETUP					'pcny'
+
 // messages sent to Printers preflet
 #define PRINTERS_ADD_PRINTER				'addp'
 

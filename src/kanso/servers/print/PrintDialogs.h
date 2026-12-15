@@ -1,0 +1,41 @@
+#ifndef KANSO_PRINT_DIALOGS_H
+#define KANSO_PRINT_DIALOGS_H
+
+#include <Messenger.h>
+#include <Rect.h>
+#include <Window.h>
+
+class BMenu;
+class BTextControl;
+class PrintServerApp;
+class PrintStore;
+
+// Page setup and the print dialog. The window replies to the client
+// messenger and then closes. The print server keeps running.
+class SetupWindow : public BWindow {
+public:
+								SetupWindow(PrintServerApp* app,
+									PrintStore* store, bool job,
+									const BMessage& seed,
+									const BMessenger& replyTo);
+	virtual	void				MessageReceived(BMessage* message);
+	virtual	bool				QuitRequested();
+
+private:
+			void				Finish(bool ok);
+			void				AddPaper(BMenu* menu, const char* name,
+									float width, float height);
+			void				SelectSeed(const BMessage& seed);
+
+			PrintServerApp*		fApp;
+			PrintStore*			fStore;
+			bool				fJob;
+			bool				fReplied;
+			BMessenger			fReplyTo;
+			BMenu*				fPaper;
+			BMenu*				fOrientation;
+			BTextControl*		fFirst;
+			BTextControl*		fLast;
+};
+
+#endif

@@ -192,6 +192,24 @@ kanso_whole_archive(mount_server kanso_mount)
 target_link_libraries(mount_server PRIVATE
 	kanso_be kanso ${KANSO_BLKID_LIBRARIES} Threads::Threads)
 
+if(TARGET print_server)
+	kanso_program(print_server)
+	kanso_adopt_build(print_server kanso_print_server)
+	kanso_whole_archive(print_server kanso_print_server)
+	target_link_libraries(print_server PRIVATE
+		kanso_print kanso_be kanso)
+endif()
+# print_check is a proof program. It stays out of /usr/bin so a later
+# deskbar stage does not put it on a menu.
+if(TARGET print_check)
+	set_target_properties(print_check PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/kanso")
+	target_link_options(print_check PRIVATE "-Wl,-z,defs")
+	kanso_configure_kit(print_check)
+	target_link_libraries(print_check PRIVATE
+		kanso_print kanso_be kanso)
+endif()
+
 # bluetooth_server speaks the kernel management socket. It runs as root
 # because changing an adapter requires CAP_NET_ADMIN. bluetooth_check stays
 # out of /usr/bin so a later deskbar stage does not menu it.
