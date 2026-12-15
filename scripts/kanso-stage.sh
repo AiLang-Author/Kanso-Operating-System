@@ -91,9 +91,9 @@ put "$BUILD/src/kanso/tools/kanso-dev" /usr/bin/kanso-dev
 put "$BUILD/src/kanso/kits/media/media_tone" /usr/bin/media_tone
 
 # Iceweasel ESR (G33). The engine is built outside cmake, into
-# ICEWEASEL_DIST or ~/kanso-wt/BROWSER-obj/obj/dist. The Deskbar program
+# ICEWEASEL_DIST or ~/kanso-wt/BROWSER-kanso/obj/dist. The Deskbar program
 # is the launcher /usr/bin/Iceweasel, staged with the other apps.
-IW=${ICEWEASEL_DIST:-$HOME/kanso-wt/BROWSER-obj/obj/dist}
+IW=${ICEWEASEL_DIST:-$HOME/kanso-wt/BROWSER-kanso/obj/dist}
 if [ -x "$IW/bin/iceweasel" ]; then
 	mkdir -p "$DEST/usr/lib/iceweasel"
 	# dist/bin is a development tree. application.ini, dependentlibs.list,
@@ -145,7 +145,7 @@ if [ -x "$MH/bin/mailhound" ]; then
 		"$PATCHELF" --replace-needed librenku.so libkanso.so "$MXUL"
 	fi
 fi
-DEPS_LIB=${ICEWEASEL_DEPS:-$HOME/kanso-wt/BROWSER-obj/deps/lib}
+DEPS_LIB=${ICEWEASEL_DEPS:-$HOME/kanso-wt/BROWSER-kanso/deps/lib}
 if [ -d "$DEPS_LIB" ]; then
 	for name in libfontconfig libffi libpcre2-8 \
 		libglib-2.0 libgobject-2.0 libgmodule-2.0 libgio-2.0

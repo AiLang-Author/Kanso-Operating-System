@@ -5,7 +5,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 REPO=$(CDPATH= cd -- "$ROOT/../../../.." && pwd)
-OBJ=${ICEWEASEL_OBJ:-$HOME/kanso-wt/BROWSER-obj}
+OBJ=${ICEWEASEL_OBJ:-$HOME/kanso-wt/BROWSER-kanso}
 SRC=$OBJ/src/firefox-153.5.1
 SYSROOT=$HOME/kanso-br/host/x86_64-buildroot-linux-gnu/sysroot
 BR=$HOME/kanso-br/host
