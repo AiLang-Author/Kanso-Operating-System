@@ -5,6 +5,15 @@
 # that check happens before any device is written. A fake device table
 # (KANSO_INSTALL_TABLE) never reads host sysfs and never writes.
 #
+# The OS Installer window calls --list, then --apply. --list prints
+# whole disks except the boot disk and does not write.
+#
+# Boot is not configured by hand. UEFI loads the kernel EFI stub
+# (EFI/BOOT/BOOTX64.EFI is bzImage). There is no GRUB on that path.
+# The EFI boot entry carries the new root, so the built-in USB command
+# line is not the one that wins. BIOS uses one silent GRUB core in the
+# BIOS boot partition: no menu, no timeout, no terminal, no grub.cfg.
+#
 # Exit codes:
 #   0  check passed, or apply finished
 #   2  no device argument
@@ -21,7 +30,32 @@ CONFIRM=${KANSO_INSTALL_CONFIRM:-}
 
 usage() {
 	echo "usage: kanso-install [--check|--apply] DEVICE" >&2
+	echo "       kanso-install --list" >&2
+	echo "       kanso-install --bios-config PARTUUID" >&2
 	exit 7
+}
+
+# BIOS only. The same text is embedded in core.img. Nothing on disk is a
+# GRUB config a person edits.
+bios_config() {
+	uuid=$1
+	initrd=$2
+	{
+		echo "set gfxpayload=1024x768x32"
+		echo "search --no-floppy --file --set=root /bzImage"
+		echo "linux /bzImage root=PARTUUID=$uuid rw rootwait console=tty0 console=ttyS0,115200 amdgpu.cik_support=1 radeon.cik_support=0"
+		if [ "$initrd" = yes ]; then
+			echo "initrd /microcode.cpio"
+		fi
+		echo "boot"
+	}
+}
+
+assert_silent() {
+	if grep -q -e menuentry -e timeout -e terminal_ "$1"; then
+		echo "kanso-install: BIOS config is not silent" >&2
+		exit 1
+	fi
 }
 
 mode=check
@@ -30,6 +64,8 @@ while [ $# -gt 0 ]; do
 	case $1 in
 		--check) mode=check ;;
 		--apply) mode=apply ;;
+		--list) mode=list ;;
+		--bios-config) mode=bios-config ;;
 		-h|--help) usage ;;
 		--*) echo "kanso-install: unknown option $1" >&2; exit 7 ;;
 		*)
@@ -42,6 +78,65 @@ while [ $# -gt 0 ]; do
 	esac
 	shift
 done
+
+if [ "$mode" = bios-config ]; then
+	case $dev in
+		[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]-[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]-[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]-[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]-[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) ;;
+		*)
+			echo "kanso-install: --bios-config needs a PARTUUID" >&2
+			exit 7
+			;;
+	esac
+	cfg=$(mktemp)
+	bios_config "$dev" no >"$cfg"
+	assert_silent "$cfg"
+	cat "$cfg"
+	rm -f "$cfg"
+	exit 0
+fi
+
+# One disk per line: path, model, size. The boot disk is left out.
+# The OS Installer window reads this. Nothing is written.
+if [ "$mode" = list ]; then
+	if [ -n "$dev" ]; then
+		echo "kanso-install: --list takes no device" >&2
+		exit 7
+	fi
+	if [ -n "$TABLE" ]; then
+		while IFS= read -r line || [ -n "$line" ]; do
+			[ -n "$line" ] || continue
+			case $line in \#*) continue ;; esac
+			tboot=$(printf '%s' "$line" | cut -d'|' -f5)
+			[ "$tboot" = 1 ] && continue
+			tpath=$(printf '%s' "$line" | cut -d'|' -f1)
+			tmodel=$(printf '%s' "$line" | cut -d'|' -f2)
+			tsize=$(printf '%s' "$line" | cut -d'|' -f3)
+			printf '%s\t%s\t%s\n' "$tpath" "$tmodel" "$tsize"
+		done <"$TABLE"
+		exit 0
+	fi
+	root_src=$(findmnt -n -o SOURCE / 2>/dev/null || awk '$2=="/"{print $1; exit}' /proc/mounts)
+	root_base=$(basename "$root_src")
+	boot_disk=$root_base
+	if [ -f "/sys/class/block/$root_base/partition" ]; then
+		boot_disk=$(basename "$(dirname "$(readlink -f "/sys/class/block/$root_base")")")
+	fi
+	for sys in /sys/class/block/*; do
+		[ -d "$sys" ] || continue
+		[ -f "$sys/partition" ] && continue
+		[ -e "$sys/device" ] || continue
+		base=$(basename "$sys")
+		case $base in
+			*[!A-Za-z0-9_-]*) continue ;;
+		esac
+		[ "$base" = "$boot_disk" ] && continue
+		model=$(cat "$sys/device/model" 2>/dev/null || echo unknown)
+		model=$(printf '%s' "$model" | tr '\n\t' '  ')
+		sectors=$(cat "$sys/size" 2>/dev/null || echo 0)
+		printf '%s\t%s\t%s\n' "/dev/$base" "$model" "${sectors} sectors"
+	done
+	exit 0
+fi
 
 if [ -z "$dev" ]; then
 	echo "kanso-install: no device" >&2
@@ -222,6 +317,7 @@ cd /
 find . -xdev \
 	\( -path ./proc -o -path ./sys -o -path ./dev -o -path ./tmp \
 	   -o -path ./run -o -path ./mnt \
+	   -o -path ./data/kanso/dev \
 	   -o -path ./var/lib/kanso/grow-root.done \) -prune -o -print \
 	>"$work/files"
 tar -cf - -C / --no-recursion -T "$work/files" | tar -xf - -C "$work/root"
@@ -263,7 +359,7 @@ fi
 if [ -n "$src_mnt" ] && [ -f "$src_mnt/bzImage" ]; then
 	cp "$src_mnt/bzImage" "$work/esp/bzImage"
 	mkdir -p "$work/esp/EFI/BOOT"
-	# UEFI loads the kernel directly. The same file is what BIOS GRUB finds.
+	# UEFI loads this file itself. It is the kernel, not a bootloader.
 	cp "$src_mnt/bzImage" "$work/esp/EFI/BOOT/BOOTX64.EFI"
 fi
 if [ -n "$src_mnt" ] && [ -f "$src_mnt/microcode.cpio" ]; then
@@ -273,19 +369,25 @@ if [ ! -f "$work/esp/EFI/BOOT/BOOTX64.EFI" ]; then
 	echo "kanso-install: the boot disk has no kernel to copy" >&2
 	exit 1
 fi
+cmp -s "$work/esp/bzImage" "$work/esp/EFI/BOOT/BOOTX64.EFI" || {
+	echo "kanso-install: EFI stub is not the kernel" >&2
+	exit 1
+}
+if find "$work/esp" \( -iname 'grub.cfg' -o -iname 'grubenv' \) -print | grep -q .; then
+	echo "kanso-install: the EFI system partition must not contain GRUB" >&2
+	exit 1
+fi
 
 cmdline="root=PARTUUID=$root_uuid rw rootwait console=tty0 console=ttyS0,115200 amdgpu.cik_support=1 radeon.cik_support=0"
 
-# Hidden BIOS core. Same rule as the USB image: no menu, no timeout, no text.
-{
-	echo "set gfxpayload=1024x768x32"
-	echo "search --no-floppy --file --set=root /bzImage"
-	echo "linux /bzImage $cmdline"
-	if [ -f "$work/esp/microcode.cpio" ]; then
-		echo "initrd /microcode.cpio"
-	fi
-	echo "boot"
-} >"$work/embedded.cfg"
+# BIOS only. The modules in the image are already patched so boot.img
+# does not print "GRUB " and diskboot does not print "loading".
+initrd=no
+if [ -f "$work/esp/microcode.cpio" ]; then
+	initrd=yes
+fi
+bios_config "$root_uuid" "$initrd" >"$work/embedded.cfg"
+assert_silent "$work/embedded.cfg"
 
 GRUB_DIR=""
 for d in /lib/grub/i386-pc /usr/lib/grub/i386-pc; do
@@ -324,9 +426,13 @@ if [ -d /sys/firmware/efi ]; then
 	fi
 	mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null || true
 	echo "kanso-install: EFI boot entry for the kernel stub"
+	# The built-in command line still names the USB root. This entry is
+	# appended, and the last root= is the new disk. There is no GRUB here.
 	efibootmgr --create --disk "$dev" --part 2 --label Kanso \
-		--loader '\EFI\BOOT\BOOTX64.EFI' --unicode "$cmdline" \
-		|| echo "kanso-install: efibootmgr failed; removable UEFI boot uses the built-in command line" >&2
+		--loader '\EFI\BOOT\BOOTX64.EFI' --unicode "$cmdline" || {
+		echo "kanso-install: efibootmgr failed; the installed disk would still boot the USB root" >&2
+		exit 1
+	}
 fi
 
 sync

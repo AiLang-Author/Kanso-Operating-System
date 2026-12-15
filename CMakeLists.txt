@@ -115,7 +115,7 @@ if(KANSO_BUILD_KITS)
     # kanso_port_program().
     set(KANSO_TIER1_APPS
         aboutsystem activitymonitor autoraise beohms charactermap clock deskcalc
-        diskprobe diskusage drivesetup expander fontdemo gradients kanso2048 icon-o-matic
+        diskprobe diskusage drivesetup expander fontdemo gradients installer kanso2048 icon-o-matic
         launchbox magnify mandelbrot networkstatus overlayimage pairs people
         powerstatus processcontroller pulse resedit screenshot serialconnect
         showimage stylededit sudoku switcher text_search workspaces

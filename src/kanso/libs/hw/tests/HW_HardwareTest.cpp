@@ -183,6 +183,37 @@ TEST(HW_Install, RefusesNoDevice) {
 	EXPECT_EQ(r.status, 2);
 }
 
+TEST(HW_Install, BiosConfigIsSilent) {
+	RunResult r = RunInstall("", "",
+		"--bios-config 52454e4b-2222-4222-8222-222222222222", "");
+	EXPECT_EQ(r.status, 0) << r.out;
+	EXPECT_NE(r.out.find(
+		"linux /bzImage root=PARTUUID=52454e4b-2222-4222-8222-222222222222 "),
+		std::string::npos) << r.out;
+	EXPECT_EQ(r.out.find("menuentry"), std::string::npos) << r.out;
+	EXPECT_EQ(r.out.find("timeout"), std::string::npos) << r.out;
+	EXPECT_EQ(r.out.find("terminal"), std::string::npos) << r.out;
+	EXPECT_EQ(r.out.find("grub.cfg"), std::string::npos) << r.out;
+	EXPECT_NE(r.out.find("\nboot\n"), std::string::npos) << r.out;
+
+	RunResult bad = RunInstall("", "", "--bios-config not-a-uuid", "");
+	EXPECT_EQ(bad.status, 7) << bad.out;
+}
+
+TEST(HW_Install, ListOmitsBootDisk) {
+	std::string root = TmpDir();
+	ASSERT_FALSE(root.empty());
+	std::string table = root + "/table";
+	WriteFile(table,
+		"/dev/sda|QEMU HARDDISK|8G|3|1\n/dev/sdb|QEMU HARDDISK|4G|0|0\n");
+	RunResult r = RunInstall(table, "", "--list", "");
+	EXPECT_EQ(r.status, 0) << r.out;
+	EXPECT_EQ(r.out.find("/dev/sda"), std::string::npos) << r.out;
+	EXPECT_NE(r.out.find("/dev/sdb\tQEMU HARDDISK\t4G\n"), std::string::npos)
+		<< r.out;
+	EXPECT_EQ(system(("rm -rf '" + root + "'").c_str()), 0);
+}
+
 TEST(HW_Install, RefusesBootDisk) {
 	std::string root = TmpDir();
 	ASSERT_FALSE(root.empty());
