@@ -596,12 +596,9 @@ check_files(kpac *pkg, int only, std::vector<std::vector<uint8_t> > *keep)
 kpac_status
 close_fd(int fd)
 {
-	for (;;) {
-		if (close(fd) == 0)
-			return KPAC_OK;
-		if (errno != EINTR)
-			return KPAC_ERR_IO;
-	}
+	if (close(fd) == 0)
+		return KPAC_OK;
+	return KPAC_ERR_IO;
 }
 
 kpac_status
