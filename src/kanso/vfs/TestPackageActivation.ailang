@@ -443,6 +443,11 @@ SubRoutine.Main {
     IfCondition NotEqual(m1, 0) ThenBlock: { PG_DestroyResult(m1) }
     m2 = FT_Text1(conn, "INSERT INTO package_manifest (package_name, path, kind, attr_name, attr_type_code, attr_value, seq) VALUES ($1, '/home/pkgmanifest', 'dir', 'BEOS:TYPE', 1296649555, convert_to('application/x-vnd.Be-directory', 'UTF8'), 2)", "pkgmanifest")
     IfCondition NotEqual(m2, 0) ThenBlock: { PG_DestroyResult(m2) }
+    // seq 0 then 3 sits between the parent rows when ordered by seq alone.
+    m3 = FT_Text1(conn, "INSERT INTO package_manifest (package_name, path, kind, attr_name, attr_type_code, attr_value, seq) VALUES ($1, '/home/pkgmanifest/child', 'dir', '', 0, ''::bytea, 0)", "pkgmanifest")
+    IfCondition NotEqual(m3, 0) ThenBlock: { PG_DestroyResult(m3) }
+    m4 = FT_Text1(conn, "INSERT INTO package_manifest (package_name, path, kind, attr_name, attr_type_code, attr_value, seq) VALUES ($1, '/home/pkgmanifest/child', 'dir', 'BEOS:TYPE', 1296649555, convert_to('application/x-vnd.Be-directory', 'UTF8'), 3)", "pkgmanifest")
+    IfCondition NotEqual(m4, 0) ThenBlock: { PG_DestroyResult(m4) }
     file_pkg = TPA_EnsurePkg(conn, "pkgmanfile")
     file_row = EqualTo(file_pkg, 0)
     TPA_Check(file_row, "insert pkgmanfile row")
@@ -458,14 +463,16 @@ SubRoutine.Main {
     man_when = RDMEM_64(when_buf)
     man_read = EqualTo(st8, 0)
     man_on = EqualTo(man_inst, 1)
-    man_n = EqualTo(man_cnt, 1)
+    man_n = EqualTo(man_cnt, 2)
     man_time = GreaterThan(man_when, 0)
     TPA_Check(man_read, "read pkgmanifest row")
     TPA_Check(man_on, "manifest package installed")
-    TPA_Check(man_n, "manifest file_count is 1")
+    TPA_Check(man_n, "manifest file_count is 2")
     TPA_Check(man_time, "manifest activated_at is set")
     man_attr = TPA_AttrOk(conn, "/home/pkgmanifest", "application/x-vnd.Be-directory")
     TPA_Check(man_attr, "manifest attr directory")
+    child_attr = TPA_AttrOk(conn, "/home/pkgmanifest/child", "application/x-vnd.Be-directory")
+    TPA_Check(child_attr, "manifest child attr directory")
     st8f = TPA_PkgState(conn, "pkgmanfile", inst_buf, cnt_buf, when_buf)
     file_inst = RDMEM_64(inst_buf)
     file_cnt = RDMEM_64(cnt_buf)
@@ -485,7 +492,7 @@ SubRoutine.Main {
     st8b = TPA_PkgState(conn, "pkgmanifest", inst_buf, cnt_buf, when_buf)
     man_read2 = EqualTo(st8b, 0)
     man_cnt2 = RDMEM_64(cnt_buf)
-    man_same = EqualTo(man_cnt2, 1)
+    man_same = EqualTo(man_cnt2, 2)
     TPA_Check(man_read2, "second pending read")
     TPA_Check(man_same, "second pending leaves file_count")
     st8f2 = TPA_PkgState(conn, "pkgmanfile", inst_buf, cnt_buf, when_buf)
@@ -498,7 +505,7 @@ SubRoutine.Main {
     list8_n = 0
     IfCondition NotEqual(listed8, 0) ThenBlock: { list8_n = Array.Size(listed8) }
     IfCondition NotEqual(listed8, 0) ThenBlock: { PG_DestroyResult(listed8) }
-    list8_ok = EqualTo(list8_n, 1)
+    list8_ok = EqualTo(list8_n, 2)
     TPA_Check(list8_ok, "manifest package_files count")
     listed8f = FileTree_PackageFiles(conn, "pkgmanfile")
     list8f_n = 0

@@ -708,10 +708,11 @@ Function.VFS_Schema_ActivatePending {
             row = Array.Get(names, i)
             pname = Hash.Get(row, "package_name")
             // A legacy row is the attribute. The node is attr_name ''.
-            // seq - 1 sorts the node first. A file still has no blob uuid.
+            // seq is not unique across paths, so the read orders by path
+            // and takes the empty name first. A file still has no blob uuid.
             rew = FT_Text1(conn, "INSERT INTO package_manifest (package_name, path, kind, attr_name, attr_type_code, attr_value, seq, mode, link_target, raw_size, blob_sha256) SELECT m.package_name, m.path, m.kind, '', 0, ''::bytea, m.seq - 1, m.mode, m.link_target, m.raw_size, m.blob_sha256 FROM package_manifest m WHERE m.package_name = $1 AND m.attr_name <> '' AND NOT EXISTS (SELECT 1 FROM package_manifest n WHERE n.package_name = m.package_name AND n.path = m.path AND n.attr_name = '')", pname)
             IfCondition NotEqual(rew, 0) ThenBlock: { PG_DestroyResult(rew) }
-            rows = FT_Text1(conn, "SELECT path, kind, attr_name, attr_type_code, mode, link_target, raw_size, octet_length(attr_value) AS alen, encode(attr_value, 'hex') AS hexv FROM package_manifest WHERE package_name=$1 ORDER BY seq", pname)
+            rows = FT_Text1(conn, "SELECT path, kind, attr_name, attr_type_code, mode, link_target, raw_size, octet_length(attr_value) AS alen, encode(attr_value, 'hex') AS hexv FROM package_manifest WHERE package_name=$1 ORDER BY path, (attr_name = '') DESC, seq", pname)
             IfCondition NotEqual(rows, 0) ThenBlock: {
                 m = Array.Size(rows)
                 IfCondition GreaterThan(m, 0) ThenBlock: {

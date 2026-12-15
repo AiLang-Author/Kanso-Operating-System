@@ -328,17 +328,11 @@ put_blob(const std::string &dir, const uint8_t *data, size_t n,
 			path_out = final_path;
 			return KPAC_OK;
 		}
-		if (errno == EEXIST || access(final_path.c_str(), F_OK) == 0) {
-			unlink(partial.c_str());
+		int link_err = errno;
+		unlink(partial.c_str());
+		if (link_err == EEXIST)
 			continue;
-		}
-		if (rename(partial.c_str(), final_path.c_str()) != 0) {
-			unlink(partial.c_str());
-			return KPAC_ERR_IO;
-		}
-		uuid_out = uuid;
-		path_out = final_path;
-		return KPAC_OK;
+		return KPAC_ERR_IO;
 	}
 	return KPAC_ERR_IO;
 }
