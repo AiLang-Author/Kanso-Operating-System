@@ -1860,18 +1860,28 @@ Function.FT_IsSharedPrefix {
 // Insert one owned node and its package_files row. Returns the file id, or -1.
 // No BEGIN and no COMMIT: FileTree_ActivatePackage would commit the caller's transaction.
 // A shared-prefix directory is refused so it cannot become package_files.
-// A regular file is refused without blob_uuid. The caller wrote the blob first.
+// entry carries link_target and raw_size. Six inputs is the compiler limit.
+// A regular file on this path has no blob uuid, so it is refused.
 Function.FileTree_InsertOwned {
     Input: conn: Integer
     Input: package_name: Integer
     Input: path: Integer
     Input: kind: Integer
     Input: mode: Integer
-    Input: link_target: Integer
-    Input: blob_uuid: Integer
-    Input: blob_size: Integer
+    Input: entry: Integer
     Output: Integer
     Body: {
+        link_target = 0
+        raw_s = 0
+        IfCondition NotEqual(entry, 0) ThenBlock: {
+            link_target = Hash.Get(entry, "link_target")
+            raw_s = Hash.Get(entry, "raw_size")
+        }
+        blob_size = 0
+        IfCondition NotEqual(raw_s, 0) ThenBlock: {
+            blob_size = StringToNumber(raw_s)
+        }
+        blob_uuid = 0
         IfCondition EqualTo(package_name, 0) ThenBlock: { ReturnValue(-1) }
         IfCondition EqualTo(path, 0) ThenBlock: { ReturnValue(-1) }
         IfCondition EqualTo(kind, 0) ThenBlock: { ReturnValue(-1) }

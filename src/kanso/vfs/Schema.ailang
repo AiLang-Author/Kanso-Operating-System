@@ -628,13 +628,7 @@ Function.VFS_Schema_ActivateOne {
                 IfCondition NotEqual(mode_s, 0) ThenBlock: {
                     mode = StringToNumber(mode_s)
                 }
-                link = Hash.Get(node, "link_target")
-                raw_s = Hash.Get(node, "raw_size")
-                raw = 0
-                IfCondition NotEqual(raw_s, 0) ThenBlock: {
-                    raw = StringToNumber(raw_s)
-                }
-                file_id = FileTree_InsertOwned(conn, name, path, kind, mode, link, 0, raw)
+                file_id = FileTree_InsertOwned(conn, name, path, kind, mode, node)
                 IfCondition LessEqual(file_id, 0) ThenBlock: { failed = 1 }
                 IfCondition GreaterThan(file_id, 0) ThenBlock: {
                     owned = Add(owned, 1)
