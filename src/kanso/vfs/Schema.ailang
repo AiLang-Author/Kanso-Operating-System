@@ -283,23 +283,74 @@ Function.VFS_Schema_Bootstrap {
             }
             PG_DestroyResult(mr)
         }
+        // One transaction. A text default cannot cast to bytea, so DROP
+        // DEFAULT before the type change. A failed step rolls back and the
+        // two-column key is still there on the next boot.
         IfCondition EqualTo(old_key, 1) ThenBlock: {
-            r = PG_Query(conn, "ALTER TABLE package_manifest ADD COLUMN IF NOT EXISTS mode INTEGER NOT NULL DEFAULT 493")
+            mig_ok = 1
+            r = PG_Query(conn, "BEGIN")
+            IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
             IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
-            r = PG_Query(conn, "ALTER TABLE package_manifest ADD COLUMN IF NOT EXISTS link_target TEXT NOT NULL DEFAULT ''")
-            IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
-            r = PG_Query(conn, "ALTER TABLE package_manifest ADD COLUMN IF NOT EXISTS raw_size BIGINT NOT NULL DEFAULT 0")
-            IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
-            r = PG_Query(conn, "ALTER TABLE package_manifest ADD COLUMN IF NOT EXISTS blob_sha256 TEXT NOT NULL DEFAULT ''")
-            IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
-            r = PG_Query(conn, "ALTER TABLE package_manifest DROP CONSTRAINT package_manifest_pkey")
-            IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
-            r = PG_Query(conn, "ALTER TABLE package_manifest ALTER COLUMN attr_value TYPE BYTEA USING convert_to(attr_value, 'UTF8')")
-            IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
-            r = PG_Query(conn, "ALTER TABLE package_manifest ALTER COLUMN attr_value SET DEFAULT ''::bytea")
-            IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
-            r = PG_Query(conn, "ALTER TABLE package_manifest ADD PRIMARY KEY (package_name, path, attr_name)")
-            IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            IfCondition EqualTo(mig_ok, 1) ThenBlock: {
+                r = PG_Query(conn, "ALTER TABLE package_manifest ADD COLUMN IF NOT EXISTS mode INTEGER NOT NULL DEFAULT 493")
+                IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
+                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            }
+            IfCondition EqualTo(mig_ok, 1) ThenBlock: {
+                r = PG_Query(conn, "ALTER TABLE package_manifest ADD COLUMN IF NOT EXISTS link_target TEXT NOT NULL DEFAULT ''")
+                IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
+                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            }
+            IfCondition EqualTo(mig_ok, 1) ThenBlock: {
+                r = PG_Query(conn, "ALTER TABLE package_manifest ADD COLUMN IF NOT EXISTS raw_size BIGINT NOT NULL DEFAULT 0")
+                IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
+                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            }
+            IfCondition EqualTo(mig_ok, 1) ThenBlock: {
+                r = PG_Query(conn, "ALTER TABLE package_manifest ADD COLUMN IF NOT EXISTS blob_sha256 TEXT NOT NULL DEFAULT ''")
+                IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
+                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            }
+            IfCondition EqualTo(mig_ok, 1) ThenBlock: {
+                r = PG_Query(conn, "ALTER TABLE package_manifest DROP CONSTRAINT package_manifest_pkey")
+                IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
+                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            }
+            IfCondition EqualTo(mig_ok, 1) ThenBlock: {
+                r = PG_Query(conn, "ALTER TABLE package_manifest ALTER COLUMN attr_value DROP DEFAULT")
+                IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
+                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            }
+            IfCondition EqualTo(mig_ok, 1) ThenBlock: {
+                r = PG_Query(conn, "ALTER TABLE package_manifest ALTER COLUMN attr_value TYPE BYTEA USING convert_to(attr_value, 'UTF8')")
+                IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
+                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            }
+            IfCondition EqualTo(mig_ok, 1) ThenBlock: {
+                r = PG_Query(conn, "ALTER TABLE package_manifest ALTER COLUMN attr_value SET DEFAULT ''::bytea")
+                IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
+                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            }
+            IfCondition EqualTo(mig_ok, 1) ThenBlock: {
+                r = PG_Query(conn, "ALTER TABLE package_manifest ADD PRIMARY KEY (package_name, path, attr_name)")
+                IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
+                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            }
+            IfCondition EqualTo(mig_ok, 1) ThenBlock: {
+                r = PG_Query(conn, "INSERT INTO package_manifest (package_name, path, kind, attr_name, attr_type_code, attr_value, seq, mode, link_target, raw_size, blob_sha256) SELECT m.package_name, m.path, m.kind, '', 0, ''::bytea, m.seq - 1, m.mode, m.link_target, m.raw_size, m.blob_sha256 FROM package_manifest m WHERE m.attr_name <> '' AND NOT EXISTS (SELECT 1 FROM package_manifest n WHERE n.package_name = m.package_name AND n.path = m.path AND n.attr_name = '')")
+                IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
+                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            }
+            IfCondition EqualTo(mig_ok, 1) ThenBlock: {
+                r = PG_Query(conn, "COMMIT")
+                IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
+                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            }
+            IfCondition EqualTo(mig_ok, 0) ThenBlock: {
+                r = PG_Query(conn, "ROLLBACK")
+                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+                PrintMessage("[SCHEMA] package_manifest migration rolled back\n")
+            }
         }
         PrintMessage("[SCHEMA]   package_manifest table OK\n")
 
@@ -656,6 +707,10 @@ Function.VFS_Schema_ActivatePending {
         WhileLoop LessThan(i, n) {
             row = Array.Get(names, i)
             pname = Hash.Get(row, "package_name")
+            // A legacy row is the attribute. The node is attr_name ''.
+            // seq - 1 sorts the node first. A file still has no blob uuid.
+            rew = FT_Text1(conn, "INSERT INTO package_manifest (package_name, path, kind, attr_name, attr_type_code, attr_value, seq, mode, link_target, raw_size, blob_sha256) SELECT m.package_name, m.path, m.kind, '', 0, ''::bytea, m.seq - 1, m.mode, m.link_target, m.raw_size, m.blob_sha256 FROM package_manifest m WHERE m.package_name = $1 AND m.attr_name <> '' AND NOT EXISTS (SELECT 1 FROM package_manifest n WHERE n.package_name = m.package_name AND n.path = m.path AND n.attr_name = '')", pname)
+            IfCondition NotEqual(rew, 0) ThenBlock: { PG_DestroyResult(rew) }
             rows = FT_Text1(conn, "SELECT path, kind, attr_name, attr_type_code, mode, link_target, raw_size, octet_length(attr_value) AS alen, encode(attr_value, 'hex') AS hexv FROM package_manifest WHERE package_name=$1 ORDER BY seq", pname)
             IfCondition NotEqual(rows, 0) ThenBlock: {
                 m = Array.Size(rows)

@@ -47,20 +47,6 @@ struct Attempt {
 	}
 };
 
-struct Tx {
-	PGconn *conn;
-	bool open;
-	explicit Tx(PGconn *c) : conn(c), open(false) {}
-	~Tx()
-	{
-		if (!open || conn == nullptr)
-			return;
-		PGresult *r = PQexec(conn, "ROLLBACK");
-		if (r != nullptr)
-			PQclear(r);
-	}
-};
-
 static bool
 uuid_text_ok(const char *s)
 {
@@ -1037,7 +1023,7 @@ deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
 	if (st != KPAC_OK)
 		return st;
 	std::string dir = blob_dir_of(blob_dir);
-	Tx tx(conn);
+	Attempt attempt(conn);
 	PGresult *began = PQexec(conn, "BEGIN");
 	if (began == nullptr || PQresultStatus(began) != PGRES_COMMAND_OK) {
 		if (began != nullptr)
@@ -1045,7 +1031,7 @@ deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
 		return KPAC_ERR_IO;
 	}
 	PQclear(began);
-	tx.open = true;
+	attempt.open_tx = true;
 
 	const char *nv[1] = { package_name };
 	PGresult *prow = nullptr;
@@ -1148,7 +1134,7 @@ deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
 		return KPAC_ERR_IO;
 	}
 	PQclear(committed);
-	tx.open = false;
+	attempt.keep();
 	return unlink_unreferenced(conn, dir, uuids);
 }
 
