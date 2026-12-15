@@ -1,0 +1,27 @@
+kanso_port_program(Cortex
+	LIBS kanso_tracker_so kanso_translation_so)
+file(GLOB _cortex_dirs LIST_DIRECTORIES true "${CMAKE_CURRENT_SOURCE_DIR}/*")
+set(_cortex_includes "${CMAKE_CURRENT_SOURCE_DIR}")
+foreach(_dir IN LISTS _cortex_dirs)
+	if(IS_DIRECTORY "${_dir}")
+		list(APPEND _cortex_includes "${_dir}")
+		file(GLOB _nested LIST_DIRECTORIES true "${_dir}/*")
+		foreach(_sub IN LISTS _nested)
+			if(IS_DIRECTORY "${_sub}")
+				list(APPEND _cortex_includes "${_sub}")
+			endif()
+		endforeach()
+	endif()
+endforeach()
+target_include_directories(kanso_port_Cortex BEFORE PRIVATE ${_cortex_includes})
+if(TARGET Cortex)
+	find_library(KANSO_EXPAT expat REQUIRED)
+	target_link_libraries(Cortex PRIVATE
+		$<TARGET_FILE:kanso_media>
+		kanso_media_plugin
+		${KANSO_EXPAT})
+	add_dependencies(Cortex kanso_media)
+	target_compile_definitions(Cortex PRIVATE CORTEX_NAMESPACE=cortex)
+	target_compile_definitions(kanso_port_Cortex PRIVATE CORTEX_NAMESPACE=cortex)
+	target_include_directories(Cortex BEFORE PRIVATE ${_cortex_includes})
+endif()
