@@ -77,8 +77,15 @@ uint32_t kpac_applet_count(const kpac *pkg);
 kpac_status kpac_applet_at(const kpac *pkg, uint32_t index, kpac_applet *out);
 
 /* 1 if a well-formed signature block is present, 0 if the flag is clear.
-   Only meaningful after kpac_open succeeded. v1 does not check Ed25519. */
+   Only meaningful after kpac_open succeeded. This does not check Ed25519. */
 int kpac_signature_present(const kpac *pkg);
+
+/* Ed25519 over the file bytes [0, signature_offset). key is 32 bytes.
+   1 when the trailer verifies, 0 when the flag is clear or the signature
+   does not match, -1 when OpenSSL cannot run the check. v1 does not name
+   a public key. A caller with no key does not call this. kpac_status
+   stays 0 through 6. */
+int kpac_signature_verify(const kpac *pkg, const uint8_t key[32]);
 
 /* After kpac_verify returns KPAC_ERR_CHECKSUM: kind is "header", "body",
    "zstd", or "member". path is "header", "body", or the member path. */

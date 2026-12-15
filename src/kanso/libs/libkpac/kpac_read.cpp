@@ -5,6 +5,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <openssl/evp.h>
+
 #include <sys/stat.h>
 #include <sys/xattr.h>
 
@@ -1039,6 +1041,56 @@ kpac_signature_present(const kpac *pkg)
 	if (pkg == nullptr)
 		return 0;
 	return (pkg->flags & kKpacFlagSignature) ? 1 : 0;
+}
+
+extern "C" int
+kpac_signature_verify(const kpac *pkg, const uint8_t key[32])
+{
+	if (pkg == nullptr || key == nullptr)
+		return 0;
+	if ((pkg->flags & kKpacFlagSignature) == 0)
+		return 0;
+	if (pkg->signature_offset > pkg->bytes.size())
+		return 0;
+	size_t n = pkg->bytes.size() - (size_t)pkg->signature_offset;
+	if (n < 12)
+		return 0;
+	const uint8_t *s = pkg->bytes.data() + pkg->signature_offset;
+	if (memcmp(s, "KSIG", 4) != 0)
+		return 0;
+	uint16_t ver = kpac_load_u16(s + 4);
+	uint16_t alg = kpac_load_u16(s + 6);
+	uint16_t key_len = kpac_load_u16(s + 8);
+	uint16_t sig_len = kpac_load_u16(s + 10);
+	if (ver != 1 || alg != 1 || key_len > 32 || sig_len != 64)
+		return 0;
+	if ((uint64_t)12 + key_len + sig_len != n)
+		return 0;
+	const uint8_t *sig = s + 12 + key_len;
+
+	EVP_PKEY *pkey = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr,
+		key, 32);
+	if (pkey == nullptr)
+		return -1;
+	EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+	if (ctx == nullptr) {
+		EVP_PKEY_free(pkey);
+		return -1;
+	}
+	int rc = 0;
+	if (EVP_DigestVerifyInit(ctx, nullptr, nullptr, nullptr, pkey) != 1)
+		rc = -1;
+	else {
+		int vr = EVP_DigestVerify(ctx, sig, 64, pkg->bytes.data(),
+			(size_t)pkg->signature_offset);
+		if (vr == 1)
+			rc = 1;
+		else if (vr < 0)
+			rc = -1;
+	}
+	EVP_MD_CTX_free(ctx);
+	EVP_PKEY_free(pkey);
+	return rc;
 }
 
 extern "C" kpac_status

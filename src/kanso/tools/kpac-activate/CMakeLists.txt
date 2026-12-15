@@ -1,0 +1,5 @@
+add_executable(kpac-activate main.cpp request.cpp)
+target_compile_features(kpac-activate PRIVATE cxx_std_17)
+target_compile_options(kpac-activate PRIVATE -Wall -Wextra)
+target_include_directories(kpac-activate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(kpac-activate PRIVATE libkpac libkpac_vfs pq)

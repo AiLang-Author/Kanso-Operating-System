@@ -43,3 +43,4 @@ target_link_libraries(kanso-jailrun PRIVATE kanso)
 target_compile_options(kanso-jailrun PRIVATE -Wall -Wextra)
 
 add_subdirectory(kpac)
+add_subdirectory(kpac-activate)
