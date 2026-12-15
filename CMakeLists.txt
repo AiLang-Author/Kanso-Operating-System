@@ -86,8 +86,6 @@ if(KANSO_BUILD_KITS)
 
     # --- Network Kit (placeholder; another task fills it) ---
     add_subdirectory(src/kanso/kits/network)
-    # Network services v2 (BHttpSession). Its own archive; see its CMakeLists.
-    add_subdirectory(src/kanso/kits/netservices2)
 
     # USB kit. Haiku's public classes, libusb underneath. The kernel keeps
     # the host controller. Built only when libusb-1.0 is found.
