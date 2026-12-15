@@ -354,6 +354,11 @@ Function.VFS_Schema_Bootstrap {
         }
         PrintMessage("[SCHEMA]   package_manifest table OK\n")
 
+        // One row per resolvable. scope is system in v1. No symbol_version.
+        r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS package_resolvables (package_name TEXT NOT NULL REFERENCES packages(name) ON DELETE CASCADE, scope TEXT NOT NULL DEFAULT 'system', kind TEXT NOT NULL, name TEXT NOT NULL, op TEXT NOT NULL, version TEXT NOT NULL, PRIMARY KEY (package_name, scope, kind, name, op, version))")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        PrintMessage("[SCHEMA]   package_resolvables table OK\n")
+
         // =====================================================================
         // TABLE: applets — named commands provided by a package.
         //
@@ -1061,6 +1066,18 @@ Function.VFS_Schema_EnableRLS {
         VFS_Schema_Exec(conn, "CREATE POLICY pkgman_read ON package_manifest FOR SELECT TO app_user USING (true)")
         VFS_Schema_Exec(conn, "DROP POLICY IF EXISTS pkgman_system ON package_manifest")
         VFS_Schema_Exec(conn, "CREATE POLICY pkgman_system ON package_manifest FOR ALL TO ailang_system_role USING (true)")
+
+        VFS_Schema_Exec(conn, "ALTER TABLE package_resolvables ENABLE ROW LEVEL SECURITY")
+        VFS_Schema_Exec(conn, "DROP POLICY IF EXISTS pkgres_read ON package_resolvables")
+        VFS_Schema_Exec(conn, "CREATE POLICY pkgres_read ON package_resolvables FOR SELECT TO app_user USING (true)")
+        VFS_Schema_Exec(conn, "DROP POLICY IF EXISTS pkgres_system ON package_resolvables")
+        VFS_Schema_Exec(conn, "CREATE POLICY pkgres_system ON package_resolvables FOR ALL TO ailang_system_role USING (true)")
+
+        VFS_Schema_Exec(conn, "ALTER TABLE applets ENABLE ROW LEVEL SECURITY")
+        VFS_Schema_Exec(conn, "DROP POLICY IF EXISTS applets_read ON applets")
+        VFS_Schema_Exec(conn, "CREATE POLICY applets_read ON applets FOR SELECT TO app_user USING (true)")
+        VFS_Schema_Exec(conn, "DROP POLICY IF EXISTS applets_system ON applets")
+        VFS_Schema_Exec(conn, "CREATE POLICY applets_system ON applets FOR ALL TO ailang_system_role USING (true)")
 
         VFS_Schema_Exec(conn, "DROP POLICY IF EXISTS attridx_read ON attribute_indexes")
         VFS_Schema_Exec(conn, "CREATE POLICY attridx_read ON attribute_indexes FOR SELECT TO app_user USING (true)")

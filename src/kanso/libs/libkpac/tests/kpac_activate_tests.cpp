@@ -190,6 +190,7 @@ apply_schema(PGconn *conn)
 		"CREATE TABLE packages (name TEXT PRIMARY KEY, display_name TEXT, version TEXT DEFAULT '1.0', binary_path TEXT, has_binary BOOLEAN DEFAULT false, installed BOOLEAN DEFAULT false, installed_by TEXT DEFAULT 'system', file_count INTEGER DEFAULT 0, activated_at BIGINT DEFAULT 0, kpac_path TEXT, architecture TEXT, summary TEXT, trust TEXT NOT NULL DEFAULT 'unsigned', scope TEXT NOT NULL DEFAULT 'system')",
 		"CREATE TABLE package_files (package_name TEXT NOT NULL REFERENCES packages(name) ON DELETE CASCADE, file_id BIGINT NOT NULL REFERENCES files(id) ON DELETE CASCADE, file_path TEXT NOT NULL, PRIMARY KEY (package_name, file_id))",
 		"CREATE TABLE package_manifest (package_name TEXT NOT NULL REFERENCES packages(name) ON DELETE CASCADE, path TEXT NOT NULL, kind TEXT NOT NULL, attr_name TEXT NOT NULL DEFAULT '', attr_type_code INTEGER NOT NULL DEFAULT 0, attr_value BYTEA NOT NULL DEFAULT ''::bytea, seq INTEGER NOT NULL DEFAULT 0, mode INTEGER NOT NULL DEFAULT 493, link_target TEXT NOT NULL DEFAULT '', raw_size BIGINT NOT NULL DEFAULT 0, blob_sha256 TEXT NOT NULL DEFAULT '', PRIMARY KEY (package_name, path, attr_name))",
+		"CREATE TABLE package_resolvables (package_name TEXT NOT NULL REFERENCES packages(name) ON DELETE CASCADE, scope TEXT NOT NULL DEFAULT 'system', kind TEXT NOT NULL, name TEXT NOT NULL, op TEXT NOT NULL, version TEXT NOT NULL, PRIMARY KEY (package_name, scope, kind, name, op, version))",
 		"CREATE TABLE applets (package TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (package, name))",
 		"CREATE TABLE applications (section TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, signature TEXT NOT NULL DEFAULT '', icon BYTEA NOT NULL DEFAULT ''::bytea, origin TEXT NOT NULL DEFAULT 'system', PRIMARY KEY (section, name))",
 		"CREATE TABLE users (username TEXT PRIMARY KEY, is_admin BOOLEAN NOT NULL DEFAULT false)",
@@ -222,6 +223,16 @@ apply_schema(PGconn *conn)
 		"CREATE POLICY pkgfiles_system ON package_files FOR ALL TO ailang_system_role USING (true)",
 		"CREATE POLICY pkgman_read ON package_manifest FOR SELECT TO app_user USING (true)",
 		"CREATE POLICY pkgman_system ON package_manifest FOR ALL TO ailang_system_role USING (true)",
+		"ALTER TABLE package_resolvables ENABLE ROW LEVEL SECURITY",
+		"DROP POLICY IF EXISTS pkgres_read ON package_resolvables",
+		"CREATE POLICY pkgres_read ON package_resolvables FOR SELECT TO app_user USING (true)",
+		"DROP POLICY IF EXISTS pkgres_system ON package_resolvables",
+		"CREATE POLICY pkgres_system ON package_resolvables FOR ALL TO ailang_system_role USING (true)",
+		"ALTER TABLE applets ENABLE ROW LEVEL SECURITY",
+		"DROP POLICY IF EXISTS applets_read ON applets",
+		"CREATE POLICY applets_read ON applets FOR SELECT TO app_user USING (true)",
+		"DROP POLICY IF EXISTS applets_system ON applets",
+		"CREATE POLICY applets_system ON applets FOR ALL TO ailang_system_role USING (true)",
 		"CREATE POLICY sandboxes_read ON sandboxes FOR SELECT TO app_user USING (true)",
 		"CREATE POLICY sandboxes_system ON sandboxes FOR ALL TO ailang_system_role USING (true)",
 		"CREATE POLICY apps_read ON applications FOR SELECT TO app_user USING (true)",
@@ -445,6 +456,16 @@ run_pg(const char *conninfo)
 		"applet");
 	check(q1(conn, "SELECT count(*)::text FROM applications WHERE section='Applications' AND name='StyledEdit'") == "0",
 		"no tab overwrite");
+	check(q1(conn, "SELECT count(*)::text FROM package_resolvables WHERE package_name='stylededit'") == "2",
+		"resolvable count");
+	check(q1(conn, "SELECT scope || ' ' || kind || ' ' || name || ' ' || op || ' ' || version FROM package_resolvables WHERE package_name='stylededit' AND kind='provides'") == "system provides stylededit = 1.0.0",
+		"provides");
+	check(q1(conn, "SELECT scope || ' ' || kind || ' ' || name || ' ' || op || ' ' || version FROM package_resolvables WHERE package_name='stylededit' AND kind='requires'") == "system requires kanso_base >= 2026.4",
+		"requires");
+	check(q1(conn, "SELECT count(*)::text FROM packages WHERE name='kanso_base'") == "0",
+		"no kanso_base package");
+	check(q1(conn, "SELECT count(*)::text FROM package_resolvables WHERE kind='provides' AND name='kanso_base'") == "0",
+		"no kanso_base provider");
 
 	kpac *side = simple_pkg(work, "sidetool", "SideTool", "SideTool", "side\n",
 		"applet\tApplications\tSideTool\t/usr/bin/SideTool\n");
@@ -464,6 +485,10 @@ run_pg(const char *conninfo)
 		"sidetool name");
 	check(q1(conn, "SELECT count(*)::text FROM package_files WHERE package_name='stylededit'") == "0",
 		"stylededit files gone");
+	check(q1(conn, "SELECT count(*)::text FROM package_resolvables WHERE package_name='stylededit'") == "0",
+		"resolvables deleted");
+	check(q1(conn, "SELECT count(*)::text FROM package_resolvables WHERE package_name='sidetool'") == "2",
+		"sidetool resolvables");
 
 	exec_ok(conn, "INSERT INTO files (parent_id, name, type, owner_role, permissions) SELECT id, 'BoomLate', 'file', 'system', 420 FROM files WHERE name='bin' AND parent_id=(SELECT id FROM files WHERE name='usr' AND parent_id=1)");
 	std::string planted = blobs + "/01234567-89ab-4def-8012-3456789abcde.blob";
@@ -487,6 +512,8 @@ run_pg(const char *conninfo)
 	check(read_text(planted) == "planted\n", "existing blob");
 	check(q1(conn, "SELECT count(*)::text FROM package_files WHERE package_name='boom'") == "0",
 		"boom rows");
+	check(q1(conn, "SELECT count(*)::text FROM package_resolvables WHERE package_name='boom'") == "0",
+		"boom resolvables");
 	check(q1(conn, "SELECT count(*)::text FROM packages WHERE name='boom'") == "0",
 		"boom package");
 	check(q1(conn, "SELECT count(*)::text FROM files WHERE name='BoomLate'") == "1",

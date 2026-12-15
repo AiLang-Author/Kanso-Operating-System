@@ -744,6 +744,22 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 		}
 	}
 
+	for (size_t i = 0; i < pkg->resolvables.size(); i++) {
+		const KpacResolvable &r = pkg->resolvables[i];
+		const char *kind = kpac_kind_word(r.kind);
+		const char *op = kpac_op_word(r.op);
+		if (kind == nullptr || op == nullptr)
+			return KPAC_ERR_FORMAT;
+		const char *vals[5] = {
+			pkg->name.c_str(), kind, r.name.c_str(), op, r.version.c_str()
+		};
+		st = sql_exec(conn,
+			"INSERT INTO package_resolvables (package_name, scope, kind, name, op, version) VALUES ($1, 'system', $2, $3, $4, $5)",
+			5, vals);
+		if (st != KPAC_OK)
+			return st;
+	}
+
 	long long root = 0;
 	st = root_id(conn, root);
 	if (st != KPAC_OK)
