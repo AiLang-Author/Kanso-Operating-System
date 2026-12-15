@@ -1766,6 +1766,294 @@ Function.FT_PkgLinked {
     }
 }
 
+// One leading slash is the absolute form. The rest is compared exactly.
+// The pointer is inside path. The caller does not free it.
+Function.FT_IsSharedPrefix {
+    Input: path: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(path, 0) ThenBlock: { ReturnValue(0) }
+        rel = path
+        b0 = RDMEM_8(path, 0)
+        IfCondition EqualTo(b0, 47) ThenBlock: {
+            rel = Add(path, 1)
+        }
+        hit = FT_StrEq(rel, "usr")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/bin")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/lib")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/lib/kanso")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/lib/kanso/add-ons")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/lib/kanso/apps")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/lib/kanso/bin")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/lib/kanso/boot")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/lib/kanso/non-packaged")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/lib/kanso/non-packaged/add-ons")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/lib/kanso/non-packaged/add-ons/Translators")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/lib/kanso/non-packaged/add-ons/media")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/lib/kanso/non-packaged/bin")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/lib/kanso/non-packaged/lib")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/lib/kanso/package-links")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/lib/kanso/servers")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/add-ons")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/add-ons/Translators")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/add-ons/media")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/apps")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/demos")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/deskbar")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/deskbar/menu")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/develop")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/develop/headers")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/documentation")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/fonts")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/non-packaged")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/non-packaged/develop")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/non-packaged/develop/headers")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/non-packaged/documentation")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/non-packaged/fonts")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/non-packaged/sounds")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/packages")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/preferences")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        hit = FT_StrEq(rel, "usr/share/kanso/sounds")
+        IfCondition EqualTo(hit, 1) ThenBlock: { ReturnValue(1) }
+        ReturnValue(0)
+    }
+}
+
+// Insert one owned node and its package_files row. Returns the file id, or -1.
+// No BEGIN and no COMMIT: FileTree_ActivatePackage would commit the caller's transaction.
+// A shared-prefix directory is refused so it cannot become package_files.
+// A regular file is refused without blob_uuid. The caller wrote the blob first.
+Function.FileTree_InsertOwned {
+    Input: conn: Integer
+    Input: package_name: Integer
+    Input: path: Integer
+    Input: kind: Integer
+    Input: mode: Integer
+    Input: link_target: Integer
+    Input: blob_uuid: Integer
+    Input: blob_size: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(package_name, 0) ThenBlock: { ReturnValue(-1) }
+        IfCondition EqualTo(path, 0) ThenBlock: { ReturnValue(-1) }
+        IfCondition EqualTo(kind, 0) ThenBlock: { ReturnValue(-1) }
+        is_dir = FT_StrEq(kind, "dir")
+        is_file = FT_StrEq(kind, "file")
+        is_link = FT_StrEq(kind, "symlink")
+        kind_ok = BitwiseOr(is_dir, BitwiseOr(is_file, is_link))
+        IfCondition EqualTo(kind_ok, 0) ThenBlock: { ReturnValue(-1) }
+        IfCondition EqualTo(is_dir, 1) ThenBlock: {
+            shared = FT_IsSharedPrefix(path)
+            IfCondition EqualTo(shared, 1) ThenBlock: { ReturnValue(-1) }
+        }
+        IfCondition EqualTo(is_file, 1) ThenBlock: {
+            IfCondition EqualTo(blob_uuid, 0) ThenBlock: { ReturnValue(-1) }
+            ulen = StringLength(blob_uuid)
+            IfCondition EqualTo(ulen, 0) ThenBlock: { ReturnValue(-1) }
+        }
+
+        parent = FT_PathParent(path)
+        name = FT_PathName(path)
+        IfCondition EqualTo(parent, 0) ThenBlock: {
+            IfCondition NotEqual(name, 0) ThenBlock: { FT_FreeStr(name) }
+            ReturnValue(-1)
+        }
+        IfCondition EqualTo(name, 0) ThenBlock: {
+            FT_FreeStr(parent)
+            ReturnValue(-1)
+        }
+        parent_id = FileTree_Resolve(conn, parent)
+        IfCondition EqualTo(parent_id, 0) ThenBlock: {
+            FT_FreeStr(parent)
+            FT_FreeStr(name)
+            ReturnValue(-1)
+        }
+        existing = FT_ChildId(conn, parent_id, name)
+        IfCondition LessThan(existing, 0) ThenBlock: {
+            FT_FreeStr(parent)
+            FT_FreeStr(name)
+            ReturnValue(-1)
+        }
+
+        file_id = 0
+        parent_s = NumberToString(parent_id)
+        mode_s = NumberToString(mode)
+        IfCondition EqualTo(is_file, 1) ThenBlock: {
+            IfCondition NotEqual(existing, 0) ThenBlock: {
+                FT_FreeStr(parent)
+                FT_FreeStr(name)
+                ReturnValue(-1)
+            }
+            sz_s = NumberToString(blob_size)
+            params = Array.Create(5)
+            Array.Push(params, parent_s)
+            Array.Push(params, name)
+            Array.Push(params, blob_uuid)
+            Array.Push(params, sz_s)
+            Array.Push(params, mode_s)
+            ins = PG_QueryParamsText(conn, "INSERT INTO files (parent_id, name, type, blob_uuid, blob_size, permissions, owner_role) VALUES ($1::bigint, $2, 'file', $3, $4::bigint, $5::integer, COALESCE((SELECT owner_role FROM files WHERE id = $1::bigint), 'system')) RETURNING id", 5, params)
+            Array.Destroy(params)
+            IfCondition EqualTo(ins, 0) ThenBlock: {
+                FT_FreeStr(parent)
+                FT_FreeStr(name)
+                ReturnValue(-1)
+            }
+            icnt = Array.Size(ins)
+            IfCondition EqualTo(icnt, 0) ThenBlock: {
+                PG_DestroyResult(ins)
+                FT_FreeStr(parent)
+                FT_FreeStr(name)
+                ReturnValue(-1)
+            }
+            irow = Array.Get(ins, 0)
+            id_str = Hash.Get(irow, "id")
+            file_id = StringToNumber(id_str)
+            PG_DestroyResult(ins)
+        }
+        IfCondition EqualTo(is_link, 1) ThenBlock: {
+            IfCondition NotEqual(existing, 0) ThenBlock: {
+                FT_FreeStr(parent)
+                FT_FreeStr(name)
+                ReturnValue(-1)
+            }
+            target = link_target
+            IfCondition EqualTo(link_target, 0) ThenBlock: { target = "" }
+            ins = FT_Text4(conn, "INSERT INTO files (parent_id, name, type, link_target, permissions, owner_role) VALUES ($1::bigint, $2, 'symlink', $3, $4::integer, COALESCE((SELECT owner_role FROM files WHERE id = $1::bigint), 'system')) RETURNING id", parent_s, name, target, mode_s)
+            IfCondition EqualTo(ins, 0) ThenBlock: {
+                FT_FreeStr(parent)
+                FT_FreeStr(name)
+                ReturnValue(-1)
+            }
+            icnt = Array.Size(ins)
+            IfCondition EqualTo(icnt, 0) ThenBlock: {
+                PG_DestroyResult(ins)
+                FT_FreeStr(parent)
+                FT_FreeStr(name)
+                ReturnValue(-1)
+            }
+            irow = Array.Get(ins, 0)
+            id_str = Hash.Get(irow, "id")
+            file_id = StringToNumber(id_str)
+            PG_DestroyResult(ins)
+        }
+        IfCondition EqualTo(is_dir, 1) ThenBlock: {
+            IfCondition EqualTo(existing, 0) ThenBlock: {
+                ins = FT_Text3(conn, "INSERT INTO files (parent_id, name, type, permissions, owner_role) VALUES ($1::bigint, $2, 'dir', $3::integer, COALESCE((SELECT owner_role FROM files WHERE id = $1::bigint), 'system')) RETURNING id", parent_s, name, mode_s)
+                IfCondition EqualTo(ins, 0) ThenBlock: {
+                    FT_FreeStr(parent)
+                    FT_FreeStr(name)
+                    ReturnValue(-1)
+                }
+                icnt = Array.Size(ins)
+                IfCondition EqualTo(icnt, 0) ThenBlock: {
+                    PG_DestroyResult(ins)
+                    FT_FreeStr(parent)
+                    FT_FreeStr(name)
+                    ReturnValue(-1)
+                }
+                irow = Array.Get(ins, 0)
+                id_str = Hash.Get(irow, "id")
+                file_id = StringToNumber(id_str)
+                PG_DestroyResult(ins)
+            }
+            IfCondition GreaterThan(existing, 0) ThenBlock: {
+                id_s = NumberToString(existing)
+                tr = FT_Text1(conn, "SELECT type FROM files WHERE id=$1::bigint", id_s)
+                IfCondition EqualTo(tr, 0) ThenBlock: {
+                    FT_FreeStr(parent)
+                    FT_FreeStr(name)
+                    ReturnValue(-1)
+                }
+                tcnt = Array.Size(tr)
+                IfCondition EqualTo(tcnt, 0) ThenBlock: {
+                    PG_DestroyResult(tr)
+                    FT_FreeStr(parent)
+                    FT_FreeStr(name)
+                    ReturnValue(-1)
+                }
+                trow = Array.Get(tr, 0)
+                tname = Hash.Get(trow, "type")
+                is_existing_dir = FT_StrEq(tname, "dir")
+                PG_DestroyResult(tr)
+                IfCondition EqualTo(is_existing_dir, 0) ThenBlock: {
+                    FT_FreeStr(parent)
+                    FT_FreeStr(name)
+                    ReturnValue(-1)
+                }
+                pr = FT_Text1(conn, "SELECT file_id FROM package_files WHERE file_id=$1::bigint LIMIT 1", id_s)
+                IfCondition EqualTo(pr, 0) ThenBlock: {
+                    FT_FreeStr(parent)
+                    FT_FreeStr(name)
+                    ReturnValue(-1)
+                }
+                pcnt = Array.Size(pr)
+                PG_DestroyResult(pr)
+                IfCondition GreaterThan(pcnt, 0) ThenBlock: {
+                    FT_FreeStr(parent)
+                    FT_FreeStr(name)
+                    ReturnValue(-1)
+                }
+                ur = FT_Text2(conn, "UPDATE files SET permissions=$1::integer WHERE id=$2::bigint", mode_s, id_s)
+                IfCondition EqualTo(ur, 0) ThenBlock: {
+                    FT_FreeStr(parent)
+                    FT_FreeStr(name)
+                    ReturnValue(-1)
+                }
+                PG_DestroyResult(ur)
+                file_id = existing
+            }
+        }
+        FT_FreeStr(parent)
+        FT_FreeStr(name)
+        IfCondition LessEqual(file_id, 0) ThenBlock: { ReturnValue(-1) }
+
+        fid_s = NumberToString(file_id)
+        lr = FT_Text3(conn, "INSERT INTO package_files (package_name, file_id, file_path) VALUES ($1, $2::bigint, $3)", package_name, fid_s, path)
+        IfCondition EqualTo(lr, 0) ThenBlock: { ReturnValue(-1) }
+        PG_DestroyResult(lr)
+        ReturnValue(file_id)
+    }
+}
+
 // Create one entry and link it. Returns 0, or -1 on conflict or error.
 // Does not begin or end a transaction.
 Function.FT_ActivateEntry {

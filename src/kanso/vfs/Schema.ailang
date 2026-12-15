@@ -238,6 +238,18 @@ Function.VFS_Schema_Bootstrap {
         // is a capability row, not a column on this catalog.
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS installed_by TEXT DEFAULT 'system'")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS kpac_path TEXT")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS architecture TEXT")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS summary TEXT")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS trust TEXT NOT NULL DEFAULT 'unsigned'")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'system'")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        r = PG_Query(conn, "UPDATE packages SET kpac_path = hpkg_path WHERE kpac_path IS NULL AND hpkg_path IS NOT NULL")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
 
         PrintMessage("[SCHEMA]   packages table OK\n")
 
@@ -250,10 +262,45 @@ Function.VFS_Schema_Bootstrap {
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
         PrintMessage("[SCHEMA]   package_files table OK\n")
 
-        // The list boot activates. Payloads stay host files. hpkg reading
-        // fills this table; this schema does not unpack an archive.
-        r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS package_manifest (package_name TEXT NOT NULL REFERENCES packages(name) ON DELETE CASCADE, path TEXT NOT NULL, kind TEXT NOT NULL, attr_name TEXT NOT NULL DEFAULT '', attr_type_code INTEGER NOT NULL DEFAULT 0, attr_value TEXT NOT NULL DEFAULT '', seq INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (package_name, path))")
+        // Node row (attr_name '') carries mode, link, size, and digest.
+        // Attribute rows keep the column defaults. Path is absolute.
+        r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS package_manifest (package_name TEXT NOT NULL REFERENCES packages(name) ON DELETE CASCADE, path TEXT NOT NULL, kind TEXT NOT NULL, attr_name TEXT NOT NULL DEFAULT '', attr_type_code INTEGER NOT NULL DEFAULT 0, attr_value BYTEA NOT NULL DEFAULT ''::bytea, seq INTEGER NOT NULL DEFAULT 0, mode INTEGER NOT NULL DEFAULT 493, link_target TEXT NOT NULL DEFAULT '', raw_size BIGINT NOT NULL DEFAULT 0, blob_sha256 TEXT NOT NULL DEFAULT '', PRIMARY KEY (package_name, path, attr_name))")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        mr = PG_Query(conn, "SELECT a.attname AS attname FROM pg_constraint c JOIN unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) ON true JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum WHERE c.conname = 'package_manifest_pkey' AND c.conrelid = 'package_manifest'::regclass ORDER BY k.ord")
+        old_key = 0
+        IfCondition NotEqual(mr, 0) ThenBlock: {
+            mk = Array.Size(mr)
+            IfCondition EqualTo(mk, 2) ThenBlock: {
+                m0 = Array.Get(mr, 0)
+                m1 = Array.Get(mr, 1)
+                a0 = Hash.Get(m0, "attname")
+                a1 = Hash.Get(m1, "attname")
+                e0 = FT_StrEq(a0, "package_name")
+                e1 = FT_StrEq(a1, "path")
+                IfCondition EqualTo(e0, 1) ThenBlock: {
+                    IfCondition EqualTo(e1, 1) ThenBlock: { old_key = 1 }
+                }
+            }
+            PG_DestroyResult(mr)
+        }
+        IfCondition EqualTo(old_key, 1) ThenBlock: {
+            r = PG_Query(conn, "ALTER TABLE package_manifest ADD COLUMN IF NOT EXISTS mode INTEGER NOT NULL DEFAULT 493")
+            IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            r = PG_Query(conn, "ALTER TABLE package_manifest ADD COLUMN IF NOT EXISTS link_target TEXT NOT NULL DEFAULT ''")
+            IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            r = PG_Query(conn, "ALTER TABLE package_manifest ADD COLUMN IF NOT EXISTS raw_size BIGINT NOT NULL DEFAULT 0")
+            IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            r = PG_Query(conn, "ALTER TABLE package_manifest ADD COLUMN IF NOT EXISTS blob_sha256 TEXT NOT NULL DEFAULT ''")
+            IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            r = PG_Query(conn, "ALTER TABLE package_manifest DROP CONSTRAINT package_manifest_pkey")
+            IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            r = PG_Query(conn, "ALTER TABLE package_manifest ALTER COLUMN attr_value TYPE BYTEA USING convert_to(attr_value, 'UTF8')")
+            IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            r = PG_Query(conn, "ALTER TABLE package_manifest ALTER COLUMN attr_value SET DEFAULT ''::bytea")
+            IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            r = PG_Query(conn, "ALTER TABLE package_manifest ADD PRIMARY KEY (package_name, path, attr_name)")
+            IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        }
         PrintMessage("[SCHEMA]   package_manifest table OK\n")
 
         // =====================================================================
@@ -404,19 +451,19 @@ Function.VFS_Schema_SeedData {
         // load_image execs the engine. The /usr/bin/Iceweasel launcher
         // stays unconfined so it can read the roster. StyledEdit is a
         // native app: no jail row. It uses /users/<name> and /shared.
-        r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('iceweasel', 'Iceweasel', '/usr/lib/iceweasel/iceweasel', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = true")
+        r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('iceweasel', 'Iceweasel', '/usr/lib/iceweasel/iceweasel', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
-        r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('stylededit', 'StyledEdit', '', false, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = '', display_name = EXCLUDED.display_name, has_binary = false")
+        r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('stylededit', 'StyledEdit', '', false, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
         VFS_Schema_CreateSandbox(conn, "iceweasel", "iceweasel")
         // Mail Hound (Kanso-Ports): jailed as the browser is, from the
         // /usr/bin/Mailhound launcher.
-        r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('mailhound', 'Mail Hound', '/usr/lib/mailhound/mailhound', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = true")
+        r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('mailhound', 'Mail Hound', '/usr/lib/mailhound/mailhound', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
         VFS_Schema_CreateSandbox(conn, "mailhound", "mailhound")
         // The hostile test program (JAIL-001). Same row shape as
         // iceweasel, so it is launched exactly as the browser is.
-        r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('jailprobe', 'Jail probe', '/usr/lib/kanso/jailprobe/kanso-jailprobe', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = true")
+        r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('jailprobe', 'Jail probe', '/usr/lib/kanso/jailprobe/kanso-jailprobe', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
         VFS_Schema_CreateSandbox(conn, "jailprobe", "jailprobe")
         PrintMessage("[SCHEMA]   sandboxes seeded\n")
@@ -474,6 +521,8 @@ Function.VFS_Schema_SeedData {
 
 // Activate one package whose manifest is loaded. 0 when it is already
 // active or the row is missing. -1 when the transaction rolls back.
+// One BEGIN. FileTree_ActivatePackage is not used: it would commit early.
+// file_count is owned nodes. A shared prefix is ResolveMkdir only.
 Function.VFS_Schema_ActivateOne {
     Input: conn: Integer
     Input: name: Integer
@@ -496,18 +545,104 @@ Function.VFS_Schema_ActivateOne {
         }
         PG_DestroyResult(r)
         IfCondition GreaterThan(at, 0) ThenBlock: { ReturnValue(0) }
-        rc = FileTree_ActivatePackage(conn, name, entries, count)
-        IfCondition NotEqual(rc, 0) ThenBlock: {
+
+        began = FileTree_BeginTransaction(conn)
+        IfCondition NotEqual(began, 0) ThenBlock: { ReturnValue(-1) }
+
+        owned = 0
+        i = 0
+        failed = 0
+        WhileLoop LessThan(i, count) {
+            node = Array.Get(entries, i)
+            path = Hash.Get(node, "path")
+            kind = Hash.Get(node, "type")
+            is_dir = FT_StrEq(kind, "dir")
+            shared = 0
+            IfCondition EqualTo(is_dir, 1) ThenBlock: {
+                shared = FT_IsSharedPrefix(path)
+            }
+            file_id = 0
+            IfCondition EqualTo(shared, 1) ThenBlock: {
+                file_id = FileTree_ResolveMkdir(conn, path)
+                IfCondition EqualTo(file_id, 0) ThenBlock: { failed = 1 }
+            }
+            IfCondition EqualTo(shared, 0) ThenBlock: {
+                mode_s = Hash.Get(node, "mode")
+                mode = 0
+                IfCondition NotEqual(mode_s, 0) ThenBlock: {
+                    mode = StringToNumber(mode_s)
+                }
+                link = Hash.Get(node, "link_target")
+                raw_s = Hash.Get(node, "raw_size")
+                raw = 0
+                IfCondition NotEqual(raw_s, 0) ThenBlock: {
+                    raw = StringToNumber(raw_s)
+                }
+                file_id = FileTree_InsertOwned(conn, name, path, kind, mode, link, 0, raw)
+                IfCondition LessEqual(file_id, 0) ThenBlock: { failed = 1 }
+                IfCondition GreaterThan(file_id, 0) ThenBlock: {
+                    owned = Add(owned, 1)
+                }
+            }
+            IfCondition EqualTo(failed, 0) ThenBlock: {
+                attrs = Hash.Get(node, "attrs")
+                IfCondition NotEqual(attrs, 0) ThenBlock: {
+                    an = Array.Size(attrs)
+                    j = 0
+                    WhileLoop LessThan(j, an) {
+                        a = Array.Get(attrs, j)
+                        aname = Hash.Get(a, "name")
+                        tc_s = Hash.Get(a, "type_code")
+                        tc = 0
+                        IfCondition NotEqual(tc_s, 0) ThenBlock: {
+                            tc = StringToNumber(tc_s)
+                        }
+                        cap = Hash.Get(a, "cap")
+                        aval = Hash.Get(a, "bytes")
+                        IfCondition LessEqual(cap, 0) ThenBlock: { failed = 1 }
+                        IfCondition EqualTo(aval, 0) ThenBlock: { failed = 1 }
+                        IfCondition EqualTo(failed, 0) ThenBlock: {
+                            alen = Subtract(cap, 1)
+                            arc = FileTree_SetAttr(conn, file_id, aname, tc, aval, alen)
+                            IfCondition NotEqual(arc, 0) ThenBlock: { failed = 1 }
+                        }
+                        IfCondition EqualTo(failed, 1) ThenBlock: { BreakLoop }
+                        j = Add(j, 1)
+                    }
+                }
+            }
+            IfCondition EqualTo(failed, 1) ThenBlock: { BreakLoop }
+            i = Add(i, 1)
+        }
+        IfCondition EqualTo(failed, 1) ThenBlock: {
+            FileTree_Rollback(conn)
             PrintMessage("[SCHEMA] package activate failed ")
             PrintString(name)
             PrintMessage("\n")
+            ReturnValue(-1)
         }
-        ReturnValue(rc)
+        count_s = NumberToString(owned)
+        now = FT_UnixTime()
+        now_s = NumberToString(now)
+        ur = FT_Text3(conn, "UPDATE packages SET installed=true, file_count=$2::integer, activated_at=$3::bigint WHERE name=$1", name, count_s, now_s)
+        IfCondition EqualTo(ur, 0) ThenBlock: {
+            FileTree_Rollback(conn)
+            ReturnValue(-1)
+        }
+        PG_DestroyResult(ur)
+        committed = FileTree_Commit(conn)
+        IfCondition NotEqual(committed, 0) ThenBlock: {
+            FileTree_Rollback(conn)
+            ReturnValue(-1)
+        }
+        ReturnValue(0)
     }
 }
 
 // Packages with manifest rows and activated_at 0. Runs on the bootstrap
 // connection, which is allowed to insert package_files.
+// Rows are grouped by path: the empty attr_name is the node, then attributes.
+// Attribute length is octet_length. StringLength would stop at a NUL in an icon.
 Function.VFS_Schema_ActivatePending {
     Input: conn: Integer
     Body: {
@@ -521,45 +656,113 @@ Function.VFS_Schema_ActivatePending {
         WhileLoop LessThan(i, n) {
             row = Array.Get(names, i)
             pname = Hash.Get(row, "package_name")
-            rows = FT_Text1(conn, "SELECT path, kind, attr_name, attr_type_code, attr_value FROM package_manifest WHERE package_name=$1 ORDER BY seq", pname)
+            rows = FT_Text1(conn, "SELECT path, kind, attr_name, attr_type_code, mode, link_target, raw_size, octet_length(attr_value) AS alen, encode(attr_value, 'hex') AS hexv FROM package_manifest WHERE package_name=$1 ORDER BY seq", pname)
             IfCondition NotEqual(rows, 0) ThenBlock: {
                 m = Array.Size(rows)
                 IfCondition GreaterThan(m, 0) ThenBlock: {
                     entries = Array.Create(8)
+                    cur = 0
+                    bad = 0
                     j = 0
                     WhileLoop LessThan(j, m) {
                         er = Array.Get(rows, j)
-                        path = FT_StrDup(Hash.Get(er, "path"))
-                        kind = FT_StrDup(Hash.Get(er, "kind"))
-                        aname = FT_StrDup(Hash.Get(er, "attr_name"))
-                        aval = FT_StrDup(Hash.Get(er, "attr_value"))
-                        tc_s = Hash.Get(er, "attr_type_code")
-                        tc = 0
-                        IfCondition NotEqual(tc_s, 0) ThenBlock: {
-                            tc = StringToNumber(tc_s)
+                        aname_pg = Hash.Get(er, "attr_name")
+                        anlen = 0
+                        IfCondition NotEqual(aname_pg, 0) ThenBlock: {
+                            anlen = StringLength(aname_pg)
                         }
-                        alen = 0
-                        IfCondition NotEqual(aval, 0) ThenBlock: {
-                            alen = StringLength(aval)
+                        IfCondition EqualTo(anlen, 0) ThenBlock: {
+                            h = Hash.Create(8)
+                            Hash.Set(h, "path", FT_StrDup(Hash.Get(er, "path")))
+                            Hash.Set(h, "type", FT_StrDup(Hash.Get(er, "kind")))
+                            Hash.Set(h, "mode", FT_StrDup(Hash.Get(er, "mode")))
+                            Hash.Set(h, "link_target", FT_StrDup(Hash.Get(er, "link_target")))
+                            Hash.Set(h, "raw_size", FT_StrDup(Hash.Get(er, "raw_size")))
+                            attrs = Array.Create(4)
+                            Hash.Set(h, "attrs", attrs)
+                            Array.Push(entries, h)
+                            cur = h
                         }
-                        h = Hash.Create(8)
-                        Hash.Set(h, "path", path)
-                        Hash.Set(h, "type", kind)
-                        Hash.Set(h, "attr_name", aname)
-                        Hash.Set(h, "attr_type_code", tc)
-                        Hash.Set(h, "attr_value", aval)
-                        Hash.Set(h, "attr_len", alen)
-                        Array.Push(entries, h)
+                        IfCondition GreaterThan(anlen, 0) ThenBlock: {
+                            IfCondition EqualTo(cur, 0) ThenBlock: { bad = 1 }
+                            IfCondition EqualTo(bad, 0) ThenBlock: {
+                                cpath = Hash.Get(cur, "path")
+                                same = FT_StrEq(cpath, Hash.Get(er, "path"))
+                                IfCondition EqualTo(same, 0) ThenBlock: { bad = 1 }
+                            }
+                            buf = 0
+                            cap = 1
+                            IfCondition EqualTo(bad, 0) ThenBlock: {
+                                alen_s = Hash.Get(er, "alen")
+                                alen = 0
+                                IfCondition NotEqual(alen_s, 0) ThenBlock: {
+                                    alen = StringToNumber(alen_s)
+                                }
+                                IfCondition LessThan(alen, 0) ThenBlock: { bad = 1 }
+                                IfCondition EqualTo(bad, 0) ThenBlock: {
+                                    cap = Add(alen, 1)
+                                    buf = Allocate(cap)
+                                    MemorySet(buf, 0, cap)
+                                    IfCondition GreaterThan(alen, 0) ThenBlock: {
+                                        nhex = FT_HexDecode(Hash.Get(er, "hexv"), buf, alen)
+                                        IfCondition NotEqual(nhex, alen) ThenBlock: {
+                                            bad = 1
+                                            Deallocate(buf, cap)
+                                            buf = 0
+                                        }
+                                    }
+                                }
+                            }
+                            IfCondition EqualTo(bad, 0) ThenBlock: {
+                                a = Hash.Create(4)
+                                Hash.Set(a, "name", FT_StrDup(aname_pg))
+                                Hash.Set(a, "type_code", FT_StrDup(Hash.Get(er, "attr_type_code")))
+                                Hash.Set(a, "cap", cap)
+                                Hash.Set(a, "bytes", buf)
+                                attrs = Hash.Get(cur, "attrs")
+                                Array.Push(attrs, a)
+                            }
+                        }
+                        IfCondition EqualTo(bad, 1) ThenBlock: { BreakLoop }
                         j = Add(j, 1)
                     }
-                    VFS_Schema_ActivateOne(conn, pname, entries, m)
+                    nn = Array.Size(entries)
+                    IfCondition EqualTo(bad, 0) ThenBlock: {
+                        VFS_Schema_ActivateOne(conn, pname, entries, nn)
+                    }
+                    IfCondition EqualTo(bad, 1) ThenBlock: {
+                        PrintMessage("[SCHEMA] package manifest group failed ")
+                        PrintString(pname)
+                        PrintMessage("\n")
+                    }
                     k = 0
-                    WhileLoop LessThan(k, m) {
+                    WhileLoop LessThan(k, nn) {
                         h = Array.Get(entries, k)
                         FT_FreeStr(Hash.Get(h, "path"))
                         FT_FreeStr(Hash.Get(h, "type"))
-                        FT_FreeStr(Hash.Get(h, "attr_name"))
-                        FT_FreeStr(Hash.Get(h, "attr_value"))
+                        FT_FreeStr(Hash.Get(h, "mode"))
+                        FT_FreeStr(Hash.Get(h, "link_target"))
+                        FT_FreeStr(Hash.Get(h, "raw_size"))
+                        attrs = Hash.Get(h, "attrs")
+                        IfCondition NotEqual(attrs, 0) ThenBlock: {
+                            an = Array.Size(attrs)
+                            t = 0
+                            WhileLoop LessThan(t, an) {
+                                a = Array.Get(attrs, t)
+                                FT_FreeStr(Hash.Get(a, "name"))
+                                FT_FreeStr(Hash.Get(a, "type_code"))
+                                cap = Hash.Get(a, "cap")
+                                bytes = Hash.Get(a, "bytes")
+                                IfCondition NotEqual(bytes, 0) ThenBlock: {
+                                    IfCondition GreaterThan(cap, 0) ThenBlock: {
+                                        Deallocate(bytes, cap)
+                                    }
+                                }
+                                Hash.Destroy(a)
+                                t = Add(t, 1)
+                            }
+                            Array.Destroy(attrs)
+                        }
                         Hash.Destroy(h)
                         k = Add(k, 1)
                     }

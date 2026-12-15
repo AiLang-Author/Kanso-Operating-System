@@ -1,0 +1,514 @@
+#include "kpac_vfs.h"
+
+#include <openssl/evp.h>
+
+#include <dirent.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <sys/stat.h>
+
+#include <algorithm>
+#include <string>
+#include <vector>
+
+static std::string g_dir;
+
+static void
+die(const char *msg)
+{
+	fprintf(stderr, "FAIL %s", msg);
+	if (errno != 0)
+		fprintf(stderr, ": %s", strerror(errno));
+	fprintf(stderr, "\n");
+	if (!g_dir.empty())
+		fprintf(stderr, "dir %s\n", g_dir.c_str());
+	exit(1);
+}
+
+static void
+fail(const char *msg)
+{
+	errno = 0;
+	die(msg);
+}
+
+static void
+check(bool cond, const char *msg)
+{
+	if (!cond)
+		fail(msg);
+}
+
+static void
+expect_st(kpac_status got, kpac_status want, const char *msg)
+{
+	if (got != want) {
+		fprintf(stderr, "FAIL %s: got %d want %d\n", msg, (int)got,
+			(int)want);
+		exit(1);
+	}
+}
+
+static void
+mkdir1(const std::string &path)
+{
+	if (mkdir(path.c_str(), 0755) != 0 && errno != EEXIST)
+		die(path.c_str());
+}
+
+static void
+write_text(const std::string &path, const std::string &body)
+{
+	FILE *f = fopen(path.c_str(), "wb");
+	if (f == nullptr)
+		die(path.c_str());
+	if (!body.empty() && fwrite(body.data(), 1, body.size(), f) != body.size())
+		die("fwrite");
+	if (fclose(f) != 0)
+		die("fclose");
+}
+
+static std::string
+read_text(const std::string &path)
+{
+	FILE *f = fopen(path.c_str(), "rb");
+	if (f == nullptr)
+		die(path.c_str());
+	std::string s;
+	char buf[1024];
+	while (true) {
+		size_t n = fread(buf, 1, sizeof(buf), f);
+		if (n > 0)
+			s.append(buf, n);
+		if (n < sizeof(buf))
+			break;
+	}
+	if (ferror(f) != 0)
+		die("fread");
+	fclose(f);
+	return s;
+}
+
+static void
+sha256(const uint8_t *data, size_t n, uint8_t out[32])
+{
+	EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+	if (ctx == nullptr)
+		die("evp");
+	const uint8_t *p = data != nullptr ? data : reinterpret_cast<const uint8_t *>("");
+	if (EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) != 1
+		|| EVP_DigestUpdate(ctx, p, n) != 1
+		|| EVP_DigestFinal_ex(ctx, out, nullptr) != 1)
+		die("sha256");
+	EVP_MD_CTX_free(ctx);
+}
+
+static void
+rm_rf(const std::string &path)
+{
+	DIR *d = opendir(path.c_str());
+	if (d == nullptr) {
+		unlink(path.c_str());
+		return;
+	}
+	struct dirent *de;
+	while ((de = readdir(d)) != nullptr) {
+		if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
+			continue;
+		rm_rf(path + "/" + de->d_name);
+	}
+	closedir(d);
+	rmdir(path.c_str());
+}
+
+static std::vector<std::string>
+list_names(const std::string &path)
+{
+	DIR *d = opendir(path.c_str());
+	if (d == nullptr)
+		die(path.c_str());
+	std::vector<std::string> names;
+	struct dirent *de;
+	while ((de = readdir(d)) != nullptr) {
+		if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
+			continue;
+		names.push_back(de->d_name);
+	}
+	closedir(d);
+	std::sort(names.begin(), names.end());
+	return names;
+}
+
+static void
+exec_ok(PGconn *conn, const char *sql)
+{
+	PGresult *r = PQexec(conn, sql);
+	if (r == nullptr
+		|| (PQresultStatus(r) != PGRES_COMMAND_OK
+			&& PQresultStatus(r) != PGRES_TUPLES_OK)) {
+		fprintf(stderr, "FAIL sql: %s\n%s\n", sql, PQerrorMessage(conn));
+		if (r != nullptr)
+			PQclear(r);
+		exit(1);
+	}
+	PQclear(r);
+}
+
+static std::string
+q1(PGconn *conn, const char *sql)
+{
+	PGresult *r = PQexec(conn, sql);
+	if (r == nullptr || PQresultStatus(r) != PGRES_TUPLES_OK
+		|| PQntuples(r) < 1) {
+		fprintf(stderr, "FAIL query: %s\n%s\n", sql, PQerrorMessage(conn));
+		if (r != nullptr)
+			PQclear(r);
+		exit(1);
+	}
+	std::string v;
+	if (!PQgetisnull(r, 0, 0))
+		v = PQgetvalue(r, 0, 0);
+	PQclear(r);
+	return v;
+}
+
+static void
+apply_schema(PGconn *conn)
+{
+	static const char *kSql[] = {
+		"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='app_user') THEN CREATE ROLE app_user NOLOGIN; END IF; END $$",
+		"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='ailang_system_role') THEN CREATE ROLE ailang_system_role NOLOGIN; END IF; END $$",
+		"DROP SCHEMA IF EXISTS kpac_act_test CASCADE",
+		"CREATE SCHEMA kpac_act_test",
+		"SET search_path TO kpac_act_test",
+		"CREATE TABLE files (id BIGSERIAL PRIMARY KEY, parent_id BIGINT, name TEXT NOT NULL, type TEXT DEFAULT 'file', blob_uuid TEXT, blob_size BIGINT DEFAULT 0, permissions INTEGER DEFAULT 420, owner_role TEXT DEFAULT 'system', link_target TEXT)",
+		"CREATE TABLE file_attributes (file_id BIGINT NOT NULL REFERENCES files(id) ON DELETE CASCADE, name TEXT NOT NULL, type_code INTEGER NOT NULL, value BYTEA NOT NULL, PRIMARY KEY (file_id, name))",
+		"CREATE TABLE packages (name TEXT PRIMARY KEY, display_name TEXT, version TEXT DEFAULT '1.0', binary_path TEXT, has_binary BOOLEAN DEFAULT false, installed BOOLEAN DEFAULT false, installed_by TEXT DEFAULT 'system', file_count INTEGER DEFAULT 0, activated_at BIGINT DEFAULT 0, kpac_path TEXT, architecture TEXT, summary TEXT, trust TEXT NOT NULL DEFAULT 'unsigned', scope TEXT NOT NULL DEFAULT 'system')",
+		"CREATE TABLE package_files (package_name TEXT NOT NULL REFERENCES packages(name) ON DELETE CASCADE, file_id BIGINT NOT NULL REFERENCES files(id) ON DELETE CASCADE, file_path TEXT NOT NULL, PRIMARY KEY (package_name, file_id))",
+		"CREATE TABLE package_manifest (package_name TEXT NOT NULL REFERENCES packages(name) ON DELETE CASCADE, path TEXT NOT NULL, kind TEXT NOT NULL, attr_name TEXT NOT NULL DEFAULT '', attr_type_code INTEGER NOT NULL DEFAULT 0, attr_value BYTEA NOT NULL DEFAULT ''::bytea, seq INTEGER NOT NULL DEFAULT 0, mode INTEGER NOT NULL DEFAULT 493, link_target TEXT NOT NULL DEFAULT '', raw_size BIGINT NOT NULL DEFAULT 0, blob_sha256 TEXT NOT NULL DEFAULT '', PRIMARY KEY (package_name, path, attr_name))",
+		"CREATE TABLE applets (package TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (package, name))",
+		"CREATE TABLE applications (section TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, signature TEXT NOT NULL DEFAULT '', icon BYTEA NOT NULL DEFAULT ''::bytea, origin TEXT NOT NULL DEFAULT 'system', PRIMARY KEY (section, name))",
+		"CREATE TABLE users (username TEXT PRIMARY KEY, is_admin BOOLEAN NOT NULL DEFAULT false)",
+		"CREATE TABLE capabilities (id BIGSERIAL PRIMARY KEY, principal TEXT NOT NULL, object_kind TEXT NOT NULL, object TEXT NOT NULL, verb TEXT NOT NULL)",
+		"CREATE TABLE sandboxes (id TEXT PRIMARY KEY)",
+		"CREATE OR REPLACE FUNCTION vfs_owner_known(role_name text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, kpac_act_test AS $$ SELECT role_name IN ('shared', 'system', 'admin') OR EXISTS (SELECT 1 FROM users WHERE username = role_name) OR EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name || '_user') OR EXISTS (SELECT 1 FROM sandboxes WHERE role_name = 'sandbox_' || id) $$",
+		"REVOKE ALL ON FUNCTION vfs_owner_known(text) FROM PUBLIC",
+		"GRANT EXECUTE ON FUNCTION vfs_owner_known(text) TO app_user",
+		"GRANT INSERT, UPDATE, DELETE ON TABLE files TO app_user",
+		"GRANT INSERT, UPDATE, DELETE ON TABLE file_attributes TO app_user",
+		"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA kpac_act_test TO app_user",
+		"ALTER TABLE files ENABLE ROW LEVEL SECURITY",
+		"ALTER TABLE file_attributes ENABLE ROW LEVEL SECURITY",
+		"ALTER TABLE package_files ENABLE ROW LEVEL SECURITY",
+		"ALTER TABLE package_manifest ENABLE ROW LEVEL SECURITY",
+		"ALTER TABLE packages ENABLE ROW LEVEL SECURITY",
+		"ALTER TABLE applications ENABLE ROW LEVEL SECURITY",
+		"ALTER TABLE users ENABLE ROW LEVEL SECURITY",
+		"ALTER TABLE sandboxes ENABLE ROW LEVEL SECURITY",
+		"ALTER TABLE capabilities ENABLE ROW LEVEL SECURITY",
+		"CREATE POLICY files_user ON files FOR ALL TO app_user USING (owner_role = replace(current_user, '_user', '') OR owner_role = 'shared' OR owner_role = 'system' OR EXISTS (SELECT 1 FROM users u WHERE u.is_admin = true AND u.username = replace(current_user, '_user', ''))) WITH CHECK (owner_role = replace(current_user, '_user', '') OR owner_role = 'shared' OR owner_role = 'system' OR (EXISTS (SELECT 1 FROM users u WHERE u.is_admin = true AND u.username = replace(current_user, '_user', '')) AND vfs_owner_known(owner_role)))",
+		"CREATE POLICY files_system ON files FOR ALL TO ailang_system_role USING (true)",
+		"CREATE POLICY fileattr_user ON file_attributes FOR ALL TO app_user USING (file_id IN (SELECT id FROM files))",
+		"CREATE POLICY fileattr_system ON file_attributes FOR ALL TO ailang_system_role USING (true)",
+		"CREATE POLICY users_self ON users FOR ALL TO app_user USING (username = replace(current_user, '_user', ''))",
+		"CREATE POLICY users_system ON users FOR ALL TO ailang_system_role USING (true)",
+		"CREATE POLICY packages_read ON packages FOR SELECT TO app_user USING (installed_by = 'system' OR installed_by = replace(current_user, '_user', '') OR EXISTS (SELECT 1 FROM capabilities c WHERE c.object_kind = 'package' AND c.verb = 'launch' AND c.object = packages.name AND (c.principal = 'everyone' OR c.principal = replace(current_user, '_user', '') OR (c.principal = 'admin' AND EXISTS (SELECT 1 FROM users u WHERE u.is_admin = true AND u.username = replace(current_user, '_user', ''))))) OR EXISTS (SELECT 1 FROM users u WHERE u.is_admin = true AND u.username = replace(current_user, '_user', '')))",
+		"CREATE POLICY packages_system ON packages FOR ALL TO ailang_system_role USING (true)",
+		"CREATE POLICY pkgfiles_read ON package_files FOR SELECT TO app_user USING (true)",
+		"CREATE POLICY pkgfiles_system ON package_files FOR ALL TO ailang_system_role USING (true)",
+		"CREATE POLICY pkgman_read ON package_manifest FOR SELECT TO app_user USING (true)",
+		"CREATE POLICY pkgman_system ON package_manifest FOR ALL TO ailang_system_role USING (true)",
+		"CREATE POLICY sandboxes_read ON sandboxes FOR SELECT TO app_user USING (true)",
+		"CREATE POLICY sandboxes_system ON sandboxes FOR ALL TO ailang_system_role USING (true)",
+		"CREATE POLICY apps_read ON applications FOR SELECT TO app_user USING (true)",
+		"CREATE POLICY apps_system ON applications FOR ALL TO ailang_system_role USING (true)",
+		"CREATE POLICY caps_read ON capabilities FOR SELECT TO app_user USING (true)",
+		"CREATE POLICY caps_system ON capabilities FOR ALL TO ailang_system_role USING (true)",
+		"INSERT INTO files (id, parent_id, name, type, owner_role, permissions) VALUES (1, NULL, '/', 'dir', 'system', 493)",
+		"SELECT setval(pg_get_serial_sequence('files','id'), 1)",
+		"INSERT INTO files (parent_id, name, type, owner_role, permissions) VALUES (1, 'usr', 'dir', 'system', 448)",
+		"INSERT INTO files (parent_id, name, type, owner_role, permissions) SELECT id, 'bin', 'dir', 'system', 448 FROM files WHERE parent_id=1 AND name='usr'",
+		"INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('stylededit', 'StyledEdit', '', false, true, 'system')"
+	};
+	for (size_t i = 0; i < sizeof(kSql) / sizeof(kSql[0]); i++)
+		exec_ok(conn, kSql[i]);
+}
+
+static void
+must_chmod(const std::string &path, mode_t mode)
+{
+	if (chmod(path.c_str(), mode) != 0)
+		die(path.c_str());
+}
+
+static kpac *
+make_pkg(const std::string &work, const char *leaf, const std::string &meta)
+{
+	std::string stage = work + "/" + leaf + "-stage";
+	mkdir1(stage);
+	std::string meta_path = work + "/" + leaf + ".meta";
+	write_text(meta_path, meta);
+	std::string out = work + "/" + leaf + ".kpac";
+	expect_st(kpac_create(stage.c_str(), meta_path.c_str(), out.c_str()),
+		KPAC_OK, leaf);
+	kpac *pkg = nullptr;
+	expect_st(kpac_open(out.c_str(), &pkg), KPAC_OK, leaf);
+	return pkg;
+}
+
+static void
+add_dir(const std::string &stage, const char *rel)
+{
+	mkdir1(stage + "/" + rel);
+	must_chmod(stage + "/" + rel, 0755);
+}
+
+static kpac *
+styledit_pkg(const std::string &work)
+{
+	std::string stage = work + "/styledit-stage";
+	mkdir1(stage);
+	const char *dirs[] = {
+		"usr", "usr/bin", "usr/lib", "usr/lib/kanso", "usr/lib/kanso/apps",
+		"usr/share", "usr/share/kanso", "usr/share/kanso/apps"
+	};
+	for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
+		add_dir(stage, dirs[i]);
+	write_text(stage + "/usr/bin/StyledEdit", "stylededit\n");
+	must_chmod(stage + "/usr/bin/StyledEdit", 0755);
+	write_text(stage + "/usr/lib/kanso/apps/StyledEdit.so", "");
+	must_chmod(stage + "/usr/lib/kanso/apps/StyledEdit.so", 0644);
+	if (symlink("../../../bin/StyledEdit",
+			(stage + "/usr/share/kanso/apps/StyledEdit").c_str()) != 0)
+		die("symlink");
+	std::string meta;
+	meta += "name stylededit\n";
+	meta += "version 1.0.0\n";
+	meta += "architecture x86_64\n";
+	meta += "summary StyledEdit\n";
+	meta += "provides stylededit = 1.0.0\n";
+	meta += "requires kanso_base >= 2026.4\n";
+	meta += "applet\tApplications\tStyledEdit\t/usr/bin/StyledEdit\n";
+	meta += "attr\tusr/bin/StyledEdit\tBEOS:APP_SIG\t4d494d53\t";
+	meta += "6170706c69636174696f6e2f782d766e642e4b616e736f2d5374796c656445646974\n";
+	std::string meta_path = work + "/styledit.meta";
+	write_text(meta_path, meta);
+	std::string out = work + "/styledit.kpac";
+	expect_st(kpac_create(stage.c_str(), meta_path.c_str(), out.c_str()),
+		KPAC_OK, "styledit");
+	kpac *pkg = nullptr;
+	expect_st(kpac_open(out.c_str(), &pkg), KPAC_OK, "styledit open");
+	return pkg;
+}
+
+static kpac *
+simple_pkg(const std::string &work, const char *name, const char *summary,
+	const char *file_name, const char *body, const char *applet)
+{
+	std::string stage = work + "/" + name + "-stage";
+	mkdir1(stage);
+	add_dir(stage, "usr");
+	add_dir(stage, "usr/bin");
+	std::string file = stage + "/usr/bin/" + file_name;
+	write_text(file, body);
+	must_chmod(file, 0755);
+	std::string meta;
+	meta += "name ";
+	meta += name;
+	meta += "\nversion 1.0.0\narchitecture x86_64\nsummary ";
+	meta += summary;
+	meta += "\nprovides ";
+	meta += name;
+	meta += " = 1.0.0\nrequires kanso_base >= 2026.4\n";
+	if (applet != nullptr)
+		meta += applet;
+	return make_pkg(work, name, meta);
+}
+
+static void
+check_blob(PGconn *conn, const kpac *pkg, const char *pkg_name,
+	const char *file_path, const char *rel, const std::string &body,
+	const std::string &blob_dir)
+{
+	std::string sql = "SELECT f.blob_uuid, f.blob_size::text FROM files f "
+		"JOIN package_files pf ON pf.file_id=f.id WHERE pf.package_name='";
+	sql += pkg_name;
+	sql += "' AND pf.file_path='";
+	sql += file_path;
+	sql += "'";
+	PGresult *r = PQexec(conn, sql.c_str());
+	if (r == nullptr || PQresultStatus(r) != PGRES_TUPLES_OK || PQntuples(r) != 1)
+		die("blob row");
+	check(!PQgetisnull(r, 0, 0), "blob_uuid");
+	std::string uuid = PQgetvalue(r, 0, 0);
+	std::string sz = PQgetvalue(r, 0, 1);
+	PQclear(r);
+	check(!uuid.empty(), "blob_uuid empty");
+	char expect_sz[32];
+	snprintf(expect_sz, sizeof(expect_sz), "%zu", body.size());
+	check(sz == expect_sz, "blob_size");
+	std::string path = blob_dir + "/" + uuid + ".blob";
+	struct stat st;
+	if (stat(path.c_str(), &st) != 0)
+		die(path.c_str());
+	check((st.st_mode & 0777) == 0600, "blob mode");
+	std::string got = read_text(path);
+	check(got == body, "blob bytes");
+	uint8_t dig[32];
+	uint8_t md[32];
+	sha256(reinterpret_cast<const uint8_t *>(body.data()), body.size(), dig);
+	sha256(reinterpret_cast<const uint8_t *>(got.data()), got.size(), md);
+	check(memcmp(dig, md, 32) == 0, "blob sha");
+	bool found = false;
+	uint32_t n = kpac_member_count(pkg);
+	for (uint32_t i = 0; i < n; i++) {
+		kpac_member m;
+		expect_st(kpac_member_at(pkg, i, &m), KPAC_OK, "member_at");
+		if (strcmp(m.path, rel) != 0)
+			continue;
+		found = true;
+		check(m.sha256 != nullptr && memcmp(m.sha256, dig, 32) == 0,
+			"member sha");
+	}
+	check(found, rel);
+}
+
+static int
+run_pg(const char *conninfo)
+{
+	char tmpl[] = "/tmp/kpac-act-XXXXXX";
+	char *made = mkdtemp(tmpl);
+	if (made == nullptr)
+		die("mkdtemp");
+	g_dir = made;
+	std::string work = g_dir;
+	std::string blobs = work + "/blobs";
+	mkdir1(blobs);
+	std::string tab = work + "/applications.tab";
+	write_text(tab, "Applications\tStyledEdit\t/usr/bin/StyledEdit\n");
+	if (setenv("KANSO_APPLIST", tab.c_str(), 1) != 0)
+		die("setenv");
+
+	PGconn *conn = PQconnectdb(conninfo);
+	if (PQstatus(conn) != CONNECTION_OK) {
+		fprintf(stderr, "FAIL connect: %s\n", PQerrorMessage(conn));
+		PQfinish(conn);
+		return 1;
+	}
+	apply_schema(conn);
+
+	kpac_activate_opts opt;
+	opt.scope = nullptr;
+	opt.blob_dir = blobs.c_str();
+	opt.kpac_path = nullptr;
+
+	kpac *styled = styledit_pkg(work);
+	exec_ok(conn, "SET ROLE app_user");
+	expect_st(kpac_activate(conn, styled, &opt), KPAC_ERR_IO, "app_user");
+	exec_ok(conn, "RESET ROLE");
+	check(list_names(blobs).empty(), "app_user blobs");
+	check(q1(conn, "SELECT activated_at::text FROM packages WHERE name='stylededit'") == "0",
+		"app_user activated");
+
+	expect_st(kpac_activate(conn, styled, &opt), KPAC_OK, "activate");
+	check(q1(conn, "SELECT count(*)::text FROM package_manifest WHERE package_name='stylededit' AND path NOT LIKE '/%'") == "0",
+		"manifest absolute");
+	check(q1(conn, "SELECT path FROM package_manifest WHERE package_name='stylededit' AND attr_name='' AND path='/usr/bin/StyledEdit'") == "/usr/bin/StyledEdit",
+		"manifest file");
+	check_blob(conn, styled, "stylededit", "/usr/bin/StyledEdit",
+		"usr/bin/StyledEdit", "stylededit\n", blobs);
+	check_blob(conn, styled, "stylededit", "/usr/lib/kanso/apps/StyledEdit.so",
+		"usr/lib/kanso/apps/StyledEdit.so", "", blobs);
+	check(q1(conn, "SELECT link_target FROM files WHERE type='symlink' AND name='StyledEdit'") == "../../../bin/StyledEdit",
+		"symlink");
+	check(q1(conn, "SELECT permissions::text FROM files WHERE name='bin' AND parent_id=(SELECT id FROM files WHERE name='usr' AND parent_id=1)") == "448",
+		"usr/bin mode");
+	check(q1(conn, "SELECT kpac_path FROM packages WHERE name='stylededit'") == "/usr/share/kanso/packages/stylededit-1.0.0-x86_64.kpac",
+		"kpac_path");
+	check(q1(conn, "SELECT binary_path FROM packages WHERE name='stylededit'").empty(),
+		"binary_path");
+	check(q1(conn, "SELECT installed_by FROM packages WHERE name='stylededit'") == "system",
+		"installed_by");
+	check(q1(conn, "SELECT file_count::text FROM packages WHERE name='stylededit'") == "3",
+		"file_count");
+	check(q1(conn, "SELECT trust FROM packages WHERE name='stylededit'") == "unsigned",
+		"trust");
+	std::string has = q1(conn, "SELECT has_binary::text FROM packages WHERE name='stylededit'");
+	check(has == "t" || has == "true", "has_binary");
+	check(q1(conn, "SELECT activated_at::text FROM packages WHERE name='stylededit'") != "0",
+		"activated_at");
+	check(q1(conn, "SELECT path FROM applets WHERE package='stylededit' AND name='StyledEdit'") == "/usr/bin/StyledEdit",
+		"applet");
+	check(q1(conn, "SELECT count(*)::text FROM applications WHERE section='Applications' AND name='StyledEdit'") == "0",
+		"no tab overwrite");
+
+	kpac *side = simple_pkg(work, "sidetool", "SideTool", "SideTool", "side\n",
+		"applet\tApplications\tSideTool\t/usr/bin/SideTool\n");
+	expect_st(kpac_activate(conn, side, &opt), KPAC_OK, "sidetool");
+	check(q1(conn, "SELECT origin FROM applications WHERE section='Applications' AND name='SideTool'") == "sidetool",
+		"origin");
+	check(q1(conn, "SELECT path FROM applications WHERE section='Applications' AND name='SideTool'") == "/usr/bin/SideTool",
+		"app path");
+
+	expect_st(kpac_deactivate(conn, "stylededit", blobs.c_str()), KPAC_OK,
+		"deactivate");
+	check(q1(conn, "SELECT permissions::text FROM files WHERE name='bin' AND parent_id=(SELECT id FROM files WHERE name='usr' AND parent_id=1)") == "448",
+		"usr/bin kept");
+	check(q1(conn, "SELECT count(*)::text FROM package_files WHERE package_name='sidetool'") == "1",
+		"second package file");
+	check(q1(conn, "SELECT f.name FROM package_files pf JOIN files f ON f.id=pf.file_id WHERE pf.package_name='sidetool'") == "SideTool",
+		"sidetool name");
+	check(q1(conn, "SELECT count(*)::text FROM package_files WHERE package_name='stylededit'") == "0",
+		"stylededit files gone");
+
+	exec_ok(conn, "INSERT INTO files (parent_id, name, type, owner_role, permissions) SELECT id, 'BoomLate', 'file', 'system', 420 FROM files WHERE name='bin' AND parent_id=(SELECT id FROM files WHERE name='usr' AND parent_id=1)");
+	std::string planted = blobs + "/01234567-89ab-4def-8012-3456789abcde.blob";
+	write_text(planted, "planted\n");
+	std::vector<std::string> before = list_names(blobs);
+
+	std::string boom_stage = work + "/boom-stage";
+	mkdir1(boom_stage);
+	add_dir(boom_stage, "usr");
+	add_dir(boom_stage, "usr/bin");
+	write_text(boom_stage + "/usr/bin/BoomEarly", "early\n");
+	must_chmod(boom_stage + "/usr/bin/BoomEarly", 0755);
+	write_text(boom_stage + "/usr/bin/BoomLate", "late\n");
+	must_chmod(boom_stage + "/usr/bin/BoomLate", 0644);
+	std::string boom_meta;
+	boom_meta += "name boom\nversion 1.0.0\narchitecture x86_64\nsummary Boom\n";
+	boom_meta += "provides boom = 1.0.0\nrequires kanso_base >= 2026.4\n";
+	kpac *boom = make_pkg(work, "boom", boom_meta);
+	expect_st(kpac_activate(conn, boom, &opt), KPAC_ERR_META, "boom");
+	check(list_names(blobs) == before, "failed blobs absent");
+	check(read_text(planted) == "planted\n", "existing blob");
+	check(q1(conn, "SELECT count(*)::text FROM package_files WHERE package_name='boom'") == "0",
+		"boom rows");
+	check(q1(conn, "SELECT count(*)::text FROM packages WHERE name='boom'") == "0",
+		"boom package");
+	check(q1(conn, "SELECT count(*)::text FROM files WHERE name='BoomLate'") == "1",
+		"preexisting child");
+
+	kpac_close(boom);
+	kpac_close(side);
+	kpac_close(styled);
+	exec_ok(conn, "DROP SCHEMA IF EXISTS kpac_act_test CASCADE");
+	PQfinish(conn);
+	rm_rf(work);
+	g_dir.clear();
+	return 0;
+}
+
+int
+main(void)
+{
+	const char *cs = getenv("KANSO_TEST_PG");
+	if (cs == nullptr || cs[0] == '\0') {
+		printf("SKIP\n");
+		return 0;
+	}
+	return run_pg(cs);
+}
