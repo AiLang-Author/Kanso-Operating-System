@@ -82,7 +82,7 @@ diff --git a/uriloader/exthandler/haiku/nsOSHelperAppService.cpp b/uriloader/ext
 new file mode 100644
 --- /dev/null
 +++ b/uriloader/exthandler/haiku/nsOSHelperAppService.cpp
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,215 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */

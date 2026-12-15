@@ -89,6 +89,15 @@ Function.Schema_Bootstrap {
         // when the desktop is drawn. Alerts need app_server. The port
         // transport already rejects a uid other than the server's euid.
         Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('mount_server', 'Mount server', '/usr/bin/mount_server', true, 'always', 'app_server', 'root', 45, true, '') ON CONFLICT (name) DO NOTHING")
+        // print_server speaks the PSRV messages BPrintJob already sends.
+        // It runs as the session user so the spool stays in that home.
+        // A file transport copies the job. A later driver reads the copy.
+        Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('print_server', 'Print server', '/usr/bin/print_server', true, 'always', 'app_server', '@session', 46, true, '') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, env_vars = EXCLUDED.env_vars, depends_on = EXCLUDED.depends_on, priority = EXCLUDED.priority, restart_policy = EXCLUDED.restart_policy, autostart = EXCLUDED.autostart, run_as = EXCLUDED.run_as, enabled = EXCLUDED.enabled")
+        // bluetooth_server owns the kernel management socket. The preflet
+        // sends the controls. Root is required: the kernel grants adapter
+        // changes only to CAP_NET_ADMIN. A dongle's driver loads bluetooth;
+        // with no adapter the socket still answers and reports none.
+        Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('bluetooth_server', 'Bluetooth server', '/usr/bin/bluetooth_server', true, 'always', 'app_server', 'root', 47, true, '') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, env_vars = EXCLUDED.env_vars, depends_on = EXCLUDED.depends_on, priority = EXCLUDED.priority, restart_policy = EXCLUDED.restart_policy, autostart = EXCLUDED.autostart, run_as = EXCLUDED.run_as, enabled = EXCLUDED.enabled")
         // The desktop session: Kanso's launch_daemon starts Tracker and
         // Deskbar at login. depends_on names a published service socket;
         // input_server has none. 'always' restarts the process if it exits.

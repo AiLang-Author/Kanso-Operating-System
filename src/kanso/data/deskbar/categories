@@ -25,7 +25,6 @@ applications StyledEdit
 applications Terminal
 applications ActivityMonitor
 applications CodyCam
-applications KansoDepot
 applications Icon-O-Matic
 applications Magnify
 applications MediaConverter
@@ -34,7 +33,6 @@ applications MidiPlayer
 applications People
 applications PoorMan
 applications SerialConnect
-applications SoftwareUpdater
 applications SoundRecorder
 # Shipped in the image, not in the deskbar lists.
 applications AboutSystem
@@ -78,9 +76,14 @@ preferences Bluetooth
 preferences DataTranslations
 preferences Media
 preferences Printers
-preferences Repositories
-preferences ScreenSaver
 preferences Sounds
+# Deprecated for now: KansoDepot, SoftwareUpdater, Repositories,
+# ScreenSaver. Package install and the screensaver stay out until
+# that work is asked for again. skip keeps a leftover binary off the menu.
+skip KansoDepot
+skip SoftwareUpdater
+skip Repositories
+skip ScreenSaver
 
 # Demos, plus Gradients (a demo app Kanso does not list under SYSTEM_DEMOS).
 demos Chart
@@ -110,3 +113,10 @@ skip hey
 skip notify
 skip urlwrapper
 skip desklink
+# Background servers. Each one carries a signature, so the stage script
+# would otherwise add it to Applications.
+skip media_server
+skip media_presenter
+skip mount_server
+skip print_server
+skip bluetooth_server
