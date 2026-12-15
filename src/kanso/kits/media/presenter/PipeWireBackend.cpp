@@ -21,9 +21,37 @@ struct PwBackend {
 	PwClock			clock;
 	void*			cookie;
 	uint32_t		position;
+	spa_hook		coreListener;
+	int				lost;
 };
 
 namespace {
+
+void
+on_core_error(void* userdata, uint32_t id, int seq, int res,
+	const char* message)
+{
+	(void)seq;
+	(void)res;
+	(void)message;
+	PwBackend* backend = static_cast<PwBackend*>(userdata);
+	if (id == PW_ID_CORE)
+		__atomic_store_n(&backend->lost, 1, __ATOMIC_RELEASE);
+}
+
+const pw_core_events*
+core_events()
+{
+	static pw_core_events events;
+	static bool ready = false;
+	if (!ready) {
+		memset(&events, 0, sizeof(events));
+		events.version = PW_VERSION_CORE_EVENTS;
+		events.error = on_core_error;
+		ready = true;
+	}
+	return &events;
+}
 
 void
 on_playback(void* userdata)
@@ -158,12 +186,13 @@ pw_backend_open(PwBackend** out, PwFill fill, PwClock clock, void* cookie)
 	}
 	backend->core = pw_context_connect(backend->context, NULL, 0);
 	if (backend->core == NULL) {
-		fprintf(stderr, "media_presenter: PipeWire socket is not up\n");
 		pw_context_destroy(backend->context);
 		pw_thread_loop_destroy(backend->loop);
 		delete backend;
 		return B_ERROR;
 	}
+	pw_core_add_listener(backend->core, &backend->coreListener, core_events(),
+		backend);
 	backend->playback = connect_stream(pw_thread_loop_get_loop(backend->loop),
 		"kanso-playback", PW_DIRECTION_OUTPUT, on_playback, backend);
 	if (backend->playback == NULL) {
@@ -204,6 +233,14 @@ pw_backend_close(PwBackend* backend)
 	delete backend;
 }
 
+
+bool
+pw_backend_lost(PwBackend* backend)
+{
+	return backend == NULL
+		|| __atomic_load_n(&backend->lost, __ATOMIC_ACQUIRE) != 0;
+}
+
 }  // namespace media
 }  // namespace kanso
 
@@ -231,6 +268,13 @@ void
 pw_backend_close(PwBackend* backend)
 {
 	(void)backend;
+}
+
+bool
+pw_backend_lost(PwBackend* backend)
+{
+	(void)backend;
+	return true;
 }
 
 }  // namespace media

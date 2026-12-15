@@ -1,5 +1,8 @@
-// Presents one playback stream. PipeWire when its socket is up, exclusive
-// ALSA otherwise. The two backends do not run at the same time.
+// Presents one playback stream. PipeWire when the system ships it, exclusive
+// ALSA otherwise. The two backends do not run at the same time. The choice
+// does not depend on whether the socket is up at this moment: PipeWire starts
+// and restarts during boot, and an exclusive ALSA open in that gap would keep
+// it down for the whole session.
 #include "DeviceTimeSource.h"
 #include "Engine.h"
 #include "MixerNode.h"
@@ -22,14 +25,9 @@ const char* kSignature = "application/x-vnd.Kanso-media-presenter";
 
 
 bool
-pipewire_socket_up()
+pipewire_installed()
 {
-	const char* dir = getenv("XDG_RUNTIME_DIR");
-	if (dir == NULL || dir[0] == '\0')
-		dir = "/run/user/0";
-	char path[256];
-	snprintf(path, sizeof(path), "%s/pipewire-0", dir);
-	return access(path, F_OK) == 0;
+	return access("/usr/bin/pipewire", X_OK) == 0;
 }
 
 
@@ -111,7 +109,7 @@ public:
 		roster->StartNode(fMixer->Node(), 0);
 
 		const char* forced = getenv("KANSO_AUDIO_BACKEND");
-		bool wantPipeWire = pipewire_socket_up();
+		bool wantPipeWire = pipewire_installed();
 		if (forced != NULL && strcmp(forced, "alsa") == 0)
 			wantPipeWire = false;
 		else if (forced != NULL && strcmp(forced, "pipewire") == 0)

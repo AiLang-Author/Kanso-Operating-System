@@ -20,6 +20,10 @@ status_t pw_backend_open(PwBackend** out, PwFill fill, PwClock clock,
 
 void pw_backend_close(PwBackend* backend);
 
+// True once the daemon has closed this connection. PipeWire restarts when
+// the device set changes; the caller closes the backend and opens a new one.
+bool pw_backend_lost(PwBackend* backend);
+
 }  // namespace media
 }  // namespace kanso
 

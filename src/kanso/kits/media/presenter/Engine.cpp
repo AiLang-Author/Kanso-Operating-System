@@ -360,6 +360,33 @@ ring_thread(void*)
 	return NULL;
 }
 
+// PipeWire is the system graph. The policy restarts the daemon whenever the
+// device set changes, so the presenter connects when the socket is up and
+// reconnects after the daemon goes away. It never opens the hardware itself
+// here: an exclusive open would keep PipeWire from starting.
+void*
+pipewire_thread(void* arg)
+{
+	(void)arg;
+	while (gRun) {
+		if (gPw != NULL && pw_backend_lost(gPw)) {
+			pw_backend_close(gPw);
+			gPw = NULL;
+			fprintf(stderr, "media_presenter: PipeWire went away;"
+				" reconnecting\n");
+		}
+		if (gPw == NULL) {
+			PwBackend* backend = NULL;
+			if (pw_backend_open(&backend, mix_fill, on_clock, gClock) == B_OK) {
+				gPw = backend;
+				fprintf(stderr, "media_presenter: PipeWire connected\n");
+			}
+		}
+		usleep(250000);
+	}
+	return NULL;
+}
+
 }  // namespace
 
 
@@ -380,9 +407,8 @@ engine_start(EngineBackend backend, DeviceTimeSource* clock,
 	pthread_detach(thread);
 
 	if (backend == kEnginePipeWire) {
-		status_t opened = pw_backend_open(&gPw, mix_fill, on_clock, clock);
-		if (opened != B_OK)
-			return opened;
+		pthread_create(&thread, NULL, pipewire_thread, NULL);
+		pthread_detach(thread);
 		return B_OK;
 	}
 
