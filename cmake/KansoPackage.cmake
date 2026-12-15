@@ -6,63 +6,35 @@
 # $<TARGET_FILE:kpac>. -DKANSO_KPAC is a host binary. With neither, the
 # pack target's command is cmake -E true.
 
-# List keywords are greedy in cmake_parse_arguments, so a typo after
-# PROVIDES becomes another resolvable. Walk the arguments instead.
-# An all-caps token inside a list is an unknown keyword, not a record.
-function(_kanso_kpac_parse prefix one_keys multi_keys)
-	set(allowed ${one_keys} ${multi_keys})
-	set(current "")
-	set(is_multi FALSE)
-	set(need FALSE)
-	set(unparsed "")
-	foreach(arg IN LISTS ARGN)
-		if(arg IN_LIST allowed)
-			if(need)
-				message(FATAL_ERROR
-					"kanso package: missing value for ${current}")
-			endif()
-			set(current "${arg}")
-			if(current IN_LIST multi_keys)
-				set(is_multi TRUE)
-				set(need FALSE)
-			else()
-				set(is_multi FALSE)
-				set(need TRUE)
-			endif()
-			continue()
-		endif()
-		if(current STREQUAL "")
-			list(APPEND unparsed "${arg}")
-			continue()
-		endif()
-		if(is_multi)
-			# DEPENDS values are target names. Resolvable records are not
-			# a single all-caps token; that shape is a misspelled keyword.
-			if(NOT current STREQUAL "DEPENDS" AND arg MATCHES "^[A-Z][A-Z0-9_]*$")
-				message(FATAL_ERROR
-					"kanso package: unknown argument ${arg}")
-			endif()
-			list(APPEND "val_${current}" "${arg}")
-		else()
-			if(DEFINED "val_${current}")
-				message(FATAL_ERROR
-					"kanso package: ${current} given twice")
-			endif()
-			set("val_${current}" "${arg}")
-			set(need FALSE)
-			set(current "")
-		endif()
-	endforeach()
-	if(need)
+# cmake_parse_arguments swallows an unknown keyword into the preceding
+# list. An all-caps list item is that typo. DEPENDS values are target
+# names, so they are not checked.
+function(_kanso_kpac_parse prefix one multi)
+	cmake_parse_arguments(${prefix} "" "${one}" "${multi}" ${ARGN})
+	if(${prefix}_UNPARSED_ARGUMENTS)
 		message(FATAL_ERROR
-			"kanso package: missing value for ${current}")
+			"kanso package: unknown arguments: ${${prefix}_UNPARSED_ARGUMENTS}")
 	endif()
-	set("${prefix}_UNPARSED" "${unparsed}" PARENT_SCOPE)
-	foreach(key IN LISTS allowed)
-		if(DEFINED "val_${key}")
-			set("${prefix}_${key}" "${val_${key}}" PARENT_SCOPE)
+	if(${prefix}_KEYWORDS_MISSING_VALUES)
+		message(FATAL_ERROR
+			"kanso package: missing value for ${${prefix}_KEYWORDS_MISSING_VALUES}")
+	endif()
+	foreach(key IN LISTS multi)
+		if(key STREQUAL "DEPENDS")
+			continue()
+		endif()
+		foreach(item IN LISTS ${prefix}_${key})
+			if(item MATCHES "^[A-Z][A-Z0-9_]*$")
+				message(FATAL_ERROR
+					"kanso package: unknown argument ${item}")
+			endif()
+		endforeach()
+	endforeach()
+	foreach(key IN LISTS one multi)
+		if(DEFINED ${prefix}_${key})
+			set(${prefix}_${key} "${${prefix}_${key}}" PARENT_SCOPE)
 		else()
-			unset("${prefix}_${key}" PARENT_SCOPE)
+			unset(${prefix}_${key} PARENT_SCOPE)
 		endif()
 	endforeach()
 endfunction()
@@ -72,10 +44,6 @@ function(kanso_package)
 		"NAME;VERSION;SUMMARY;ARCHITECTURE"
 		"PROVIDES;REQUIRES;CONFLICTS;REPLACES;SUPPLEMENTS"
 		${ARGN})
-	if(PKG_UNPARSED)
-		message(FATAL_ERROR
-			"kanso_package: unknown arguments: ${PKG_UNPARSED}")
-	endif()
 	if(NOT DEFINED PKG_NAME OR PKG_NAME STREQUAL ""
 			OR NOT DEFINED PKG_VERSION OR PKG_VERSION STREQUAL ""
 			OR NOT DEFINED PKG_SUMMARY OR PKG_SUMMARY STREQUAL "")
@@ -155,10 +123,6 @@ endfunction()
 
 function(kanso_package_file)
 	_kanso_kpac_parse(ARG "PACKAGE;TARGET;KIND;DESTINATION" "" ${ARGN})
-	if(ARG_UNPARSED)
-		message(FATAL_ERROR
-			"kanso_package_file: unknown arguments: ${ARG_UNPARSED}")
-	endif()
 	if(NOT DEFINED ARG_PACKAGE OR ARG_PACKAGE STREQUAL ""
 			OR NOT DEFINED ARG_TARGET OR ARG_TARGET STREQUAL ""
 			OR NOT DEFINED ARG_KIND OR ARG_KIND STREQUAL ""
@@ -187,10 +151,6 @@ endfunction()
 
 function(kanso_package_symlink)
 	_kanso_kpac_parse(ARG "PACKAGE;LINK;TARGET" "" ${ARGN})
-	if(ARG_UNPARSED)
-		message(FATAL_ERROR
-			"kanso_package_symlink: unknown arguments: ${ARG_UNPARSED}")
-	endif()
 	if(NOT DEFINED ARG_PACKAGE OR ARG_PACKAGE STREQUAL ""
 			OR NOT DEFINED ARG_LINK OR ARG_LINK STREQUAL ""
 			OR NOT DEFINED ARG_TARGET OR ARG_TARGET STREQUAL "")
@@ -222,10 +182,6 @@ endfunction()
 
 function(kanso_applet)
 	_kanso_kpac_parse(ARG "PACKAGE;SECTION;MENU_NAME;EXEC" "" ${ARGN})
-	if(ARG_UNPARSED)
-		message(FATAL_ERROR
-			"kanso_applet: unknown arguments: ${ARG_UNPARSED}")
-	endif()
 	if(NOT DEFINED ARG_PACKAGE OR ARG_PACKAGE STREQUAL ""
 			OR NOT DEFINED ARG_SECTION OR ARG_SECTION STREQUAL ""
 			OR NOT DEFINED ARG_MENU_NAME OR ARG_MENU_NAME STREQUAL ""
@@ -257,10 +213,6 @@ endfunction()
 
 function(kanso_package_build)
 	_kanso_kpac_parse(ARG "PACKAGE;STAGE;RSRC;RSRC_MEMBER" "DEPENDS" ${ARGN})
-	if(ARG_UNPARSED)
-		message(FATAL_ERROR
-			"kanso_package_build: unknown arguments: ${ARG_UNPARSED}")
-	endif()
 	if(NOT DEFINED ARG_PACKAGE OR ARG_PACKAGE STREQUAL "")
 		message(FATAL_ERROR "kanso_package_build: PACKAGE is required")
 	endif()
