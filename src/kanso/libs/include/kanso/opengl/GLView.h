@@ -9,8 +9,10 @@
  * BGLScreen is not declared. Kanso has no BWindowScreen, and neither
  * GLTeapot nor Kanso3D constructs one.
  *
- * No GLRenderer add-on. The context is the GPU through Mesa EGL.
- * llvmpipe, softpipe, and swrast are refused.
+ * No GLRenderer add-on. The context is Mesa EGL on the surfaceless
+ * platform, drawn into an FBO. SwapBuffers reads the pixels into a
+ * BBitmap and app_server scans that bitmap out through KMS.
+ * llvmpipe, softpipe, and swrast are used when Mesa binds them.
  */
 #ifndef BGLVIEW_H
 #define BGLVIEW_H

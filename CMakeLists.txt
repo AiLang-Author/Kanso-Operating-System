@@ -110,6 +110,10 @@ if(KANSO_BUILD_KITS)
     # Tracker kit before the Tracker and Deskbar archives that link it.
     add_subdirectory(src/kanso/kits/tracker)
 
+    # OpenGL kit. libGL.so is BGLView. Desktop GL entry points stay in
+    # Mesa libglapi. The guest image has no Mesa libGL.so.
+    add_subdirectory(src/kanso/kits/opengl)
+
     # --- Apps ---
     add_subdirectory(src/kanso/apps/Tracker)
     add_subdirectory(src/kanso/apps/Deskbar)
@@ -124,8 +128,14 @@ if(KANSO_BUILD_KITS)
         powerstatus processcontroller pulse resedit screenshot serialconnect
         showimage stylededit sudoku switcher text_search workspaces
         devices musiccollection poorman mediaconverter iceweasel)
-    # KansoDepot waits for the package kit (BPackageReader and friends),
-    # which is not ported. It never linked, so it stays out of the build.
+    # GLTeapot needs the guest libGL.so, which carries Mesa's desktop
+    # entry points. A host build links the system libGL under that
+    # soname already, so the app stays in the cross build.
+    if(TARGET kanso_gl_entries)
+        list(APPEND KANSO_TIER1_APPS glteapot kanso3d)
+    endif()
+    # KansoDepot is deprecated for now. It still includes the Haiku package
+    # reader, which is not ported, so it stays out of the build.
     foreach(app IN LISTS KANSO_TIER1_APPS)
         add_subdirectory(src/kanso/apps/${app})
     endforeach()

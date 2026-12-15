@@ -134,6 +134,20 @@ kanso_add_resources(kanso_tracker_so
 	"${KANSO_SOURCE_DIR}/kits/tracker/TrackerIcons.rdef"
 	"${KANSO_SOURCE_DIR}/kits/tracker/libtracker.rdef")
 
+# libGL.so is BGLView plus the desktop gl* entry points. libglapi only
+# exports the dispatch table. libEGL owns the surfaceless display.
+# libGLU.so is the two calls GLTeapot makes.
+if(TARGET kanso_gl_entries)
+	kanso_shared_library(kanso_gl GL)
+	kanso_whole_archive(kanso_gl kanso_opengl kanso_gl_entries)
+	target_link_libraries(kanso_gl PUBLIC ${KANSO_GL_DRIVER_LIBS})
+	target_link_libraries(kanso_gl PRIVATE kanso_be kanso Threads::Threads)
+
+	kanso_shared_library(kanso_glu_so GLU)
+	kanso_whole_archive(kanso_glu_so kanso_glu)
+	target_link_libraries(kanso_glu_so PRIVATE kanso_gl m)
+endif()
+
 if(NOT KANSO_LINK_PROGRAMS)
 	return()
 endif()

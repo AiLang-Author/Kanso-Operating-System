@@ -41,21 +41,6 @@ ReportOnce(bool* flag, const char* text)
 	fprintf(stderr, "%s\n", text);
 }
 
-bool
-SoftwareRenderer(const GLubyte* name)
-{
-	const char* text = (const char*)name;
-	if (text == NULL)
-		return true;
-	if (strstr(text, "llvmpipe") != NULL)
-		return true;
-	if (strstr(text, "softpipe") != NULL)
-		return true;
-	if (strstr(text, "swrast") != NULL)
-		return true;
-	return false;
-}
-
 }
 
 
@@ -75,6 +60,7 @@ struct BGLView::State {
 	pthread_mutex_t	mutex;
 	bool		directReported;
 	bool		vsyncReported;
+	bool		presentPosted;
 
 	State()
 		:
@@ -91,7 +77,8 @@ struct BGLView::State {
 		locks(0),
 		owner(0),
 		directReported(false),
-		vsyncReported(false)
+		vsyncReported(false),
+		presentPosted(false)
 	{
 		pthread_mutexattr_t attr;
 		pthread_mutexattr_init(&attr);
@@ -104,6 +91,10 @@ struct BGLView::State {
 
 
 namespace {
+
+// The GL thread fills the bitmap. The window thread is the one allowed
+// to draw it. Posting this asks that thread to copy the bitmap.
+const uint32 kGLPresent = 'GLpr';
 
 bool
 HeldByThisThread(BGLView::State* state)
@@ -323,14 +314,32 @@ CopyIn(BGLView::State* state, BBitmap* source, BPoint dest)
 }
 
 void
+RequestPresent(BGLView* view, BGLView::State* state)
+{
+	BWindow* window = view->Window();
+	if (window == NULL || state->bitmap == NULL)
+		return;
+	// DrawBitmap checks the looper lock. The draw thread does not hold
+	// it, and taking it while the GL lock is held deadlocks the window
+	// thread, which locks the looper first and then LockGL.
+	if (window->IsLocked()) {
+		view->DrawBitmap(state->bitmap, view->Bounds());
+		return;
+	}
+	if (state->presentPosted)
+		return;
+	state->presentPosted = true;
+	window->PostMessage(kGLPresent, view);
+}
+
+void
 Present(BGLView* view, BGLView::State* state)
 {
 	if (state->status != B_OK || state->bitmap == NULL)
 		return;
 	glBindFramebuffer(GL_FRAMEBUFFER, state->fbo);
 	ReadInto(state, 0, 0, state->width, state->height, state->bitmap, 0, 0);
-	if (view->Window() != NULL)
-		view->DrawBitmap(state->bitmap, view->Bounds());
+	RequestPresent(view, state);
 }
 
 status_t
@@ -433,15 +442,12 @@ CreateContext(BGLView::State* state, uint32 options, int width, int height)
 		return state->status;
 	}
 
+	// QEMU's Mesa is swrast (llvmpipe or softpipe). A hardware driver
+	// still wins when Mesa binds one. The pixels are read back and
+	// drawn through app_server, so this path exercises KMS either way.
 	const GLubyte* renderer = glGetString(GL_RENDERER);
-	if (SoftwareRenderer(renderer)) {
-		fprintf(stderr,
-			"BGLView: no hardware renderer (%s), B_UNSUPPORTED\n",
-			renderer != NULL ? (const char*)renderer : "none");
-		state->status = B_UNSUPPORTED;
-		DestroyGl(state);
-		return state->status;
-	}
+	fprintf(stderr, "BGLView: GL_RENDERER %s\n",
+		renderer != NULL ? (const char*)renderer : "none");
 
 	state->status = AllocateSurface(state, width, height);
 	eglMakeCurrent(state->display, EGL_NO_SURFACE, EGL_NO_SURFACE,
@@ -538,8 +544,6 @@ BGLView::SwapBuffers(bool vSync)
 	if (!nested)
 		LockGL();
 	Present(this, fState);
-	if (Window() != NULL)
-		Invalidate();
 	if (!nested)
 		UnlockGL();
 }
@@ -680,6 +684,14 @@ BGLView::Archive(BMessage* data, bool deep) const
 void
 BGLView::MessageReceived(BMessage* message)
 {
+	if (message->what == kGLPresent && fState != NULL) {
+		LockGL();
+		fState->presentPosted = false;
+		if (fState->bitmap != NULL && Window() != NULL)
+			DrawBitmap(fState->bitmap, Bounds());
+		UnlockGL();
+		return;
+	}
 	BView::MessageReceived(message);
 }
 
