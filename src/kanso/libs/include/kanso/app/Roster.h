@@ -113,6 +113,10 @@ public:
 			status_t			Launch(const entry_ref* ref,
 									const BList* messageList,
 									team_id* _appTeam = NULL) const;
+
+	// Kanso: ask the registrar to open an http, https or mailto URL in the
+	// scheme's preferred application. Works from inside an app jail.
+			status_t			OpenURL(const char* url) const;
 			status_t			Launch(const entry_ref* ref, int argc,
 									const char* const* args,
 									team_id* _appTeam = NULL) const;

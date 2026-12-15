@@ -380,20 +380,18 @@ new file mode 100644
 +  return signature[0] != '\0';
 +}
 +
++// The registrar launches the scheme's preferred app, or hands the link to
++// the running one. A jailed engine cannot see that app's binary, and must
++// not start programs itself.
 +nsresult LaunchSpec(const nsACString& aScheme, const nsACString& aSpec) {
 +  if (!SchemeOk(aScheme) || aSpec.IsEmpty()) {
 +    return NS_ERROR_FAILURE;
 +  }
-+  nsAutoCString mime;
-+  mime.AssignLiteral("application/x-vnd.Be.URL.");
-+  mime.Append(aScheme);
 +  if (!be_roster) {
 +    return NS_ERROR_FAILURE;
 +  }
 +  nsAutoCString spec(aSpec);
-+  const char* args[] = {spec.get()};
-+  const status_t err = be_roster->Launch(mime.get(), 1, args);
-+  if (err == B_OK || err == B_ALREADY_RUNNING) {
++  if (be_roster->OpenURL(spec.get()) == B_OK) {
 +    return NS_OK;
 +  }
 +  return NS_ERROR_FILE_NOT_FOUND;

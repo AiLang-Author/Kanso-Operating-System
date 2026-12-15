@@ -35,6 +35,7 @@
 #include "ShutdownProcess.h"
 #include "TeamWatch.h"
 #include "TRoster.h"
+#include "UrlOpener.h"
 
 // Kanso system_info.h codes the kernel messaging service used to deliver.
 // Team exit now comes from TeamWatch (pidfd), posted as this message.
@@ -318,6 +319,9 @@ Registrar::_MessageReceived(BMessage *message)
 			break;
 		case B_REG_QUEUE_LAUNCH_MESSAGES:
 			fRoster->HandleQueueLaunchMessages(message);
+			break;
+		case B_REG_OPEN_URL:
+			kanso::url_opener::HandleOpenUrl(message);
 			break;
 		case B_REG_SET_SIGNATURE:
 			fRoster->HandleSetSignature(message);

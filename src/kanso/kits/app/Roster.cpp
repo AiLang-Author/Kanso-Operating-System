@@ -882,6 +882,30 @@ BRoster::StopWatching(BMessenger target) const
 }
 
 
+// The registrar launches the scheme's preferred app outside the caller's
+// jail. It checks the scheme; this side only carries the text.
+status_t
+BRoster::OpenURL(const char* url) const
+{
+	if (url == NULL || url[0] == '\0')
+		return B_BAD_VALUE;
+
+	BMessage request(B_REG_OPEN_URL);
+	status_t error = request.AddString("url", url);
+
+	BMessage reply;
+	if (error == B_OK)
+		error = fMessenger.SendMessage(&request, &reply);
+
+	if (error == B_OK && reply.what != B_REG_SUCCESS
+		&& reply.FindInt32("error", &error) != B_OK) {
+		error = B_ERROR;
+	}
+
+	return error;
+}
+
+
 status_t
 BRoster::ActivateApp(team_id team) const
 {

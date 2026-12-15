@@ -575,3 +575,50 @@ TEST_F(RosterLaunch, LaunchWithScreenSizedMessageDelivers)
 {
 	launch_with_blob(fDir, 1920 * 1080 * 4, fDir + "/log");
 }
+
+
+// B_REG_OPEN_URL: the registrar hands an http link to the running
+// preferred app as argv. The caller never launches anything itself.
+TEST_F(RosterLaunch, OpenUrlReachesPreferredApp)
+{
+	std::string app = copy_app(fDir, ROSTER_LAUNCH_SINGLE, "Single");
+	entry_ref ref = ref_for(app);
+	BMimeType appType("application/x-vnd.kanso-roster-single");
+	if (!appType.IsInstalled())
+		ASSERT_EQ(appType.Install(), B_OK);
+	ASSERT_EQ(appType.SetAppHint(&ref), B_OK);
+	BMimeType urlType("application/x-vnd.Be.URL.http");
+	if (!urlType.IsInstalled())
+		ASSERT_EQ(urlType.Install(), B_OK);
+	ASSERT_EQ(urlType.SetPreferredApp("application/x-vnd.kanso-roster-single"),
+		B_OK);
+
+	team_id team = -1;
+	ASSERT_EQ(launch_ref(ref, 0, NULL, &team), B_OK);
+	ASSERT_TRUE(wait_for(fDir + "/log", "ready "));
+
+	ASSERT_EQ(be_roster->OpenURL("http://example.com/kanso-open"), B_OK);
+	ASSERT_TRUE(wait_for(fDir + "/log", "http://example.com/kanso-open"));
+	std::string log = Log();
+	EXPECT_EQ(log.find("ready "), log.rfind("ready ")) << log;
+}
+
+
+// Only http, https and mailto, as one clean argument.
+TEST_F(RosterLaunch, OpenUrlRefusesOtherText)
+{
+	const char* refused[] = {
+		"file:///etc/passwd",
+		"javascript:alert(1)",
+		"-profile /tmp",
+		"https://a b",
+		"https://a\nb",
+		"HTTP//no-colon",
+		"",
+	};
+	for (const char* url : refused)
+		EXPECT_EQ(be_roster->OpenURL(url), B_BAD_VALUE) << url;
+	std::string huge = "https://" + std::string(9000, 'a');
+	EXPECT_EQ(be_roster->OpenURL(huge.c_str()), B_BAD_VALUE);
+	EXPECT_EQ(be_roster->OpenURL(NULL), B_BAD_VALUE);
+}

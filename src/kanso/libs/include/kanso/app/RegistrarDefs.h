@@ -58,6 +58,9 @@ enum {
 	// Launch messages that arrived before the app had a port.
 	B_REG_QUEUE_LAUNCH_MESSAGES				= 'rglm',
 	B_REG_SET_SIGNATURE						= 'rgss',
+	// Open an http, https or mailto URL in its preferred app. The registrar
+	// launches it, so a jailed app can hand a link out of its jail.
+	B_REG_OPEN_URL							= 'rgou',
 	B_REG_GET_APP_INFO						= 'rgai',
 	B_REG_GET_APP_LIST						= 'rgal',
 	B_REG_UPDATE_ACTIVE_APP					= 'rgua',
