@@ -568,7 +568,7 @@ write_node(FILE* file, const PcmDev* dev)
 	fprintf(file,
 		"            api.alsa.path = \"hw:%d,%d\"\n"
 		"            api.alsa.period-size = 256\n"
-		"            api.alsa.headroom = 2048\n"
+		"            api.alsa.headroom = 512\n"
 		"            audio.format = S16LE\n"
 		"            audio.rate = 48000\n"
 		"            audio.channels = %d\n"
