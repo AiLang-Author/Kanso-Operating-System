@@ -1,0 +1,10 @@
+# USB webcam (UVC), built in. This image does not load a module for it.
+# A webcam then appears as /dev/video*. The metadata node is the second
+# video node. Analog TV and digital TV stay out: the media filter is on
+# by default (!EXPERT) and this fragment does not select those types.
+CONFIG_MEDIA_SUPPORT=y
+CONFIG_MEDIA_USB_SUPPORT=y
+CONFIG_MEDIA_CAMERA_SUPPORT=y
+CONFIG_VIDEO_DEV=y
+CONFIG_USB_VIDEO_CLASS=y
+CONFIG_USB_VIDEO_CLASS_INPUT_EVDEV=y
