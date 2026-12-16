@@ -8,7 +8,10 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <climits>
+#include <cstdlib>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -46,6 +49,25 @@ Exists(const std::string& path)
 {
 	struct stat st;
 	return stat(path.c_str(), &st) == 0;
+}
+
+// base is /sys/class/block/<name>, a link into the device tree. A
+// partition's real directory sits inside its disk's directory.
+std::string
+DiskName(const std::string& base, const std::string& name, bool partition)
+{
+	if (!partition)
+		return name;
+	char real[PATH_MAX];
+	if (realpath(base.c_str(), real) == nullptr)
+		return std::string();
+	std::string path(real);
+	size_t slash = path.find_last_of('/');
+	if (slash == std::string::npos || slash == 0)
+		return std::string();
+	std::string parent = path.substr(0, slash);
+	size_t before = parent.find_last_of('/');
+	return before == std::string::npos ? parent : parent.substr(before + 1);
 }
 
 bool
@@ -296,6 +318,7 @@ ReadBlockSysfs(const std::string& sysClassBlock)
 		part.name = name;
 		part.devPath = "/dev/" + name;
 		part.partition = Exists(base + "/partition");
+		part.disk = DiskName(base, name, part.partition);
 		std::string size = FirstLine(ReadFile(base + "/size"));
 		if (!size.empty())
 			part.sizeBytes = static_cast<int64_t>(strtoll(size.c_str(), nullptr, 10)) * 512;
@@ -311,6 +334,24 @@ ReadBlockSysfs(const std::string& sysClassBlock)
 		parts.push_back(part);
 	}
 	return parts;
+}
+
+std::string
+BootDisk(const std::string& sysDevBlock)
+{
+	struct stat root;
+	if (stat("/", &root) != 0)
+		return std::string();
+	char link[128];
+	snprintf(link, sizeof(link), "%s/%u:%u", sysDevBlock.c_str(),
+		major(root.st_dev), minor(root.st_dev));
+	char real[PATH_MAX];
+	if (realpath(link, real) == nullptr)
+		return std::string();
+	std::string path(real);
+	size_t slash = path.find_last_of('/');
+	std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+	return DiskName(link, name, Exists(path + "/partition"));
 }
 
 bool
@@ -331,6 +372,9 @@ ProbeFilesystem(const std::string& path, std::string* type, std::string* label,
 		const char* value = nullptr;
 		if (blkid_probe_lookup_value(probe, "TYPE", &value, nullptr) == 0 && value != nullptr)
 			*type = value;
+		// blkid names the format; the kernel's NTFS driver is ntfs3.
+		if (*type == "ntfs")
+			*type = "ntfs3";
 		value = nullptr;
 		if (blkid_probe_lookup_value(probe, "LABEL", &value, nullptr) == 0 && value != nullptr)
 			*label = value;
@@ -393,9 +437,14 @@ SwapListed(const std::string& devPath, const std::string& procSwaps)
 
 bool
 ShouldMount(const BlockPart& part, const std::string& procFilesystems,
-	const std::string& procSwaps, const std::string& bootDevice, bool mounted)
+	const std::string& procSwaps, const std::string& bootDevice, bool mounted,
+	const std::string& bootDisk)
 {
 	if (mounted || part.devPath.empty() || part.devPath == bootDevice)
+		return false;
+	// The system disk holds the boot partition and the spare root. None
+	// of its partitions is removable media.
+	if (!bootDisk.empty() && part.disk == bootDisk)
 		return false;
 	if (part.sizeBytes <= 0)
 		return false;

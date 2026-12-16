@@ -33,6 +33,9 @@ struct BlockPart {
 	bool removable = false;
 	bool optical = false;
 	bool partition = false;
+	// The whole disk this node belongs to: the parent for a partition,
+	// the node itself for a disk with no partition table.
+	std::string disk;
 };
 
 MountSettings DefaultMountSettings();
@@ -62,7 +65,12 @@ std::vector<std::string> ListDir(const std::string& path);
 // nbd and fd are omitted. The device node is /dev/<name>.
 std::vector<BlockPart> ReadBlockSysfs(const std::string& sysClassBlock);
 
-// libblkid on a file or a device node. Does not mount it.
+// The disk the running root filesystem is on ("sda"), from stat("/")
+// and /sys/dev/block. Empty when it cannot be found.
+std::string BootDisk(const std::string& sysDevBlock);
+
+// libblkid on a file or a device node. Does not mount it. NTFS is
+// reported as "ntfs3", the name of the kernel driver that mounts it.
 bool ProbeFilesystem(const std::string& path, std::string* type,
 	std::string* label, std::string* uuid);
 
@@ -72,10 +80,12 @@ bool FilesystemAllowed(const std::string& type, const std::string& procFilesyste
 
 bool SwapListed(const std::string& devPath, const std::string& procSwaps);
 
-// Already-mounted, the boot device, swap, and a type the kernel did not
-// list are not mounted. readOnly is still eligible; the caller mounts it ro.
+// Already-mounted, any partition on the boot disk (bootDisk is "sda",
+// bootDevice a /dev path), swap, and a type the kernel did not list are
+// not mounted. readOnly is still eligible; the caller mounts it ro.
 bool ShouldMount(const BlockPart& part, const std::string& procFilesystems,
-	const std::string& procSwaps, const std::string& bootDevice, bool mounted);
+	const std::string& procSwaps, const std::string& bootDevice, bool mounted,
+	const std::string& bootDisk = std::string());
 
 struct Uevent {
 	std::string action;

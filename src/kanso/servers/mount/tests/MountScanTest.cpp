@@ -290,6 +290,21 @@ TEST(MOUNT, ShouldMountRejectsBootSwapAndEmpty)
 	EXPECT_FALSE(ShouldMount(part, proc, "", "/dev/vda", false));
 }
 
+TEST(MOUNT, ShouldMountSkipsEveryPartitionOnTheBootDisk)
+{
+	BlockPart part;
+	part.devPath = "/dev/sda1";
+	part.disk = "sda";
+	part.sizeBytes = 4096;
+	part.fsType = "vfat";
+	const char* proc = "\tvfat\n\tntfs3\n";
+	EXPECT_FALSE(ShouldMount(part, proc, "", "/dev/root", false, "sda"));
+	part.devPath = "/dev/sdb";
+	part.disk = "sdb";
+	part.fsType = "ntfs3";
+	EXPECT_TRUE(ShouldMount(part, proc, "", "/dev/root", false, "sda"));
+}
+
 TEST(MOUNT, DesktopShowsMediaHidesRun)
 {
 	using kanso::fs::DesktopDisk;

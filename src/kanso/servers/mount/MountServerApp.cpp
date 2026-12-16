@@ -220,6 +220,7 @@ public:
 			fSettings = DefaultMountSettings();
 
 		fBoot = BootSource(CurrentMounts());
+		fBootDisk = BootDisk("/sys/dev/block");
 		StartWatcher();
 		if (WantInitialAll(fSettings, fSafe))
 			MountEligible(false);
@@ -530,11 +531,11 @@ private:
 					|| std::find(fSettings.mounted.begin(), fSettings.mounted.end(),
 						part.devPath) != fSettings.mounted.end());
 			} else {
-				wanted = ShouldMount(part, allow, swaps, fBoot, mounted);
+				wanted = ShouldMount(part, allow, swaps, fBoot, mounted, fBootDisk);
 			}
 			if (!wanted)
 				continue;
-			if (restoreOnly && !ShouldMount(part, allow, swaps, fBoot, mounted))
+			if (restoreOnly && !ShouldMount(part, allow, swaps, fBoot, mounted, fBootDisk))
 				continue;
 			std::string error = MountOne(part);
 			if (!error.empty()) {
@@ -562,7 +563,7 @@ private:
 				return std::string();
 			std::string allow = ReadText("/proc/filesystems");
 			std::string swaps = ReadText("/proc/swaps");
-			if (!ShouldMount(part, allow, swaps, fBoot, false))
+			if (!ShouldMount(part, allow, swaps, fBoot, false, fBootDisk))
 				return "Cannot mount " + part.devPath + ".";
 			std::string error = MountOne(part);
 			SaveSettingsFile();
@@ -733,6 +734,7 @@ private:
 	int fEventFd;
 	std::string fSettingsPath;
 	std::string fBoot;
+	std::string fBootDisk;
 	MountSettings fSettings;
 	// Mounts this process created. A hotplug remove unmounts only these.
 	// A volume that was already mounted is left alone unless the user

@@ -83,6 +83,12 @@ CONFIG_TMPFS_XATTR=y
 CONFIG_DEVTMPFS=y
 CONFIG_DEVTMPFS_MOUNT=y
 
+# Removable media: NTFS (ntfs3, read and write), exFAT (most sticks over
+# 32 GB), FAT with UTF-8 names
+CONFIG_NTFS3_FS=y
+CONFIG_EXFAT_FS=y
+CONFIG_FAT_DEFAULT_IOCHARSET="utf8"
+
 # Substrate libkanso relies on (CLAUDE.md "Linux syscall strategy")
 CONFIG_FUTEX=y
 CONFIG_SHMEM=y
