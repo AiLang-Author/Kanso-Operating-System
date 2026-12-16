@@ -960,9 +960,12 @@ KMessage::_InitFromBuffer(bool sizeFromBuffer)
 			if (fieldSize > fieldHeader->fieldSize)
 				return B_BAD_DATA;
 		}
+		// The last field of a variable-size value is not padded, so the
+		// aligned start of the next field can lie past the end. That is
+		// the end of the fields, not bad data.
 		data = (uint8*)fieldHeader->NextFieldHeader();
 		if (!int32_span((uint8*)fBuffer + header->size, data, &remainingBytes))
-			return B_BAD_DATA;
+			remainingBytes = 0;
 	}
 	fLastFieldOffset = _BufferOffsetFor(fieldHeader);
 	return B_OK;

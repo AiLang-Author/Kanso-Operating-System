@@ -50,6 +50,10 @@ void note_rename(const std::string& from, const std::string& to);
 
 void forget_path(const std::string& path);
 
+// The node last cached for path on dev. A removed entry no longer stats,
+// and its node monitor event still names the node Tracker shows.
+bool cached_node_for_path(const std::string& path, dev_t dev, ino_t* ino);
+
 }  // namespace fs
 }  // namespace kanso
 

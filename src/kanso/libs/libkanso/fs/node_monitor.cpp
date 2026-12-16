@@ -21,6 +21,7 @@
 #include "fs/node_monitor.h"
 #include "fs/path_cache.h"
 #include "fs/posix_status.h"
+#include "fs/vfs_session.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -178,10 +179,20 @@ child_path(const std::string& dir, const std::string& name)
 	return dir + "/" + name;
 }
 
+// A document path (/users, /shared, /sandboxes) is named by its FileTree
+// node, the same (vfs_node_dev, id) that BEntry and readdir give Tracker.
+// lstat would give the FUSE inode, which no entry_ref uses.
 bool
 stat_node(const std::string& path, dev_t* device, ino_t* node)
 {
 	struct stat st;
+	if (vfs_document_path(path)) {
+		if (vfs_stat_path(path, &st) != B_OK)
+			return false;
+		*device = st.st_dev;
+		*node = st.st_ino;
+		return true;
+	}
 	if (lstat(path.c_str(), &st) != 0)
 		return false;
 	*device = st.st_dev;
@@ -503,8 +514,13 @@ emit_removed(const Watch& watch, const std::string& name, bool self)
 		return;
 	}
 	event.directory = watch.ino;
-	// The entry is usually already gone, so the node id stays 0.
-	stat_node(child_path(watch.path, name), &event.node_device, &event.node);
+	// The entry is usually already gone. Its node is the one cached when
+	// it was listed or opened, so Tracker can find the pose to remove.
+	std::string path = child_path(watch.path, name);
+	if (!stat_node(path, &event.node_device, &event.node)) {
+		event.node_device = watch.dev;
+		cached_node_for_path(path, watch.dev, &event.node);
+	}
 	fanout(watch, event, true, 0);
 }
 

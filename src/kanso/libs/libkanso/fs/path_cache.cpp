@@ -391,5 +391,21 @@ forget_path(const std::string& path)
 	}
 }
 
+bool
+cached_node_for_path(const std::string& path, dev_t dev, ino_t* ino)
+{
+	if (ino == nullptr)
+		return false;
+	std::string normal = normalize_path(path);
+	std::lock_guard<std::mutex> guard(gLock);
+	for (const auto& item : gPaths) {
+		if (item.first.dev == dev && item.second == normal) {
+			*ino = item.first.ino;
+			return true;
+		}
+	}
+	return false;
+}
+
 }  // namespace fs
 }  // namespace kanso
