@@ -133,10 +133,13 @@ Solving with libsolv against the catalog is a later PR.
 
 `scripts/kpac-publish.sh <kpac>... --host <ssh target>`:
 
-1. `kpac sign --key ~/kanso-keys/kanso-packages-2026.key --key-id kanso-packages-2026`
-   on each file (asks the passphrase once per run).
-2. `kpac verify --key config/.../keys/kanso-packages-2026.pub` on each:
-   stop on any failure.
+1. `kpac sign --key ~/kanso-keys/kanso-packages-2026.key` on each file.
+   The key is a passphrase-protected PKCS#8 PEM, read through libcrypto.
+   The passphrase is not an argument. The key id written is
+   `kanso-packages-2026`. There is no `--key-id` switch.
+2. `kpac verify` checks checksums only. The helper is what refuses an
+   unsigned or badly signed package (status 11) against
+   `/usr/share/kanso/keys/kanso-packages-2026.pub`.
 3. Write `<file>.kpac.json` (category, summary, description) from the
    package's own identity section and a `--category` argument.
 4. `rsync` the files to `<host>:/opt/kansovcs/static/depot/<V>/x86_64/`,

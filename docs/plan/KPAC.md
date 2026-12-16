@@ -4,7 +4,8 @@
 |---|---|
 | Author | Ailang-author |
 | Date | 2026-12-14 |
-| Signature requirement | 2026-12-15, Key Decision 11 |
+| Signature requirement | 2026-12-15, revised 2026-12-16, Key Decision 11 |
+| Store-package launch | 2026-12-16, `docs/plan/KPAC_LAUNCH.md` |
 | Status | Draft |
 | Tree | `/home/bob/kanso-wt/main` (branch `main`) |
 | Supersedes as a shipping format | Haiku hpkg, the PKG-002 layout in `docs/plan/PACKAGES.md`, and the hpkg recommendation in `docs/plan/PORTS_DESIGN.md` and `docs/plan/lanes/G40-PKG-solver-vfs.md` |
@@ -19,7 +20,7 @@ First-class native apps — the programs the OS tree builds with `kanso_port_pro
 
 KPac is a little-endian userspace file. Version 1 has a 176-byte header and an identity section (name, version, architecture, summary) immediately after it. A compiled library (`libkpac`) writes and reads it. A CLI (`kpac`) is a thin front end over that library. CMake configures, builds, and `install()`s into a stage directory, then invokes `kpac create`. The installed machine does not run CMake. Install reads the KPac, stores member bytes as VFS blobs under `/data/blobs/{uuid}.blob`, writes manifest and applet rows, and publishes names. The archive bytes themselves are not a VFS node. Payload bytes are not a second tree under `/usr`.
 
-v1 does not solve dependencies, does not verify a signature, and does not install into a home directory. A missing signature warns and the command still succeeds. That is the guest build. Install on a running machine requires a verified signature once the package machinery works. The date of that requirement is Key Decision 11. v1 does record `PROVIDES` and `REQUIRES` so a later libsolv pool can be built without Haiku's `repo_haiku.h`.
+v1 does not solve dependencies and does not install into a home directory. `kpac verify` and library activation warn on a missing signature and still succeed. The helper on an image that contains `/usr/share/kanso/keys/kanso-packages-2026.pub` requires a signature that verifies. That rule is Key Decision 11. v1 does record `PROVIDES` and `REQUIRES` so a later libsolv pool can be built without Haiku's `repo_haiku.h`. Launching an installed store package is `docs/plan/KPAC_LAUNCH.md`.
 
 ## Background and motivation
 
@@ -182,7 +183,7 @@ Buildroot already builds zlib, zstd, and OpenSSL for the image (`config/buildroo
 
 ### Non-goals
 
-Implementing any of this in the current change. Converting the Kanso-Ports `.recipe` files (about 2000). packagefs, `package_daemon`, `pkgman`, the Haiku package kit, rewriting libsolv, an hpkr repository index, a GUI, home-scope install, implementing Ed25519 verification in v1, naming a certificate authority, static-linking the kits, the OS installer, DriveSetup, booting QEMU, editing `src/haiku-upstream`, packaging Wine. Iceweasel, Mail Hound, and jailprobe stay on `binary_path` until a later package exists. The base system (glibc, the kits that are in the image, the kernel, Init) is not a set of KPac units.
+Implementing any of this in the current change. Converting the Kanso-Ports `.recipe` files (about 2000). packagefs, `package_daemon`, `pkgman`, the Haiku package kit, rewriting libsolv, an hpkr repository index, a GUI, home-scope install, a certificate authority, generating the package key, teaching `kpac verify` to reject a bad signature, static-linking the kits, the OS installer, DriveSetup, booting QEMU, editing `src/haiku-upstream`, packaging Wine. Iceweasel, Mail Hound, and jailprobe stay on `binary_path` until a later package exists. The base system (glibc, the kits that are in the image, the kernel, Init) is not a set of KPac units.
 
 ## Proposed design
 
@@ -258,7 +259,7 @@ Cursor algorithm, starting at 176:
 | 88 | 8 | u64 | `signature_offset` (0 if and only if the signature flag is clear) |
 | 96 | 8 | u64 | `payload_bytes` (sum of every member `payload_size`) |
 | 104 | 2 | u16 | `compression` (0 or 1; see below) |
-| 106 | 2 | u16 | `reserved0` = 0 |
+| 106 | 2 | u16 | `net`. `0` network allowed, `1` no network. Any other value is `KPAC_ERR_FORMAT` |
 | 108 | 4 | u32 | `reserved1` = 0 |
 | 112 | 32 | bytes | `header_sha256` |
 | 144 | 32 | bytes | `body_sha256` |
@@ -266,7 +267,9 @@ Cursor algorithm, starting at 176:
 
 `header_sha256` is SHA-256 of bytes `[0, 176)` with both digest fields zeroed while hashing (bytes 112 through 175 inclusive). The on-disk field holds that digest. `body_sha256` is SHA-256 of every byte after the header up to, but not including, the signature: `[176, signature_offset)` when the signature flag is set, otherwise `[176, file_size)`. That range is the identity, the TOC, the resolvables, the applets, and the compressed or stored payload bytes. A reader verifies `body_sha256` before trusting a path, a resolvable, an applet, or an attribute. Per-file `payload_sha256` is then checked on the uncompressed bytes. A mismatch of either digest is `KPAC_ERR_CHECKSUM`. `kpac info` prints the stored per-file digest and does not recompute either hash.
 
-Any non-zero reserved field is `KPAC_ERR_FORMAT`. That includes `reserved0`, `reserved1`, and every reserved `u16` in an attribute, resolvable, or applet record.
+`net` is the package's network capability. `0` is the default jail with network. `1` is no file jail and an empty network namespace. The store shows `net` or `no net` from this field before install. The launch profiles are `docs/plan/KPAC_LAUNCH.md`.
+
+Any non-zero reserved field is `KPAC_ERR_FORMAT`. That includes `reserved1` and every reserved `u16` in an attribute, resolvable, or applet record. `net` is not a reserved field.
 
 Flags:
 
@@ -275,7 +278,7 @@ Flags:
 | 0 | `0x00000001` | `KPAC_F_SIGNATURE` | A `KSIG` block is present at `signature_offset` and ends at EOF |
 | 1–31 | | | Must be 0. Any set bit is `KPAC_ERR_FORMAT`. The reader does not look at the TOC |
 
-A clear signature flag is a valid v1 file. It is not an error.
+A clear signature flag is a valid v1 file for `kpac verify` and for library activation. It is not a format error. The release-image helper refuses it. See the signature section.
 
 `compression` is a format selector, not a hint:
 
@@ -456,31 +459,40 @@ Present only when `KPAC_F_SIGNATURE` is set.
 | 12 | `key_id_len` | key id, opaque |
 | 12+`key_id_len` | `sig_len` | signature |
 
-The signed message is the file bytes in `[0, signature_offset)`. v1 stores the block and reports it. v1 does not verify it, does not ship a public key, and does not define a CA. A missing block (flag clear, file ends at the last section) is valid. `kpac verify` still returns success when the checksums match. `kpac verify` and library `kpac_activate` print a warning to stderr and do not change the exit status. The running-machine helper does not follow those two lines once the gates below are true. It returns status 11.
+The signed message is the file bytes in `[0, signature_offset)`. `kpac verify` and library `kpac_activate` store the block and report it. They do not verify it. A missing block (flag clear, file ends at the last section) is a valid file for those two. `kpac verify` still returns success when the checksums match. Both print a warning to stderr and do not change the exit status:
 
 - flag clear: `kpac: <file>: no signature; installing anyway`
 - flag set, block well-formed: `kpac: <file>: signature present, not enforced`
 
-A set flag with a bad magic, a truncated block, a `sig_version` other than 1, an `algorithm` other than 1, or a block that does not end at EOF is `KPAC_ERR_FORMAT`. That is a corrupt file, not an unsigned file, and it does refuse. The signature warning is printed only after the header has been accepted far enough to know the flag. A format error before that prints no signature warning.
+A set flag with a bad magic, a truncated block, a `sig_version` other than 1, an `algorithm` other than 1, or a block that does not end at EOF is `KPAC_ERR_FORMAT`. That is a corrupt file, not an unsigned file. The signature warning is printed only after the header has been accepted far enough to know the flag. A format error before that prints no signature warning. There is no certificate authority.
 
-##### When the check becomes required
+##### `kpac sign`
 
-Decided 2026-12-15. v1 stores the trailer and does not verify it. `kpac verify`, guest builds, and library `kpac_activate` warn and continue. That matches building a package on the guest.
+`kpac sign --key FILE ARCHIVE` appends a trailer. `FILE` is a passphrase-protected PKCS#8 PEM Ed25519 private key. The command reads it with OpenSSL libcrypto (`EVP`). It does not run the `openssl` program. The passphrase is not an argument and not an environment variable. When stdin is a terminal, the command reads it with echo off. When stdin is not a terminal, it reads one line from stdin. The passphrase is not written to the log or to stderr.
 
-The check becomes required for install on a running machine, which is the real PC, and it becomes required once the package machinery works. The running-machine install is the PR 7 helper on `\0kanso/kpac`. That helper is not offered on the real PC until all of these are true:
+A bad passphrase, or a key that is not an Ed25519 PKCS#8 PEM, returns `KPAC_ERR_IO` and leaves the archive unchanged. An archive that already has `KPAC_F_SIGNATURE` set returns `KPAC_ERR_META` and is left unchanged.
 
-1. `kpac create`, `info`, `list`, `extract`, and checksum `verify` match this spec.
-2. CMake packs one first-class app.
-3. Activation commits blobs, manifest rows, and symlink members, and rolls a failed attempt back.
-4. Resolvable rows are written in that same transaction.
-5. The helper authenticates the administrator and can call `kpac_activate`.
-6. Ed25519 verification of the bytes `[0, signature_offset)` is implemented, and the public key it accepts has been named.
+The key id written into the trailer is the 19 bytes `kanso-packages-2026`. There is no switch to choose another id. `sig_version` is 1, `algorithm` is 1, `key_id_len` is 19, and `sig_len` is 64. `signature_offset` becomes the file size before the trailer, and the flag is set. `header_sha256` is recomputed. `body_sha256` does not change: its range is still `[176, signature_offset)`. The private key is not in this repository. This document does not generate one.
 
-Until those six are true, the real PC does not install a KPac. Guest `kpac verify` keeps the two warning strings above.
+##### The public key, and when the helper checks
 
-When they are true, the helper refuses a clear signature flag and a signature that does not verify. The reply is `kpac-activate: signature required` and `STATUS 11`. It does not call `kpac_activate` and it does not write a blob. Status 11 is helper-only. `kpac_status` stays 0 through 6. The client reads the reply line.
+The key id is `kanso-packages-2026`. The public key is 32 raw bytes at `/usr/share/kanso/keys/kanso-packages-2026.pub`. Those bytes are already in the tree at `config/buildroot/board/kanso/qemu-x86_64/rootfs_overlay/usr/share/kanso/keys/kanso-packages-2026.pub`. Their SHA-256 is `c59825f50abbdf927df612060c3786b28fd8b043627d2269076065c84424f5c1`. The `.pub.pem` beside that file is the same public key for people. The helper reads the raw file, not the PEM.
 
-The administrator password answers who may install. The query is in the helper section (`users.password_hash`, `is_admin`). The signature answers where the package came from. `docs/plan/SANDBOX.md` and `docs/plan/GROK_INSTALLERS.md` keep the rule that installing an application is not permission to access everything. `docs/plan/PACKAGES.md` keeps two rules: a signature proves who built the package, and a signature is not a privilege. What the package may do is decided by where it is installed and by who approved it. A password alone does not show where the file came from. v1 does not name the key. Naming it is gate 6, not a v1 field.
+The helper's check is on when that path exists and is exactly 32 bytes. The release image installs this file, so the check is on there. A missing file leaves the check off: the helper does not return status 11, and activation still commits with `trust` of `unsigned` or `present`. A file that is present and is not exactly 32 bytes is status 11. The helper verifies with libcrypto (`EVP`) and does not run the `openssl` program.
+
+When the check is on, the helper does this before `kpac_activate`:
+
+- A clear flag is an unsigned package. Status 11. No blob is written.
+- A corrupt trailer stays `KPAC_ERR_FORMAT` (status 3). It is not status 11.
+- A well-formed trailer whose key id is not the 19 bytes `kanso-packages-2026` is a verify failure. Status 11. It is not a format error.
+- A well-formed trailer with that key id whose signature does not verify over `[0, signature_offset)` is status 11.
+- A signature that verifies is accepted. After `kpac_activate` commits, the helper sets `packages.trust` to `verified`.
+
+Status 11 is helper-only. The reply line is `kpac-activate: signature required`. `kpac_status` stays 0 through 6. Library `kpac_activate` still writes only `unsigned` or `present`. `trust` is not a field of `kpac_activate_opts`. The helper's update is what stores `verified`.
+
+`kpac_helper_have_key` still returns 0. This section specifies the check. It does not implement it.
+
+The administrator password answers who may install. The query is in the helper section (`users.password_hash`, `is_admin`). The signature answers where the package came from. `docs/plan/SANDBOX.md` and `docs/plan/GROK_INSTALLERS.md` keep the rule that installing an application is not permission to access everything. `docs/plan/PACKAGES.md` keeps two rules: a signature proves who built the package, and a signature is not a privilege. What the package may do is decided by where it is installed and by who approved it. A password alone does not show where the file came from.
 
 #### Limits
 
@@ -527,7 +539,7 @@ A reader rejects the file before allocating the payload when any limit is exceed
 
 CMake writes the base file at configure time with `file(WRITE)`, next to the stage directory and not inside it, so it is not a member. `file(GENERATE)` is not used. UTF-8, LF line endings, every line including the last ends in `\n`. A line whose first non-space character is `#`, and empty lines, are ignored.
 
-`name`, `version`, `architecture`, `summary`, `provides`, `requires`, `conflicts`, `replaces`, and `supplements` are single-space separated. `summary` is the rest of the line after one space and is 1..200 bytes with no TAB, no newline, and no NUL. `applet` and `attr` are TAB-separated. The example is the file `kpac create` reads: the configure-time base plus the `attr` lines `kpac rsrc-attrs` appended at build time. The hex value is the raw bytes of `application/x-vnd.Kanso-StyledEdit` after `rsrc-attrs` drops the one trailing NUL kanso-rc stores on `BEOS:APP_SIG`. It is a grammar example, not a golden archive.
+`name`, `version`, `architecture`, `summary`, `provides`, `requires`, `conflicts`, `replaces`, `supplements`, and `net` are single-space separated. `summary` is the rest of the line after one space and is 1..200 bytes with no TAB, no newline, and no NUL. `applet` and `attr` are TAB-separated. The example is the file `kpac create` reads: the configure-time base plus the `attr` lines `kpac rsrc-attrs` appended at build time. The hex value is the raw bytes of `application/x-vnd.Kanso-StyledEdit` after `rsrc-attrs` drops the one trailing NUL kanso-rc stores on `BEOS:APP_SIG`. It is a grammar example, not a golden archive.
 
 ```
 name stylededit
@@ -539,11 +551,14 @@ requires kanso_base >= 2026.4
 conflicts someother = 1.0.0
 replaces oldname = 0.9.0
 supplements tracker = 1.0.0
+net yes
 applet	Applications	StyledEdit	/usr/bin/StyledEdit
 attr	usr/bin/StyledEdit	BEOS:APP_SIG	4d494d53	6170706c69636174696f6e2f782d766e642e4b616e736f2d5374796c656445646974
 ```
 
 `architecture` must be the line `architecture x86_64`. At least one `provides` line must be exactly `provides <name> = <version>` with one space on each side of `=`, matching the `name` and `version` lines. A `requires` line exactly `requires kanso_base >= 2026.4` is required. A `provides` or `replaces` of `kanso_base`, or a name of `system` or `kanso_base`, is `KPAC_ERR_META`. Unknown directives are `KPAC_ERR_META`.
+
+`net` is optional and appears at most once. The line is `net yes` or `net no`. A missing line stores header `net` `0`. `net no` stores `1`. Any other value, or a second `net` line, is `KPAC_ERR_META`. `kpac info` prints `net yes` or `net no`. The store shows that value before install.
 
 `applet` is four TAB-separated fields and no extra field: the keyword, the section, the menu name, the exec path. The TAB is required so `Desktop applets` is one field.
 
@@ -850,10 +865,10 @@ enum kpac_status {
 | Success | `KPAC_OK` (0) |
 | Bad argv, `--member` together with `--dest`, `--member` naming a directory, `rsrc-attrs` missing a flag | `KPAC_ERR_USAGE` (1) |
 | Short read, missing path, short write, `--output` parent missing, `--dest` missing or not a directory, filesystem rejecting an xattr, blob write error, SQL error, connection is `app_user` | `KPAC_ERR_IO` (2) |
-| Bad magic, version other than 1, `header_size` other than 176, unknown flag bit, limit exceeded, TOC or section grammar, path rules, kind or op or section or algorithm or `sig_version` outside its closed set, reserved field non-zero, flag/offset contradiction, zstd frame shape (trailing byte, second frame, missing content size, missing checksum bit, window log above 23, decompressed length other than `raw_size`), duplicate attribute name, identity does not match a self-provides row, provides or replaces of `kanso_base`, identity name `system` or `kanso_base` | `KPAC_ERR_FORMAT` (3) |
+| Bad magic, version other than 1, `header_size` other than 176, unknown flag bit, limit exceeded, TOC or section grammar, path rules, kind or op or section or algorithm or `sig_version` outside its closed set, header `net` other than 0 or 1, reserved field non-zero, flag/offset contradiction, zstd frame shape (trailing byte, second frame, missing content size, missing checksum bit, window log above 23, decompressed length other than `raw_size`), duplicate attribute name, identity does not match a self-provides row, provides or replaces of `kanso_base`, identity name `system` or `kanso_base` | `KPAC_ERR_FORMAT` (3) |
 | Header SHA-256 mismatch, body SHA-256 mismatch, per-file SHA-256 mismatch, zstd content-checksum failure | `KPAC_ERR_CHECKSUM` (4) |
 | `extract --member` path is not a member; a C index is out of range | `KPAC_ERR_NOT_FOUND` (5) |
-| Metadata grammar, missing self-provides line, missing `kanso_base >= 2026.4` requirement, duplicate `(path, attr)` in the metadata, package already activated, another package owns the directory | `KPAC_ERR_META` (6) |
+| Metadata grammar, a `net` line that is not `yes` or `no`, a second `net` line, missing self-provides line, missing `kanso_base >= 2026.4` requirement, duplicate `(path, attr)` in the metadata, package already activated, another package owns the directory, an applet exec path that is already a regular file, a `sandboxes` id that already belongs to another package, `kpac sign` on an archive that already has a signature | `KPAC_ERR_META` (6) |
 
 Both of the following are stable. A later GUI links the C API. It does not parse `--human`, and it does not have to parse TAB records if it uses the iterators. The TAB records are the out-of-process contract for anything that runs the CLI.
 
@@ -950,24 +965,27 @@ Commands, all unprivileged. v1 has no `kpac activate` subcommand.
 | `kpac extract --member REL --output FILE ARCHIVE` | empty | errors |
 | `kpac extract --dest DIR ARCHIVE` | empty | errors |
 | `kpac verify ARCHIVE` | exactly one checksum line | signature warning, not a failure |
+| `kpac sign --key FILE ARCHIVE` | empty on success | errors |
 
 `--human` writes a short paragraph per section to stdout. No test, script, or GUI parses it. The stable text is the TAB records.
 
 `info` prints, in this order, and does not decompress and does not recompute hashes. The SHA-256 column is the stored `payload_sha256`, printed as hex. Summary is one field because it cannot contain a TAB.
 
 1. `kpac\t1\t<name>\t<version>\t<architecture>\t<summary>\n` from the identity section.
-2. One line per resolvable, in file order: `provides|requires|conflicts|replaces|supplements \t <name> \t <op symbol> \t <version> \n`. The op symbol is `=`, `>=`, `>`, `<=`, `<`, or `!=`.
-3. One member line per TOC entry. A directory or a regular file is `member \t dir|file \t <exactly 4 octal digits> \t <raw_size decimal> \t <64 lowercase hex> \t <path> \n`. A directory's hex is 64 zero digits. A symlink is `member \t symlink \t <4 octal digits> \t 0 \t - \t <path> \t <target> \n`. The digest column of a symlink is one hyphen, not hex.
-4. Then attribute lines, members in TOC order, attributes in record order: `attr \t <path> \t <name> \t <8 lowercase hex digits of the type code> \t <value> \n`. `info` prints the stored TOC bytes. It does not drop a trailing NUL. When the value is valid UTF-8 and contains no TAB, no newline, and no NUL, `<value>` is those bytes. Otherwise `<value>` is `hex:` plus even-length lowercase hex. A `BEOS:APP_SIG` whose one trailing NUL `rsrc-attrs` already dropped prints as text. A value that still contains a NUL prints as `hex:`. An empty value is an empty field.
-5. Then applet lines: `applet \t <section> \t <menu name> \t <exec path> \n`.
-6. Then `signature \t absent \n` or `signature \t present \n`.
+2. `net\tyes\n` when header `net` is 0, or `net\tno\n` when it is 1.
+3. One line per resolvable, in file order: `provides|requires|conflicts|replaces|supplements \t <name> \t <op symbol> \t <version> \n`. The op symbol is `=`, `>=`, `>`, `<=`, `<`, or `!=`.
+4. One member line per TOC entry. A directory or a regular file is `member \t dir|file \t <exactly 4 octal digits> \t <raw_size decimal> \t <64 lowercase hex> \t <path> \n`. A directory's hex is 64 zero digits. A symlink is `member \t symlink \t <4 octal digits> \t 0 \t - \t <path> \t <target> \n`. The digest column of a symlink is one hyphen, not hex.
+5. Then attribute lines, members in TOC order, attributes in record order: `attr \t <path> \t <name> \t <8 lowercase hex digits of the type code> \t <value> \n`. `info` prints the stored TOC bytes. It does not drop a trailing NUL. When the value is valid UTF-8 and contains no TAB, no newline, and no NUL, `<value>` is those bytes. Otherwise `<value>` is `hex:` plus even-length lowercase hex. A `BEOS:APP_SIG` whose one trailing NUL `rsrc-attrs` already dropped prints as text. A value that still contains a NUL prints as `hex:`. An empty value is an empty field.
+6. Then applet lines: `applet \t <section> \t <menu name> \t <exec path> \n`.
+7. Then `signature \t absent \n` or `signature \t present \n`.
 
-`info` does not print a checksum line. `list` prints only the member lines from step 3.
+`info` does not print a checksum line. `list` prints only the member lines from step 4.
 
 An illustration, not a golden file. `<raw-decimal>` and `<64-lowercase-hex>` are not the historical sizes 18312 and 197704, and they are not the current binary sizes. The mode column is four octal digits of that member's `mode`, not a required `0755`.
 
 ```
 kpac	1	stylededit	1.0.0	x86_64	StyledEdit
+net	yes
 provides	stylededit	=	1.0.0
 requires	kanso_base	>=	2026.4
 member	dir	0755	0	0000000000000000000000000000000000000000000000000000000000000000	usr
@@ -1033,20 +1051,23 @@ The function does not call `FileTree_ActivatePackage`, `FileTree_BeginTransactio
 
 1. Run the same checks as `kpac verify`. A format error returns `KPAC_ERR_FORMAT`. A checksum error returns `KPAC_ERR_CHECKSUM`. No blob is written.
 2. `SELECT activated_at FROM packages WHERE name = $1`. If the row exists and `activated_at` is not 0, return `KPAC_ERR_META`. The caller runs `kpac_deactivate` first. This function does not deactivate inside the transaction.
-3. For each regular file, generate a UUID in the `UUID_Create` form: 36 lowercase hex characters, version nibble `4`, variant nibble `8`, `9`, `a`, or `b`, groups `8-4-4-4-12`. Write the uncompressed bytes to `{blob_dir}/{uuid}.blob.partial` mode `0600`, then `rename` to `{blob_dir}/{uuid}.blob`. Remember the uuid. This happens before `BEGIN`. Do not call `UUID_Create`, which writes the final path in place.
-4. `BEGIN` once.
-5. Lock the package row (`SELECT ... FOR UPDATE`) or insert it. Re-check `activated_at`. Upsert `display_name` (the summary), `version`, `architecture`, `summary`, `kpac_path`, `trust`, `scope`, and `has_binary`. Do not change `binary_path` or `installed_by`. Do not set `installed`, `file_count`, or `activated_at` yet. `has_binary` is true when any owned regular file has an execute bit. A new row uses `installed_by = 'admin'`. A seed row keeps `installed_by = 'system'`.
-6. Delete that package's existing `package_manifest`, `package_resolvables`, and `applets` rows, then insert the new ones. `package_manifest.path` is `'/'` plus the TOC path. The TOC itself stays relative. The node row has `attr_name = ''` and carries `kind` (`dir`, `file`, or `symlink`), `mode`, `link_target`, `raw_size`, and `blob_sha256` (64 lowercase hex, or empty for a directory or a symlink). Further rows with the same path and a non-empty `attr_name` are attributes. An attribute row stores the same `kind` as its node row. `mode`, `link_target`, `raw_size`, and `blob_sha256` on that row are not set, so they stay the column defaults (493, `''`, 0, `''`). The node row is the one that carries the real mode, link target, size, and digest. `attr_type_code` and `attr_value` on the node row are 0 and empty. `seq` orders creation: TOC order, node row then its attributes. Applet `path` is the absolute exec path already stored in the applet record. `package_files.file_path` is the same absolute path as the manifest.
-7. Walk the TOC. Shared-prefix directories: `FileTree_ResolveMkdir` on the absolute path. No `package_files` row. No `UPDATE` of `permissions`.
-8. Owned directory: the parent already exists because TOC order handled it. If the child name does not exist, `INSERT INTO files (parent_id, name, type, permissions, owner_role) VALUES (..., 'dir', $mode, ...)` and insert `package_files`. If the child exists, is a directory, and no `package_files` row references that `file_id`, `UPDATE files SET permissions = $mode` and insert `package_files`. If any `package_files` row references it, or the existing node is not a directory, fail with `KPAC_ERR_META`. That return still runs the failure rule after step 14: `ROLLBACK`, then unlink the blobs this attempt created, then return.
-9. Regular file: if the child name exists, fail the same way. Otherwise one `INSERT` sets `type = 'file'`, `blob_uuid`, `blob_size = raw_size`, and `permissions = mode` together. There is no post-commit `UPDATE` and no window where the row is visible without its blob. Insert `package_files`. Insert `file_attributes` from the TOC. Refuse to commit a regular file whose `blob_uuid` is null or whose blob is shorter than `raw_size`.
-10. Symlink: the same existence rule. `INSERT INTO files (parent_id, name, type, link_target, permissions, owner_role) VALUES (..., 'symlink', $target, $mode, ...)`. Do not call `FileTree_CreateLink` (`FT_CheckAccess` is the wrong check here). Insert `package_files`. No blob.
-11. Insert `applets` on `(package, name)`.
-12. Read `applications.tab` from `KANSO_APPLIST` or, if unset, `/usr/share/kanso/deskbar/applications.tab`. Parse three TAB fields the way `AppList_Load` does. For each applet, when `(section, name)` is absent from that file and absent from `applications`, insert one row. `section` is the applet section. `name` is the menu name. `path` is the absolute exec path (`path` is `NOT NULL` and has no default, `Schema.ailang` line 284). `origin` is the package name. Do not `UPDATE` an existing row. Never write `origin = 'system'`. `signature` is the stored TOC bytes of a `BEOS:APP_SIG` attribute on that applet's executable member, copied only when those bytes are UTF-8 and contain no NUL. `rsrc-attrs` already dropped one trailing NUL from that attribute, so a kanso-rc signature copies. An embedded NUL that was not the last resource byte stays in the TOC, `kpac info` prints it as `hex:`, and this step does not copy it; the column stays `''`. `icon` is the `BEOS:ICON` value when that attribute is present, and otherwise the default empty `bytea`. StyledEdit's `(Applications, StyledEdit)` pair is in the tab, so this step inserts nothing for it.
-13. `UPDATE packages SET installed = true, file_count = <owned node count>, activated_at = <FT_UnixTime() seconds> WHERE name = $1`. `file_count` is owned directories plus files plus symlinks. For the worked example it is 3. It is not `toc_count` and it is not the attribute count.
-14. `COMMIT`.
+3. If any applet exec path `lstat`s as a regular file, return `KPAC_ERR_META`. If a `sandboxes` row already exists whose `id` is the package name and whose `package` is not this package, return `KPAC_ERR_META`. Neither case writes a row or a blob. Image binaries stay the image binaries.
+4. For each regular file, generate a UUID in the `UUID_Create` form: 36 lowercase hex characters, version nibble `4`, variant nibble `8`, `9`, `a`, or `b`, groups `8-4-4-4-12`. Write the uncompressed bytes to `{blob_dir}/{uuid}.blob.partial` mode `0600`, then `rename` to `{blob_dir}/{uuid}.blob`. Remember the uuid. This happens before `BEGIN`. Do not call `UUID_Create`, which writes the final path in place.
+5. `BEGIN` once.
+6. Lock the package row (`SELECT ... FOR UPDATE`) or insert it. Re-check `activated_at`. Upsert `display_name` (the summary), `version`, `architecture`, `summary`, `kpac_path`, `trust`, `scope`, `has_binary`, `net`, and `binary_path`. `net` is the header value, 0 or 1. `binary_path` is the applet exec path (`/usr/bin/<Name>` when that is the path). Do not change `installed_by`. Do not set `installed`, `file_count`, or `activated_at` yet. `has_binary` is true when any owned regular file has an execute bit. A new row uses `installed_by = 'admin'`. A seed row keeps `installed_by = 'system'`.
+7. Insert a `sandboxes` row when this package has an applet: `id` and `package` are the package name, `root_path` is `/data/sandboxes/` plus that id, `kind` is `quarantine`. That is the row `Init_PrepareSandboxes` already knows how to list. Both launch profiles use it. The profile itself is `packages.net`, not a new `kind`. Do not update a row whose `package` is a different name; step 3 already refused that id.
+8. Delete that package's existing `package_manifest`, `package_resolvables`, and `applets` rows, then insert the new ones. `package_manifest.path` is `'/'` plus the TOC path. The TOC itself stays relative. The node row has `attr_name = ''` and carries `kind` (`dir`, `file`, or `symlink`), `mode`, `link_target`, `raw_size`, and `blob_sha256` (64 lowercase hex, or empty for a directory or a symlink). Further rows with the same path and a non-empty `attr_name` are attributes. An attribute row stores the same `kind` as its node row. `mode`, `link_target`, `raw_size`, and `blob_sha256` on that row are not set, so they stay the column defaults (493, `''`, 0, `''`). The node row is the one that carries the real mode, link target, size, and digest. `attr_type_code` and `attr_value` on the node row are 0 and empty. `seq` orders creation: TOC order, node row then its attributes. Applet `path` is the absolute exec path already stored in the applet record. `package_files.file_path` is the same absolute path as the manifest.
+9. Walk the TOC. Shared-prefix directories: `FileTree_ResolveMkdir` on the absolute path. No `package_files` row. No `UPDATE` of `permissions`.
+10. Owned directory: the parent already exists because TOC order handled it. If the child name does not exist, `INSERT INTO files (parent_id, name, type, permissions, owner_role) VALUES (..., 'dir', $mode, ...)` and insert `package_files`. If the child exists, is a directory, and no `package_files` row references that `file_id`, `UPDATE files SET permissions = $mode` and insert `package_files`. If any `package_files` row references it, or the existing node is not a directory, fail with `KPAC_ERR_META`. That return still runs the failure rule below: `ROLLBACK`, then unlink the blobs this attempt created, then return.
+11. Regular file: if the child name exists, fail the same way. Otherwise one `INSERT` sets `type = 'file'`, `blob_uuid`, `blob_size = raw_size`, and `permissions = mode` together. There is no post-commit `UPDATE` and no window where the row is visible without its blob. Insert `package_files`. Insert `file_attributes` from the TOC. Refuse to commit a regular file whose `blob_uuid` is null or whose blob is shorter than `raw_size`.
+12. Symlink: the same existence rule. `INSERT INTO files (parent_id, name, type, link_target, permissions, owner_role) VALUES (..., 'symlink', $target, $mode, ...)`. Do not call `FileTree_CreateLink` (`FT_CheckAccess` is the wrong check here). Insert `package_files`. No blob.
+13. Insert `applets` on `(package, name)`.
+14. Read `applications.tab` from `KANSO_APPLIST` or, if unset, `/usr/share/kanso/deskbar/applications.tab`. Parse three TAB fields the way `AppList_Load` does. For each applet, when `(section, name)` is absent from that file and absent from `applications`, insert one row. `section` is the applet section. `name` is the menu name. `path` is the absolute exec path (`path` is `NOT NULL` and has no default, `Schema.ailang` line 284). `origin` is the package name. Do not `UPDATE` an existing row. Never write `origin = 'system'`. `signature` is the stored TOC bytes of a `BEOS:APP_SIG` attribute on that applet's executable member, copied only when those bytes are UTF-8 and contain no NUL. `rsrc-attrs` already dropped one trailing NUL from that attribute, so a kanso-rc signature copies. An embedded NUL that was not the last resource byte stays in the TOC, `kpac info` prints it as `hex:`, and this step does not copy it; the column stays `''`. `icon` is the `BEOS:ICON` value when that attribute is present, and otherwise the default empty `bytea`. StyledEdit's `(Applications, StyledEdit)` pair is in the tab, so this step inserts nothing for it.
+15. `UPDATE packages SET installed = true, file_count = <owned node count>, activated_at = <FT_UnixTime() seconds> WHERE name = $1`. `file_count` is owned directories plus files plus symlinks. For the worked example it is 3. It is not `toc_count` and it is not the attribute count.
+16. `COMMIT`.
+17. After commit, rewrite `/run/kanso/sandboxes.tab` with the same query `Init_PrepareSandboxes` uses. A failure of that write returns `KPAC_ERR_IO`. The rows stay. The next boot rewrites the tab from them.
 
-On any failure after step 3: if step 4 ran, `ROLLBACK`, then `kpac_activate` unlinks every `{uuid}.blob` this attempt created, and it does that before it returns. The caller does not unlink those files. The PR 4 test asserts that they are absent on return. Do not unlink a blob that already existed. A crash between rename and commit can leave an unreferenced blob. v1 does not build a garbage collector. A later janitor can delete blobs whose names are not in `files.blob_uuid`. It is not in this stack.
+On any failure after step 4: if step 5 ran, `ROLLBACK`, then `kpac_activate` unlinks every `{uuid}.blob` this attempt created, and it does that before it returns. The caller does not unlink those files. The PR 4 test asserts that they are absent on return. Do not unlink a blob that already existed. A crash between rename and commit can leave an unreferenced blob. v1 does not build a garbage collector. A later janitor can delete blobs whose names are not in `files.blob_uuid`. It is not in this stack.
 
 Do not send the payload through `FileTreeServe` `CREATE` or `WRITE`. Those return `ERR` above 1 MiB. ShowImage's module is already larger than that cap. The format cap is 256 MiB.
 
@@ -1056,10 +1077,10 @@ Do not send the payload through `FileTreeServe` `CREATE` or `WRITE`. Those retur
 
 1. `BEGIN`.
 2. `SELECT` the `blob_uuid` values of this package's file rows. Remember them.
-3. Delete owned file rows, longest absolute path first. Before deleting a directory, if it still has a child whose `file_id` is not in this package's delete set, `ROLLBACK` and return `KPAC_ERR_META`. Do not call `UUID_Delete`. `ON DELETE CASCADE` clears `file_attributes`. Delete this package's `package_files`, `package_manifest`, `package_resolvables`, and `applets` rows.
-4. `UPDATE packages SET installed = false, file_count = 0, activated_at = 0, kpac_path = NULL, trust = 'unsigned'`. Do not delete the `packages` row. Do not write `binary_path`.
+3. Delete owned file rows, longest absolute path first. Before deleting a directory, if it still has a child whose `file_id` is not in this package's delete set, `ROLLBACK` and return `KPAC_ERR_META`. Do not call `UUID_Delete`. `ON DELETE CASCADE` clears `file_attributes`. Delete this package's `package_files`, `package_manifest`, `package_resolvables`, and `applets` rows. Delete `applications` rows whose `origin` is the package name. A row with `origin = system` stays. Delete the `sandboxes` row whose `id` is the package name and whose `package` is this package. Do not delete any other sandbox row.
+4. `UPDATE packages SET installed = false, file_count = 0, activated_at = 0, kpac_path = NULL, trust = 'unsigned', binary_path = '', net = 0`. Do not delete the `packages` row.
 5. `COMMIT`.
-6. After commit, unlink a remembered blob only when no remaining `files.blob_uuid` references it. If the commit fails, leave the blob files.
+6. After commit, rewrite `/run/kanso/sandboxes.tab` the same way activation does, then unlink a remembered blob only when no remaining `files.blob_uuid` references it. If the commit fails, leave the blob files and leave the tab. Nothing under ext4 `/usr` is removed.
 
 Shared prefixes are not in the delete set. Uninstalling StyledEdit does not remove `usr` or `usr/bin`. A second package's file there remains. The next boot's seed sees `kpac_path IS NULL` and may refresh `binary_path`, `display_name`, and `has_binary` from the seed. While the package is activated, `kpac_path` is not null and the seed writes nothing.
 
@@ -1073,6 +1094,7 @@ ALTER TABLE packages ADD COLUMN IF NOT EXISTS architecture TEXT;
 ALTER TABLE packages ADD COLUMN IF NOT EXISTS summary TEXT;
 ALTER TABLE packages ADD COLUMN IF NOT EXISTS trust TEXT NOT NULL DEFAULT 'unsigned';
 ALTER TABLE packages ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'system';
+ALTER TABLE packages ADD COLUMN IF NOT EXISTS net SMALLINT NOT NULL DEFAULT 0;
 UPDATE packages SET kpac_path = hpkg_path
   WHERE kpac_path IS NULL AND hpkg_path IS NOT NULL;
 ```
@@ -1208,7 +1230,7 @@ Home scope is a later PR with the same container. v1's `scope` column is always 
 
 One IPC. An abstract Unix socket in the style of `src/kanso/apps/installer/Installer.cpp`: `sun_path[0]` stays 0, and the name is copied to `sun_path + 1` (client lines 234–236, helper lines 674–676). The name is `kanso/kpac`, so the kernel address is `\0kanso/kpac`. It is not `kanso/install`. That name is already bound by the disk installer (`Installer.cpp` line 38) and its request line is `APPLY <device>\n` (line 247). Package activation does not multiplex onto it.
 
-The peer check matches `Serve` lines 581–586: `SO_PEERCRED`, refuse when `uid != 0 && uid < 1000`. The helper process is `kpac-activate --helper`, must be root, and is started as its own root process. It is not a unit of Init. `scripts/kanso-stage.sh` installs `/usr/bin/kpac` and `/usr/bin/kpac-activate`. `scripts/kanso-boot.sh` starts `kpac-activate --helper` as root on every boot and detaches it, because the process does not return and does not daemonize itself. Rejected alternatives are recorded under Alternatives and under Key Decisions.
+The peer check matches `Serve` lines 581–586: `SO_PEERCRED`, refuse when `uid != 0 && uid < 1000`. The helper process is `kpac-activate --helper` and must be root. It is not a unit of Init. `kanso-svc` starts it and restarts it (`restart_policy` `always`, `autostart` true, `enabled` true, `run_as` root, `depends_on` empty). The row name is `kpac_activate`. It is seeded beside `kanso_jaild` in `src/kanso/init/Schema.ailang`. `Svc_Launch` execs `binary_path` with no arguments, so the row's program is `/usr/lib/kanso/kpac-activate-helper`, which execs `/usr/bin/kpac-activate --helper`. The listener is still `\0kanso/kpac`. `scripts/kanso-stage.sh` installs both binaries and that script. `scripts/kanso-boot.sh` does not start the helper. The detached start in `a498d11` is removed when this row lands. The helper does not daemonize. It connects to PostgreSQL per request, so it may start before the database. Rejected alternatives are recorded under Alternatives and under Key Decisions.
 
 The request is exactly two lines, and the password is not on the command line or in `argv`:
 
@@ -1226,7 +1248,7 @@ WHERE username = $1
   AND password_hash = crypt($2, password_hash)
 ```
 
-That is pgcrypto `crypt` against `users.password_hash`, the comparison `Screen.ailang` line 847 already runs, plus `is_admin`. The seed hash is `crypt('password', gen_salt('bf', 12))` (`Schema.ailang` lines 397–398). The helper does not call glibc `crypt` and does not read `/etc/shadow`. On success it calls `kpac_activate` with `blob_dir=/data/blobs` and `scope=system`. It does not replace an ext4 file the image already owns at the exec path.
+That is pgcrypto `crypt` against `users.password_hash`, the comparison `Screen.ailang` line 847 already runs, plus `is_admin`. The seed hash is `crypt('password', gen_salt('bf', 12))` (`Schema.ailang` lines 397–398). The helper does not call glibc `crypt` and does not read `/etc/shadow`. On success it calls `kpac_activate` with `blob_dir=/data/blobs` and `scope=system`, after the signature gate in the signature section. `kpac_activate` returns `KPAC_ERR_META` and writes no row and no blob when an applet exec path is already a regular file.
 
 Every reply is one text line, then `\x1eSTATUS <n>\n`. The client distinguishes a helper failure from a `kpac_activate` failure by that text line, not only by `n`. `n` for a failed `kpac_activate` is that function's `kpac_status` (1 through 6). Helper-only failures use 7 through 10 so they do not collide with those values. A missing user and a wrong password are the same reply. The helper never writes the password to the log, to stderr, or into the reply.
 
@@ -1242,7 +1264,7 @@ Every reply is one text line, then `\x1eSTATUS <n>\n`. The client distinguishes 
 
 A request is malformed when it is not exactly two lines, the first line is not `ACTIVATE` plus a username matching `[A-Za-z0-9_]{1,32}` plus an absolute path, the second line is not `PASS` plus 1..128 bytes with no newline, or any further byte follows the password line. The helper checks the peer, then the request shape, then the query, then that the path is an existing regular file, then the signature gate, then `kpac_activate`. After `kpac_activate` returns, it appends one line to `/var/log/kanso/kpac.log`: time, username, package name, version, trust, and `commit` or `rollback`. A refused peer, a bad request, an auth failure, a missing file, and a signature refusal do not write that line.
 
-The image starts this helper at boot. Status 11 applies only after the six gates in "When the check becomes required" are true. Until the public key is named, `kpac_helper_have_key` stays 0, the helper prints that it is not for the real PC, and it does not return status 11. A missing signature still warns and the activation still commits, with `trust` of `unsigned` or `present`. When the gates are true, a clear flag and a failed Ed25519 check both return status 11 before `kpac_activate`. A well-formed signature that verifies sets `packages.trust` to `verified` for that activation. v1 library activation still writes only `unsigned` or `present`.
+`kanso-svc` starts this helper. The signature gate is the one in the signature section. `kpac_helper_have_key` still returns 0, so the running helper does not return status 11 yet. When the check is implemented, a missing public-key file leaves it off and activation still commits with `trust` of `unsigned` or `present`. A present file of 32 bytes turns it on. A clear flag and a failed check then return status 11 before `kpac_activate`. A signature that verifies sets `packages.trust` to `verified` after commit. Library activation still writes only `unsigned` or `present`.
 
 ### Observability
 
@@ -1256,8 +1278,8 @@ Threats that are in scope for v1:
 - A symlink that points outside the package. Mitigation: the lexical member check above. Activation stores the target string. It does not `symlink()` it onto the image filesystem.
 - A setuid member. Mitigation: reject any mode bit outside `0777` at create time. Do not clear the bit and store the rest.
 - A post-install script. Mitigation: the format has nowhere to put one, and the activator only inserts rows and blobs.
-- An unsigned package on a guest build. Mitigation: a missing signature warns and records `trust = 'unsigned'`. A present signature is recorded as `present` and is not treated as verified. v1 does not verify Ed25519.
-- An unsigned or unverified package installed on the real PC. Mitigation: the PC does not install a KPac until the six gates in "When the check becomes required" are true. After that, the helper returns status 11 and does not activate. The admin password is a separate check. It answers who installs. The signature answers where the package came from. Installing the application is still not permission for it to access everything (`docs/plan/SANDBOX.md`). A signature is still not a privilege (`docs/plan/PACKAGES.md`).
+- An unsigned package where the public-key file is absent. Mitigation: a missing signature warns and records `trust = 'unsigned'`. A present signature is recorded as `present` and is not treated as verified. `kpac verify` does not check Ed25519.
+- An unsigned or badly signed package on an image that contains the 32-byte public key, including the release image. Mitigation: the helper returns status 11 and does not activate. The admin password is a separate check. It answers who installs. The signature answers where the package came from. Installing the application is still not permission for it to access everything (`docs/plan/SANDBOX.md`). A signature is still not a privilege (`docs/plan/PACKAGES.md`).
 - A package that publishes a name and no bytes. That is the current `FT_ActivateEntry` behavior. Severity high. The activation PR closes it: the `INSERT` sets `blob_uuid` and `blob_size`, and a regular file with a null uuid or a short blob does not commit.
 - A package that deletes a directory another package still uses. Mitigation: shared prefixes are not `package_files` rows, and an owned directory that still has a foreign child rolls the uninstall back.
 - Blob directory exposure. Production blobs stay mode `0600` under `/data/blobs`, which Init creates. The unprivileged CLI never writes there. `extract` writes into the directory the caller named.
@@ -1294,6 +1316,8 @@ The old `application/x-vnd.kanso-package` / `.hpkg` / `package list` rule is rem
 | Change | Where | When |
 |---|---|---|
 | `kpac_path`, `architecture`, `summary`, `trust`, `scope` on `packages`. `kpac_path` is text. The archive is not a blob. | `src/kanso/vfs/Schema.ailang` | Activation PR |
+| `packages.net` (`SMALLINT NOT NULL DEFAULT 0`), set from header `net`. `packages.binary_path` set to the applet exec path. A `sandboxes` row whose id is the package name. Deactivate clears both columns and deletes that sandbox row and `applications` rows with that `origin`. | `src/kanso/vfs/Schema.ailang`, `libkpac_vfs` | Launch, after this design |
+| `services` row `kpac_activate`, program `/usr/lib/kanso/kpac-activate-helper` | `src/kanso/init/Schema.ailang` | Launch, after this design |
 | `hpkg_path` left in place, no new writer | same | Activation PR |
 | `package_manifest` created in the final shape: key `(package_name, path, attr_name)`, `attr_value BYTEA`, plus `mode`, `link_target`, `raw_size`, `blob_sha256`. Guarded `ALTER` only when an existing key is still `(package_name, path)`. | same | Activation PR |
 | `FileTree_InsertOwned` inserts a dir, file, or symlink and does not issue `BEGIN`/`COMMIT`. The file `INSERT` sets `blob_uuid`, `blob_size`, and `permissions`. | `src/kanso/vfs/FileTree.ailang` | Activation PR |
@@ -1338,6 +1362,7 @@ G40 lines 87–91 describe glibc `crypt` against `/etc/shadow`, and they leave t
 - `/etc/shadow` is not written by `Pw_Sync` and is not what `Screen_Check` compares. A helper that called glibc `crypt` on that file would not see the Kanso administrator password. The chosen check is the `users` row and pgcrypto `crypt`.
 - A unit of Init would be a second scheduler and a second request encoding. The disk installer already shipped an abstract socket, a peer-uid check, one short request, and a `\x1eSTATUS` trailer (`Installer.cpp`). The package helper copies that style onto a new name, `\0kanso/kpac`.
 - Reusing the name `kanso/install` would collide with `APPLY <device>`. The installer socket stays the disk installer.
+- Starting the helper from `kanso-boot.sh` and detaching it does not restart it when it exits. `a498d11` does that. The service row does, because `kanso-svc` applies `restart_policy`.
 
 ## Why this layout
 
@@ -1365,7 +1390,7 @@ Per-file zstd uses a library the image already builds. SHA-256 uses OpenSSL, whi
 
 ## Open questions
 
-None. The identity section, the attribute input, the single activation transaction, shared-prefix ownership, the helper socket `\0kanso/kpac`, the pgcrypto check, and the date of the signature requirement are decided above. The accepted public key is named at gate 6 of that requirement, in the PR that turns the check on. Home scope, libsolv, and a GUI are later PRs with those contracts. They are not undecided alternatives.
+None. The identity section, the attribute input, the single activation transaction, shared-prefix ownership, the helper socket `\0kanso/kpac`, the pgcrypto check, and the signature requirement are decided above. The public key is `kanso-packages-2026`, the 32 raw bytes already in the image overlay. The private key is not generated here. Home scope and a GUI are later PRs with those contracts. They are not undecided alternatives. Launch profiles are `docs/plan/KPAC_LAUNCH.md`.
 
 ## Key Decisions
 
@@ -1379,7 +1404,7 @@ None. The identity section, the attribute input, the single activation transacti
 8. **Published executable paths follow the image and Deskbar, not a correction of `paths.cpp`.** `/usr/bin/<Name>` is what `kanso-deskbar-links.sh` line 70 writes. It is not a `find_directory` return. `B_SYSTEM_BIN_DIRECTORY` is `/usr/lib/kanso/bin` (lines 314–316). Do not move the executable there. `usr/share/kanso/apps` (lines 353–357) and `usr/share/kanso/packages` (lines 371–373) are `find_directory` paths. `usr/lib/kanso/apps` is the module directory the build already uses and is a shared prefix. PKG-002's `/var/kanso/packages/<system|home>/<name>/<version>/` is not adopted. `paths.cpp` is not edited. Member bytes are `/data/blobs/{uuid}.blob`. `kpac_path` is text and the archive is not a blob.
 9. **The base image is one virtual provider, `kanso_base` version `2026.4`.** Apps require `kanso_base >= 2026.4`. Create rejects a package named `system` or `kanso_base`, and rejects a provides or replaces of `kanso_base`. glibc, kits, kernel, and Init are not KPacs. `origin = 'system'` stays Init's.
 10. **v1 scope is system.** The `scope` column exists. Home scope is a later PR. The CLI does not need root. Activation on a running system is PR 7, not the activation-library PR. The connection role is the bootstrap owner or `ailang_system_role`.
-11. **A missing signature warns until the package machinery works, and then a running-machine install requires a verified signature.** Decided 2026-12-15. v1 stores an optional trailer. Flag clear warns with `kpac: <file>: no signature; installing anyway` and still succeeds. A present block warns `kpac: <file>: signature present, not enforced`. v1 does not verify Ed25519 and does not name a key. A corrupt trailer is `KPAC_ERR_FORMAT`. `sig_version` and `algorithm` must be 1. That warning is what the helper does until the key is named. On a running system, install goes through the PR 7 helper. The image starts that helper at boot. It does not return status 11 until six gates are true: the CLI matches this spec, CMake packs one app, activation commits and rolls back, resolvable rows are written, the helper can authenticate and call `kpac_activate`, and Ed25519 verification of `[0, signature_offset)` exists with a named public key. When those are true, a missing signature and a signature that does not verify are `kpac-activate: signature required` and `STATUS 11`. The helper does not activate. The admin password answers who may install. The signature answers where the package came from. Installing an application is not permission to access everything (`docs/plan/SANDBOX.md`, `docs/plan/GROK_INSTALLERS.md`). A signature is not a privilege (`docs/plan/PACKAGES.md`).
+11. **A missing signature warns in `kpac verify` and in library activation. An image that contains the public key requires a verified signature.** Decided 2026-12-15, key named 2026-12-16. The trailer is optional for the file format. Flag clear warns with `kpac: <file>: no signature; installing anyway` and `kpac verify` still succeeds. A present block warns `kpac: <file>: signature present, not enforced` from `kpac verify` and from library activation. Those two do not verify Ed25519. The key id is the 19 bytes `kanso-packages-2026`. The public key is the 32 raw bytes at `/usr/share/kanso/keys/kanso-packages-2026.pub`, already in the image overlay. The private key stays offline. `kpac sign` reads a passphrase-protected PKCS#8 PEM through libcrypto and does not run the `openssl` program. The helper verifies `[0, signature_offset)` with that public key. A missing file leaves the check off. A present file that is not 32 bytes, an unsigned package, a well-formed trailer with the wrong key id, and a bad signature are status 11. A corrupt trailer stays `KPAC_ERR_FORMAT`. A signature that verifies sets `packages.trust` to `verified`. The release image contains the file, so the check is on. The admin password answers who may install. The signature answers where the package came from. Installing an application is not permission to access everything (`docs/plan/SANDBOX.md`, `docs/plan/GROK_INSTALLERS.md`). A signature is not a privilege (`docs/plan/PACKAGES.md`).
 12. **The file is readable without a mount.** Overlay and FUSE being enabled in `linux-sandbox.fragment` does not change that. Squashfs and erofs are not selected and are not used.
 13. **Shared libraries and their soname symlinks are members.** Kits stay dynamic and in the image. `libbe.so` is not copied into the package. Symlinks are in the format now. `FileTree_InsertOwned` learns them in the activation PR. `FileTree_ActivatePackage` is not the entry point.
 14. **Identity is a section, not a filename.** Header size is 176. `header_sha256` covers `[0, 176)` with both digests zeroed. `body_sha256` covers `[176, signature_offset)` or `[176, file_size)`. Header `compression` 0 means every entry is stored. Header `compression` 1 means at least one zstd frame, and empty files stay stored. Writers use level 3, a content checksum, a content size, and window log 23. Readers cap the window at 23 and do not require level 3. One public exit enum, `kpac_status`.
@@ -1387,7 +1412,7 @@ None. The identity section, the attribute input, the single activation transacti
 16. **Shared prefixes are not package-owned.** The closed list in this document is exact. `ResolveMkdir` creates a missing parent and leaves an existing one's mode alone. Directory mode is applied only to an owned directory. `file_count` is the owned-node count. StyledEdit is 11 TOC entries and 3 owned nodes.
 17. **One activation transaction.** Blobs are renamed to `{uuid}.blob` before `BEGIN`. The `INSERT` sets `blob_uuid`, `blob_size`, and `permissions`. On failure, `kpac_activate` unlinks the blobs that attempt created after `ROLLBACK` and before it returns. Deactivate unlinks unreferenced blobs only after `COMMIT`. Manifest paths are absolute. Seed updates run only `WHERE kpac_path IS NULL`. An attribute row copies the node row's `kind` and leaves `mode`, `link_target`, `raw_size`, and `blob_sha256` at the column defaults. An `applications` insert sets `section`, `name`, `path`, and `origin`.
 18. **StyledEdit is the first artifact** (`stylededit-1.0.0-x86_64.kpac`) and keeps running from the image. Seed rows are not deleted. Its Deskbar row stays `origin = 'system'` because the name is in `applications.tab`.
-19. **The privileged helper is one abstract socket, `\0kanso/kpac`.** Peer check and the `\x1eSTATUS` trailer match `Installer.cpp`. The request is `ACTIVATE` then `PASS`. Authentication is `users.password_hash = crypt($2, password_hash)` with `is_admin`. A committed activate is `kpac-activate: ok` and `STATUS 0`. A failed `kpac_activate` is `kpac-activate: activate failed` and `STATUS` equal to that `kpac_status` (1–6). A refused peer is 7, a bad request is 8, auth failure is 9, a missing file is 10, and a signature refusal, once the six gates in decision 11 are true, is 11. The client tells helper failures from `kpac_activate` failures by the reply line. The password is not logged. A unit of Init is not the design. `/etc/shadow` and glibc `crypt` are not the design. The socket name `kanso/install` stays the disk installer. This PR is not in the blocking stack.
+19. **The privileged helper is one abstract socket, `\0kanso/kpac`.** Peer check and the `\x1eSTATUS` trailer match `Installer.cpp`. The request is `ACTIVATE` then `PASS`. Authentication is `users.password_hash = crypt($2, password_hash)` with `is_admin`. A committed activate is `kpac-activate: ok` and `STATUS 0`. A failed `kpac_activate` is `kpac-activate: activate failed` and `STATUS` equal to that `kpac_status` (1–6). A refused peer is 7, a bad request is 8, auth failure is 9, a missing file is 10, and a signature refusal, when the public-key file has turned the check on, is 11. The client tells helper failures from `kpac_activate` failures by the reply line. The password is not logged. A unit of Init is not the design. `kanso-svc` is the process that starts the helper, and it restarts it. `kanso-boot.sh` does not. `/etc/shadow` and glibc `crypt` are not the design. The socket name `kanso/install` stays the disk installer. This PR is not in the blocking stack.
 20. **Both the TAB records and the C index API are stable.** `--human` is not.
 
 ## PR Plan
@@ -1431,7 +1456,7 @@ The test builds a stage with the StyledEdit TOC shape (the shared-prefix directo
 - **Title:** vfs: activate a KPac into blobs and file rows
 - **Files:** `src/kanso/vfs/Schema.ailang`, `src/kanso/vfs/FileTree.ailang` (`FileTree_InsertOwned`; `VFS_Schema_ActivateOne` stops calling `FileTree_ActivatePackage`), `src/kanso/libs/libkpac/vfs/**`, `src/kanso/libs/libkpac/include/kpac_vfs.h`, `src/kanso/libs/libkpac/tests/kpac_activate_tests.cpp`
 - **Depends on:** PR 2. Does not need PR 3's StyledEdit target; the test builds its archive with `kpac_create`.
-- **Description:** Add `kpac_path` and the other package columns. Create `package_manifest` in the final shape, with the guarded `ALTER` for an old key. Add `FileTree_InsertOwned` with no `BEGIN`/`COMMIT`. Set `blob_uuid`, `blob_size`, and `permissions` in the file `INSERT`. Group attributes by absolute path. Shared prefixes use `ResolveMkdir` and do not become `package_files` rows. Apply directory mode only to owned directories. Keep one transaction inside `kpac_activate`. Deactivate selects uuids, deletes rows without `UUID_Delete`, and unlinks after commit. Change the seed `ON CONFLICT` to the `kpac_path IS NULL` guard. Do not drop seed rows and do not clear `binary_path` from `kpac_activate`. Do not insert an `applications` row over a tab row. Do not call `FileTree_ActivatePackage`. This PR does not run on a guest and does not install a privileged helper. The test vendors the SQL it applies, including RLS. It does not execute the AILANG bootstrap.
+- **Description:** Add `kpac_path` and the other package columns. Create `package_manifest` in the final shape, with the guarded `ALTER` for an old key. Add `FileTree_InsertOwned` with no `BEGIN`/`COMMIT`. Set `blob_uuid`, `blob_size`, and `permissions` in the file `INSERT`. Group attributes by absolute path. Shared prefixes use `ResolveMkdir` and do not become `package_files` rows. Apply directory mode only to owned directories. Keep one transaction inside `kpac_activate`. Deactivate selects uuids, deletes rows without `UUID_Delete`, and unlinks after commit. Change the seed `ON CONFLICT` to the `kpac_path IS NULL` guard. Do not drop seed rows. The launch rules, not this PR, set `binary_path` and `net` and refuse an exec path that is already a regular file. Do not insert an `applications` row over a tab row. Do not call `FileTree_ActivatePackage`. This PR does not run on a guest and does not install a privileged helper. The test vendors the SQL it applies, including RLS. It does not execute the AILANG bootstrap.
 - **Test:** PostgreSQL is required only when `KANSO_TEST_PG` is set. The test skips (exit 0, a printed `SKIP`) when it is unset. When it is set, it is a libpq connection string. The test creates a temporary blob directory, applies the vendored SQL, activates a fixture, and asserts: the manifest path is absolute; blob bytes match; the symlink target is `../../../bin/StyledEdit`; a pre-existing shared `usr/bin` keeps its permissions; a second package that also has a file in `usr/bin` still has that file after the first package is deactivated. It then forces a failure on a later entry. On return from `kpac_activate` the test asserts that the `{uuid}.blob` files that attempt created are absent, that a blob which already existed is still there, and that no `package_files` row from the attempt remains. `kpac_activate` unlinked those files after `ROLLBACK` and before returning. The test does not unlink them. `UUID_Delete` does not run inside the transaction. Direct compile, same shape as PR 2, plus `-lpq`, and still one `main`.
 
 ### PR 5 — Resolvable rows
@@ -1455,10 +1480,10 @@ These are specified so the contracts stay stable. They are not required to ship 
 
 #### PR 7 — System-scope activation on a running machine
 
-- **Title:** kpac: short-lived root helper for system activation
-- **Files:** `src/kanso/tools/kpac-activate/` (small C program, `--helper`). Not `scripts/kanso-install.sh`. Not an Init unit. Not the `kanso/install` socket.
+- **Title:** kpac: root helper for system activation, as a kanso-svc service
+- **Files:** `src/kanso/tools/kpac-activate/` (`--helper`), `src/kanso/tools/kpac/` (`kpac sign`), `scripts/kanso-stage.sh` (the helper wrapper), `scripts/kanso-boot.sh` (remove the detached start), `src/kanso/init/Schema.ailang` (one `services` row). Not `scripts/kanso-install.sh`. Not an Init unit. Not the `kanso/install` socket.
 - **Depends on:** PR 4 (PR 5 if resolvables must be written in the same boot)
-- **Description:** This is the PR that performs activation on a running system. It is not in the blocking stack. The image installs `/usr/bin/kpac` and `/usr/bin/kpac-activate`, and `kanso-boot.sh` starts the helper as root. Status 11 stays off until the six gates in "When the check becomes required" are true. Those gates are the CLI, the CMake pack, blob activation, resolvable rows, this helper's authentication, and Ed25519 verification with a named public key. The helper listens on the abstract socket `\0kanso/kpac`, checks `SO_PEERCRED` the way `Installer.cpp` lines 581–586 do, reads `ACTIVATE` and `PASS`, accepts the password with the `users.password_hash` query in the helper section, then applies the signature gate, then calls `kpac_activate` with `/data/blobs`. Replies are the lines and status numbers in that section: `STATUS 0` after a commit, the `kpac_status` value on an activate failure, 7–10 for peer refusal, a bad request, auth failure, and a missing file, and `STATUS 11` with `kpac-activate: signature required` when the signature is missing or does not verify. The password is not logged. No PAM, polkit, D-Bus, sudo, glibc `crypt`, or `/etc/shadow`. It logs one line under `/var/log/kanso/` after `kpac_activate` returns. It does not replace ext4 files that the image already owns. v1 CLI subcommands stay unprivileged and keep the guest warning.
+- **Description:** This is activation on a running system. It is not in the blocking stack. The image installs `/usr/bin/kpac` and `/usr/bin/kpac-activate`. `kanso-svc` runs `/usr/lib/kanso/kpac-activate-helper` as root and restarts it. That script execs `/usr/bin/kpac-activate --helper`. `kanso-boot.sh` does not start it. The helper listens on `\0kanso/kpac`, checks `SO_PEERCRED` the way `Installer.cpp` lines 581–586 do, reads `ACTIVATE` and `PASS`, accepts the password with the `users.password_hash` query in the helper section, then applies the signature gate, then calls `kpac_activate` with `/data/blobs`. Replies are the lines and status numbers in that section: `STATUS 0` after a commit, the `kpac_status` value on an activate failure, 7–10 for peer refusal, a bad request, auth failure, and a missing file, and `STATUS 11` with `kpac-activate: signature required` when the check is on and the signature is missing or does not verify. The key id is `kanso-packages-2026`. `kpac sign` is the signature section. The password is not logged. No PAM, polkit, D-Bus, sudo, glibc `crypt`, `/etc/shadow`, or the `openssl` program. It logs one line under `/var/log/kanso/` after `kpac_activate` returns. An exec path that is already a regular file is `KPAC_ERR_META` and writes nothing. The `activate` subcommand stays off the unprivileged CLI. `kpac verify` keeps the checksum warning.
 
 #### PR 8 — Home scope
 
