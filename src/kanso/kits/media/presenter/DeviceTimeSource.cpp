@@ -115,7 +115,7 @@ DeviceTimeSource::ServeArea()
 {
 	char service[64];
 	snprintf(service, sizeof(service), "timesource-%" B_PRId32, ID());
-	int listenFd = service_listen(service);
+	int listenFd = service_listen_system(service);
 	if (listenFd < 0) {
 		fprintf(stderr, "media_presenter: timesource service failed\n");
 		return;
@@ -142,6 +142,14 @@ DeviceTimeSource::ServeArea()
 		int conn = accept(listenFd, NULL, NULL);
 		if (conn < 0)
 			continue;
+		int pidfd = -1;
+		if (service_peer_session(conn, &pidfd) != 0) {
+			fprintf(stderr, "media_presenter: timesource peer refused\n");
+			close(conn);
+			continue;
+		}
+		if (pidfd >= 0)
+			close(pidfd);
 		uint32_t magic = kTimeSourceMagic;
 		service_send_fds(conn, &magic, sizeof(magic), &memfd, 1);
 		close(conn);

@@ -128,7 +128,7 @@ forward_beep(const char* path)
 {
 	if (path == NULL || path[0] == '\0')
 		return;
-	int fd = kanso::media::service_connect("media_beep");
+	int fd = kanso::media::service_connect_system("media_beep");
 	if (fd < 0)
 		return;
 	size_t n = strlen(path) + 1;

@@ -25,7 +25,6 @@ namespace media {
 
 namespace {
 
-constexpr size_t kHeaderBytes = 64;
 constexpr size_t kPage = 4096;
 
 struct Header {
@@ -37,7 +36,7 @@ struct Header {
 
 static_assert(std::atomic<uint32_t>::is_always_lock_free,
 	"ring indexes are shared across processes");
-static_assert(sizeof(Header) <= kHeaderBytes, "ring header spills into slots");
+static_assert(sizeof(Header) <= kRingHeaderBytes, "ring header spills into slots");
 
 size_t
 slot_bytes(uint32_t stride)
@@ -54,7 +53,7 @@ header_of(ConnectionRing* ring)
 uint8_t*
 slot_at(ConnectionRing* ring, uint32_t index)
 {
-	uint8_t* base = static_cast<uint8_t*>(ring->map) + kHeaderBytes;
+	uint8_t* base = static_cast<uint8_t*>(ring->map) + kRingHeaderBytes;
 	return base + (index % ring->slots) * slot_bytes(ring->stride);
 }
 
@@ -95,7 +94,7 @@ read_geometry(ConnectionRing* ring)
 	ring->slots = header->slots;
 	ring->stride = header->stride;
 	if (ring->slots == 0 || ring->stride == 0
-		|| kHeaderBytes + ring->slots * slot_bytes(ring->stride) > ring->mapBytes)
+		|| kRingHeaderBytes + ring->slots * slot_bytes(ring->stride) > ring->mapBytes)
 		return B_BAD_VALUE;
 	return B_OK;
 }
@@ -107,7 +106,7 @@ ring_create(uint32_t slots, uint32_t stride, ConnectionRing* out)
 {
 	if (out == nullptr || slots == 0 || stride == 0)
 		return B_BAD_VALUE;
-	size_t bytes = kHeaderBytes + static_cast<size_t>(slots) * slot_bytes(stride);
+	size_t bytes = kRingHeaderBytes + static_cast<size_t>(slots) * slot_bytes(stride);
 	if (bytes > 256 * 1024)
 		return B_BAD_VALUE;
 	size_t mapBytes = (bytes + kPage - 1) & ~(kPage - 1);

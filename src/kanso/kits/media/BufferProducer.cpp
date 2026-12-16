@@ -448,6 +448,7 @@ struct RingHello {
 struct PublishedRing {
 	int32				sourceId;
 	kanso::media::ConnectionRing ring;
+	int					conn;
 	bool				sent;
 };
 
@@ -478,6 +479,7 @@ publish_samples(const media_source& source, const void* data, size_t size)
 			return;
 		}
 		slot->sourceId = source.id;
+		slot->conn = -1;
 		slot->sent = false;
 		gRingCount++;
 	}
@@ -491,7 +493,7 @@ publish_samples(const media_source& source, const void* data, size_t size)
 	memcpy(padded, data, copy);
 	kanso::media::ring_publish(&slot->ring, padded, kRingStride);
 	if (!slot->sent) {
-		int conn = kanso::media::service_connect("media_rings");
+		int conn = kanso::media::service_connect_system("media_rings");
 		if (conn >= 0) {
 			RingHello hello;
 			memset(&hello, 0, sizeof(hello));
@@ -503,9 +505,12 @@ publish_samples(const media_source& source, const void* data, size_t size)
 			hello.channels = 2;
 			int fds[2] = { slot->ring.memfd, slot->ring.eventfd };
 			if (kanso::media::service_send_fds(conn, &hello, sizeof(hello),
-					fds, 2) == 0)
+					fds, 2) == 0) {
+				// The mixer drops the ring when this socket closes.
+				slot->conn = conn;
 				slot->sent = true;
-			close(conn);
+			} else
+				close(conn);
 		}
 	}
 	pthread_mutex_unlock(&gRingLock);

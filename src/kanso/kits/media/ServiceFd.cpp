@@ -5,11 +5,21 @@
 #include "ServiceFd.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+#ifndef SO_PEERPIDFD
+#define SO_PEERPIDFD 77
+#endif
+#ifndef SYS_pidfd_send_signal
+#define SYS_pidfd_send_signal 424
+#endif
 
 namespace kanso {
 namespace media {
@@ -17,13 +27,17 @@ namespace media {
 namespace {
 
 socklen_t
-abstract_address(sockaddr_un* addr, const char* name)
+abstract_address(sockaddr_un* addr, const char* name, bool system)
 {
 	memset(addr, 0, sizeof(*addr));
 	addr->sun_family = AF_UNIX;
 	char path[96];
-	int n = snprintf(path, sizeof(path), "kanso/%u/service/%s",
-		static_cast<unsigned>(geteuid()), name);
+	int n;
+	if (system)
+		n = snprintf(path, sizeof(path), "kanso/system/service/%s", name);
+	else
+		n = snprintf(path, sizeof(path), "kanso/%u/service/%s",
+			static_cast<unsigned>(geteuid()), name);
 	if (n <= 0 || static_cast<size_t>(n) >= sizeof(addr->sun_path) - 1)
 		return 0;
 	memcpy(addr->sun_path + 1, path, static_cast<size_t>(n));
@@ -31,16 +45,14 @@ abstract_address(sockaddr_un* addr, const char* name)
 		+ static_cast<size_t>(n));
 }
 
-}  // namespace
-
 int
-service_listen(const char* name)
+listen_at(const char* name, bool system)
 {
 	int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
 	if (fd < 0)
 		return -1;
 	sockaddr_un addr;
-	socklen_t len = abstract_address(&addr, name);
+	socklen_t len = abstract_address(&addr, name, system);
 	if (len == 0 || bind(fd, reinterpret_cast<sockaddr*>(&addr), len) != 0
 		|| listen(fd, 16) != 0) {
 		close(fd);
@@ -50,18 +62,99 @@ service_listen(const char* name)
 }
 
 int
-service_connect(const char* name)
+connect_at(const char* name, bool system)
 {
 	int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
 	if (fd < 0)
 		return -1;
 	sockaddr_un addr;
-	socklen_t len = abstract_address(&addr, name);
+	socklen_t len = abstract_address(&addr, name, system);
 	if (len == 0 || connect(fd, reinterpret_cast<sockaddr*>(&addr), len) != 0) {
 		close(fd);
 		return -1;
 	}
 	return fd;
+}
+
+// The signed-in account. Missing or unreadable means only root may pass.
+int
+session_uid(uid_t* uid)
+{
+	int fd = open("/run/kanso/active-uid", O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	char buf[32];
+	ssize_t n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0)
+		return -1;
+	buf[n] = '\0';
+	char* end = nullptr;
+	unsigned long value = strtoul(buf, &end, 10);
+	if (end == buf || value > 0xfffffffful)
+		return -1;
+	*uid = static_cast<uid_t>(value);
+	return 0;
+}
+
+}  // namespace
+
+int
+service_listen(const char* name)
+{
+	return listen_at(name, false);
+}
+
+int
+service_connect(const char* name)
+{
+	return connect_at(name, false);
+}
+
+int
+service_listen_system(const char* name)
+{
+	return listen_at(name, true);
+}
+
+int
+service_connect_system(const char* name)
+{
+	return connect_at(name, true);
+}
+
+int
+service_peer_session(int fd, int* pidfd)
+{
+	if (pidfd != nullptr)
+		*pidfd = -1;
+	if (fd < 0)
+		return -1;
+	struct ucred cred;
+	socklen_t len = sizeof(cred);
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0)
+		return -1;
+	int peer = -1;
+	len = sizeof(peer);
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERPIDFD, &peer, &len) != 0 || peer < 0)
+		return -1;
+	// The pidfd still names the process that connected.
+	if (syscall(SYS_pidfd_send_signal, peer, 0, nullptr, 0) != 0) {
+		close(peer);
+		return -1;
+	}
+	if (cred.uid != 0) {
+		uid_t session = 0;
+		if (session_uid(&session) != 0 || cred.uid != session) {
+			close(peer);
+			return -1;
+		}
+	}
+	if (pidfd != nullptr)
+		*pidfd = peer;
+	else
+		close(peer);
+	return 0;
 }
 
 int

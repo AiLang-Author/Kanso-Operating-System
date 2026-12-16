@@ -14,11 +14,13 @@
 #include <atomic>
 #include <errno.h>
 #include <math.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 
@@ -33,6 +35,7 @@ constexpr uint32_t kChannels = 2;
 
 struct RingSlot {
 	ConnectionRing	ring;
+	int				conn;
 	bool			used;
 };
 
@@ -45,6 +48,70 @@ DeviceTimeSource* gClock = NULL;
 PwBackend* gPw = NULL;
 int gRun = 0;
 
+// A playback connection stays open for the life of the stream. The peer
+// closing it, or the pidfd becoming readable, means that stream is gone.
+void
+reap_closed_rings()
+{
+	for (int i = 0; i < kMaxRings; i++) {
+		if (!gRings[i].used)
+			continue;
+		pollfd fds[2];
+		int n = 0;
+		int connIndex = -1;
+		int pidIndex = -1;
+		if (gRings[i].conn >= 0) {
+			connIndex = n;
+			fds[n].fd = gRings[i].conn;
+			fds[n].events = POLLIN;
+			fds[n].revents = 0;
+			n++;
+		}
+		if (gRings[i].ring.pidfd >= 0) {
+			pidIndex = n;
+			fds[n].fd = gRings[i].ring.pidfd;
+			fds[n].events = POLLIN;
+			fds[n].revents = 0;
+			n++;
+		}
+		if (n == 0)
+			continue;
+		int ready = poll(fds, n, 0);
+		if (ready <= 0)
+			continue;
+		bool drop = false;
+		if (connIndex >= 0
+			&& (fds[connIndex].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0)
+			drop = true;
+		if (pidIndex >= 0 && (fds[pidIndex].revents & POLLIN) != 0)
+			drop = true;
+		if (!drop)
+			continue;
+		if (gRings[i].conn >= 0)
+			close(gRings[i].conn);
+		gRings[i].conn = -1;
+		ring_close(&gRings[i].ring);
+		gRings[i].used = false;
+	}
+}
+
+// Playback hello. The memfd is measured before anyone maps it.
+bool
+playback_hello_ok(const RingHello& hello, int memfd)
+{
+	if (hello.magic != kRingMagic || hello.rate != 48000
+		|| hello.channels != kChannels || hello.stride != kRingStride
+		|| hello.slots == 0 || hello.slots > 64)
+		return false;
+	struct stat st;
+	if (fstat(memfd, &st) != 0 || st.st_size <= 0)
+		return false;
+	size_t need = kRingHeaderBytes + static_cast<size_t>(hello.slots)
+		* (sizeof(uint32_t) + hello.stride);
+	uint64_t size = static_cast<uint64_t>(st.st_size);
+	return size >= need && size <= 256 * 1024;
+}
+
 void
 mix_fill(int16_t* frames, uint32_t frameCount, void* cookie)
 {
@@ -54,6 +121,7 @@ mix_fill(int16_t* frames, uint32_t frameCount, void* cookie)
 	uint32_t count = 0;
 	uint32_t master = gMixMuted.load() ? 0 : gMixGainQ16.load();
 	pthread_mutex_lock(&gRingLock);
+	reap_closed_rings();
 	for (int i = 0; i < kMaxRings && count < kMaxRings; i++) {
 		if (!gRings[i].used)
 			continue;
@@ -298,7 +366,7 @@ play_path(const char* path)
 void*
 beep_thread(void*)
 {
-	int listenFd = service_listen("media_beep");
+	int listenFd = service_listen_system("media_beep");
 	if (listenFd < 0) {
 		fprintf(stderr, "media_presenter: media_beep listen failed\n");
 		return NULL;
@@ -307,6 +375,14 @@ beep_thread(void*)
 		int conn = accept(listenFd, NULL, NULL);
 		if (conn < 0)
 			continue;
+		int pidfd = -1;
+		if (service_peer_session(conn, &pidfd) != 0) {
+			fprintf(stderr, "media_presenter: media_beep peer refused\n");
+			close(conn);
+			continue;
+		}
+		if (pidfd >= 0)
+			close(pidfd);
 		char path[256];
 		memset(path, 0, sizeof(path));
 		ssize_t n = read(conn, path, sizeof(path) - 1);
@@ -320,7 +396,7 @@ beep_thread(void*)
 void*
 ring_thread(void*)
 {
-	int listenFd = service_listen("media_rings");
+	int listenFd = service_listen_system("media_rings");
 	if (listenFd < 0) {
 		fprintf(stderr, "media_presenter: media_rings listen failed\n");
 		return NULL;
@@ -329,19 +405,29 @@ ring_thread(void*)
 		int conn = accept(listenFd, NULL, NULL);
 		if (conn < 0)
 			continue;
+		int pidfd = -1;
+		if (service_peer_session(conn, &pidfd) != 0) {
+			fprintf(stderr, "media_presenter: media_rings peer refused\n");
+			close(conn);
+			continue;
+		}
 		RingHello hello;
 		memset(&hello, 0, sizeof(hello));
 		int fds[2] = { -1, -1 };
 		int got = service_recv_fds(conn, &hello, sizeof(hello), fds, 2);
-		close(conn);
-		if (got < 2 || hello.magic != kRingMagic) {
+		if (got < 2 || !playback_hello_ok(hello, fds[0])) {
+			fprintf(stderr, "media_presenter: media_rings hello refused\n");
 			if (fds[0] >= 0)
 				close(fds[0]);
 			if (fds[1] >= 0)
 				close(fds[1]);
+			if (pidfd >= 0)
+				close(pidfd);
+			close(conn);
 			continue;
 		}
 		pthread_mutex_lock(&gRingLock);
+		reap_closed_rings();
 		RingSlot* slot = NULL;
 		for (int i = 0; i < kMaxRings; i++) {
 			if (!gRings[i].used) {
@@ -349,13 +435,25 @@ ring_thread(void*)
 				break;
 			}
 		}
-		if (slot != NULL) {
-			if (ring_import(fds[0], fds[1], &slot->ring) == B_OK)
-				slot->used = true;
+		bool stored = false;
+		if (slot != NULL && ring_import(fds[0], fds[1], &slot->ring) == B_OK) {
+			slot->ring.pidfd = pidfd;
+			slot->conn = conn;
+			slot->used = true;
+			stored = true;
+			pidfd = -1;
+			conn = -1;
 		}
 		pthread_mutex_unlock(&gRingLock);
 		close(fds[0]);
 		close(fds[1]);
+		if (!stored) {
+			fprintf(stderr, "media_presenter: media_rings %s\n",
+				slot == NULL ? "full" : "hello refused");
+			if (pidfd >= 0)
+				close(pidfd);
+			close(conn);
+		}
 	}
 	return NULL;
 }

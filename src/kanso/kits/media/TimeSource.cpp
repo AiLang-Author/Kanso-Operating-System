@@ -473,7 +473,7 @@ BTimeSource::BTimeSource(media_node_id id)
 		snprintf(service, sizeof(service), "timesource-%" B_PRId32, id);
 		int memfd = -1;
 		for (int attempt = 0; attempt < 50 && memfd < 0; attempt++) {
-			int conn = kanso::media::service_connect(service);
+			int conn = kanso::media::service_connect_system(service);
 			if (conn >= 0) {
 				uint32_t magic = 0;
 				int got = kanso::media::service_recv_fds(conn, &magic,

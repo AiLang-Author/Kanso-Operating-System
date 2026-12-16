@@ -36,6 +36,9 @@ status_t ring_import(int memfd, int eventfd, ConnectionRing* out);
 // 0x52494e47 ("RING").
 constexpr uint32_t kRingMagic = 0x52494e47;
 constexpr uint32_t kRingStride = 1024;
+// Mapped bytes before the first slot. ConnectionRing.cpp and the mixer
+// both use this so a hello can be checked before mmap.
+constexpr size_t kRingHeaderBytes = 64;
 
 struct RingHello {
 	uint32_t	magic;
