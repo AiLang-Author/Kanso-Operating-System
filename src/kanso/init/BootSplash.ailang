@@ -39,7 +39,10 @@ Function.Boot_Quiet {
                 SystemCall(3, null_fd, 0, 0)
             }
         }
-        log_fd = SystemCall(2, "/tmp/kanso-boot.log", 577, 420)
+        // Append (O_WRONLY|O_CREAT|O_APPEND): Init runs the splash on the
+        // firmware framebuffer and again on the GPU's. Both runs stay in the
+        // log. /tmp is empty at each boot.
+        log_fd = SystemCall(2, "/tmp/kanso-boot.log", 1089, 420)
         IfCondition GreaterEqual(log_fd, 0) ThenBlock: {
             SystemCall(33, log_fd, 1)
             SystemCall(33, log_fd, 2)
@@ -52,8 +55,15 @@ Function.Boot_Quiet {
 
 Function.Boot_Fit {
     Body: {
-        fw = FB_GetWidth()
-        fh = FB_GetHeight()
+        Boot_FitTo(FB_GetWidth(), FB_GetHeight())
+    }
+}
+
+// The largest 1672:941 rectangle that fits fw x fh, centred.
+Function.Boot_FitTo {
+    Input: fw: Integer
+    Input: fh: Integer
+    Body: {
         left = Multiply(fw, 941)
         right = Multiply(fh, 1672)
         IfCondition LessEqual(left, right) ThenBlock: {
@@ -68,6 +78,100 @@ Function.Boot_Fit {
         IfCondition LessThan(Boot.rh, 16) ThenBlock: { Boot.rh = 16 }
         Boot.ox = Divide(Subtract(fw, Boot.rw), 2)
         Boot.oy = Divide(Subtract(fh, Boot.rh), 2)
+    }
+}
+
+// 1 when fb0 is a firmware framebuffer (simpledrm, efifb, vesafb).
+// A GPU driver replaces it later in boot.
+Function.Boot_Firmware {
+    Output: Integer
+    Body: {
+        buf = Allocate(64)
+        MemorySet(buf, 0, 64)
+        fd = SystemCall(2, "/sys/class/graphics/fb0/name", 0, 0)
+        IfCondition GreaterEqual(fd, 0) ThenBlock: {
+            SystemCall(0, fd, buf, 63)
+            SystemCall(3, fd, 0, 0)
+        }
+        c0 = RDMEM_8(buf, 0)
+        c1 = RDMEM_8(buf, 1)
+        Deallocate(buf, 64)
+        // "simpledrmdrmfb", "EFI VGA", "VESA VGA"
+        IfCondition EqualTo(c0, 115) ThenBlock: {
+            IfCondition EqualTo(c1, 105) ThenBlock: { ReturnValue(1) }
+        }
+        IfCondition EqualTo(c0, 69) ThenBlock: {
+            IfCondition EqualTo(c1, 70) ThenBlock: { ReturnValue(1) }
+        }
+        IfCondition EqualTo(c0, 86) ThenBlock: {
+            IfCondition EqualTo(c1, 69) ThenBlock: { ReturnValue(1) }
+        }
+        ReturnValue(0)
+    }
+}
+
+// The GPU driver's mode is the panel's shape. It is kept for the next
+// boot as two 32-bit integers, width then height.
+Function.Boot_PanelSave {
+    Body: {
+        Rk_Mkdir("/var/kanso")
+        Rk_Mkdir("/var/kanso/boot")
+        buf = Allocate(8)
+        w = FB_GetWidth()
+        h = FB_GetHeight()
+        WRMEM_32(buf, 0, w)
+        WRMEM_32(buf, 4, h)
+        fd = SystemCall(2, "/var/kanso/boot/panel", 577, 420)
+        IfCondition GreaterEqual(fd, 0) ThenBlock: {
+            SystemCall(1, fd, buf, 8)
+            SystemCall(3, fd, 0, 0)
+        }
+        Deallocate(buf, 8)
+    }
+}
+
+// 1 when an earlier boot kept the panel's size and this framebuffer
+// has the same shape (within 2%). The display stretches a firmware
+// mode to fill the panel, so only a mode of the panel's shape draws
+// undistorted. With no kept size the shape is unknown: 0.
+Function.Boot_ShapeMatches {
+    Output: Integer
+    Body: {
+        buf = Allocate(8)
+        MemorySet(buf, 0, 8)
+        n = 0
+        fd = SystemCall(2, "/var/kanso/boot/panel", 0, 0)
+        IfCondition GreaterEqual(fd, 0) ThenBlock: {
+            n = SystemCall(0, fd, buf, 8)
+            SystemCall(3, fd, 0, 0)
+        }
+        pw = RDMEM_32(buf, 0)
+        ph = RDMEM_32(buf, 4)
+        Deallocate(buf, 8)
+        IfCondition NotEqual(n, 8) ThenBlock: { ReturnValue(0) }
+        IfCondition LessThan(pw, 16) ThenBlock: { ReturnValue(0) }
+        IfCondition LessThan(ph, 16) ThenBlock: { ReturnValue(0) }
+        fw = FB_GetWidth()
+        fh = FB_GetHeight()
+        a = Multiply(fw, ph)
+        b = Multiply(fh, pw)
+        d = Subtract(a, b)
+        IfCondition LessThan(d, 0) ThenBlock: { d = Subtract(0, d) }
+        d = Multiply(d, 50)
+        IfCondition GreaterThan(d, b) ThenBlock: { ReturnValue(0) }
+        ReturnValue(1)
+    }
+}
+
+// 1 for the first splash of this boot. The marker is on the /tmp tmpfs,
+// which is empty at each boot. O_WRONLY|O_CREAT|O_EXCL.
+Function.Boot_EarlyRun {
+    Output: Integer
+    Body: {
+        fd = SystemCall(2, "/tmp/kanso-boot.early", 193, 420)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        SystemCall(3, fd, 0, 0)
+        ReturnValue(1)
     }
 }
 
@@ -390,20 +494,45 @@ SubRoutine.Main {
     }
     IfCondition EqualTo(headless, 0) ThenBlock: {
         Boot_Quiet()
+        PrintMessage("[BOOT] splash start\n")
     }
     VIF_Init()
     VFont_Init()
     SVG_Init()
     svg = Rk_EnvOr("KANSO_BOOT_SVG", "/usr/share/kanso/boot/kansoos-boot.svg")
     font = Rk_EnvOr("KANSO_BOOT_FONT", "/usr/share/kanso/boot/IBMPlexSans-Bold.vif")
+    // Headless renders the picture the way Boot_Fit would place it on a
+    // KANSO_BOOT_W x KANSO_BOOT_H screen (default: the design size).
     IfCondition EqualTo(headless, 1) ThenBlock: {
-        Boot.rw = 1672
-        Boot.rh = 941
+        Boot.rw = Rk_EnvInt("KANSO_BOOT_W", 1672)
+        Boot.rh = Rk_EnvInt("KANSO_BOOT_H", 941)
+        Boot_FitTo(Boot.rw, Boot.rh)
     }
     IfCondition EqualTo(headless, 0) ThenBlock: {
         ok = RenderFB_InitDouble()
         IfCondition EqualTo(ok, 0) ThenBlock: {
+            PrintMessage("[BOOT] splash: no framebuffer\n")
             SystemCall(60, 1)
+        }
+        // The late run draws on the mode the system keeps and records
+        // it. The early run on a firmware mode draws only when that mode
+        // has the recorded panel's shape.
+        early = Boot_EarlyRun()
+        firmware = Boot_Firmware()
+        IfCondition EqualTo(early, 0) ThenBlock: {
+            Boot_PanelSave()
+        }
+        IfCondition EqualTo(early, 1) ThenBlock: {
+            IfCondition EqualTo(firmware, 0) ThenBlock: {
+                Boot_PanelSave()
+            }
+            IfCondition EqualTo(firmware, 1) ThenBlock: {
+                matches = Boot_ShapeMatches()
+                IfCondition EqualTo(matches, 0) ThenBlock: {
+                    PrintMessage("[BOOT] splash: firmware mode is not the known panel shape, waiting for the GPU\n")
+                    SystemCall(60, 0)
+                }
+            }
         }
         Boot_TakeConsole()
         Boot_Fit()
@@ -433,6 +562,7 @@ SubRoutine.Main {
     }
     ms = Rk_EnvInt("KANSO_BOOT_HOLD", 4800)
     Boot_Pulse(pic, glass, ms)
+    PrintMessage("[BOOT] splash done\n")
     SystemCall(60, 0)
 }
 
