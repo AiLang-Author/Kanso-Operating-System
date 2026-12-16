@@ -99,35 +99,26 @@ Every app's sound takes one path: **app → mixer → output.**
 **Design, written. No capture code until it is reviewed.** The design
 is `docs/plan/SANDBOX.md`, section "Audio". It covers:
 
-- **Where the mic comes from.** The mixer already opens a PipeWire capture
-  stream (`kanso-capture` in `PipeWireBackend.cpp`) and drops the buffers.
-  It keeps that stream and serves it out of its own process. Apps never touch
-  PipeWire or ALSA.
-- **Its own socket.** For example `\0kanso/system/service/media_capture`,
-  separate from playback, so a playback connection can never turn into a
-  capture one.
-- **Who may connect.** The mixer reads `SO_PEERCRED` and resolves the peer
-  pid to its app:
-  - jaild knows which sandbox it started each pid in;
-  - an unjailed native app is identified by its signature through the
-    registrar.
-
-  The mixer then checks a **microphone grant** for that app in PG, in the same
-  place as the other sandbox grants (`Cap_Grants` and `sandboxes` in
-  `src/kanso/vfs/Schema.ailang`). Iceweasel gets the grant at install, so the
-  browser's own per-site prompt is the question the user sees. Mail Hound
-  does not get it. An app without the grant is refused, and the refusal is
-  logged. The peer's own claims are never trusted; only what the kernel
-  reports (`SO_PEERCRED`) and what jaild or the registrar recorded at launch.
-- **What the user sees.** While any capture connection is open, the Deskbar
-  shows a microphone indicator, and Media lists which app is listening. When
-  the last connection closes, the indicator goes away.
-- **Revoking.** Media (or FileTypes or the app's settings; pick one and say
-  which) can turn an app's microphone grant off. The mixer closes that app's
-  open capture connection immediately.
-- **Nothing more.** Mono or stereo int16 at 48 kHz, at most one stream per
-  connection. The capture socket never accepts playback, and the playback
-  socket never accepts capture.
+- **Where the mic comes from.** The mixer opens `kanso-capture` only
+  while a granted capture connection exists, and closes it when the last
+  one closes. Apps never touch PipeWire or ALSA.
+- **Its own socket.** `\0kanso/system/service/media_capture`, separate from
+  playback. Deskbar and Media subscribe on
+  `\0kanso/system/service/media_capture_status`, which carries no audio.
+- **Who may connect.** `SO_PEERPIDFD`, then the cgroup and the root-owned
+  executable behind that handle, matched to the catalog. The handle must
+  still be alive after the read. `session-<uid>` and `jail-*` stay
+  root-owned. The registrar signature is not an identity. The grant check
+  is `Cap_Check` through `CapabilitiesAPI`, not a Postgres connection of
+  the mixer's own. One open capture per principal.
+- **What the user sees.** Deskbar shows a microphone indicator while any
+  capture is open. Media lists the app. The indicator goes away when the
+  last connection closes.
+- **Revoking.** Media calls `Cap_Revoke`, then sends `REVOKE`. `REVOKE`
+  means re-check every open capture and close the ones that fail. A
+  forged `REVOKE` only causes that re-check.
+- **Nothing more.** Mono or stereo int16 at 48 kHz. The capture socket
+  never accepts playback, and the playback socket never accepts capture.
 
 **Then the code:**
 
