@@ -95,4 +95,4 @@ Kanso OS is derived from [Haiku](https://haiku-os.org) and is not the official H
 
 ## License
 
-TBD
+Kanso OS code is MIT licensed; see [LICENSE](LICENSE). Code from Haiku, Mozilla, Linux, glibc and other projects keeps its own license; see [THIRD_PARTY.md](THIRD_PARTY.md).
