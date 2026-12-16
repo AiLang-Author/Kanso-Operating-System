@@ -10,8 +10,12 @@ Every app's sound takes one path: **app → mixer → output.**
   `MixerNode` and the output clock. It sends the mix to PipeWire, and PipeWire
   only drives the sound hardware.
 - Iceweasel and Mail Hound play through the mixer, from inside their jails.
-- A jail gets a playback connection to the mixer and nothing else. It gets no
-  `/dev/snd`, no PipeWire socket, no ALSA config and no capture.
+- A jail gets a playback connection to the mixer. It gets no `/dev/snd`, no
+  PipeWire socket and no ALSA config.
+- The microphone is a separate permission (step 4). An app hears the mic only
+  if it was granted the microphone, *and* the user allowed that page or call
+  (Gecko's own getUserMedia prompt stays on), *and* the session shows that the
+  mic is live. Iceweasel needs it for video chat.
 
 ## What is broken today (seen on the real PC, 2026-12-15)
 
@@ -46,7 +50,8 @@ Every app's sound takes one path: **app → mixer → output.**
   `channels == 2`, `stride == kRingStride`, and a slot count with an upper
   bound. Check the memfd's size with `fstat` before `mmap`. A bad hello closes
   the connection and logs one line.
-- Playback only. This socket never carries capture.
+- Playback only. This socket never carries capture; the microphone has its
+  own socket (step 4).
 - **Done means:** a desktop app running as admin plays a tone through
   `BSoundPlayer` and you hear it on the PC's HDMI. `MediaPlayer` playing an
   .mp3 counts.
@@ -71,7 +76,8 @@ Every app's sound takes one path: **app → mixer → output.**
   - `set_volume`.
 - Gecko resamples and downmixes to what the backend reports, so the backend
   only ever sends 48 kHz stereo int16.
-- No input streams: return `CUBEB_ERROR_NOT_SUPPORTED` for capture.
+- Input streams come in step 4. Until then, return
+  `CUBEB_ERROR_NOT_SUPPORTED` for capture.
 - mozconfig: `--enable-audio-backends=kanso`, with ALSA removed, so a
   silent fallback to a device the jail lacks can't happen.
 - **Done means:** a YouTube video in Iceweasel plays sound on the PC's HDMI,
@@ -85,8 +91,59 @@ Every app's sound takes one path: **app → mixer → output.**
   (`docs/plan/SANDBOX.md`, "Links out of a jail"). Confirm it, and don't add
   binds.
 - Write a short section in `docs/plan/SANDBOX.md`: what the jail can reach
-  for audio (playback through the mixer), and what it can't (devices,
-  PipeWire, capture).
+  for audio (playback through the mixer, and the microphone only when
+  granted), and what it can't (devices, PipeWire).
+
+### 4. The microphone, as a permission
+
+**Design first.** Write the design into `docs/plan/SANDBOX.md` and stop for
+Claude's review before writing code. It must cover:
+
+- **Where the mic comes from.** The mixer already opens a PipeWire capture
+  stream (`kanso-capture` in `PipeWireBackend.cpp`) and drops the buffers.
+  It keeps that stream and serves it out of its own process. Apps never touch
+  PipeWire or ALSA.
+- **Its own socket.** For example `\0kanso/system/service/media_capture`,
+  separate from playback, so a playback connection can never turn into a
+  capture one.
+- **Who may connect.** The mixer reads `SO_PEERCRED` and resolves the peer
+  pid to its app:
+  - jaild knows which sandbox it started each pid in;
+  - an unjailed native app is identified by its signature through the
+    registrar.
+
+  The mixer then checks a **microphone grant** for that app in PG, in the same
+  place as the other sandbox grants (`Cap_Grants` and `sandboxes` in
+  `src/kanso/vfs/Schema.ailang`). Iceweasel gets the grant at install, so the
+  browser's own per-site prompt is the question the user sees. Mail Hound
+  does not get it. An app without the grant is refused, and the refusal is
+  logged. The peer's own claims are never trusted; only what the kernel
+  reports (`SO_PEERCRED`) and what jaild or the registrar recorded at launch.
+- **What the user sees.** While any capture connection is open, the Deskbar
+  shows a microphone indicator, and Media lists which app is listening. When
+  the last connection closes, the indicator goes away.
+- **Revoking.** Media (or FileTypes or the app's settings; pick one and say
+  which) can turn an app's microphone grant off. The mixer closes that app's
+  open capture connection immediately.
+- **Nothing more.** Mono or stereo int16 at 48 kHz, at most one stream per
+  connection. The capture socket never accepts playback, and the playback
+  socket never accepts capture.
+
+**Then the code:**
+
+- In the mixer: the capture socket, the peer check, and a ring per listener
+  fed from the PipeWire capture stream.
+- In cubeb: input and duplex streams for the Kanso backend. WebRTC opens a
+  duplex stream for calls, so the backend has to support input and output on
+  one stream with a shared clock.
+- Iceweasel's mozconfig and prefs: `media.navigator.enabled` and getUserMedia
+  stay on, with the per-site permission prompt kept as it is.
+- **Done means:**
+  - a video call in Iceweasel (for example a Jitsi test room) sends your
+    voice, and the Deskbar indicator shows while the call is up;
+  - turning off Iceweasel's microphone grant ends the capture at once;
+  - Mail Hound, or any app without the grant, gets refused, with one log
+    line.
 
 ## Rules
 
@@ -99,7 +156,8 @@ Every app's sound takes one path: **app → mixer → output.**
 - One function per operation, files around 2000 lines, and comments that
   state what is true.
 - Commit as Ailang-author (bob@pop-os.lan), with no co-author trailer. Stage
-  named files only. Don't push; Claude reviews steps 1 and 3 first.
+  named files only. Don't push. Claude reviews steps 1 and 3, and the step 4
+  design before any step 4 code.
 - The Iceweasel rebuild takes about 2 hours, and Mail Hound's about the same.
   If a build stops on `KeyError 'ALLDEFINES'`, run the configure phase alone,
   then build. Run mach with the `CLAUDE*`, `ANTHROPIC*` and `AI_AGENT`
@@ -116,6 +174,8 @@ Every app's sound takes one path: **app → mixer → output.**
   PipeWire client.
 - `/proc/<iceweasel pid>/root` has no `dev/snd`, `run/user` or
   `etc/asound.conf`.
+- The PC's sound card has analog capture (`cap:0:0` through `cap:0:2`, the
+  ALC889). Use a mic on the front or rear input for the step 4 test.
 
 ## Already done (not part of this brief)
 
