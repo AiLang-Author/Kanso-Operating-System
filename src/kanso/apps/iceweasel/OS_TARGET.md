@@ -8,14 +8,15 @@ not define `__KANSO__`. The widget toolkit is `kanso`
 
 The KansoPorts patchset adds a Kanso operating system. That side is
 not applied. Native Linux code stays for processes, IPC, the sandbox,
-networking, locales, gamepad, serial ports, WebRTC, and audio (cubeb
-ALSA). The UI shim is `widget/kanso` (BWindow / BView) plus the gfx
-files that paint it with Skia and fontconfig.
+networking, locales, gamepad, serial ports, and WebRTC. Audio is the
+Kanso mixer. The UI shim is `widget/kanso` (BWindow / BView) plus the
+gfx files that paint it with Skia and fontconfig.
 
-Audio is cubeb's ALSA backend, linked against the image's libasound.
-The fork's `cubeb_kanso.cpp` (BSoundPlayer) is in `patches/dropped`
-and is not built. G26 is the Media Kit design; this browser does not
-call it.
+Audio is cubeb's Kanso backend (`patches/0009-cubeb-kanso.patch`).
+It writes 48 kHz stereo into `\0kanso/system/service/media_rings` and
+does not open ALSA or PipeWire. The fork's `cubeb_kanso.cpp`
+(BSoundPlayer) is in `patches/dropped` and is not built. G26 is the
+Media Kit design; this browser does not call it.
 
 Single-instance remoting in the fork uses Kanso ports. It is not
 applied. The Linux remoting code is the GTK one, and this build is

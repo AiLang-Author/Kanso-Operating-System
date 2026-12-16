@@ -48,7 +48,14 @@ grep -q -- '-march=x86-64' "$ROOT/mozconfig"
 if grep -q 'native' "$ROOT/mozconfig"; then
 	fail "mozconfig names the host CPU"
 fi
-grep -q 'alsa' "$ROOT/mozconfig"
+grep -q 'audio-backends=kanso' "$ROOT/mozconfig"
+if grep -q 'alsa' "$ROOT/mozconfig"; then
+	fail "mozconfig still enables ALSA"
+fi
+grep -q '0009-cubeb-kanso.patch' "$ROOT/patches/series"
+grep -q 'cubeb_kanso.cpp' "$ROOT/patches/0009-cubeb-kanso.patch"
+grep -q 'USE_KANSO' "$ROOT/patches/0009-cubeb-kanso.patch"
+grep -q 'kanso/system/service/media_rings' "$ROOT/patches/0009-cubeb-kanso.patch"
 grep -q '^applications Iceweasel$' "$ROOT/../../data/deskbar/categories"
 grep -q '0005-drm-app-debug.patch' "$ROOT/patches/series"
 grep -q 'KansoAppDebug' "$ROOT/patches/0005-drm-app-debug.patch"

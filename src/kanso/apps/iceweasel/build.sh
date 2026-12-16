@@ -273,8 +273,9 @@ export CXXFLAGS="-march=x86-64 -mtune=generic"
 export LDFLAGS="--sysroot=$SYSROOT -L$SYSROOT/usr/lib -L$SYSROOT/usr/lib64 -L$HOME/kanso-br/target/usr/lib -L$DEPS/lib"
 MEDIA=$HOME/kanso-br/build/kanso-custom/src/kanso/kits/media/libkanso_media.a
 if [ -f "$MEDIA" ]; then
-	# cubeb ALSA does not need this. The widget links libbe, which does
-	# not export the media kit. Nothing in the UI shim references it.
+	# cubeb_kanso speaks the mixer socket itself and does not link this
+	# archive. The widget links libbe, which does not export the media
+	# kit. Nothing in the UI shim references it.
 	:
 fi
 export PKG_CONFIG=$BR/bin/pkg-config

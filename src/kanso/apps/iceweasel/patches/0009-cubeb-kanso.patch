@@ -1,0 +1,723 @@
+diff --git a/media/libcubeb/src/cubeb.c b/media/libcubeb/src/cubeb.c
+--- a/media/libcubeb/src/cubeb.c
++++ b/media/libcubeb/src/cubeb.c
+@@ -88,6 +88,10 @@ audiotrack_init(cubeb ** context, char const * context_name);
+ int
+ kai_init(cubeb ** context, char const * context_name);
+ #endif
++#if defined(USE_KANSO)
++int
++kanso_init(cubeb ** context, char const * context_name);
++#endif
+ 
+ static int
+ validate_stream_params(cubeb_stream_params * input_stream_params,
+@@ -214,6 +218,10 @@ cubeb_init(cubeb ** context, char const * context_name,
+     } else if (!strcmp(backend_name, "kai")) {
+ #if defined(USE_KAI)
+       init_oneshot = kai_init;
++#endif
++    } else if (!strcmp(backend_name, "kanso")) {
++#if defined(USE_KANSO)
++      init_oneshot = kanso_init;
+ #endif
+     } else {
+       /* Already set */
+@@ -270,6 +278,9 @@ cubeb_init(cubeb ** context, char const * context_name,
+ #endif
+ #if defined(USE_KAI)
+     kai_init,
++#endif
++#if defined(USE_KANSO)
++    kanso_init,
+ #endif
+   };
+   int i;
+@@ -353,6 +364,9 @@ cubeb_get_backend_names()
+ #endif
+ #if defined(USE_KAI)
+     "kai",
++#endif
++#if defined(USE_KANSO)
++    "kanso",
+ #endif
+   };
+ 
+diff --git a/media/libcubeb/src/cubeb_kanso.cpp b/media/libcubeb/src/cubeb_kanso.cpp
+new file mode 100644
+--- /dev/null
++++ b/media/libcubeb/src/cubeb_kanso.cpp
+@@ -0,0 +1,629 @@
++/*
++ * Playback into the Kanso mixer.
++ *
++ * The socket, the hello, and the memfd layout match
++ * kits/media/ConnectionRing.h and ServiceFd.cpp. This file does not
++ * link the media kit: Gecko's audio thread is not a looper, and the
++ * jail has no sound device. Capture stays refused until the
++ * microphone socket exists.
++ */
++#include "cubeb-internal.h"
++#include "cubeb/cubeb.h"
++
++#include <atomic>
++#include <cstddef>
++#include <errno.h>
++#include <math.h>
++#include <new>
++#include <pthread.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/eventfd.h>
++#include <sys/mman.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++namespace {
++
++constexpr uint32_t kMagic = 0x52494e47;
++constexpr uint32_t kStride = 1024;
++constexpr uint32_t kSlots = 16;
++constexpr uint32_t kRate = 48000;
++constexpr uint32_t kOutChannels = 2;
++constexpr uint32_t kFrames = kStride / (kOutChannels * sizeof(int16_t));
++constexpr size_t kHeaderBytes = 64;
++constexpr uint32_t kMaxInChannels = 8;
++
++const char kSocketPath[] = "kanso/system/service/media_rings";
++
++struct RingHeader {
++  std::atomic<uint32_t> write;
++  std::atomic<uint32_t> read;
++  uint32_t slots;
++  uint32_t stride;
++};
++
++static_assert(std::atomic<uint32_t>::is_always_lock_free, "ring index");
++static_assert(sizeof(std::atomic<uint32_t>) == 4, "ring index width");
++static_assert(sizeof(RingHeader) <= kHeaderBytes, "ring header");
++
++struct Hello {
++  uint32_t magic;
++  int32_t source;
++  uint32_t stride;
++  uint32_t slots;
++  uint32_t rate;
++  uint32_t channels;
++};
++
++int16_t
++clamp_i16(float sample)
++{
++  if (sample > 1.f)
++    sample = 1.f;
++  else if (sample < -1.f)
++    sample = -1.f;
++  int scaled = (int)lrintf(sample * 32767.f);
++  if (scaled > 32767)
++    scaled = 32767;
++  if (scaled < -32768)
++    scaled = -32768;
++  return (int16_t)scaled;
++}
++
++int
++connect_mixer()
++{
++  int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
++  if (fd < 0)
++    return -1;
++  struct sockaddr_un addr;
++  memset(&addr, 0, sizeof(addr));
++  addr.sun_family = AF_UNIX;
++  memcpy(addr.sun_path + 1, kSocketPath, sizeof(kSocketPath) - 1);
++  socklen_t len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1
++                              + sizeof(kSocketPath) - 1);
++  if (connect(fd, (struct sockaddr*)&addr, len) != 0) {
++    close(fd);
++    return -1;
++  }
++  return fd;
++}
++
++int
++send_hello(int fd, const Hello* hello, int memfd, int eventfd)
++{
++  int fds[2] = { memfd, eventfd };
++  struct iovec iov;
++  iov.iov_base = (void*)hello;
++  iov.iov_len = sizeof(*hello);
++  char control[CMSG_SPACE(sizeof(fds))];
++  struct msghdr msg;
++  memset(&msg, 0, sizeof(msg));
++  msg.msg_iov = &iov;
++  msg.msg_iovlen = 1;
++  msg.msg_control = control;
++  msg.msg_controllen = CMSG_SPACE(sizeof(fds));
++  struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
++  cmsg->cmsg_level = SOL_SOCKET;
++  cmsg->cmsg_type = SCM_RIGHTS;
++  cmsg->cmsg_len = CMSG_LEN(sizeof(fds));
++  memcpy(CMSG_DATA(cmsg), fds, sizeof(fds));
++  if (sendmsg(fd, &msg, MSG_NOSIGNAL) < 0)
++    return -1;
++  return 0;
++}
++
++} // namespace
++
++struct cubeb {
++  struct cubeb_ops const* ops;
++};
++
++struct cubeb_stream {
++  cubeb* context;
++  void* user_ptr;
++  cubeb_data_callback data_cb;
++  cubeb_state_callback state_cb;
++  pthread_t thread;
++  int thread_started;
++  std::atomic<int> running;
++  std::atomic<float> volume;
++  uint32_t rate;
++  uint32_t channels;
++  cubeb_sample_format format;
++  int conn;
++  int memfd;
++  int eventfd;
++  void* map;
++  size_t map_bytes;
++  void* scratch;
++  size_t scratch_frames;
++  // Source frames not yet consumed by the resampler, interleaved.
++  float* pending;
++  uint32_t pending_count;
++  uint32_t pending_read;
++  double resample_frac;
++};
++
++static void
++close_ring(cubeb_stream* stm)
++{
++  if (stm->map != nullptr)
++    munmap(stm->map, stm->map_bytes);
++  stm->map = nullptr;
++  if (stm->memfd >= 0)
++    close(stm->memfd);
++  if (stm->eventfd >= 0)
++    close(stm->eventfd);
++  stm->memfd = -1;
++  stm->eventfd = -1;
++  if (stm->conn >= 0)
++    close(stm->conn);
++  stm->conn = -1;
++}
++
++static int
++open_ring(cubeb_stream* stm)
++{
++  size_t bytes = kHeaderBytes + (size_t)kSlots * (sizeof(uint32_t) + kStride);
++  size_t map_bytes = (bytes + 4095) & ~(size_t)4095;
++  int memfd = memfd_create("kanso-ring", MFD_CLOEXEC);
++  if (memfd < 0)
++    return -1;
++  if (ftruncate(memfd, (off_t)map_bytes) != 0) {
++    close(memfd);
++    return -1;
++  }
++  void* map = mmap(nullptr, map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED,
++                   memfd, 0);
++  if (map == MAP_FAILED) {
++    close(memfd);
++    return -1;
++  }
++  int wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
++  if (wake < 0) {
++    munmap(map, map_bytes);
++    close(memfd);
++    return -1;
++  }
++  RingHeader* header = static_cast<RingHeader*>(map);
++  header->write.store(0, std::memory_order_relaxed);
++  header->read.store(0, std::memory_order_relaxed);
++  header->slots = kSlots;
++  header->stride = kStride;
++  stm->memfd = memfd;
++  stm->eventfd = wake;
++  stm->map = map;
++  stm->map_bytes = map_bytes;
++  return 0;
++}
++
++static int
++publish_slot(cubeb_stream* stm, const int16_t* frames)
++{
++  RingHeader* header = static_cast<RingHeader*>(stm->map);
++  uint32_t windex = header->write.load(std::memory_order_relaxed);
++  uint32_t rindex = header->read.load(std::memory_order_acquire);
++  if (windex - rindex >= kSlots)
++    return -1;
++  uint8_t* slot = static_cast<uint8_t*>(stm->map) + kHeaderBytes
++                  + (size_t)(windex % kSlots) * (sizeof(uint32_t) + kStride);
++  uint32_t stored = kStride;
++  memcpy(slot, &stored, sizeof(stored));
++  memcpy(slot + sizeof(stored), frames, kStride);
++  header->write.store(windex + 1, std::memory_order_release);
++  uint64_t one = 1;
++  if (::write(stm->eventfd, &one, sizeof(one)) < 0 && errno != EAGAIN)
++    return -1;
++  return 0;
++}
++
++static int
++ring_has_space(cubeb_stream* stm)
++{
++  RingHeader* header = static_cast<RingHeader*>(stm->map);
++  uint32_t write = header->write.load(std::memory_order_relaxed);
++  uint32_t read = header->read.load(std::memory_order_acquire);
++  return write - read < kSlots;
++}
++
++static void
++sample_at(const cubeb_stream* stm, const void* src, long index, float* left,
++          float* right)
++{
++  float volume = stm->volume.load(std::memory_order_relaxed);
++  float l;
++  float r;
++  if (stm->format == CUBEB_SAMPLE_FLOAT32NE) {
++    const float* in = static_cast<const float*>(src);
++    l = in[index * stm->channels];
++    r = stm->channels > 1 ? in[index * stm->channels + 1] : l;
++    if (stm->channels > 2) {
++      float extra = 0.f;
++      for (uint32_t c = 2; c < stm->channels; c++)
++        extra += in[index * stm->channels + c];
++      l += extra / (float)(stm->channels - 2);
++      r += extra / (float)(stm->channels - 2);
++    }
++  } else {
++    const int16_t* in = static_cast<const int16_t*>(src);
++    l = in[index * stm->channels] / 32768.f;
++    r = stm->channels > 1 ? in[index * stm->channels + 1] / 32768.f : l;
++  }
++  *left = l * volume;
++  *right = r * volume;
++}
++
++// 1: a full slot was published. 0: the callback drained. -1: error.
++static int
++fill_slot(cubeb_stream* stm)
++{
++  int16_t slot[kFrames * kOutChannels];
++  memset(slot, 0, sizeof(slot));
++  long asked = (long)kFrames;
++  if (stm->rate != kRate) {
++    double step = (double)stm->rate / (double)kRate;
++    asked = (long)(kFrames * step) + 2;
++    if (asked > (long)stm->scratch_frames)
++      asked = (long)stm->scratch_frames;
++  }
++  long got = stm->data_cb(stm, stm->user_ptr, nullptr, stm->scratch, asked);
++  if (got < 0)
++    return -1;
++  if (got == 0)
++    return 0;
++
++  if (stm->rate == kRate) {
++    long use = got < (long)kFrames ? got : (long)kFrames;
++    for (long i = 0; i < use; i++) {
++      float l;
++      float r;
++      sample_at(stm, stm->scratch, i, &l, &r);
++      slot[i * 2] = clamp_i16(l);
++      slot[i * 2 + 1] = clamp_i16(r);
++    }
++    if (publish_slot(stm, slot) != 0)
++      return -1;
++    return got < asked ? 0 : 1;
++  }
++
++  // Linear resample onto 48 kHz. pending holds stereo frames.
++  // Leftover source frames stay there so the next slot keeps the phase.
++  uint32_t frames_now = stm->pending_count + (uint32_t)got;
++  float* block = (float*)realloc(stm->pending, (size_t)frames_now * 2 * sizeof(float));
++  if (block == nullptr)
++    return -1;
++  stm->pending = block;
++  for (long i = 0; i < got; i++) {
++    float l;
++    float r;
++    sample_at(stm, stm->scratch, i, &l, &r);
++    uint32_t at = stm->pending_count + (uint32_t)i;
++    stm->pending[at * 2] = l;
++    stm->pending[at * 2 + 1] = r;
++  }
++  stm->pending_count = frames_now;
++
++  double step = (double)stm->rate / (double)kRate;
++  uint32_t produced = 0;
++  while (produced < kFrames && stm->pending_read + 1 < stm->pending_count) {
++    float l0 = stm->pending[stm->pending_read * 2];
++    float r0 = stm->pending[stm->pending_read * 2 + 1];
++    float l1 = stm->pending[(stm->pending_read + 1) * 2];
++    float r1 = stm->pending[(stm->pending_read + 1) * 2 + 1];
++    float frac = (float)stm->resample_frac;
++    slot[produced * 2] = clamp_i16(l0 + (l1 - l0) * frac);
++    slot[produced * 2 + 1] = clamp_i16(r0 + (r1 - r0) * frac);
++    produced++;
++    stm->resample_frac += step;
++    while (stm->resample_frac >= 1.0
++           && stm->pending_read + 1 < stm->pending_count) {
++      stm->resample_frac -= 1.0;
++      stm->pending_read++;
++    }
++  }
++  if (stm->pending_read > 0) {
++    uint32_t left = stm->pending_count - stm->pending_read;
++    memmove(stm->pending, stm->pending + stm->pending_read * 2,
++            (size_t)left * 2 * sizeof(float));
++    stm->pending_count = left;
++    stm->pending_read = 0;
++  }
++  if (produced < kFrames && got == asked)
++    return 1;
++  if (produced == 0)
++    return 0;
++  if (publish_slot(stm, slot) != 0)
++    return -1;
++  return got < asked ? 0 : 1;
++}
++
++static void*
++render_thread(void* arg)
++{
++  cubeb_stream* stm = static_cast<cubeb_stream*>(arg);
++  if (stm->state_cb)
++    stm->state_cb(stm, stm->user_ptr, CUBEB_STATE_STARTED);
++  while (stm->running.load(std::memory_order_acquire)) {
++    if (!ring_has_space(stm)) {
++      usleep(2000);
++      continue;
++    }
++    int filled = fill_slot(stm);
++    if (filled < 0) {
++      if (stm->state_cb)
++        stm->state_cb(stm, stm->user_ptr, CUBEB_STATE_ERROR);
++      break;
++    }
++    if (filled == 0) {
++      if (stm->state_cb)
++        stm->state_cb(stm, stm->user_ptr, CUBEB_STATE_DRAINED);
++      break;
++    }
++  }
++  stm->running.store(0, std::memory_order_release);
++  return nullptr;
++}
++
++static char const*
++kanso_get_backend_id(cubeb* context)
++{
++  (void)context;
++  return "kanso";
++}
++
++static int
++kanso_get_max_channel_count(cubeb* context, uint32_t* max_channels)
++{
++  (void)context;
++  *max_channels = kOutChannels;
++  return CUBEB_OK;
++}
++
++static int
++kanso_get_min_latency(cubeb* context, cubeb_stream_params params,
++                      uint32_t* latency_frames)
++{
++  (void)context;
++  (void)params;
++  *latency_frames = kFrames;
++  return CUBEB_OK;
++}
++
++static int
++kanso_get_preferred_sample_rate(cubeb* context, uint32_t* rate)
++{
++  (void)context;
++  *rate = kRate;
++  return CUBEB_OK;
++}
++
++static int
++kanso_get_supported_input_processing_params(
++    cubeb* context, cubeb_input_processing_params* params)
++{
++  (void)context;
++  (void)params;
++  return CUBEB_ERROR_NOT_SUPPORTED;
++}
++
++static void
++kanso_destroy(cubeb* context)
++{
++  free(context);
++}
++
++static int
++kanso_stream_init(cubeb* context, cubeb_stream** stream, char const* stream_name,
++                  cubeb_devid input_device, cubeb_stream_params* input_params,
++                  cubeb_devid output_device, cubeb_stream_params* output_params,
++                  unsigned int latency_frames, cubeb_data_callback data_callback,
++                  cubeb_state_callback state_callback, void* user_ptr)
++{
++  (void)stream_name;
++  (void)input_device;
++  (void)output_device;
++  (void)latency_frames;
++  if (input_params != nullptr) {
++    fprintf(stderr, "cubeb_kanso: capture is not supported\n");
++    return CUBEB_ERROR_NOT_SUPPORTED;
++  }
++  if (output_params == nullptr || data_callback == nullptr)
++    return CUBEB_ERROR_INVALID_PARAMETER;
++  if (output_params->channels < 1 || output_params->channels > kMaxInChannels)
++    return CUBEB_ERROR_INVALID_FORMAT;
++  if (output_params->format != CUBEB_SAMPLE_FLOAT32NE
++      && output_params->format != CUBEB_SAMPLE_S16NE)
++    return CUBEB_ERROR_INVALID_FORMAT;
++  if (output_params->rate < 1000 || output_params->rate > 192000)
++    return CUBEB_ERROR_INVALID_FORMAT;
++
++  cubeb_stream* stm = new (std::nothrow) cubeb_stream();
++  if (stm == nullptr)
++    return CUBEB_ERROR;
++  stm->context = context;
++  stm->user_ptr = user_ptr;
++  stm->data_cb = data_callback;
++  stm->state_cb = state_callback;
++  stm->thread_started = 0;
++  stm->running.store(0, std::memory_order_relaxed);
++  stm->volume.store(1.f, std::memory_order_relaxed);
++  stm->rate = output_params->rate;
++  stm->channels = output_params->channels;
++  stm->format = output_params->format;
++  stm->conn = -1;
++  stm->memfd = -1;
++  stm->eventfd = -1;
++  stm->map = nullptr;
++  stm->map_bytes = 0;
++  stm->scratch = nullptr;
++  stm->pending = nullptr;
++  stm->pending_count = 0;
++  stm->pending_read = 0;
++  stm->resample_frac = 0;
++
++  double step = stm->rate == kRate ? 1.0 : (double)stm->rate / (double)kRate;
++  stm->scratch_frames = (size_t)(kFrames * step) + 4;
++  if (stm->scratch_frames < kFrames)
++    stm->scratch_frames = kFrames;
++  size_t sample_bytes = stm->format == CUBEB_SAMPLE_FLOAT32NE
++                            ? sizeof(float)
++                            : sizeof(int16_t);
++  stm->scratch = calloc(stm->scratch_frames, stm->channels * sample_bytes);
++  if (stm->scratch == nullptr || open_ring(stm) != 0) {
++    close_ring(stm);
++    free(stm->scratch);
++    delete stm;
++    return CUBEB_ERROR;
++  }
++
++  Hello hello;
++  memset(&hello, 0, sizeof(hello));
++  hello.magic = kMagic;
++  hello.source = 0;
++  hello.stride = kStride;
++  hello.slots = kSlots;
++  hello.rate = kRate;
++  hello.channels = kOutChannels;
++  int conn = connect_mixer();
++  if (conn < 0 || send_hello(conn, &hello, stm->memfd, stm->eventfd) != 0) {
++    fprintf(stderr, "cubeb_kanso: mixer connect failed\n");
++    if (conn >= 0)
++      close(conn);
++    close_ring(stm);
++    free(stm->scratch);
++    delete stm;
++    return CUBEB_ERROR;
++  }
++  stm->conn = conn;
++  *stream = stm;
++  return CUBEB_OK;
++}
++
++static void
++kanso_stream_stop_internal(cubeb_stream* stm)
++{
++  stm->running.store(0, std::memory_order_release);
++  if (stm->thread_started) {
++    pthread_join(stm->thread, nullptr);
++    stm->thread_started = 0;
++  }
++}
++
++static void
++kanso_stream_destroy(cubeb_stream* stm)
++{
++  kanso_stream_stop_internal(stm);
++  close_ring(stm);
++  free(stm->scratch);
++  free(stm->pending);
++  delete stm;
++}
++
++static int
++kanso_stream_start(cubeb_stream* stm)
++{
++  if (stm->thread_started)
++    return CUBEB_ERROR;
++  stm->running.store(1, std::memory_order_release);
++  if (pthread_create(&stm->thread, nullptr, render_thread, stm) != 0) {
++    stm->running.store(0, std::memory_order_relaxed);
++    return CUBEB_ERROR;
++  }
++  stm->thread_started = 1;
++  return CUBEB_OK;
++}
++
++static int
++kanso_stream_stop(cubeb_stream* stm)
++{
++  int was_running = stm->running.load(std::memory_order_acquire);
++  kanso_stream_stop_internal(stm);
++  if (was_running && stm->state_cb)
++    stm->state_cb(stm, stm->user_ptr, CUBEB_STATE_STOPPED);
++  return CUBEB_OK;
++}
++
++static int
++kanso_stream_get_position(cubeb_stream* stm, uint64_t* position)
++{
++  if (stm->map == nullptr)
++    return CUBEB_ERROR;
++  RingHeader* header = static_cast<RingHeader*>(stm->map);
++  uint32_t read = header->read.load(std::memory_order_acquire);
++  uint64_t device_frames = (uint64_t)read * kFrames;
++  *position = device_frames * stm->rate / kRate;
++  return CUBEB_OK;
++}
++
++static int
++kanso_stream_get_latency(cubeb_stream* stm, uint32_t* latency)
++{
++  if (stm->map == nullptr)
++    return CUBEB_ERROR;
++  RingHeader* header = static_cast<RingHeader*>(stm->map);
++  uint32_t write = header->write.load(std::memory_order_acquire);
++  uint32_t read = header->read.load(std::memory_order_acquire);
++  uint32_t queued = (write - read) * kFrames;
++  if (queued == 0)
++    queued = kFrames;
++  *latency = queued;
++  return CUBEB_OK;
++}
++
++static int
++kanso_stream_set_volume(cubeb_stream* stm, float volume)
++{
++  if (volume < 0.f)
++    volume = 0.f;
++  if (volume > 1.f)
++    volume = 1.f;
++  stm->volume.store(volume, std::memory_order_relaxed);
++  return CUBEB_OK;
++}
++
++static struct cubeb_ops const kanso_ops = {
++    .init = nullptr,
++    .get_backend_id = kanso_get_backend_id,
++    .get_max_channel_count = kanso_get_max_channel_count,
++    .get_min_latency = kanso_get_min_latency,
++    .get_preferred_sample_rate = kanso_get_preferred_sample_rate,
++    .get_supported_input_processing_params =
++        kanso_get_supported_input_processing_params,
++    .enumerate_devices = nullptr,
++    .device_collection_destroy = nullptr,
++    .destroy = kanso_destroy,
++    .stream_init = kanso_stream_init,
++    .stream_destroy = kanso_stream_destroy,
++    .stream_start = kanso_stream_start,
++    .stream_stop = kanso_stream_stop,
++    .stream_get_position = kanso_stream_get_position,
++    .stream_get_latency = kanso_stream_get_latency,
++    .stream_get_input_latency = nullptr,
++    .stream_set_volume = kanso_stream_set_volume,
++    .stream_set_name = nullptr,
++    .stream_get_current_device = nullptr,
++    .stream_set_input_mute = nullptr,
++    .stream_set_input_processing_params = nullptr,
++    .stream_device_destroy = nullptr,
++    .stream_register_device_changed_callback = nullptr,
++    .register_device_collection_changed = nullptr};
++
++extern "C" int
++kanso_init(cubeb** context, char const* context_name);
++
++int
++kanso_init(cubeb** context, char const* context_name)
++{
++  (void)context_name;
++  cubeb* ctx = (cubeb*)calloc(1, sizeof(*ctx));
++  if (ctx == nullptr)
++    return CUBEB_ERROR;
++  ctx->ops = &kanso_ops;
++  *context = ctx;
++  return CUBEB_OK;
++}
+diff --git a/media/libcubeb/src/moz.build b/media/libcubeb/src/moz.build
+--- a/media/libcubeb/src/moz.build
++++ b/media/libcubeb/src/moz.build
+@@ -20,6 +20,12 @@ if CONFIG['MOZ_ALSA']:
+     ]
+     DEFINES['USE_ALSA'] = True
+ 
++if CONFIG['MOZ_KANSO']:
++    SOURCES += [
++        'cubeb_kanso.cpp',
++    ]
++    DEFINES['USE_KANSO'] = True
++
+ if CONFIG['MOZ_SUNAUDIO']:
+     SOURCES += [
+         'cubeb_sun.c',
+diff --git a/toolkit/moz.configure b/toolkit/moz.configure
+--- a/toolkit/moz.configure
++++ b/toolkit/moz.configure
+@@ -293,6 +293,7 @@ option(
+         "sndio",
+         "sunaudio",
+         "wasapi",
++        "kanso",
+     ),
+     default=audio_backends_default,
+     help="{Enable|Disable} various cubeb backends",
+@@ -410,6 +411,16 @@ set_config("MOZ_SUNAUDIO", imply_sunaudio, when="--enable-audio-backends")
+ 
+ set_config("MOZ_WASAPI", imply_wasapi, when="--enable-audio-backends")
+ 
++
++@depends("--enable-audio-backends", target)
++def imply_kanso(values, target):
++    if any("kanso" in value for value in values) and target.kernel != "Linux":
++        die("Cannot enable the Kanso mixer backend on %s", target.os)
++    return any("kanso" in value for value in values) or None
++
++
++set_config("MOZ_KANSO", imply_kanso, when="--enable-audio-backends")
++
+ # ALSA cubeb backend
+ # ==============================================================
+ option(
