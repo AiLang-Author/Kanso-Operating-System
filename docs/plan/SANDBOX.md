@@ -265,6 +265,132 @@ When a link from a jailed app misbehaves:
 Tests: `RosterLaunch.OpenUrlReachesPreferredApp` and
 `RosterLaunch.OpenUrlRefusesOtherText` run a real registrar.
 
+## Audio
+
+Playback and the microphone are two sockets. A playback connection
+cannot become a capture connection. This section is the step 4 design.
+No capture code follows it until the permission design is reviewed.
+
+What a jail can reach:
+
+- Playback is the mixer socket from the cubeb brief
+  (`\0kanso/system/service/media_rings`). The jail shares the network
+  namespace, so the abstract socket is reachable the same way the
+  registrar socket is. jaild adds no bind for it.
+- The microphone, once this design is implemented, is a second abstract
+  socket, `\0kanso/system/service/media_capture`. Same reachability, no
+  new bind.
+- The jail has no `/dev/snd`, no PipeWire socket, and no ALSA config.
+  The mixer is the only process that opens PipeWire. It already opens
+  `kanso-capture` in `PipeWireBackend.cpp` and drops those buffers.
+  Capture will keep that stream and hand the buffers to granted apps.
+
+An app hears the microphone only when all three of these are true:
+
+1. The app holds a microphone grant in `capabilities`, next to its
+   other sandbox grants.
+2. Iceweasel's own getUserMedia prompt allowed that site or call.
+   `media.navigator.enabled` stays on. Kanso does not replace that
+   prompt.
+3. While any capture connection is open, the Deskbar shows a
+   microphone indicator. Media
+   (`application/x-vnd.Kanso-Media`) lists which app is listening.
+   The last close removes the indicator.
+
+### The grant
+
+One row, the same four columns `Cap_Grant` already inserts:
+
+| principal | object_kind | object | verb |
+| --- | --- | --- | --- |
+| `iceweasel` | `device` | `microphone` | `capture` |
+
+`Cap_Check` matches `object_kind` other than `path_prefix` exactly, so
+this row is a yes or no, not a path prefix. The seed goes in
+`Schema.ailang` beside the other `iceweasel` grants, and in
+`Setup_Finish` so an account that already finished setup still receives
+it. `Cap_Grant` is `ON CONFLICT DO NOTHING`. Mail Hound gets no row.
+An app without the row is refused.
+
+The switch that turns the grant off lives in Media, on the same window
+that already shows the input line. FileTypes stays a MIME window.
+Iceweasel's own prompt stays the per-site question. Media calls
+`Cap_Revoke` through `CapabilitiesAPI` for
+`("iceweasel", "device", "microphone", "capture")`, then tells the
+mixer to drop that app's open capture. The mixer does not learn the
+revoke by polling.
+
+### Who is asking
+
+The capture hello carries format only: 48 kHz, int16, 1 or 2 channels,
+one stream. It carries no app name, no signature, and no grant.
+
+On accept the mixer reads `SO_PEERCRED`. The mixer runs as root, so
+`cred.pid` is the host pid. The peer uid must be root or the session
+uid in `/run/kanso/active-uid`. Anyone else is closed.
+
+The principal comes from records made at launch:
+
+- jaild places the jail in
+  `/sys/fs/cgroup/kanso/session-<uid>/jail-<catalog-id>-<n>`. The
+  mixer reads `/proc/<pid>/cgroup`. A `jail-<catalog-id>-` component
+  is the principal (`iceweasel`). The jailed process has no
+  capability to write another cgroup's `cgroup.procs`, so it cannot
+  pick a different catalog id. Content processes and the audio
+  process stay in that cgroup, so they resolve to the same principal.
+- A process whose cgroup has no `jail-` component is unjailed. The
+  mixer asks the registrar for `RosterAppInfo` of that team. A team
+  id is the host pid. The signature is the one the registrar stored
+  when the app registered, not a string from the hello. That
+  signature is the principal.
+
+`Cap_Check(principal, "device", "microphone", "capture")` must return
+1. Otherwise the mixer closes the socket and logs one line,
+`media_presenter: capture refused`, with the principal. A missing
+registrar entry is a refusal, not a fallback to a name the peer sent.
+
+### The socket and the clock
+
+`\0kanso/system/service/media_capture` uses the same system-service
+listen as playback. It is not `kanso/<uid>/...`. The playback socket
+rejects a capture hello. The capture socket rejects a playback hello.
+
+One connection is one stream. The format is mono or stereo int16 at
+48 kHz. Anything else closes the connection. The mixer downmixes its
+stereo capture to mono when the hello asks for one channel.
+
+WebRTC opens one cubeb stream with input and output. The Kanso backend
+will own both sockets for that stream. The shared clock is the mixer's
+playback position, the frames `kanso-playback` has consumed. Capture
+frames are stamped with that position when they are dequeued. The
+capture PipeWire stream does not keep a second clock.
+
+### What the user sees, and revoke
+
+The mixer sends one message when the set of open captures changes.
+Deskbar shows the indicator when the set is not empty. Media shows
+the principals. Both are display. The grant check does not depend on
+either window being open.
+
+Revoke is a line on the capture socket, not a new service. Media
+connects, the mixer resolves Media the same way it resolves any peer,
+and it accepts `REVOKE <principal>` only from
+`application/x-vnd.Kanso-Media`. It closes every capture connection
+whose principal matches, then closes Media's connection without
+giving Media a ring. The listening app's stream errors. Gecko still
+believes the site permission until the user changes that too. The
+system grant is already gone, so a new hello from that app is refused.
+
+### Done, when this is built
+
+- A Jitsi test call sends voice from a mic on the ALC889 front or
+  rear input (`cap:0:0` through `cap:0:2`). The Deskbar indicator is
+  visible for the length of the call. `pw-link` shows `kanso-capture`
+  and no Iceweasel PipeWire client.
+- Turning the grant off in Media ends that capture at once.
+- Mail Hound, and any other app with no row, is refused, with one
+  log line.
+
 ## Firefox's own sandbox (J4)
 
 Firefox separates its content processes with user namespaces and

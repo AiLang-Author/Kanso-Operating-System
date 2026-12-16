@@ -96,8 +96,8 @@ Every app's sound takes one path: **app → mixer → output.**
 
 ### 4. The microphone, as a permission
 
-**Design first.** Write the design into `docs/plan/SANDBOX.md` and stop for
-Claude's review before writing code. It must cover:
+**Design, written. No capture code until it is reviewed.** The design
+is `docs/plan/SANDBOX.md`, section "Audio". It covers:
 
 - **Where the mic comes from.** The mixer already opens a PipeWire capture
   stream (`kanso-capture` in `PipeWireBackend.cpp`) and drops the buffers.
