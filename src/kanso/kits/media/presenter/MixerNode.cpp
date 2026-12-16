@@ -1,4 +1,5 @@
 #include "MixerNode.h"
+#include "PipeWireBackend.h"
 
 #include <Buffer.h>
 #include <ParameterWeb.h>
@@ -157,7 +158,10 @@ MixerNode::GetLatencyFor(const media_destination& forWhom, bigtime_t* latency,
 	(void)forWhom;
 	if (latency == NULL || timesource == NULL)
 		return B_BAD_VALUE;
-	*latency = 20000;
+	// PipeWire's measured delay once playback runs; one 256-frame mix
+	// period (5.3 ms) before the first playback callback.
+	bigtime_t measured = pw_output_latency();
+	*latency = measured > 0 ? measured : 5333;
 	*timesource = TimeSource() != NULL ? TimeSource()->ID() : 0;
 	return B_OK;
 }

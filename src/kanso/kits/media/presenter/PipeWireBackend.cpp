@@ -27,6 +27,23 @@ struct PwBackend {
 
 namespace {
 
+int64_t gOutputLatencyUs = 0;
+
+// time.delay is in ticks of time.rate (seconds = ticks * num / denom).
+// time.buffered and the period are frames at the stream's 48 kHz.
+int64_t
+measured_latency(const pw_time& time, uint32_t periodFrames)
+{
+	int64_t latency = 0;
+	if (time.rate.denom != 0 && time.delay > 0) {
+		latency = time.delay * (int64_t)time.rate.num * 1000000
+			/ (int64_t)time.rate.denom;
+	}
+	int64_t frames = (int64_t)periodFrames + (int64_t)time.buffered;
+	latency += frames * 1000000 / 48000;
+	return latency;
+}
+
 void
 on_core_error(void* userdata, uint32_t id, int seq, int res,
 	const char* message)
@@ -89,6 +106,8 @@ on_playback(void* userdata)
 		if (position < 0)
 			position = 0;
 		backend->position = (uint32_t)position;
+		__atomic_store_n(&gOutputLatencyUs, measured_latency(time, frames),
+			__ATOMIC_RELAXED);
 		if (backend->clock != NULL)
 			backend->clock(backend->position, rate, backend->cookie);
 	}
@@ -241,6 +260,13 @@ pw_backend_lost(PwBackend* backend)
 		|| __atomic_load_n(&backend->lost, __ATOMIC_ACQUIRE) != 0;
 }
 
+
+int64_t
+pw_output_latency()
+{
+	return __atomic_load_n(&gOutputLatencyUs, __ATOMIC_RELAXED);
+}
+
 }  // namespace media
 }  // namespace kanso
 
@@ -275,6 +301,12 @@ pw_backend_lost(PwBackend* backend)
 {
 	(void)backend;
 	return true;
+}
+
+int64_t
+pw_output_latency()
+{
+	return 0;
 }
 
 }  // namespace media
