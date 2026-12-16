@@ -1,6 +1,7 @@
-// Media preferences. Lists every output the policy published, shows
-// whether the choice is automatic, and writes an override the policy
-// keeps. Master is the system mix. Each output has its own hardware level.
+// Media preferences. Lists the outputs the policy published (HDMI/DP only
+// where a display is attached), shows whether the choice is automatic, and
+// writes an override the policy keeps. Master is the system mix. Each output
+// has its own hardware level.
 #include "AudioRoute.h"
 
 #include <Application.h>
@@ -113,6 +114,7 @@ public:
 	{
 		memset(fOut, 0, sizeof(fOut));
 		memset(fShown, 0, sizeof(fShown));
+		memset(fCatalogIndex, 0, sizeof(fCatalogIndex));
 		fStatus = new BStringView(BRect(12, 8, 540, 26), "status",
 			"No outputs yet");
 		AddChild(fStatus);
@@ -121,9 +123,12 @@ public:
 		AddChild(fInput);
 		fPorts = new BStringView(BRect(12, 48, 540, 66), "ports", "");
 		AddChild(fPorts);
-		fList = new BListView(BRect(12, 72, 540, 200), "outputs");
+		fList = new BListView(BRect(0, 0, 456, 124), "outputs");
 		fList->SetSelectionMessage(new BMessage(kSelection));
-		AddChild(fList);
+		BScrollView* listScroll = new BScrollView("outputscroll", fList,
+			B_FOLLOW_LEFT_TOP, 0, false, true, B_FANCY_BORDER);
+		listScroll->MoveTo(12, 72);
+		AddChild(listScroll);
 		AddChild(new BButton(BRect(12, 208, 180, 236), "use",
 			"Use this output", new BMessage(kUseThis)));
 		AddChild(new BButton(BRect(192, 208, 360, 236), "auto",
@@ -243,8 +248,10 @@ private:
 		for (int32 i = 0; i < fCount; i++) {
 			BMessage* msg = new BMessage(kOutVolume);
 			msg->AddString("id", fIds[i]);
-			const char* label = catalog.outputs[i].name[0] != '\0'
-				? catalog.outputs[i].name : fIds[i];
+			const kanso::media::RouteOutput* output
+				= &catalog.outputs[fCatalogIndex[i]];
+			const char* label = output->name[0] != '\0'
+				? output->name : fIds[i];
 			fOut[i] = new BSlider(BRect(4, y, 490, y + 48), "out", label,
 				msg, 0, 100);
 			int percent = percent_for(items, itemCount, fIds[i]);
@@ -388,6 +395,19 @@ private:
 		Reload();
 	}
 
+	// A graphics card exposes one HDMI/DP audio output per connector it could
+	// drive, six on an R9 290X. Only the ones with a display attached are
+	// outputs a person can use. An empty one stays listed while it is the
+	// choice or the saved override, so the state on screen matches the policy.
+	static bool Listed(const kanso::media::RouteOutput* output,
+		const kanso::media::RouteCatalog& catalog)
+	{
+		if (output->hdmiSlot < 0 || output->connected)
+			return true;
+		return strcmp(output->id, catalog.choice.id) == 0
+			|| strcmp(output->id, catalog.choice.overrideId) == 0;
+	}
+
 	void Reload()
 	{
 		char text[65536];
@@ -403,36 +423,52 @@ private:
 			itemCount = 0;
 
 		char nextIds[64][96];
+		char nextLabels[64][180];
+		int nextIndex[64];
 		int32 nextCount = 0;
-		while (fList->CountItems() > 0)
-			delete fList->RemoveItem((int32)0);
 		int32 select = -1;
 		for (int i = 0; i < catalog.count && nextCount < 64; i++) {
 			const kanso::media::RouteOutput* output = &catalog.outputs[i];
-			char label[180];
-			snprintf(label, sizeof(label), "%s%s%s", output->name,
+			if (!Listed(output, catalog))
+				continue;
+			snprintf(nextLabels[nextCount], sizeof(nextLabels[nextCount]),
+				"%s%s%s", output->name,
 				output->connected ? "" : " (unplugged)",
 				output->takesAudio ? "" : ", no audio");
-			fList->AddItem(new BStringItem(label));
 			snprintf(nextIds[nextCount], sizeof(nextIds[nextCount]), "%s",
 				output->id);
+			nextIndex[nextCount] = i;
 			if (strcmp(output->id, catalog.choice.id) == 0)
 				select = nextCount;
 			nextCount++;
 		}
-		if (select >= 0)
-			fList->Select(select);
 
 		bool same = nextCount == fCount;
-		if (same) {
-			for (int32 i = 0; i < nextCount; i++) {
-				if (strcmp(nextIds[i], fIds[i]) != 0)
-					same = false;
-			}
+		for (int32 i = 0; same && i < nextCount; i++) {
+			if (strcmp(nextIds[i], fIds[i]) != 0)
+				same = false;
+		}
+		bool sameText = same && nextCount == fList->CountItems();
+		for (int32 i = 0; sameText && i < nextCount; i++) {
+			BStringItem* item = static_cast<BStringItem*>(fList->ItemAt(i));
+			if (item == NULL || strcmp(item->Text(), nextLabels[i]) != 0)
+				sameText = false;
+		}
+		// The list is rebuilt only when its rows change, so a row the user
+		// selected stays selected until they press a button.
+		if (!sameText) {
+			while (fList->CountItems() > 0)
+				delete fList->RemoveItem((int32)0);
+			for (int32 i = 0; i < nextCount; i++)
+				fList->AddItem(new BStringItem(nextLabels[i]));
+			if (select >= 0)
+				fList->Select(select);
 		}
 		fCount = nextCount;
-		for (int32 i = 0; i < fCount; i++)
+		for (int32 i = 0; i < fCount; i++) {
 			snprintf(fIds[i], sizeof(fIds[i]), "%s", nextIds[i]);
+			fCatalogIndex[i] = nextIndex[i];
+		}
 
 		if (catalog.count == 0) {
 			fStatus->SetText("No outputs yet");
@@ -471,6 +507,7 @@ private:
 	BSlider*		fVolume;
 	BSlider*		fOut[64];
 	char			fIds[64][96];
+	int				fCatalogIndex[64];
 	int				fShown[64];
 	int32			fCount;
 	int				fShownMaster;
