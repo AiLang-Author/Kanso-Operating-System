@@ -79,6 +79,12 @@ ifeq ($(BR2_PACKAGE_LIBSOLV),y)
 KANSO_DEPENDENCIES += libsolv
 endif
 
+# kpac links zstd and libcrypto, which the kits already require.
+# kpac-activate also links libpq.
+ifeq ($(BR2_PACKAGE_POSTGRESQL),y)
+KANSO_DEPENDENCIES += postgresql
+endif
+
 ifeq ($(BR2_PACKAGE_KANSO_TESTS),y)
 KANSO_DEPENDENCIES += gtest
 KANSO_CONF_OPTS += -DKANSO_BUILD_TESTS=ON

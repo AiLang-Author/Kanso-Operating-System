@@ -88,6 +88,8 @@ put "$BUILD/src/kanso/tools/kanso-jaild" /usr/lib/kanso/kanso-jaild
 put "$BUILD/src/kanso/tools/kanso-jailprobe" /usr/lib/kanso/jailprobe/kanso-jailprobe
 put "$BUILD/src/kanso/tools/kanso-jailrun" /usr/bin/kanso-jailrun
 put "$BUILD/src/kanso/tools/kanso-dev" /usr/bin/kanso-dev
+put "$BUILD/src/kanso/tools/kpac/kpac" /usr/bin/kpac
+put "$BUILD/src/kanso/tools/kpac-activate/kpac-activate" /usr/bin/kpac-activate
 put "$BUILD/src/kanso/kits/media/media_tone" /usr/bin/media_tone
 
 # Iceweasel ESR (G33). The engine is built outside cmake, into

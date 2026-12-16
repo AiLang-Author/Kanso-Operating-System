@@ -40,6 +40,17 @@ if [ "$kind" = "usb" ] || [ "$kind" = "installed" ]; then
 	fi
 fi
 
+# KPac activation. Root listens on the abstract socket \0kanso/kpac.
+# Not an Init unit. The helper does not return and does not daemonize,
+# so detach it from this script's wait.
+if [ -x /usr/bin/kpac-activate ]; then
+	mkdir -p /var/log/kanso || true
+	(
+		setsid /usr/bin/kpac-activate --helper \
+			>>/var/log/kanso/kpac-helper.log 2>&1 </dev/null &
+	) || echo "kanso-boot: kpac helper failed" >/dev/console
+fi
+
 # USB ethernet can show up after the root is mounted.
 nic=""
 i=0
