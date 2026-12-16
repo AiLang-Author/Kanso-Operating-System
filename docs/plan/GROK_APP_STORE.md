@@ -11,6 +11,10 @@ decides trust.
 Signature `application/x-vnd.Kanso-Depot`, Deskbar section `Applications`,
 menu name `Depot`, binary `/usr/bin/Depot`. Ships in the image.
 
+The user-visible name may change to "App Store" later. Keep it in one
+place: the rdef's app name and one string constant the window title and
+messages use. The signature and binary name stay `Depot`.
+
 ## Prerequisites
 
 - `kpac sign` and the signature check in `kpac-activate` (status 11),
@@ -44,8 +48,8 @@ only `kanso_base` (see "Dependencies").
 
 `V`, the OS version, comes from `/etc/os-release` `VERSION_ID` in the
 image. It must be the same string as the depot's release row and its
-directory. Proposed: `2026.4`, the `kanso_base` version every KPac already
-requires. Ask the user before choosing.
+directory. Decided 2026-12-16: `2026.4`, the `kanso_base` version every
+KPac already requires. The image sets `VERSION_ID=2026.4`.
 
 ## The work, in order
 
