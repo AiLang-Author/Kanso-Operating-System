@@ -283,6 +283,15 @@ What a jail can reach:
 - The jail has no `/dev/snd`, no PipeWire socket, and no ALSA config.
   The mixer is the only process that opens PipeWire. Apps never do.
 
+That is what `kanso-jaild.cpp` does. The worker unshares `CLONE_NEWPID`,
+`CLONE_NEWIPC`, and `CLONE_NEWUTS`. `CLONE_NEWNET` is only in the
+seccomp deny list, so the jail stays in the host network namespace and
+an abstract socket needs no bind. `BuildDev` mounts a tmpfs on `/dev`
+and binds `/dev/null`, `/dev/zero`, `/dev/random`, and `/dev/urandom`.
+`/run` in the jail is a fresh tmpfs that holds the session uid and the
+gate. Nothing there is a PipeWire socket or an ALSA configuration. No
+mount is added for playback.
+
 An app hears the microphone only when all three of these are true:
 
 1. The app holds a microphone grant in `capabilities`, next to its
