@@ -1696,7 +1696,9 @@ Function.FtK_ServeOnce {
         IfCondition GreaterThan(rc, 0) ThenBlock: {
             ur = RDMEM_16(pfd, 6)
             IfCondition NotEqual(ur, 0) ThenBlock: {
+                pb = FtProbe_Begin()
                 gone = FtK_Handle(FtK.users_fd, FtK.users_root)
+                FtProbe_End(RDMEM_32(FtK.inbuf, 4), pb)
                 IfCondition LessThan(gone, 0) ThenBlock: {
                     SystemCall(RkSys.SYS_CLOSE, FtK.users_fd, 0, 0)
                     FtK.users_fd = 0
@@ -1704,7 +1706,9 @@ Function.FtK_ServeOnce {
             }
             sr = RDMEM_16(pfd, 14)
             IfCondition NotEqual(sr, 0) ThenBlock: {
+                pb2 = FtProbe_Begin()
                 gone2 = FtK_Handle(FtK.shared_fd, FtK.shared_root)
+                FtProbe_End(RDMEM_32(FtK.inbuf, 4), pb2)
                 IfCondition LessThan(gone2, 0) ThenBlock: {
                     SystemCall(RkSys.SYS_CLOSE, FtK.shared_fd, 0, 0)
                     FtK.shared_fd = 0

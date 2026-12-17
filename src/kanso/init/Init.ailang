@@ -42,6 +42,7 @@ LibraryImport.PostgreSQL_Complete
 
 Import.Syscalls
 Import.Util
+Import.FtProbe
 Import.Seed
 Import.Control
 Import.FileTreeServe
