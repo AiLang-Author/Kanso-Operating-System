@@ -210,6 +210,69 @@ read_eld_file(kanso::media::RouteSnapshot* snap, int card, int pcm,
 	snap->eldCount++;
 }
 
+// A webcam mic shows up as a USB sound card. It is not a speaker.
+// Counting it would move playback off HDMI.
+bool
+card_has_playback(const char* cardName)
+{
+	char path[256];
+	snprintf(path, sizeof(path), "/proc/asound/%s", cardName);
+	DIR* cardDir = opendir(path);
+	if (cardDir == NULL)
+		return false;
+	bool playback = false;
+	struct dirent* child;
+	while ((child = readdir(cardDir)) != NULL) {
+		const char* name = child->d_name;
+		size_t len = strlen(name);
+		if (strncmp(name, "pcm", 3) == 0 && len > 3 && name[len - 1] == 'p') {
+			playback = true;
+			break;
+		}
+	}
+	closedir(cardDir);
+	return playback;
+}
+
+// USB video class 0x0e on the same device means this sound card is a
+// webcam. Those stay microphones even if the firmware also advertises
+// a playback endpoint.
+bool
+card_is_webcam(const char* cardName)
+{
+	char link[256];
+	snprintf(link, sizeof(link), "/sys/class/sound/%s/device", cardName);
+	char iface[512];
+	if (realpath(link, iface) == NULL)
+		return false;
+	char* slash = strrchr(iface, '/');
+	if (slash == NULL || slash == iface)
+		return false;
+	*slash = '\0';
+	DIR* dir = opendir(iface);
+	if (dir == NULL)
+		return false;
+	bool video = false;
+	struct dirent* ent;
+	while ((ent = readdir(dir)) != NULL) {
+		char clsPath[768];
+		snprintf(clsPath, sizeof(clsPath), "%s/%s/bInterfaceClass", iface,
+			ent->d_name);
+		FILE* file = fopen(clsPath, "r");
+		if (file == NULL)
+			continue;
+		unsigned value = 0;
+		int got = fscanf(file, "%x", &value);
+		fclose(file);
+		if (got == 1 && value == 0x0e) {
+			video = true;
+			break;
+		}
+	}
+	closedir(dir);
+	return video;
+}
+
 void
 read_proc(kanso::media::RouteSnapshot* snap)
 {
@@ -224,6 +287,8 @@ read_proc(kanso::media::RouteSnapshot* snap)
 		char path[256];
 		snprintf(path, sizeof(path), "/proc/asound/%s/usbid", ent->d_name);
 		if (access(path, F_OK) == 0
+			&& card_has_playback(ent->d_name)
+			&& !card_is_webcam(ent->d_name)
 			&& snap->usbCount < kanso::media::kRouteMaxUsb) {
 			kanso::media::RouteUsb* usb = &snap->usbs[snap->usbCount];
 			memset(usb, 0, sizeof(*usb));
