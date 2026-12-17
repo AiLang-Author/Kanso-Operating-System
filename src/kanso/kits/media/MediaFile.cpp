@@ -8,11 +8,18 @@
 
 #include <new>
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
+#include <Entry.h>
 #include <File.h>
 #include <MediaTrack.h>
+#include <Path.h>
 #include <Url.h>
 
 #include "MediaDebug.h"
@@ -22,12 +29,161 @@
 #include "MediaWriter.h"
 
 
+// Media bytes stay out of the file-tree VFS. That store rejects any read
+// whose end offset is past 1 MiB, and the player turns the error into a
+// silent buffer. The kernel mapping of the same path has the whole file.
+class MappedFileIO : public BPositionIO {
+public:
+	explicit MappedFileIO(const entry_ref* ref)
+		:
+		fData(NULL),
+		fLength(0),
+		fPosition(0),
+		fError(B_NO_INIT)
+	{
+		if (ref == NULL) {
+			fError = B_BAD_VALUE;
+			return;
+		}
+
+		BEntry entry(ref, true);
+		BPath path;
+		fError = entry.GetPath(&path);
+		if (fError != B_OK)
+			return;
+
+		int fd = ::open(path.Path(), O_RDONLY | O_CLOEXEC);
+		if (fd < 0) {
+			fError = io_status(errno);
+			return;
+		}
+
+		struct stat st;
+		if (fstat(fd, &st) != 0) {
+			fError = io_status(errno);
+			::close(fd);
+			return;
+		}
+		if (!S_ISREG(st.st_mode)) {
+			fError = B_IS_A_DIRECTORY;
+			::close(fd);
+			return;
+		}
+		if (st.st_size < 0) {
+			fError = B_FILE_ERROR;
+			::close(fd);
+			return;
+		}
+
+		fLength = st.st_size;
+		if (fLength == 0) {
+			::close(fd);
+			fError = B_OK;
+			return;
+		}
+
+		void* mapped = mmap(NULL, static_cast<size_t>(fLength), PROT_READ,
+			MAP_PRIVATE, fd, 0);
+		::close(fd);
+		if (mapped == MAP_FAILED) {
+			fError = io_status(errno);
+			fLength = 0;
+			return;
+		}
+		madvise(mapped, static_cast<size_t>(fLength), MADV_SEQUENTIAL);
+		fData = static_cast<uint8*>(mapped);
+		fError = B_OK;
+	}
+
+	~MappedFileIO()
+	{
+		if (fData != NULL)
+			munmap(fData, static_cast<size_t>(fLength));
+	}
+
+	status_t InitCheck() const
+	{
+		return fError;
+	}
+
+	ssize_t ReadAt(off_t position, void* buffer, size_t size)
+	{
+		if (fError != B_OK)
+			return fError;
+		if (buffer == NULL || position < 0)
+			return B_BAD_VALUE;
+		if (position >= fLength || size == 0)
+			return 0;
+		size_t have = static_cast<size_t>(fLength - position);
+		if (size > have)
+			size = have;
+		memcpy(buffer, fData + position, size);
+		return static_cast<ssize_t>(size);
+	}
+
+	ssize_t WriteAt(off_t position, const void* buffer, size_t size)
+	{
+		(void)position;
+		(void)buffer;
+		(void)size;
+		return B_NOT_ALLOWED;
+	}
+
+	off_t Seek(off_t position, uint32 seekMode)
+	{
+		switch (seekMode) {
+			case SEEK_SET:
+				fPosition = position;
+				break;
+			case SEEK_CUR:
+				fPosition += position;
+				break;
+			case SEEK_END:
+				fPosition = fLength + position;
+				break;
+			default:
+				return B_BAD_VALUE;
+		}
+		return fPosition;
+	}
+
+	off_t Position() const
+	{
+		return fPosition;
+	}
+
+private:
+	static status_t io_status(int err)
+	{
+		if (err == ENOENT)
+			return B_ENTRY_NOT_FOUND;
+		if (err == EACCES || err == EPERM)
+			return B_PERMISSION_DENIED;
+		if (err == ENOMEM)
+			return B_NO_MEMORY;
+		return B_FILE_ERROR;
+	}
+
+	uint8*		fData;
+	off_t		fLength;
+	off_t		fPosition;
+	status_t	fError;
+};
+
+
+static BDataIO*
+open_media_file(const entry_ref* ref)
+{
+	return new(std::nothrow) MappedFileIO(ref);
+}
+
+
 BMediaFile::BMediaFile(const entry_ref* ref)
 {
 	CALLED();
 	_Init();
 	fDeleteSource = true;
-	_InitReader(new(std::nothrow) BFile(ref, O_RDONLY));
+	_InitReader(open_media_file(ref));
 }
 
 
@@ -44,7 +200,7 @@ BMediaFile::BMediaFile(const entry_ref* ref, int32 flags)
 	CALLED();
 	_Init();
 	fDeleteSource = true;
-	_InitReader(new(std::nothrow) BFile(ref, O_RDONLY), NULL, flags);
+	_InitReader(open_media_file(ref), NULL, flags);
 }
 
 
@@ -125,7 +281,7 @@ BMediaFile::SetTo(const entry_ref* ref)
 
 	_UnInit();
 	fDeleteSource = true;
-	_InitReader(new(std::nothrow) BFile(ref, O_RDONLY));
+	_InitReader(open_media_file(ref));
 
 	return fErr;
 }
@@ -507,6 +663,11 @@ BMediaFile::_InitReader(BDataIO* source, const BUrl* url, int32 flags)
 
 	if (source == NULL)
 		_InitStreamer(*url, &source);
+	else
+		fSource = source;
+
+	if (MappedFileIO* mapped = dynamic_cast<MappedFileIO*>(source))
+		fErr = mapped->InitCheck();
 	else if (BFile* file = dynamic_cast<BFile*>(source))
 		fErr = file->InitCheck();
 

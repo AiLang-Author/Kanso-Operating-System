@@ -433,6 +433,28 @@ SharedBufferList::RemoveBuffer(BBuffer* buffer)
 /*!	Returns exactly \a bufferCount buffers from the group specified via its
 	\a groupReclaimSem if successful.
 */
+bool
+SharedBufferList::LookupArea(media_buffer_id id, area_id* area,
+	size_t* offset, size_t* size) const
+{
+	if (id <= 0 || area == NULL || offset == NULL || size == NULL)
+		return false;
+
+	for (int32 i = 0; i < fCount; i++) {
+		BBuffer* buffer = fInfos[i].buffer;
+		if (fInfos[i].id != id || buffer == NULL || buffer->fArea <= 0
+			|| buffer->fData == NULL) {
+			continue;
+		}
+		*area = buffer->fArea;
+		*offset = buffer->fOffset;
+		*size = buffer->fSize;
+		return true;
+	}
+	return false;
+}
+
+
 status_t
 SharedBufferList::GetBufferList(sem_id groupReclaimSem, int32 bufferCount,
 	BBuffer** buffers)

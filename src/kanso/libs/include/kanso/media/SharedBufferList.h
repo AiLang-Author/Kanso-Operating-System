@@ -49,6 +49,13 @@ public:
 			status_t					GetBufferList(sem_id groupReclaimSem,
 											int32 bufferCount,
 											BBuffer** buffers);
+
+			// Area of a buffer this team already registered. Does not lock:
+			// BBuffer's constructor calls it from AddBuffer, which holds the
+			// list lock.
+			bool						LookupArea(media_buffer_id id,
+											area_id* area, size_t* offset,
+											size_t* size) const;
 private:
 	struct _shared_buffer_info {
 		media_buffer_id			id;

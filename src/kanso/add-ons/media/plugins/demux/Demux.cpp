@@ -296,6 +296,19 @@ public:
 		return B_OK;
 	}
 
+	virtual status_t FindKeyFrame(void* cookie, uint32 flags, int64* frame,
+		bigtime_t* time)
+	{
+		// libavformat seeks by time. There is no separate keyframe index,
+		// so the requested position is the one Seek() will use.
+		(void)cookie;
+		if ((flags & B_MEDIA_SEEK_TO_FRAME) != 0)
+			return frame != NULL ? B_OK : B_BAD_VALUE;
+		if ((flags & B_MEDIA_SEEK_TO_TIME) != 0)
+			return time != NULL ? B_OK : B_BAD_VALUE;
+		return B_BAD_VALUE;
+	}
+
 	virtual status_t GetNextChunk(void* cookie, const void** chunkBuffer,
 		size_t* chunkSize, media_header* header)
 	{
