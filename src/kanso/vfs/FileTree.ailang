@@ -197,10 +197,17 @@ Function.FT_Text4 {
 }
 
 // current_user text, or 0 when the lookup fails. Caller FT_FreeStr.
+// The first read on a connection is kept in the connection block.
+// SET ROLE and RESET ROLE clear that text, so the next read asks again.
 Function.FT_CurrentRole {
     Input: conn: Integer
     Output: Integer
     Body: {
+        hit = PG_CachedRole(conn)
+        IfCondition NotEqual(hit, 0) ThenBlock: {
+            cached = FT_StrDup(hit)
+            ReturnValue(cached)
+        }
         r = PG_Query(conn, "SELECT current_user AS cur")
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
         n = Array.Size(r)
@@ -212,6 +219,9 @@ Function.FT_CurrentRole {
         cur = Hash.Get(row, "cur")
         dup = FT_StrDup(cur)
         PG_DestroyResult(r)
+        IfCondition NotEqual(dup, 0) ThenBlock: {
+            PG_CacheRole(conn, dup)
+        }
         ReturnValue(dup)
     }
 }

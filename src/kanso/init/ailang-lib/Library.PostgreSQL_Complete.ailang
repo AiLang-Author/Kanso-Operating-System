@@ -60,6 +60,113 @@ Function.PG_Queries {
     }
 }
 
+// The connection block is the five header words plus the role text.
+// The role lives in the block, not in a table keyed by the block's
+// address: PID 1 frees these blocks and a later connection can reuse
+// the same address for a different account.
+FixedPool.PGConn {
+    "SIZE":      Initialize=104
+    "ROLE":      Initialize=40
+    "ROLE_ROOM": Initialize=64
+}
+
+Function.PG_NewConn {
+    Input: sock: Integer
+    Input: pid: Integer
+    Input: secret: Integer
+    Input: tx: Integer
+    Output: Address
+    Body: {
+        conn = Allocate(PGConn.SIZE)
+        MemorySet(conn, 0, PGConn.SIZE)
+        WRMEM_64(conn, sock)
+        WRMEM_64(conn, 8, pid)
+        WRMEM_64(conn, 16, secret)
+        WRMEM_64(conn, 24, tx)
+        WRMEM_64(conn, 32, 1)
+        ReturnValue(conn)
+    }
+}
+
+Function.PG_ClearRole {
+    Input: conn: Address
+    Body: {
+        IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
+        MemorySet(Add(conn, PGConn.ROLE), 0, PGConn.ROLE_ROOM)
+    }
+}
+
+// Pointer into the block, or 0 when this connection has no kept role.
+Function.PG_CachedRole {
+    Input: conn: Address
+    Output: Address
+    Body: {
+        IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
+        b = RDMEM_8(conn, PGConn.ROLE)
+        IfCondition EqualTo(b, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(Add(conn, PGConn.ROLE))
+    }
+}
+
+// Copies role into the block. A null or empty role clears it.
+// A name longer than 63 bytes is not kept.
+Function.PG_CacheRole {
+    Input: conn: Address
+    Input: role: Address
+    Body: {
+        IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
+        MemorySet(Add(conn, PGConn.ROLE), 0, PGConn.ROLE_ROOM)
+        IfCondition EqualTo(role, 0) ThenBlock: { ReturnValue(0) }
+        n = StringLength(role)
+        IfCondition EqualTo(n, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterThan(n, 63) ThenBlock: { ReturnValue(0) }
+        MemoryCopy(Add(conn, PGConn.ROLE), role, n)
+    }
+}
+
+// 1 when sql is SET ROLE or RESET ROLE, ignoring case and leading space.
+Function.PG_StmtChangesRole {
+    Input: sql: Address
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(sql, 0) ThenBlock: { ReturnValue(0) }
+        i = 0
+        c = RDMEM_8(sql, i)
+        WhileLoop Or(EqualTo(c, 32), EqualTo(c, 9)) {
+            i = Add(i, 1)
+            c = RDMEM_8(sql, i)
+        }
+        lit = "SET ROLE"
+        n = 8
+        round = 0
+        WhileLoop LessThan(round, 2) {
+            IfCondition EqualTo(round, 1) ThenBlock: {
+                lit = "RESET ROLE"
+                n = 10
+            }
+            k = 0
+            match = 1
+            WhileLoop And(LessThan(k, n), EqualTo(match, 1)) {
+                c = RDMEM_8(sql, Add(i, k))
+                IfCondition And(GreaterEqual(c, 97), LessEqual(c, 122)) ThenBlock: {
+                    c = Subtract(c, 32)
+                }
+                w = RDMEM_8(lit, k)
+                IfCondition NotEqual(c, w) ThenBlock: { match = 0 }
+                k = Add(k, 1)
+            }
+            IfCondition EqualTo(match, 1) ThenBlock: {
+                endc = RDMEM_8(sql, Add(i, n))
+                IfCondition Or(EqualTo(endc, 0), Or(EqualTo(endc, 32), EqualTo(endc, 59))) ThenBlock: {
+                    ReturnValue(1)
+                }
+            }
+            round = Add(round, 1)
+        }
+        ReturnValue(0)
+    }
+}
+
 //============================================================================
 // TIME UTILITIES
 // ============================================================================
@@ -572,12 +679,7 @@ Function.PG_Connect {
             Deallocate(pay, pl)
         }
         
-        conn = Allocate(40)
-        WRMEM_64(conn, sock)
-        WRMEM_64(conn, 8, pid)
-        WRMEM_64(conn, 16, secret)
-        WRMEM_64(conn, 24, tx)
-        WRMEM_64(conn, 32, 1)
+        conn = PG_NewConn(sock, pid, secret, tx)
         
         Debug("postgres.trace", level=1) {
             PrintMessage("PG: Connection ready\n")
@@ -1390,7 +1492,7 @@ Function.PG_Disconnect {
         
         connected = RDMEM_64(conn, 32)
         IfCondition EqualTo(connected, 0) ThenBlock: {
-            Deallocate(conn, 40)
+            Deallocate(conn, PGConn.SIZE)
             ReturnValue(0)
         }
         
@@ -1404,7 +1506,7 @@ Function.PG_Disconnect {
         
         Socket.Close(sock)
         WRMEM_64(conn, 32, 0)
-        Deallocate(conn, 40)
+        Deallocate(conn, PGConn.SIZE)
         
         Debug("postgres.trace", level=1) {
             PrintMessage("PG: Disconnected\n")
@@ -1485,6 +1587,8 @@ Function.PG_Query {
             PrintMessage("[PG_Query] ERROR: null connection\n")
             ReturnValue(0)
         }
+        chg = PG_StmtChangesRole(sql)
+        IfCondition EqualTo(chg, 1) ThenBlock: { PG_ClearRole(conn) }
         Debug("postgres.trace", level=1) {
             PrintMessage("[PG_Query] ENTER, sql='")
             PrintString(sql)
@@ -3962,12 +4066,7 @@ Function.PG_ConnectUnix {
                 tx = RDMEM_8(pay, 0)
                 Deallocate(pay, pl)
                 // Force loop exit via the conn allocation path
-                conn = Allocate(40)
-                WRMEM_64(conn, sock)
-                WRMEM_64(conn, 8, pid)
-                WRMEM_64(conn, 16, secret)
-                WRMEM_64(conn, 24, tx)
-                WRMEM_64(conn, 32, 1)
+                conn = PG_NewConn(sock, pid, secret, tx)
 
                 Debug("postgres.trace", level=1) {
                     PrintMessage("PG: Connection ready (unix)\n")
