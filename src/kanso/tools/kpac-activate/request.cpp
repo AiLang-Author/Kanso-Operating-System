@@ -57,8 +57,13 @@ kpac_helper_key_file(const char *path, uint8_t out[32])
 	if (path == nullptr)
 		return 11;
 	struct stat st;
-	if (lstat(path, &st) != 0)
-		return 0;
+	if (lstat(path, &st) != 0) {
+#ifdef KPAC_TEST_UNSIGNED
+		if (errno == ENOENT)
+			return 0;
+#endif
+		return 11;
+	}
 	if (!S_ISREG(st.st_mode) || st.st_size != 32 || out == nullptr)
 		return 11;
 	if (!kpac_helper_read_key(path, out))

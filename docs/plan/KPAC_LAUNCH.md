@@ -83,13 +83,11 @@ The launch test is a real Kanso Ports app, repackaged, with an icon and menus. D
 
 ## The signature check
 
-Specified here, not implemented. `kpac_helper_have_key` still returns 0.
-
 The key id is the 19 bytes `kanso-packages-2026`. This change does not generate a key. The private key is not in the repository. The public key is the 32 raw bytes already at `config/buildroot/board/kanso/qemu-x86_64/rootfs_overlay/usr/share/kanso/keys/kanso-packages-2026.pub`, installed as `/usr/share/kanso/keys/kanso-packages-2026.pub`. SHA-256 of those bytes is `c59825f50abbdf927df612060c3786b28fd8b043627d2269076065c84424f5c1`. The `.pub.pem` beside it is the same key for people. The helper reads the raw file.
 
 `kpac sign --key FILE ARCHIVE` reads a passphrase-protected PKCS#8 PEM private key through OpenSSL libcrypto (`EVP`). It does not run the `openssl` program. The passphrase is not an argument. The trailer key id is those 19 bytes.
 
-The helper verifies `[0, signature_offset)` with the 32-byte public key. The release image contains the file, so the check is on. A missing file leaves the check off. A present file that is not exactly 32 bytes, an unsigned package, a well-formed trailer with a different key id, and a bad signature are status 11 (`kpac-activate: signature required`) before `kpac_activate`. A corrupt trailer stays `KPAC_ERR_FORMAT`. A signature that verifies sets `packages.trust` to `verified` after commit. Library activation still writes only `unsigned` or `present`. Status 11 is helper-only. The byte rules are the signature section of `docs/plan/KPAC.md`.
+The helper verifies `[0, signature_offset)` with the 32-byte public key. A missing `/usr/share/kanso/keys/kanso-packages-2026.pub` is status 11, the same as a file that is not exactly 32 bytes, an unsigned package, a well-formed trailer with a different key id, or a bad signature (`kpac-activate: signature required`) before `kpac_activate`. The only build that skips the check is CMake option `KPAC_TEST_UNSIGNED`, and the image build does not set it. Host tests pass a key path explicitly. A corrupt trailer stays `KPAC_ERR_FORMAT`. A signature that verifies sets `packages.trust` to `verified` after commit. Library activation still writes only `unsigned` or `present`. Status 11 is helper-only. The byte rules are the signature section of `docs/plan/KPAC.md`.
 
 ## Out of scope
 

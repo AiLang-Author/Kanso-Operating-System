@@ -21,12 +21,14 @@ enum {
 };
 
 /* 1 when /usr/share/kanso/keys/kanso-packages-2026.pub is exactly 32
-   bytes. A host build does not have that file, so this stays 0 there. */
+   bytes. A missing file is not a loaded key, so this stays 0 and
+   kpac_helper_key_status is 11. */
 int kpac_helper_have_key(void);
 
-/* 0 when path is missing. 1 when it is a regular file of exactly 32
-   bytes, copied to out. 11 when something is there and it is not that
-   file. out is left unchanged unless the return is 1. */
+/* 1 when path is a regular file of exactly 32 bytes, copied to out.
+   11 when the path is missing, not a regular file, or not 32 bytes.
+   KPAC_TEST_UNSIGNED, which the image build does not set, returns 0
+   for a missing path. out is left unchanged unless the return is 1. */
 int kpac_helper_key_file(const char *path, uint8_t out[32]);
 
 /* Cached kpac_helper_key_file of the image public key. */

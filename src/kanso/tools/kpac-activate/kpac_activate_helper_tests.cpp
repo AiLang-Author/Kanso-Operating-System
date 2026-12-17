@@ -135,7 +135,8 @@ expect_parse(const char *text, int want, const char *msg)
 static void
 test_parse_and_peer(void)
 {
-	check(kpac_helper_have_key() == 0, "key unnamed");
+	check(kpac_helper_have_key() == 0, "image key is not loaded");
+	check(kpac_helper_key_status() == 11, "missing image key");
 	check(kpac_peer_status(0) == 0, "root");
 	check(kpac_peer_status(1000) == 0, "uid 1000");
 	check(kpac_peer_status(1001) == 0, "uid 1001");
@@ -339,9 +340,6 @@ test_signature(void)
 	check(kpac_signature_verify(pkg, bad) == 0, "wrong key");
 	check(kpac_helper_signature_status(pkg, pub) == 11, "key id is empty");
 	const char *trust = nullptr;
-	check(kpac_sig_gate(kpac_helper_have_key(), kpac_signature_present(pkg),
-		kpac_signature_verify(pkg, pub), &trust) == 0, "production gate");
-	check(trust == nullptr, "production does not mark verified");
 	check(kpac_sig_gate(1, 1, kpac_signature_verify(pkg, pub), &trust) == 0,
 		"named key would accept");
 	check(strcmp(trust, "verified") == 0, "named key trust");
@@ -491,9 +489,9 @@ test_sign_and_requires(void)
 	write_text(key_path, std::string(33, 'y'));
 	check(kpac_helper_read_key(key_path.c_str(), got) == 0, "33 byte key");
 	check(kpac_helper_key_file(key_path.c_str(), got) == 11, "33 byte file");
-	check(kpac_helper_key_file((g_dir + "/missing.pub").c_str(), got) == 0,
+	check(kpac_helper_key_file((g_dir + "/missing.pub").c_str(), got) == 11,
 		"missing key file");
-	check(kpac_helper_key_status() == 0, "image key absent");
+	check(kpac_helper_key_status() == 11, "image key absent");
 }
 
 static void
