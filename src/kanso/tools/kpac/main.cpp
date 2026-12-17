@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -338,16 +339,64 @@ cmd_sign(int argc, char **argv)
 	return rc;
 }
 
+static const char kSignedBy[] = "kanso-packages-2026";
+
 static int
-cmd_verify(int argc, char **argv)
+read_public_key(const char *path, uint8_t out[32])
 {
-	if (argc != 3)
-		return usage();
-	const char *path = argv[2];
+	struct stat st;
+	if (path == nullptr || lstat(path, &st) != 0 || !S_ISREG(st.st_mode)
+		|| st.st_size != 32)
+		return -1;
+	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0)
+		return -1;
+	size_t n = 0;
+	while (n < 32) {
+		ssize_t got = read(fd, out + n, 32 - n);
+		if (got < 0) {
+			if (errno == EINTR)
+				continue;
+			close(fd);
+			explicit_bzero(out, 32);
+			return -1;
+		}
+		if (got == 0)
+			break;
+		n += (size_t)got;
+	}
+	close(fd);
+	if (n != 32) {
+		explicit_bzero(out, 32);
+		return -1;
+	}
+	return 0;
+}
+
+static int
+report_signature(const kpac *pkg, const uint8_t key[32])
+{
+	const uint8_t *id = nullptr;
+	size_t id_len = 0;
+	int named = kpac_signature_key_id(pkg, &id, &id_len) == 1
+		&& id_len == sizeof(kSignedBy) - 1
+		&& memcmp(id, kSignedBy, id_len) == 0;
+	int verified = named && kpac_signature_verify(pkg, key) == 1;
+	fprintf(stdout, "signed by %s: %s\n", kSignedBy, verified ? "ok" : "fail");
+	return verified ? 0 : 1;
+}
+
+static int
+verify_one(const char *path, const uint8_t *key)
+{
 	kpac *pkg = nullptr;
 	kpac_status st = kpac_open(path, &pkg);
 	if (st != KPAC_OK)
 		return fail(st, path);
+	if (key != nullptr && report_signature(pkg, key) != 0) {
+		kpac_close(pkg);
+		return 1;
+	}
 	st = kpac_verify(pkg);
 	if (st == KPAC_ERR_CHECKSUM) {
 		const char *kind = nullptr;
@@ -356,21 +405,64 @@ cmd_verify(int argc, char **argv)
 			kpac_close(pkg);
 			return fail(st, path);
 		}
-		if (strcmp(kind, "header") != 0)
+		if (key == nullptr && strcmp(kind, "header") != 0)
 			warn_signature(pkg, path);
 		fprintf(stdout, "checksum\tfail\t%s\t%s\n", kind, which);
 		kpac_close(pkg);
 		return KPAC_ERR_CHECKSUM;
 	}
 	if (st != KPAC_OK) {
-		warn_signature(pkg, path);
+		if (key == nullptr)
+			warn_signature(pkg, path);
 		kpac_close(pkg);
 		return fail(st, path);
 	}
-	warn_signature(pkg, path);
+	if (key == nullptr)
+		warn_signature(pkg, path);
 	fputs("checksum\tok\n", stdout);
 	kpac_close(pkg);
 	return 0;
+}
+
+static int
+cmd_verify(int argc, char **argv)
+{
+	const char *key_path = nullptr;
+	int archives = 0;
+	for (int i = 2; i < argc; i++) {
+		if (strcmp(argv[i], "--key") == 0) {
+			if (key_path != nullptr)
+				return usage();
+			key_path = take_arg(argc, argv, i);
+			if (key_path == nullptr)
+				return usage();
+		} else if (argv[i][0] == '-')
+			return usage();
+		else
+			archives++;
+	}
+	if (archives < 1)
+		return usage();
+	uint8_t key[32];
+	explicit_bzero(key, sizeof(key));
+	if (key_path != nullptr && read_public_key(key_path, key) != 0) {
+		explicit_bzero(key, sizeof(key));
+		fprintf(stderr, "kpac: %s: could not read the public key\n",
+			key_path);
+		return KPAC_ERR_IO;
+	}
+	int rc = 0;
+	for (int i = 2; i < argc; i++) {
+		if (strcmp(argv[i], "--key") == 0) {
+			i++;
+			continue;
+		}
+		rc = verify_one(argv[i], key_path != nullptr ? key : nullptr);
+		if (rc != 0)
+			break;
+	}
+	explicit_bzero(key, sizeof(key));
+	return rc;
 }
 
 int

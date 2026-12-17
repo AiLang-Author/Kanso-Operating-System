@@ -131,15 +131,17 @@ Solving with libsolv against the catalog is a later PR.
 
 ## Publishing (the user's machine, not the image)
 
-`scripts/kpac-publish.sh <kpac>... --host <ssh target>`:
+`scripts/kpac-publish.sh <kpac>... --host <ssh target> --category <name>`:
 
 1. `kpac sign --key ~/kanso-keys/kanso-packages-2026.key` on each file.
    The key is a passphrase-protected PKCS#8 PEM, read through libcrypto.
    The passphrase is not an argument. The key id written is
    `kanso-packages-2026`. There is no `--key-id` switch.
-2. `kpac verify` checks checksums only. The helper is what refuses an
-   unsigned or badly signed package (status 11) against
-   `/usr/share/kanso/keys/kanso-packages-2026.pub`.
+2. `kpac verify --key <pub>` checks the Ed25519 trailer against that raw
+   32-byte public key and prints `signed by kanso-packages-2026: ok`,
+   then checks checksums. `<pub>` is an argument. The default in the
+   script is the raw key in the image overlay. The helper still refuses
+   an unsigned or badly signed package (status 11).
 3. Write `<file>.kpac.json` (category, summary, description) from the
    package's own identity section and a `--category` argument.
 4. `rsync` the files to `<host>:/opt/kansovcs/static/depot/<V>/x86_64/`,
