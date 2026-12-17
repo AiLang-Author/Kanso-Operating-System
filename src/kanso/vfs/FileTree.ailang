@@ -330,6 +330,7 @@ Function.FT_JoinChild {
 // a path_prefix grant. Directory grants are stored with a trailing slash,
 // so a path that does not already end in "/" is also tried with one.
 // Returns 0 for a sandbox miss. That is the same code as "not found".
+// A role that cannot be read is refused.
 Function.FT_CheckAccess {
     Input: conn: Integer
     Input: path: Integer
@@ -337,7 +338,7 @@ Function.FT_CheckAccess {
     Output: Integer
     Body: {
         role = FT_CurrentRole(conn)
-        IfCondition EqualTo(role, 0) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(role, 0) ThenBlock: { ReturnValue(0) }
         sand = FT_IsSandbox(role)
         IfCondition EqualTo(sand, 0) ThenBlock: {
             FT_FreeStr(role)
@@ -370,22 +371,26 @@ Function.FT_CheckAccess {
 }
 
 // 1 to continue the call. 0 when a sandbox must get the not-found return.
-// A hidden id and a missing id take the same path for a sandbox.
+// A role that is not a sandbox is allowed here; row security does the
+// rest, so the ancestor path is not built. A sandbox still takes the
+// whole path, and a hidden or missing node is refused. A role that
+// cannot be read is refused.
 Function.FT_Gate {
     Input: conn: Integer
     Input: file_id: Integer
     Input: verb: Integer
     Output: Integer
     Body: {
+        role = FT_CurrentRole(conn)
+        IfCondition EqualTo(role, 0) ThenBlock: { ReturnValue(0) }
+        sand = FT_IsSandbox(role)
+        FT_FreeStr(role)
+        IfCondition EqualTo(sand, 0) ThenBlock: { ReturnValue(1) }
         src = FT_IdPath(conn, file_id)
-        IfCondition NotEqual(src, 0) ThenBlock: {
-            allowed = FT_CheckAccess(conn, src, verb)
-            FT_FreeStr(src)
-            IfCondition EqualTo(allowed, 0) ThenBlock: { ReturnValue(0) }
-            ReturnValue(1)
-        }
-        sand = FT_IsSandboxConn(conn)
-        IfCondition EqualTo(sand, 1) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(src, 0) ThenBlock: { ReturnValue(0) }
+        allowed = FT_CheckAccess(conn, src, verb)
+        FT_FreeStr(src)
+        IfCondition EqualTo(allowed, 0) ThenBlock: { ReturnValue(0) }
         ReturnValue(1)
     }
 }
