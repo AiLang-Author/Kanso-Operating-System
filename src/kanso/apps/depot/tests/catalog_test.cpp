@@ -1,4 +1,6 @@
 #include "Catalog.h"
+#include "Helper.h"
+#include "Http.h"
 #include "Inspect.h"
 
 #include <stdio.h>
@@ -108,6 +110,18 @@ main()
 		"installed filter");
 	Expect(!PackageShown(catalog.packages[0], kCategoryUpdates, ""),
 		"updates waits for version compare");
+
+	Expect(HelperAccepts("admin", "secret", nullptr) == 1, "install creds");
+	Expect(HelperAccepts("admin", "secret", "wget") == 1, "remove creds");
+	Expect(HelperAccepts("ad min", "secret", nullptr) == 0, "user space");
+	Expect(HelperAccepts("admin", "sec\nret", nullptr) == 0, "pass newline");
+	Expect(HelperAccepts("", "secret", nullptr) == 0, "empty user");
+
+	HttpBody http;
+	Expect(HttpGet("http://kansoos.com/a", nullptr, 128, "Depot", &http) != 0,
+		"http refused");
+	Expect(HttpGet("https://evil.com/a", nullptr, 128, "Depot", &http) != 0,
+		"other host refused");
 
 	std::string sentence;
 	StatusSentence(11, "kpac-activate: signature required", false, &sentence);

@@ -18,8 +18,11 @@ if(KANSO_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
 	add_executable(depot-catalog-test
 		tests/catalog_test.cpp
 		Catalog.cpp
-		Inspect.cpp)
+		Inspect.cpp
+		Helper.cpp
+		Http.cpp)
 	target_include_directories(depot-catalog-test PRIVATE ${depot_includes})
+	target_link_libraries(depot-catalog-test PRIVATE CURL::libcurl)
 	set_target_properties(depot-catalog-test PROPERTIES
 		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endif()

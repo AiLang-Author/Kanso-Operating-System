@@ -901,12 +901,8 @@ DepotWindow::MessageReceived(BMessage* message)
 		else
 			StatusSentence(status, line, remove, &sentence);
 		SetStatus(sentence.c_str());
-		if (!remove && name != nullptr && fFactName == name) {
-			if (status == 0)
-				fSigned->SetText("Signed by Kanso");
-			else if (status != 4)
-				fSigned->SetText(sentence.c_str());
-		}
+		if (status == 0 && !remove && name != nullptr && fFactName == name)
+			fFactSigned = 1;
 		if (status == 0 && name != nullptr) {
 			const DepotPackage* pkg = FindPackage(name);
 			std::string version = pkg != nullptr ? pkg->version : std::string();
