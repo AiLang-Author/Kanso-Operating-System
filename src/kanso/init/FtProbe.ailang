@@ -4,15 +4,22 @@
 // counted. Each request records the live arena bytes before and after, by
 // kernel op (slot = FUSE opcode, 0..63) or socket verb (slot 64 + index).
 // Every 5 seconds a line goes to /run/kanso/ftprobe.log:
-//   pid=N rss_kb=N live=N large=N | k1 n=calls b=bytes kept ... | RESOLVE n= b= ...
-// n and b cover the 5 seconds since the last line. live is every arena
-// byte not yet freed, so a leak shows as live growing with the b column
-// of the op that leaks.
+//   pid=N rss_kb=N live=N large=N | k1 n=calls b=bytes kept us=microseconds q=queries ...
+// n, b, us, and q cover the 5 seconds since the last line. us is
+// CLOCK_MONOTONIC time spent in the op. q is queries sent through
+// PG_Query, PG_QueryParams, and PG_Execute. live is every arena byte not
+// yet freed, so a leak shows as live growing with the b column of the op
+// that leaks. With no /etc/kanso/ftprobe the clock, the log, and the
+// query count stay off.
 
 FixedPool.FtProbe {
     "state":  Initialize=0, CanChange=True
     "calls":  Initialize=0, CanChange=True
     "bytes":  Initialize=0, CanChange=True
+    "us":     Initialize=0, CanChange=True
+    "qs":     Initialize=0, CanChange=True
+    "t0":     Initialize=0, CanChange=True
+    "q0":     Initialize=0, CanChange=True
     "last":   Initialize=0, CanChange=True
     "line":   Initialize=0, CanChange=True
     "fd":     Initialize=0, CanChange=True
@@ -66,6 +73,20 @@ Function.FtProbe_Secs {
     }
 }
 
+// CLOCK_MONOTONIC in microseconds. The block is freed before return.
+Function.FtProbe_Us {
+    Output: Integer
+    Body: {
+        ts = Allocate(16)
+        MemorySet(ts, 0, 16)
+        SystemCall(RkSys.SYS_CLOCK_GETTIME, 1, ts, 0)
+        s = RDMEM_64(ts, 0)
+        ns = RDMEM_64(ts, 8)
+        Deallocate(ts, 16)
+        ReturnValue(Add(Multiply(s, 1000000), Divide(ns, 1000)))
+    }
+}
+
 // 1 when counting. Decided once per process.
 Function.FtProbe_On {
     Output: Integer
@@ -82,8 +103,13 @@ Function.FtProbe_On {
         MemorySet(FtProbe.calls, 0, size)
         FtProbe.bytes = Allocate(size)
         MemorySet(FtProbe.bytes, 0, size)
+        FtProbe.us = Allocate(size)
+        MemorySet(FtProbe.us, 0, size)
+        FtProbe.qs = Allocate(size)
+        MemorySet(FtProbe.qs, 0, size)
         FtProbe.line = Allocate(FtProbeConst.LINE_MAX)
         FtProbe.last = FtProbe_Secs()
+        PGStat.armed = 1
         // O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC
         FtProbe.fd = SystemCall(RkSys.SYS_OPEN, "/run/kanso/ftprobe.log", 525377, 420)
         FtProbe.state = 1
@@ -97,6 +123,8 @@ Function.FtProbe_Begin {
     Body: {
         on = FtProbe_On()
         IfCondition EqualTo(on, 0) ThenBlock: { ReturnValue(0) }
+        FtProbe.t0 = FtProbe_Us()
+        FtProbe.q0 = PG_Queries()
         ReturnValue(FtProbe_Live())
     }
 }
@@ -112,6 +140,12 @@ Function.FtProbe_End {
         off = Multiply(slot, 8)
         WRMEM_64(FtProbe.calls, off, Add(RDMEM_64(FtProbe.calls, off), 1))
         WRMEM_64(FtProbe.bytes, off, Add(RDMEM_64(FtProbe.bytes, off), kept))
+        dus = Subtract(FtProbe_Us(), FtProbe.t0)
+        IfCondition LessThan(dus, 0) ThenBlock: { dus = 0 }
+        dq = Subtract(PG_Queries(), FtProbe.q0)
+        IfCondition LessThan(dq, 0) ThenBlock: { dq = 0 }
+        WRMEM_64(FtProbe.us, off, Add(RDMEM_64(FtProbe.us, off), dus))
+        WRMEM_64(FtProbe.qs, off, Add(RDMEM_64(FtProbe.qs, off), dq))
         now = FtProbe_Secs()
         IfCondition GreaterEqual(Subtract(now, FtProbe.last), FtProbeConst.PERIOD) ThenBlock: {
             FtProbe_Report()
@@ -286,8 +320,14 @@ Function.FtProbe_Report {
                 pos = FtProbe_PutNum(pos, c)
                 pos = FtProbe_Put(pos, " b=")
                 pos = FtProbe_PutNum(pos, RDMEM_64(FtProbe.bytes, off))
+                pos = FtProbe_Put(pos, " us=")
+                pos = FtProbe_PutNum(pos, RDMEM_64(FtProbe.us, off))
+                pos = FtProbe_Put(pos, " q=")
+                pos = FtProbe_PutNum(pos, RDMEM_64(FtProbe.qs, off))
                 WRMEM_64(FtProbe.calls, off, 0)
                 WRMEM_64(FtProbe.bytes, off, 0)
+                WRMEM_64(FtProbe.us, off, 0)
+                WRMEM_64(FtProbe.qs, off, 0)
             }
             s = Add(s, 1)
         }

@@ -38,6 +38,28 @@ FixedPool.PG {
     "TX_FAILED": Initialize=69
 }
 
+// Queries sent through PG_Query, PG_QueryParams, and PG_Execute.
+// armed stays 0 until FtProbe turns counting on, so the add does not run
+// when /etc/kanso/ftprobe is absent.
+FixedPool.PGStat {
+    "queries": Initialize=0, CanChange=True
+    "armed":   Initialize=0, CanChange=True
+}
+
+Function.PG_NoteQuery {
+    Body: {
+        IfCondition EqualTo(PGStat.armed, 0) ThenBlock: { ReturnValue(0) }
+        PGStat.queries = Add(PGStat.queries, 1)
+    }
+}
+
+Function.PG_Queries {
+    Output: Integer
+    Body: {
+        ReturnValue(PGStat.queries)
+    }
+}
+
 //============================================================================
 // TIME UTILITIES
 // ============================================================================
@@ -1479,6 +1501,7 @@ Function.PG_Query {
         PG_WriteInt32BE(msg, 1, Subtract(msg_len, 1))
         PG_WriteString(msg, 5, sql)
         
+        PG_NoteQuery()
         sent = Socket.Send(sock, msg, msg_len)
         Deallocate(msg, msg_len)
         
@@ -1720,6 +1743,7 @@ Function.PG_QueryParams {
         off = Add(off, 1)
         PG_WriteInt32BE(msg, off, 4)
 
+        PG_NoteQuery()
         sent = Socket.Send(sock, msg, total)
         Deallocate(msg, total)
 
@@ -3601,6 +3625,8 @@ Function.PG_Execute {
             PrintMessage(" bytes)\n")
         }
         
+        // One prepared execution: Bind, Execute, and Sync.
+        PG_NoteQuery()
         // Send Bind message
         sent = Socket.Send(sock, msg, total_size)
         Deallocate(msg, total_size)
