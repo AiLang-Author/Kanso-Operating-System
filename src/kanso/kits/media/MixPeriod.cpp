@@ -149,6 +149,13 @@ mix_period(ConnectionRing** rings, const uint32_t* gains, uint32_t count,
 	memset(dst, 0, need);
 	size_t sampleBytes = static_cast<size_t>(channels) * sizeof(int16_t);
 	carry_keep(rings, count);
+	// Each stream is already near full scale. Adding them in int16, or
+	// saturating after every add, flat-tops the mix. Hold the sum in int32
+	// and divide by the number of streams that had samples.
+	constexpr uint32_t kMaxSamples = kMaxSlot / sizeof(int16_t);
+	int32_t acc[kMaxSamples];
+	memset(acc, 0, static_cast<size_t>(samples64) * sizeof(int32_t));
+	uint32_t voices = 0;
 	uint8_t scratch[kMaxSlot];
 	for (uint32_t i = 0; i < count; i++) {
 		if (rings[i] == nullptr)
@@ -159,13 +166,23 @@ mix_period(ConnectionRing** rings, const uint32_t* gains, uint32_t count,
 			&got);
 		if (error != B_OK)
 			return error;
-		if (got == 0)
+		if (got == 0 || gains[i] == 0)
 			continue;
 		if (got % sizeof(int16_t) != 0)
 			return B_BAD_DATA;
-		mix_add(dst, reinterpret_cast<int16_t*>(scratch),
-			static_cast<uint32_t>(got / sizeof(int16_t)), gains[i]);
+		const int16_t* src = reinterpret_cast<int16_t*>(scratch);
+		uint32_t samples = static_cast<uint32_t>(got / sizeof(int16_t));
+		uint32_t gain = gains[i];
+		for (uint32_t s = 0; s < samples; s++) {
+			acc[s] += static_cast<int32_t>(
+				(static_cast<int64_t>(src[s]) * gain) >> 16);
+		}
+		voices++;
 	}
+	if (voices == 0)
+		return B_OK;
+	for (uint32_t s = 0; s < static_cast<uint32_t>(samples64); s++)
+		dst[s] = sat16(acc[s] / static_cast<int32_t>(voices));
 	return B_OK;
 }
 

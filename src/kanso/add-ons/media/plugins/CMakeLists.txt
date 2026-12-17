@@ -84,15 +84,79 @@ function(kanso_one_decoder short codec pretty)
 endfunction()
 
 kanso_one_decoder(mp3 AV_CODEC_ID_MP3 "MP3")
+kanso_one_decoder(mp2 AV_CODEC_ID_MP2 "MP2")
 kanso_one_decoder(aac AV_CODEC_ID_AAC "AAC")
+kanso_one_decoder(ac3 AV_CODEC_ID_AC3 "AC-3")
+kanso_one_decoder(eac3 AV_CODEC_ID_EAC3 "E-AC-3")
+kanso_one_decoder(dts AV_CODEC_ID_DTS "DTS")
+kanso_one_decoder(truehd AV_CODEC_ID_TRUEHD "TrueHD")
+kanso_one_decoder(mlp AV_CODEC_ID_MLP "MLP")
 kanso_one_decoder(vorbis AV_CODEC_ID_VORBIS "Vorbis")
 kanso_one_decoder(opus AV_CODEC_ID_OPUS "Opus")
 kanso_one_decoder(flac AV_CODEC_ID_FLAC "FLAC")
+kanso_one_decoder(alac AV_CODEC_ID_ALAC "ALAC")
+kanso_one_decoder(wavpack AV_CODEC_ID_WAVPACK "WavPack")
+kanso_one_decoder(tta AV_CODEC_ID_TTA "TTA")
+kanso_one_decoder(ape AV_CODEC_ID_APE "Monkey's Audio")
+kanso_one_decoder(wmav1 AV_CODEC_ID_WMAV1 "WMA 1")
+kanso_one_decoder(wmav2 AV_CODEC_ID_WMAV2 "WMA 2")
+kanso_one_decoder(gsm AV_CODEC_ID_GSM "GSM")
+kanso_one_decoder(gsm_ms AV_CODEC_ID_GSM_MS "GSM MS")
+kanso_one_decoder(cook AV_CODEC_ID_COOK "RealAudio Cook")
+kanso_one_decoder(sipr AV_CODEC_ID_SIPR "Sipro")
+kanso_one_decoder(ra_144 AV_CODEC_ID_RA_144 "RealAudio 14.4")
+kanso_one_decoder(ra_288 AV_CODEC_ID_RA_288 "RealAudio 28.8")
+kanso_one_decoder(qdm2 AV_CODEC_ID_QDM2 "QDesign 2")
 kanso_one_decoder(pcm_s16le AV_CODEC_ID_PCM_S16LE "PCM 16-bit")
+kanso_one_decoder(pcm_s16be AV_CODEC_ID_PCM_S16BE "PCM 16-bit BE")
+kanso_one_decoder(pcm_s8 AV_CODEC_ID_PCM_S8 "PCM signed 8-bit")
+kanso_one_decoder(pcm_u8 AV_CODEC_ID_PCM_U8 "PCM 8-bit")
+kanso_one_decoder(pcm_s24le AV_CODEC_ID_PCM_S24LE "PCM 24-bit")
+kanso_one_decoder(pcm_s32le AV_CODEC_ID_PCM_S32LE "PCM 32-bit")
+kanso_one_decoder(pcm_f32le AV_CODEC_ID_PCM_F32LE "PCM float")
+kanso_one_decoder(pcm_mulaw AV_CODEC_ID_PCM_MULAW "PCM mu-law")
+kanso_one_decoder(pcm_alaw AV_CODEC_ID_PCM_ALAW "PCM A-law")
+kanso_one_decoder(adpcm_ms AV_CODEC_ID_ADPCM_MS "ADPCM MS")
+kanso_one_decoder(adpcm_ima_wav AV_CODEC_ID_ADPCM_IMA_WAV "ADPCM IMA")
 kanso_one_decoder(h264 AV_CODEC_ID_H264 "H.264")
 kanso_one_decoder(hevc AV_CODEC_ID_HEVC "HEVC")
+kanso_one_decoder(mpeg4 AV_CODEC_ID_MPEG4 "MPEG-4")
+kanso_one_decoder(mpeg1video AV_CODEC_ID_MPEG1VIDEO "MPEG-1")
+kanso_one_decoder(mpeg2video AV_CODEC_ID_MPEG2VIDEO "MPEG-2")
+kanso_one_decoder(mjpeg AV_CODEC_ID_MJPEG "MJPEG")
+kanso_one_decoder(h263 AV_CODEC_ID_H263 "H.263")
+kanso_one_decoder(h263p AV_CODEC_ID_H263P "H.263+")
+kanso_one_decoder(msmpeg4v1 AV_CODEC_ID_MSMPEG4V1 "MS MPEG-4 v1")
+kanso_one_decoder(msmpeg4v2 AV_CODEC_ID_MSMPEG4V2 "MS MPEG-4 v2")
+kanso_one_decoder(msmpeg4v3 AV_CODEC_ID_MSMPEG4V3 "MS MPEG-4 v3")
+kanso_one_decoder(wmv1 AV_CODEC_ID_WMV1 "WMV1")
+kanso_one_decoder(wmv2 AV_CODEC_ID_WMV2 "WMV2")
+kanso_one_decoder(wmv3 AV_CODEC_ID_WMV3 "WMV3")
+kanso_one_decoder(vc1 AV_CODEC_ID_VC1 "VC-1")
+kanso_one_decoder(flv AV_CODEC_ID_FLV1 "Sorenson Spark")
+kanso_one_decoder(vp8 AV_CODEC_ID_VP8 "VP8")
 kanso_one_decoder(vp9 AV_CODEC_ID_VP9 "VP9")
+kanso_one_decoder(vp6 AV_CODEC_ID_VP6 "VP6")
+kanso_one_decoder(vp6f AV_CODEC_ID_VP6F "VP6F")
+kanso_one_decoder(vp3 AV_CODEC_ID_VP3 "VP3")
 kanso_one_decoder(av1 AV_CODEC_ID_AV1 "AV1")
+kanso_one_decoder(theora AV_CODEC_ID_THEORA "Theora")
+kanso_one_decoder(cinepak AV_CODEC_ID_CINEPAK "Cinepak")
+kanso_one_decoder(msvideo1 AV_CODEC_ID_MSVIDEO1 "MS Video 1")
+kanso_one_decoder(svq1 AV_CODEC_ID_SVQ1 "Sorenson Video 1")
+kanso_one_decoder(svq3 AV_CODEC_ID_SVQ3 "Sorenson Video 3")
+kanso_one_decoder(rv10 AV_CODEC_ID_RV10 "RealVideo 1")
+kanso_one_decoder(rv20 AV_CODEC_ID_RV20 "RealVideo 2")
+kanso_one_decoder(rv30 AV_CODEC_ID_RV30 "RealVideo 3")
+kanso_one_decoder(rv40 AV_CODEC_ID_RV40 "RealVideo 4")
+kanso_one_decoder(dvvideo AV_CODEC_ID_DVVIDEO "DV")
+kanso_one_decoder(huffyuv AV_CODEC_ID_HUFFYUV "Huffyuv")
+kanso_one_decoder(ffv1 AV_CODEC_ID_FFV1 "FFV1")
+kanso_one_decoder(prores AV_CODEC_ID_PRORES "ProRes")
+kanso_one_decoder(qtrle AV_CODEC_ID_QTRLE "QuickTime RLE")
+kanso_one_decoder(rpza AV_CODEC_ID_RPZA "Apple RPZA")
+kanso_one_decoder(png AV_CODEC_ID_PNG "PNG")
+kanso_one_decoder(gif AV_CODEC_ID_GIF "GIF")
 
 add_library(demux MODULE demux/Demux.cpp)
 kanso_addon(demux "${plugin_dir}" "demux")
@@ -125,8 +189,23 @@ kanso_addon(raw_decoder "${plugin_dir}" "raw_decoder")
 target_link_libraries(raw_decoder PRIVATE kanso_be kanso_media_plugin kanso)
 
 set(KANSO_MEDIA_PLUGINS
-	decoder_mp3 decoder_aac decoder_vorbis decoder_opus decoder_flac
-	decoder_pcm_s16le decoder_h264 decoder_hevc decoder_vp9 decoder_av1
+	decoder_mp3 decoder_mp2 decoder_aac decoder_ac3 decoder_eac3 decoder_dts
+	decoder_truehd decoder_mlp decoder_vorbis decoder_opus decoder_flac
+	decoder_alac decoder_wavpack decoder_tta decoder_ape decoder_wmav1
+	decoder_wmav2 decoder_gsm decoder_gsm_ms decoder_cook decoder_sipr
+	decoder_ra_144 decoder_ra_288 decoder_qdm2
+	decoder_pcm_s16le decoder_pcm_s16be decoder_pcm_s8 decoder_pcm_u8
+	decoder_pcm_s24le decoder_pcm_s32le decoder_pcm_f32le decoder_pcm_mulaw
+	decoder_pcm_alaw decoder_adpcm_ms decoder_adpcm_ima_wav
+	decoder_h264 decoder_hevc decoder_mpeg4 decoder_mpeg1video
+	decoder_mpeg2video decoder_mjpeg decoder_h263 decoder_h263p
+	decoder_msmpeg4v1 decoder_msmpeg4v2 decoder_msmpeg4v3
+	decoder_wmv1 decoder_wmv2 decoder_wmv3 decoder_vc1 decoder_flv
+	decoder_vp8 decoder_vp9 decoder_vp6 decoder_vp6f decoder_vp3 decoder_av1
+	decoder_theora decoder_cinepak decoder_msvideo1 decoder_svq1 decoder_svq3
+	decoder_rv10 decoder_rv20 decoder_rv30 decoder_rv40 decoder_dvvideo
+	decoder_huffyuv decoder_ffv1 decoder_prores decoder_qtrle decoder_rpza
+	decoder_png decoder_gif
 	demux vorbis_encoder au_reader raw_decoder
 	kanso_resample kanso_scale)
 

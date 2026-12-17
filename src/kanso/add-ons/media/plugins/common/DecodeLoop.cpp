@@ -165,6 +165,7 @@ struct DecodeLoop {
 	int64_t samples_out = 0;
 	int native_w = 0;
 	int native_h = 0;
+	float field_rate = 0;
 	int native_pix = AV_PIX_FMT_NONE;
 	int out_w = 0;
 	int out_h = 0;
@@ -212,6 +213,7 @@ DecodeLoop* decode_loop_open(int codec_id, const media_format* encoded,
 	if (loop->video) {
 		loop->native_w = encoded->u.encoded_video.output.display.line_width;
 		loop->native_h = encoded->u.encoded_video.output.display.line_count;
+		loop->field_rate = encoded->u.encoded_video.output.field_rate;
 		loop->ctx->width = loop->native_w;
 		loop->ctx->height = loop->native_h;
 		int hint = format_hint(encoded);
@@ -325,6 +327,13 @@ status_t decode_loop_negotiate(DecodeLoop* loop, media_format* decoded)
 			&& loop->native_pix == AV_PIX_FMT_BGRA;
 		if (!copy_i420 && !copy_bgra)
 			want = B_RGB32;
+		// A zero rate makes MediaPlayer fall back to 25 fps. A 10 fps
+		// file then runs out of pictures early and the last frame stays
+		// up while audio continues.
+		float rate = loop->field_rate;
+		if (decoded->type == B_MEDIA_RAW_VIDEO
+			&& decoded->u.raw_video.field_rate > 0)
+			rate = decoded->u.raw_video.field_rate;
 		loop->out_w = want_w;
 		loop->out_h = want_h;
 		loop->out_cs = want;
@@ -332,7 +341,7 @@ status_t decode_loop_negotiate(DecodeLoop* loop, media_format* decoded)
 			&& loop->native_pix == AV_PIX_FMT_BGRA);
 		format_bytes_clear(decoded);
 		decoded->type = B_MEDIA_RAW_VIDEO;
-		decoded->u.raw_video.field_rate = 0;
+		decoded->u.raw_video.field_rate = rate;
 		decoded->u.raw_video.interlace = 1;
 		decoded->u.raw_video.last_active = want_h > 0 ? want_h - 1 : 0;
 		decoded->u.raw_video.orientation = B_VIDEO_TOP_LEFT_RIGHT;
@@ -408,8 +417,10 @@ static int pull_frame(DecodeLoop* loop, Decoder* decoder)
 		int received = avcodec_receive_frame(loop->ctx, loop->frame);
 		if (received == 0)
 			return 1;
-		if (received != AVERROR(EAGAIN) && received != AVERROR_EOF)
+		if (received != AVERROR(EAGAIN) && received != AVERROR_EOF) {
+			log_av("receive frame", received);
 			return -1;
+		}
 		if (loop->draining)
 			return 0;
 		const void* data = NULL;
@@ -435,8 +446,10 @@ static int pull_frame(DecodeLoop* loop, Decoder* decoder)
 		if ((flags & B_MEDIA_KEY_FRAME) != 0)
 			loop->packet->flags |= AV_PKT_FLAG_KEY;
 		int sent = avcodec_send_packet(loop->ctx, loop->packet);
-		if (sent < 0 && sent != AVERROR(EAGAIN))
+		if (sent < 0 && sent != AVERROR(EAGAIN)) {
+			log_av("send packet", sent);
 			return -1;
+		}
 	}
 }
 

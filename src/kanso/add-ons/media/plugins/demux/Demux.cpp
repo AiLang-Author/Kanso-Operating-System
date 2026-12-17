@@ -243,21 +243,37 @@ public:
 		if (dur_us <= 0 && fmt != NULL && fmt->duration > 0)
 			dur_us = fmt->duration;
 		*duration = dur_us;
-		if (stream->nb_frames > 0)
-			*frameCount = stream->nb_frames;
-		else if (!stream->video && stream->rate > 0)
+		// MP4 nb_frames counts codec packets. For AAC that is one packet
+		// per 1024 samples, so using it as CountFrames() ends the track
+		// after a fraction of a second and the rest is silence.
+		if (stream->video) {
+			if (stream->nb_frames > 0)
+				*frameCount = stream->nb_frames;
+			else if (stream->fps.den > 0 && dur_us > 0)
+				*frameCount = dur_us * stream->fps.num
+					/ (static_cast<int64_t>(stream->fps.den) * 1000000);
+			else
+				*frameCount = 0;
+		} else if (stream->rate > 0 && dur_us > 0) {
 			*frameCount = dur_us * stream->rate / 1000000;
-		else if (stream->video && stream->fps.den > 0)
-			*frameCount = dur_us * stream->fps.num
-				/ (static_cast<int64_t>(stream->fps.den) * 1000000);
-		else
+		} else {
 			*frameCount = 0;
+		}
 
 		format_set_codec(format, stream->codec_id);
 		format_set_hint(format, stream->format);
 		if (stream->video) {
 			format->u.encoded_video.output.display.line_width = stream->width;
 			format->u.encoded_video.output.display.line_count = stream->height;
+			if (stream->fps.den > 0 && stream->fps.num > 0) {
+				format->u.encoded_video.output.field_rate
+					= static_cast<float>(stream->fps.num)
+						/ static_cast<float>(stream->fps.den);
+			} else if (*frameCount > 1 && dur_us > 0) {
+				format->u.encoded_video.output.field_rate
+					= static_cast<float>(*frameCount) * 1000000.0f
+						/ static_cast<float>(dur_us);
+			}
 		} else {
 			format->u.encoded_audio.output.frame_rate = stream->rate;
 			format->u.encoded_audio.output.channel_count = stream->channels;
@@ -448,6 +464,8 @@ private:
 			stream.duration = st->duration;
 			stream.nb_frames = st->nb_frames;
 			stream.fps = st->avg_frame_rate;
+			if (stream.fps.num <= 0 || stream.fps.den <= 0)
+				stream.fps = st->r_frame_rate;
 			if (par->extradata_size > 0 && par->extradata != NULL) {
 				stream.extra.assign(par->extradata,
 					par->extradata + par->extradata_size);

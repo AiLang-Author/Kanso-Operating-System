@@ -1,6 +1,7 @@
 // Sum int16 slots from connection rings into one device period.
-// gain is a Q16 fraction: 65536 is unity. The sum saturates to int16.
-// A ring with no slot this period contributes silence.
+// gain is a Q16 fraction: 65536 is unity. Streams that deliver samples
+// share that sum, so two full-scale players do not clip. The result
+// saturates to int16. A ring with no slot this period contributes silence.
 #ifndef KANSO_MIX_PERIOD_H
 #define KANSO_MIX_PERIOD_H
 

@@ -120,6 +120,7 @@ BR2_PACKAGE_E2FSPROGS_RESIZE2FS=y
 # G27: ffmpeg libraries only. Programs, avfilter, avdevice and postproc
 # stay off. swresample is on by default in ffmpeg 4.4 and has no Config.in
 # symbol. libvorbis supplies the encoder MediaConverter uses.
+# Each decoder name is one MediaPlayer plugin (kanso_one_decoder).
 BR2_PACKAGE_FFMPEG=y
 # BR2_PACKAGE_FFMPEG_FFMPEG is not set
 # BR2_PACKAGE_FFMPEG_FFPLAY is not set
@@ -128,10 +129,10 @@ BR2_PACKAGE_FFMPEG=y
 # BR2_PACKAGE_FFMPEG_POSTPROC is not set
 BR2_PACKAGE_FFMPEG_SWSCALE=y
 BR2_PACKAGE_FFMPEG_ENCODERS="libvorbis pcm_s16le"
-BR2_PACKAGE_FFMPEG_DECODERS="aac av1 flac h264 hevc mp3 opus pcm_s16le vorbis vp9"
+BR2_PACKAGE_FFMPEG_DECODERS="aac ac3 adpcm_ima_wav adpcm_ms alac ape av1 cinepak cook dca dvvideo eac3 ffv1 flac flv gif gsm gsm_ms h263 h263p h264 hevc huffyuv mjpeg mlp mp2 mp3 mpeg1video mpeg2video mpeg4 msmpeg4v1 msmpeg4v2 msmpeg4v3 msvideo1 opus pcm_alaw pcm_f32le pcm_mulaw pcm_s16be pcm_s16le pcm_s24le pcm_s32le pcm_s8 pcm_u8 png prores qdm2 qtrle ra_144 ra_288 rpza rv10 rv20 rv30 rv40 sipr svq1 svq3 theora truehd tta vc1 vorbis vp3 vp6 vp6f vp8 vp9 wavpack wmav1 wmav2 wmv1 wmv2 wmv3"
 BR2_PACKAGE_FFMPEG_MUXERS="ogg wav"
-BR2_PACKAGE_FFMPEG_DEMUXERS="aac flac matroska mov mp3 ogg wav"
-BR2_PACKAGE_FFMPEG_PARSERS="aac flac h264 hevc mpegaudio opus vorbis vp9"
+BR2_PACKAGE_FFMPEG_DEMUXERS="aac ac3 aiff ape asf avi caf dts dv eac3 flac flv h264 hevc m4v matroska mov mp3 mpeg mpegts ogg rm tta wav wv"
+BR2_PACKAGE_FFMPEG_PARSERS="aac ac3 dca flac h263 h264 hevc mjpeg mpeg4video mpegaudio mpegvideo opus png vc1 vorbis vp3 vp8 vp9"
 BR2_PACKAGE_FFMPEG_BSFS=""
 BR2_PACKAGE_FFMPEG_PROTOCOLS="file"
 BR2_PACKAGE_FFMPEG_FILTERS=""
