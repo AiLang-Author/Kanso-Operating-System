@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -224,14 +225,38 @@ TEST(MOUNT, ProbeFilesystemImages)
 
 TEST(MOUNT, MountPointNames)
 {
+	const std::string home = "/run/kanso/volumes/1000";
 	std::vector<std::string> taken;
-	EXPECT_EQ(MountPointFor("A/B", "sda1", taken), "/media/A_B");
-	EXPECT_EQ(MountPointFor("", "sda1", taken), "/media/sda1");
-	EXPECT_EQ(MountPointFor("..", "", taken), "/media/disk");
-	taken.push_back("/media/A_B");
-	EXPECT_EQ(MountPointFor("A/B", "sda1", taken), "/media/A_B-sda1");
-	taken.push_back("/media/A_B-sda1");
-	EXPECT_EQ(MountPointFor("A/B", "sda1", taken), "/media/A_B-sda1-2");
+	EXPECT_EQ(MountPointFor(home, "A/B", "sda1", taken),
+		"/run/kanso/volumes/1000/A_B");
+	EXPECT_EQ(MountPointFor(home, "", "sda1", taken),
+		"/run/kanso/volumes/1000/sda1");
+	EXPECT_EQ(MountPointFor(home, "..", "", taken),
+		"/run/kanso/volumes/1000/disk");
+	taken.push_back("/run/kanso/volumes/1000/A_B");
+	EXPECT_EQ(MountPointFor(home, "A/B", "sda1", taken),
+		"/run/kanso/volumes/1000/A_B-sda1");
+	taken.push_back("/run/kanso/volumes/1000/A_B-sda1");
+	EXPECT_EQ(MountPointFor(home, "A/B", "sda1", taken),
+		"/run/kanso/volumes/1000/A_B-sda1-2");
+}
+
+TEST(MOUNT, MountDataAndFlags)
+{
+	EXPECT_EQ(MountDataFor("vfat", 1000, 1000),
+		"uid=1000,gid=1000,fmask=0077,dmask=0077,iocharset=utf8,shortname=mixed");
+	EXPECT_EQ(MountDataFor("exfat", 1000, 1001),
+		"uid=1000,gid=1001,fmask=0077,dmask=0077,iocharset=utf8");
+	EXPECT_EQ(MountDataFor("ntfs3", 1000, 1000),
+		"uid=1000,gid=1000,umask=077");
+	EXPECT_EQ(MountDataFor("ext4", 1000, 1000), "");
+	EXPECT_EQ(MountDataFor("iso9660", 1000, 1000), "");
+	const unsigned long base = MS_NOSUID | MS_NODEV | MS_NOEXEC;
+	EXPECT_EQ(MountFlagsFor(false, "vfat"), base);
+	EXPECT_EQ(MountFlagsFor(false, "ntfs3"), base);
+	EXPECT_EQ(MountFlagsFor(true, "vfat"), base | MS_RDONLY);
+	EXPECT_EQ(MountFlagsFor(false, "iso9660"), base | MS_RDONLY);
+	EXPECT_EQ(MountFlagsFor(false, "udf"), base | MS_RDONLY);
 }
 
 TEST(MOUNT, FilesystemAllowList)

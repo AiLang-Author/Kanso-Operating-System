@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -178,14 +179,82 @@ SameDevice(const std::string& livePath, const std::string& gonePath)
 }
 
 std::vector<std::string>
-TakenPoints(const std::vector<MountedNow>& mounts)
+TakenPoints(const std::vector<MountedNow>& mounts, const std::string& home)
 {
 	std::vector<std::string> taken;
 	for (const MountedNow& mount : mounts)
 		taken.push_back(mount.point);
-	for (const std::string& name : ListDir("/media"))
-		taken.push_back("/media/" + name);
+	if (home.empty())
+		return taken;
+	for (const std::string& name : ListDir(home))
+		taken.push_back(home + "/" + name);
 	return taken;
+}
+
+bool
+AccountGid(uid_t uid, gid_t* gid)
+{
+	char buf[4096];
+	struct passwd entry;
+	struct passwd* found = nullptr;
+	if (getpwuid_r(uid, &entry, buf, sizeof(buf), &found) != 0 || found == nullptr)
+		return false;
+	*gid = found->pw_gid;
+	return true;
+}
+
+// The account on the glass. uid 0 is not a signed-in user. When the
+// account has no passwd row, the gid is the uid, which is how the
+// session directory is owned.
+bool
+ReadActiveAccount(uid_t* uid, gid_t* gid)
+{
+	std::string text = ReadText("/run/kanso/active-uid");
+	size_t end = text.find_first_of("\r\n");
+	if (end != std::string::npos)
+		text.resize(end);
+	if (text.empty())
+		return false;
+	for (char c : text) {
+		if (c < '0' || c > '9')
+			return false;
+	}
+	char* stop = nullptr;
+	unsigned long value = strtoul(text.c_str(), &stop, 10);
+	if (stop == nullptr || *stop != '\0' || value == 0)
+		return false;
+	*uid = static_cast<uid_t>(value);
+	if (!AccountGid(*uid, gid))
+		*gid = *uid;
+	return true;
+}
+
+bool
+MakeOwnedDir(const std::string& path, mode_t mode, uid_t uid, gid_t gid)
+{
+	if (mkdir(path.c_str(), mode) != 0 && errno != EEXIST)
+		return false;
+	struct stat st;
+	if (lstat(path.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
+		return false;
+	if (chmod(path.c_str(), mode) != 0)
+		return false;
+	if (chown(path.c_str(), uid, gid) != 0)
+		return false;
+	return true;
+}
+
+// /run/kanso/volumes is root:root 0755. The account directory under it
+// is 0700, so another account cannot walk into this user's sticks.
+bool
+EnsureVolumeHome(uid_t uid, gid_t gid, std::string* home)
+{
+	if (mkdir("/run/kanso", 0755) != 0 && errno != EEXIST)
+		return false;
+	if (!MakeOwnedDir("/run/kanso/volumes", 0755, 0, 0))
+		return false;
+	*home = "/run/kanso/volumes/" + std::to_string(uid);
+	return MakeOwnedDir(*home, 0700, uid, gid);
 }
 
 }  // namespace
@@ -574,23 +643,28 @@ private:
 
 	std::string MountOne(const BlockPart& part)
 	{
-		std::vector<std::string> taken = TakenPoints(CurrentMounts());
-		std::string point = MountPointFor(part.label, part.name, taken);
-		if (mkdir("/media", 0755) != 0 && errno != EEXIST)
+		uid_t uid = 0;
+		gid_t gid = 0;
+		if (!ReadActiveAccount(&uid, &gid))
+			return "No signed-in user; " + part.devPath + " was not mounted.";
+		std::string home;
+		if (!EnsureVolumeHome(uid, gid, &home))
 			return ErrnoText("Could not mount", part.devPath, errno);
+		std::vector<std::string> taken = TakenPoints(CurrentMounts(), home);
+		std::string point = MountPointFor(home, part.label, part.name, taken);
 		bool created = mkdir(point.c_str(), 0755) == 0;
 		if (!created && errno != EEXIST)
 			return ErrnoText("Could not mount", part.devPath, errno);
 
-		// nosuid,nodev: the media is untrusted. noexec is not set, because
-		// a Kanso disk is where its applications live. A device the kernel
-		// reports read-only, and optical filesystems, are mounted ro.
-		// An unclean filesystem fails here. Nothing runs fsck.
-		unsigned long flags = MS_NOSUID | MS_NODEV;
-		if (part.readOnly || part.fsType == "iso9660" || part.fsType == "udf")
-			flags |= MS_RDONLY;
+		// The stick is untrusted. Programs come from the depot, so the
+		// mount is noexec. A device the kernel reports read-only, and
+		// optical filesystems, are mounted ro. An unclean filesystem
+		// fails here. Nothing runs fsck.
+		unsigned long flags = MountFlagsFor(part.readOnly, part.fsType);
+		std::string data = MountDataFor(part.fsType, uid, gid);
+		const char* options = data.empty() ? nullptr : data.c_str();
 		if (mount(part.devPath.c_str(), point.c_str(), part.fsType.c_str(), flags,
-				nullptr) != 0) {
+				options) != 0) {
 			int err = errno;
 			if (created)
 				rmdir(point.c_str());

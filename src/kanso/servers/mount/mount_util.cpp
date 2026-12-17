@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <climits>
 #include <cstdlib>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/syscall.h>
@@ -498,8 +499,18 @@ ParseUevent(const char* buf, size_t length, Uevent* out)
 }
 
 std::string
-MountPointFor(const std::string& label, const std::string& devName,
-	const std::vector<std::string>& taken)
+PointUnder(const std::string& parent, const std::string& leaf)
+{
+	if (parent.empty())
+		return "/" + leaf;
+	if (parent.back() == '/')
+		return parent + leaf;
+	return parent + "/" + leaf;
+}
+
+std::string
+MountPointFor(const std::string& parent, const std::string& label,
+	const std::string& devName, const std::vector<std::string>& taken)
 {
 	auto busy = [&taken](const std::string& point) {
 		return std::find(taken.begin(), taken.end(), point) != taken.end();
@@ -509,13 +520,13 @@ MountPointFor(const std::string& label, const std::string& devName,
 		leaf = Sanitize(devName);
 	if (leaf.empty())
 		leaf = "disk";
-	std::string point = "/media/" + leaf;
+	std::string point = PointUnder(parent, leaf);
 	if (!busy(point))
 		return point;
 	std::string dev = Sanitize(devName);
 	if (dev.empty())
 		dev = "disk";
-	point = "/media/" + leaf + "-" + dev;
+	point = PointUnder(parent, leaf + "-" + dev);
 	if (!busy(point))
 		return point;
 	for (int n = 2; n < 1000; n++) {
@@ -524,4 +535,26 @@ MountPointFor(const std::string& label, const std::string& devName,
 			return alt;
 	}
 	return point + "-x";
+}
+
+std::string
+MountDataFor(const std::string& fsType, uid_t uid, gid_t gid)
+{
+	std::string id = "uid=" + std::to_string(uid) + ",gid=" + std::to_string(gid);
+	if (fsType == "vfat")
+		return id + ",fmask=0077,dmask=0077,iocharset=utf8,shortname=mixed";
+	if (fsType == "exfat")
+		return id + ",fmask=0077,dmask=0077,iocharset=utf8";
+	if (fsType == "ntfs3")
+		return id + ",umask=077";
+	return std::string();
+}
+
+unsigned long
+MountFlagsFor(bool readOnly, const std::string& fsType)
+{
+	unsigned long flags = MS_NOSUID | MS_NODEV | MS_NOEXEC;
+	if (readOnly || fsType == "iso9660" || fsType == "udf")
+		flags |= MS_RDONLY;
+	return flags;
 }

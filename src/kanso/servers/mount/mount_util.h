@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <string>
+#include <sys/types.h>
 #include <vector>
 
 struct MountSettings {
@@ -98,9 +99,18 @@ struct Uevent {
 // KEY=VALUE fields. Returns false when DEVNAME is missing.
 bool ParseUevent(const char* buf, size_t length, Uevent* out);
 
-// /media/<label>, or /media/<dev> when the label is empty. A name already
-// in `taken` gets a -dev suffix, then -2, -3, ...
-std::string MountPointFor(const std::string& label, const std::string& devName,
-	const std::vector<std::string>& taken);
+// <parent>/<label>, or <parent>/<dev> when the label is empty. A name
+// already in `taken` gets a -dev suffix, then -2, -3, ...
+std::string MountPointFor(const std::string& parent, const std::string& label,
+	const std::string& devName, const std::vector<std::string>& taken);
+
+// mount(2) data. vfat, exfat, and ntfs3 are owned by uid/gid and are
+// unreadable by any other account. Every other type returns empty: the
+// 0700 directory above the mount is what keeps other accounts out.
+std::string MountDataFor(const std::string& fsType, uid_t uid, gid_t gid);
+
+// MS_NOSUID, MS_NODEV, and MS_NOEXEC. A read-only device, iso9660, and
+// udf also get MS_RDONLY. Programs are not run from a stick.
+unsigned long MountFlagsFor(bool readOnly, const std::string& fsType);
 
 #endif
