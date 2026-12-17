@@ -39,38 +39,6 @@ Function.FtGate_Ns {
     }
 }
 
-// Digits of n at dest. Returns the count. n is a pid, so it is >= 0.
-Function.FtGate_Utoa {
-    Input: n: Integer
-    Input: dest: Address
-    Output: Integer
-    Body: {
-        IfCondition EqualTo(n, 0) ThenBlock: {
-            WRMEM_8(dest, 0, 48)
-            ReturnValue(1)
-        }
-        tmp = Allocate(24)
-        MemorySet(tmp, 0, 24)
-        nd = 0
-        x = n
-        WhileLoop GreaterThan(x, 0) {
-            dig = Modulo(x, 10)
-            WRMEM_8(tmp, nd, Add(48, dig))
-            nd = Add(nd, 1)
-            x = Divide(x, 10)
-        }
-        i = 0
-        WhileLoop LessThan(i, nd) {
-            src = Subtract(Subtract(nd, i), 1)
-            b = RDMEM_8(tmp, src)
-            WRMEM_8(dest, i, b)
-            i = Add(i, 1)
-        }
-        Deallocate(tmp, 24)
-        ReturnValue(nd)
-    }
-}
-
 // 1 when uid is root or the signed-in account.
 Function.FtGate_Uid {
     Input: uid: Integer
@@ -96,15 +64,10 @@ Function.FtGate_Who {
         selfb = Allocate(FtGate.NS_LEN)
         peerb = Allocate(FtGate.NS_LEN)
         sn = FtGate_Ns("/proc/self/ns/mnt", selfb)
-        // One 64-byte buffer. NumberToString's 24-byte slab cannot be
-        // freed: it returns a pointer into the block, not the block.
-        path = Allocate(64)
-        MemorySet(path, 0, 64)
-        MemoryCopy(path, "/proc/", 6)
-        nd = FtGate_Utoa(pid, Add(path, 6))
-        MemoryCopy(Add(path, Add(6, nd)), "/ns/mnt", 7)
+        ps = NumberToString(pid)
+        head = StringConcat("/proc/", ps)
+        path = StringConcat(head, "/ns/mnt")
         pn = FtGate_Ns(path, peerb)
-        Deallocate(path, 64)
         verdict = FtGate.REFUSED
         IfCondition And(GreaterThan(sn, 0), GreaterThan(pn, 0)) ThenBlock: {
             verdict = FtGate.JAIL

@@ -276,16 +276,11 @@ Function.FT_IdPath {
             } ElseBlock: {
                 plen = StringLength(path)
                 IfCondition EqualTo(plen, 1) ThenBlock: {
-                    nxt = StringConcat(path, nm)
-                    FT_FreeStr(path)
-                    path = nxt
+                    path = StringConcat(path, nm)
                 }
                 IfCondition GreaterThan(plen, 1) ThenBlock: {
                     mid = StringConcat(path, "/")
-                    nxt = StringConcat(mid, nm)
-                    FT_FreeStr(path)
-                    FT_FreeStr(mid)
-                    path = nxt
+                    path = StringConcat(mid, nm)
                 }
             }
             i = Add(i, 1)
@@ -309,7 +304,6 @@ Function.FT_JoinChild {
         }
         mid = StringConcat(parent, "/")
         child = StringConcat(mid, name)
-        FT_FreeStr(mid)
         ReturnValue(child)
     }
 }
@@ -352,7 +346,6 @@ Function.FT_CheckAccess {
         slashed = StringConcat(path, "/")
         hit2 = Cap_Check(conn, principal, "path_prefix", slashed, verb)
         FT_FreeStr(principal)
-        FT_FreeStr(slashed)
         IfCondition EqualTo(hit2, 1) ThenBlock: { ReturnValue(1) }
         ReturnValue(0)
     }
@@ -360,22 +353,21 @@ Function.FT_CheckAccess {
 
 // 1 to continue the call. 0 when a sandbox must get the not-found return.
 // A hidden id and a missing id take the same path for a sandbox.
-// User and system roles are row security, so they do not build a path.
-// The kernel view calls this on every lookup, and the old path copies
-// were never freed.
 Function.FT_Gate {
     Input: conn: Integer
     Input: file_id: Integer
     Input: verb: Integer
     Output: Integer
     Body: {
-        sand = FT_IsSandboxConn(conn)
-        IfCondition EqualTo(sand, 0) ThenBlock: { ReturnValue(1) }
         src = FT_IdPath(conn, file_id)
-        IfCondition EqualTo(src, 0) ThenBlock: { ReturnValue(0) }
-        allowed = FT_CheckAccess(conn, src, verb)
-        FT_FreeStr(src)
-        ReturnValue(allowed)
+        IfCondition NotEqual(src, 0) ThenBlock: {
+            allowed = FT_CheckAccess(conn, src, verb)
+            IfCondition EqualTo(allowed, 0) ThenBlock: { ReturnValue(0) }
+            ReturnValue(1)
+        }
+        sand = FT_IsSandboxConn(conn)
+        IfCondition EqualTo(sand, 1) ThenBlock: { ReturnValue(0) }
+        ReturnValue(1)
     }
 }
 
@@ -400,14 +392,12 @@ Function.FT_FilterDir {
                 nm = Hash.Get(row, "name")
                 child = FT_JoinChild(parent, nm)
                 keep = FT_CheckAccess(conn, child, "read")
-                FT_FreeStr(child)
             }
             IfCondition EqualTo(keep, 0) ThenBlock: {
                 Array.Delete(rows, i)
             }
             i = Subtract(i, 1)
         }
-        FT_FreeStr(parent)
         ReturnValue(rows)
     }
 }
