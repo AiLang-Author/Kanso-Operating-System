@@ -2685,7 +2685,7 @@ Function.PG_ParseDataRow {
                     off = Add(off, vl)
                     
                     IfCondition NotEqual(fname_copy, 0) ThenBlock: {
-                        // HashMap now owns both the fname_copy and val pointers
+                        // The row keeps val and its own copy of the key
                         Hash.Set(row, fname_copy, val)
                         Debug("postgres.trace", level=3) {
                             PrintMessage("Stored in HashMap with copied key\n")
@@ -2697,6 +2697,9 @@ Function.PG_ParseDataRow {
                 }
             }
             
+            IfCondition NotEqual(fname_copy, 0) ThenBlock: {
+                Deallocate(fname_copy, Add(fname_len, 1))
+            }
             i = Add(i, 1)
         }
         

@@ -21,6 +21,7 @@ Function.FTE_BlobOf {
     Body: {
         id_s = NumberToString(file_id)
         r = FT_Text1(conn, "SELECT blob_uuid FROM files WHERE id=$1::bigint", id_s)
+        FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
         cnt = Array.Size(r)
         IfCondition EqualTo(cnt, 0) ThenBlock: {
@@ -52,6 +53,8 @@ Function.FTE_SetSize {
         id_s = NumberToString(file_id)
         sz_s = NumberToString(size)
         r = FT_Text2(conn, "UPDATE files SET blob_size=$1::bigint WHERE id=$2::bigint", sz_s, id_s)
+        FT_FreeStr(id_s)
+        FT_FreeStr(sz_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         PG_DestroyResult(r)
         ReturnValue(0)
@@ -155,6 +158,8 @@ Function.FileTree_SetMode {
         id_s = NumberToString(file_id)
         m_s = NumberToString(BitwiseAnd(mode, 511))
         r = FT_Text2(conn, "UPDATE files SET permissions=$1::integer WHERE id=$2::bigint", m_s, id_s)
+        FT_FreeStr(id_s)
+        FT_FreeStr(m_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         PG_DestroyResult(r)
         ReturnValue(0)
@@ -171,6 +176,7 @@ Function.FileTree_ChildCount {
     Body: {
         id_s = NumberToString(dir_id)
         r = FT_Text1(conn, "SELECT COUNT(*) AS cnt FROM files WHERE parent_id=$1::bigint", id_s)
+        FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         row = Array.Get(r, 0)
         c = Hash.Get(row, "cnt")
@@ -196,6 +202,7 @@ Function.FTE_ReplaceSteps {
         IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(-1) }
         dst_s = NumberToString(dst_id)
         r = FT_Text1(conn, "DELETE FROM files WHERE id=$1::bigint", dst_s)
+        FT_FreeStr(dst_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         PG_DestroyResult(r)
         mv = FileTree_Move(conn, src_id, new_parent, new_name)
@@ -264,9 +271,12 @@ Function.FileTree_CreateLink {
         parent_path = FT_IdPath(conn, parent_id)
         child_path = FT_JoinChild(parent_path, name)
         allowed = FT_CheckAccess(conn, child_path, "write")
+        FT_FreeStr(parent_path)
+        FT_FreeStr(child_path)
         IfCondition EqualTo(allowed, 0) ThenBlock: { ReturnValue(0) }
         id_s = NumberToString(parent_id)
         r = FT_Text3(conn, "INSERT INTO files (parent_id, name, type, link_target, owner_role) VALUES ($1::bigint, $2, 'symlink', $3, COALESCE((SELECT owner_role FROM files WHERE id = $1::bigint), 'system')) RETURNING id", id_s, name, target)
+        FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
         cnt = Array.Size(r)
         IfCondition EqualTo(cnt, 0) ThenBlock: {
@@ -297,6 +307,7 @@ Function.FileTree_ReadLink {
         IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(-1) }
         id_s = NumberToString(file_id)
         r = FT_Text1(conn, "SELECT link_target FROM files WHERE id=$1::bigint AND type='symlink'", id_s)
+        FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         cnt = Array.Size(r)
         IfCondition EqualTo(cnt, 0) ThenBlock: {
@@ -346,6 +357,7 @@ Function.FTE_ChildStep {
     Body: {
         id_s = NumberToString(parent_id)
         r = FT_Text2(conn, "SELECT id, type FROM files WHERE parent_id=$1 AND name=$2", id_s, name)
+        FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
         cnt = Array.Size(r)
         IfCondition EqualTo(cnt, 0) ThenBlock: {
@@ -452,6 +464,8 @@ Function.FileTree_IsWithin {
         id_s = NumberToString(id)
         an_s = NumberToString(ancestor)
         r = FT_Text2(conn, "WITH RECURSIVE up(id, parent_id, depth) AS (SELECT id, parent_id, 0 FROM files WHERE id = $1::bigint UNION ALL SELECT f.id, f.parent_id, up.depth + 1 FROM files f JOIN up ON f.id = up.parent_id WHERE up.depth < 256) SELECT 1 AS hit FROM up WHERE id = $2::bigint LIMIT 1", id_s, an_s)
+        FT_FreeStr(id_s)
+        FT_FreeStr(an_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
         cnt = Array.Size(r)
         PG_DestroyResult(r)

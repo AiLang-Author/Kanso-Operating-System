@@ -85,6 +85,7 @@ Function.Cap_Grant {
         sql = "INSERT INTO capabilities (principal, object_kind, object, verb, granted_at, granted_by) VALUES ($1, $2, $3, $4, $5::bigint, 'system') ON CONFLICT (principal, object_kind, object, verb) DO NOTHING"
         r = PG_QueryParams(conn, sql, 5, params, 0, 0)
         Array.Destroy(params)
+        Deallocate(now_s, Add(StringLength(now_s), 1))
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
         PG_DestroyResult(r)
         ReturnValue(1)
