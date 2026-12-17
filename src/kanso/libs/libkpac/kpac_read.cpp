@@ -809,13 +809,9 @@ member_kind_word(uint8_t kind)
 
 }
 
-extern "C" kpac_status
-kpac_open(const char *path, kpac **out)
+static kpac_status
+open_parsed(std::vector<uint8_t> &bytes, kpac **out)
 {
-	if (out != nullptr)
-		*out = nullptr;
-	if (path == nullptr || out == nullptr)
-		return KPAC_ERR_USAGE;
 	kpac *pkg = nullptr;
 	try {
 		pkg = new kpac();
@@ -823,13 +819,8 @@ kpac_open(const char *path, kpac **out)
 		pkg->compression = 0;
 		pkg->signature_offset = 0;
 		memset(&pkg->identity, 0, sizeof(pkg->identity));
-		kpac_status st = kpac_read_whole(path, pkg->bytes, kKpacMaxFile,
-			KPAC_ERR_FORMAT);
-		if (st != KPAC_OK) {
-			delete pkg;
-			return st;
-		}
-		st = parse_package(pkg);
+		pkg->bytes.swap(bytes);
+		kpac_status st = parse_package(pkg);
 		if (st != KPAC_OK) {
 			delete pkg;
 			return st;
@@ -840,6 +831,56 @@ kpac_open(const char *path, kpac **out)
 		delete pkg;
 		return KPAC_ERR_IO;
 	}
+}
+
+extern "C" kpac_status
+kpac_open(const char *path, kpac **out)
+{
+	if (out != nullptr)
+		*out = nullptr;
+	if (path == nullptr || out == nullptr)
+		return KPAC_ERR_USAGE;
+	std::vector<uint8_t> bytes;
+	kpac_status st = kpac_read_whole(path, bytes, kKpacMaxFile,
+		KPAC_ERR_FORMAT);
+	if (st != KPAC_OK)
+		return st;
+	return open_parsed(bytes, out);
+}
+
+extern "C" kpac_status
+kpac_open_fd(int fd, kpac **out)
+{
+	if (out != nullptr)
+		*out = nullptr;
+	if (fd < 0 || out == nullptr)
+		return KPAC_ERR_USAGE;
+	struct stat st;
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0)
+		return KPAC_ERR_IO;
+	uint64_t sz = (uint64_t)st.st_size;
+	if (sz > kKpacMaxFile)
+		return KPAC_ERR_FORMAT;
+	std::vector<uint8_t> bytes;
+	try {
+		bytes.resize((size_t)sz);
+	} catch (const std::bad_alloc &) {
+		return KPAC_ERR_IO;
+	}
+	size_t off = 0;
+	while (off < bytes.size()) {
+		ssize_t n = pread(fd, bytes.data() + off, bytes.size() - off,
+			(off_t)off);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			return KPAC_ERR_IO;
+		}
+		if (n == 0)
+			return KPAC_ERR_IO;
+		off += (size_t)n;
+	}
+	return open_parsed(bytes, out);
 }
 
 extern "C" void
@@ -1041,6 +1082,38 @@ kpac_signature_present(const kpac *pkg)
 	if (pkg == nullptr)
 		return 0;
 	return (pkg->flags & kKpacFlagSignature) ? 1 : 0;
+}
+
+extern "C" int
+kpac_signature_key_id(const kpac *pkg, const uint8_t **id, size_t *len)
+{
+	if (id != nullptr)
+		*id = nullptr;
+	if (len != nullptr)
+		*len = 0;
+	if (pkg == nullptr || id == nullptr || len == nullptr)
+		return 0;
+	if ((pkg->flags & kKpacFlagSignature) == 0)
+		return 0;
+	if (pkg->signature_offset > pkg->bytes.size())
+		return 0;
+	size_t n = pkg->bytes.size() - (size_t)pkg->signature_offset;
+	if (n < 12)
+		return 0;
+	const uint8_t *s = pkg->bytes.data() + pkg->signature_offset;
+	if (memcmp(s, "KSIG", 4) != 0)
+		return 0;
+	uint16_t ver = kpac_load_u16(s + 4);
+	uint16_t alg = kpac_load_u16(s + 6);
+	uint16_t key_len = kpac_load_u16(s + 8);
+	uint16_t sig_len = kpac_load_u16(s + 10);
+	if (ver != 1 || alg != 1 || key_len > 32 || sig_len != 64)
+		return 0;
+	if ((uint64_t)12 + key_len + sig_len != n)
+		return 0;
+	*id = s + 12;
+	*len = key_len;
+	return 1;
 }
 
 extern "C" int

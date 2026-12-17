@@ -1,7 +1,11 @@
 #include "kpac.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <termios.h>
+#include <unistd.h>
 
 static int
 fail(kpac_status st, const char *path)
@@ -204,6 +208,136 @@ cmd_extract(int argc, char **argv)
 	return 0;
 }
 
+static char g_pass[256];
+static int g_pass_len = -1;
+
+static void
+wipe_pass(void)
+{
+	explicit_bzero(g_pass, sizeof(g_pass));
+	g_pass_len = -1;
+}
+
+static int
+read_passphrase(char *dst, size_t cap)
+{
+	if (cap < 2)
+		return -1;
+	int tty = isatty(STDIN_FILENO);
+	struct termios saved;
+	if (tty) {
+		if (tcgetattr(STDIN_FILENO, &saved) != 0)
+			return -1;
+		struct termios quiet = saved;
+		quiet.c_lflag = (quiet.c_lflag
+			& ~(tcflag_t)(ECHO | ECHOE | ECHOK | ECHONL));
+		if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet) != 0)
+			return -1;
+		const char prompt[] = "kpac: passphrase: ";
+		ssize_t wrote = write(STDERR_FILENO, prompt, sizeof(prompt) - 1);
+		if (wrote < 0) {
+			tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
+			return -1;
+		}
+	}
+	size_t n = 0;
+	for (;;) {
+		char c;
+		ssize_t got = read(STDIN_FILENO, &c, 1);
+		if (got < 0) {
+			if (errno == EINTR)
+				continue;
+			if (tty)
+				tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
+			explicit_bzero(dst, cap);
+			return -1;
+		}
+		if (got == 0 || c == '\n' || c == '\r')
+			break;
+		if (n + 1 >= cap) {
+			if (tty)
+				tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
+			explicit_bzero(dst, cap);
+			return -1;
+		}
+		dst[n++] = c;
+	}
+	dst[n] = '\0';
+	if (tty) {
+		tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
+		const char nl = '\n';
+		ssize_t nlw = write(STDERR_FILENO, &nl, 1);
+		if (nlw < 0) {
+			explicit_bzero(dst, cap);
+			return -1;
+		}
+	}
+	return (int)n;
+}
+
+static int
+pass_cb(char *buf, int size, int rwflag, void *userdata)
+{
+	(void)rwflag;
+	(void)userdata;
+	if (g_pass_len < 0) {
+		int n = read_passphrase(g_pass, sizeof(g_pass));
+		if (n < 0)
+			return -1;
+		g_pass_len = n;
+	}
+	if (size <= 0 || g_pass_len >= size)
+		return -1;
+	memcpy(buf, g_pass, (size_t)g_pass_len);
+	return g_pass_len;
+}
+
+static int
+cmd_sign(int argc, char **argv)
+{
+	const char *key = nullptr;
+	int archives = 0;
+	for (int i = 2; i < argc; i++) {
+		if (strcmp(argv[i], "--key") == 0) {
+			if (key != nullptr)
+				return usage();
+			key = take_arg(argc, argv, i);
+			if (key == nullptr)
+				return usage();
+		} else if (argv[i][0] == '-')
+			return usage();
+		else
+			archives++;
+	}
+	if (key == nullptr || archives < 1)
+		return usage();
+
+	uint8_t seed[32];
+	explicit_bzero(seed, sizeof(seed));
+	kpac_status st = kpac_load_ed25519_seed(key, pass_cb, nullptr, seed);
+	if (st != KPAC_OK) {
+		explicit_bzero(seed, sizeof(seed));
+		wipe_pass();
+		fprintf(stderr, "kpac: %s: could not read the signing key\n", key);
+		return (int)st;
+	}
+	int rc = 0;
+	for (int i = 2; i < argc; i++) {
+		if (strcmp(argv[i], "--key") == 0) {
+			i++;
+			continue;
+		}
+		st = kpac_sign(argv[i], seed);
+		if (st != KPAC_OK) {
+			rc = fail(st, argv[i]);
+			break;
+		}
+	}
+	explicit_bzero(seed, sizeof(seed));
+	wipe_pass();
+	return rc;
+}
+
 static int
 cmd_verify(int argc, char **argv)
 {
@@ -256,5 +390,7 @@ main(int argc, char **argv)
 		return cmd_extract(argc, argv);
 	if (strcmp(argv[1], "verify") == 0)
 		return cmd_verify(argc, argv);
+	if (strcmp(argv[1], "sign") == 0)
+		return cmd_sign(argc, argv);
 	return usage();
 }

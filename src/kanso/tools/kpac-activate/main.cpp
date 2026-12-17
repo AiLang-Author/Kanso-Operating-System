@@ -1,9 +1,10 @@
 /*
  * System-scope activation on a running machine.
  * Listens on the abstract socket \0kanso/kpac. Not an Init unit.
- * Not the kanso/install socket. The accepted public key is unnamed,
- * so this process is not offered on the real PC and it does not
- * return status 11.
+ * Not the kanso/install socket. INSTALL carries the package as an
+ * open file descriptor. The helper does not open a caller path.
+ * When /usr/share/kanso/keys/kanso-packages-2026.pub is present, a
+ * package that does not verify is status 11.
  */
 
 #include "activate_req.h"
@@ -23,6 +24,7 @@
 #include <time.h>
 
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -63,35 +65,52 @@ send_status(int fd, int status)
 		write_all(fd, buf, (size_t)n);
 }
 
-static int
-read_request(int fd, char *buf, size_t cap, size_t *out_n)
+static void
+copy_field(char *dst, size_t cap, const char *src)
 {
-	size_t n = 0;
-	int lines = 0;
-	while (n + 1 < cap && lines < 2) {
-		char c;
-		ssize_t got = recv(fd, &c, 1, 0);
-		if (got < 0) {
-			if (errno == EINTR)
-				continue;
-			return -1;
-		}
-		if (got == 0)
-			break;
-		buf[n++] = c;
-		if (c == '\n')
-			lines++;
+	size_t j = 0;
+	if (src == nullptr)
+		src = "";
+	for (size_t i = 0; src[i] != '\0' && j + 1 < cap; i++) {
+		unsigned char c = (unsigned char)src[i];
+		if (c == '\t' || c == '\n' || c == '\r')
+			c = ' ';
+		dst[j++] = (char)c;
 	}
-	if (lines == 2 && n < cap) {
-		char c;
-		ssize_t got = recv(fd, &c, 1, MSG_DONTWAIT);
-		if (got < 0 && errno == EINTR)
-			got = recv(fd, &c, 1, MSG_DONTWAIT);
-		if (got == 1)
-			buf[n++] = c;
+	dst[j] = '\0';
+}
+
+static int
+send_installed(int fd, PGconn *db)
+{
+	PGresult *rows = PQexec(db,
+		"SELECT name, COALESCE(version, ''), COALESCE(trust, ''), "
+		"COALESCE(installed_by, '') FROM packages "
+		"WHERE installed = true ORDER BY name");
+	if (rows == nullptr || PQresultStatus(rows) != PGRES_TUPLES_OK) {
+		if (rows != nullptr)
+			PQclear(rows);
+		return -1;
 	}
-	*out_n = n;
-	return 0;
+	int n = PQntuples(rows);
+	for (int i = 0; i < n; i++) {
+		char name[129];
+		char version[65];
+		char trust[33];
+		char by[65];
+		copy_field(name, sizeof(name), PQgetvalue(rows, i, 0));
+		copy_field(version, sizeof(version), PQgetvalue(rows, i, 1));
+		copy_field(trust, sizeof(trust), PQgetvalue(rows, i, 2));
+		copy_field(by, sizeof(by), PQgetvalue(rows, i, 3));
+		char line[320];
+		int wrote = snprintf(line, sizeof(line), "%s\t%s\t%s\t%s\n",
+			name, version, trust, by);
+		if (wrote > 0 && (size_t)wrote < sizeof(line))
+			write_all(fd, line, (size_t)wrote);
+	}
+	PQclear(rows);
+	const char trailer[] = "\x1eSTATUS 0\n";
+	return write_all(fd, trailer, sizeof(trailer) - 1);
 }
 
 static void
@@ -142,6 +161,15 @@ library_trust(const kpac *pkg)
 }
 
 static void
+finish_fd(int pkg_fd, char *password)
+{
+	if (pkg_fd >= 0)
+		close(pkg_fd);
+	if (password != nullptr)
+		wipe(password, 129);
+}
+
+static void
 serve(int conn)
 {
 	struct ucred cred;
@@ -154,79 +182,132 @@ serve(int conn)
 
 	char req[8192];
 	size_t req_n = 0;
-	if (read_request(conn, req, sizeof(req), &req_n) != 0) {
+	int pkg_fd = -1;
+	int fd_count = 0;
+	int recvd = kpac_req_recv(conn, req, sizeof(req), &req_n, &pkg_fd,
+		&fd_count);
+	if (recvd != 0) {
 		wipe(req, sizeof(req));
+		finish_fd(pkg_fd, nullptr);
 		send_status(conn, 8);
 		return;
 	}
+	int op = KPAC_OP_NONE;
 	char user[33];
-	char path[4096];
+	char name[129];
 	const char *pass = nullptr;
 	size_t pass_len = 0;
-	if (kpac_req_parse(req, req_n, user, sizeof(user), path, sizeof(path),
-			&pass, &pass_len) != 0) {
+	if (kpac_req_parse(req, req_n, &op, user, sizeof(user), name,
+			sizeof(name), &pass, &pass_len) != 0) {
 		wipe(req, sizeof(req));
+		finish_fd(pkg_fd, nullptr);
 		send_status(conn, 8);
 		return;
 	}
 	char password[129];
-	if (pass_len >= sizeof(password)) {
-		wipe(req, sizeof(req));
-		send_status(conn, 8);
+	explicit_bzero(password, sizeof(password));
+	if (op != KPAC_OP_LIST) {
+		if (pass == nullptr || pass_len >= sizeof(password)) {
+			wipe(req, sizeof(req));
+			finish_fd(pkg_fd, nullptr);
+			send_status(conn, 8);
+			return;
+		}
+		memcpy(password, pass, pass_len);
+		password[pass_len] = '\0';
+	}
+	wipe(req, sizeof(req));
+
+	int fd_status = kpac_req_fd_status(op, fd_count);
+	if (fd_status != 0) {
+		finish_fd(pkg_fd, password);
+		send_status(conn, fd_status);
 		return;
 	}
-	memcpy(password, pass, pass_len);
-	password[pass_len] = '\0';
-	wipe(req, sizeof(req));
 
 	char info[512];
 	conninfo(info, sizeof(info));
 	PGconn *db = PQconnectdb(info);
 	if (PQstatus(db) != CONNECTION_OK) {
-		wipe(password, sizeof(password));
+		finish_fd(pkg_fd, password);
 		PQfinish(db);
 		send_status(conn, 2);
 		return;
 	}
+	if (op == KPAC_OP_LIST) {
+		int listed = send_installed(conn, db);
+		PQfinish(db);
+		if (listed != 0)
+			send_status(conn, 2);
+		return;
+	}
+
 	int auth = kpac_helper_auth(db, user, password);
 	wipe(password, sizeof(password));
 	if (auth != 0) {
+		finish_fd(pkg_fd, nullptr);
 		PQfinish(db);
 		send_status(conn, auth < 0 ? 2 : auth);
 		return;
 	}
-	if (kpac_helper_file_status(path) != 0) {
+	if (op == KPAC_OP_REMOVE) {
+		kpac_status st = kpac_deactivate(db, name, nullptr);
+		PQfinish(db);
+		send_status(conn, st == KPAC_OK ? 0 : (int)st);
+		return;
+	}
+
+	struct stat stbuf;
+	if (fstat(pkg_fd, &stbuf) != 0 || !S_ISREG(stbuf.st_mode)) {
+		finish_fd(pkg_fd, nullptr);
 		PQfinish(db);
 		send_status(conn, 10);
 		return;
 	}
-
 	kpac *pkg = nullptr;
-	kpac_status opened = kpac_open(path, &pkg);
+	kpac_status opened = kpac_open_fd(pkg_fd, &pkg);
+	finish_fd(pkg_fd, nullptr);
+	pkg_fd = -1;
 	if (opened != KPAC_OK) {
 		PQfinish(db);
 		send_status(conn, (int)opened);
 		return;
 	}
 
-	/* The accepted public key is unnamed, so have_key is 0 and this
-	   does not call kpac_signature_verify. Status 11 stays unreachable.
-	   A named key would verify [0, signature_offset) and pass that
-	   result as verify_rc. */
+	int key_status = kpac_helper_key_status();
 	const char *trust_override = nullptr;
-	int gate = kpac_sig_gate(kpac_helper_have_key(),
-		kpac_signature_present(pkg), 0, &trust_override);
+	int gate = 0;
+	if (key_status == 11)
+		gate = 11;
+	else if (key_status == 1) {
+		uint8_t key[32];
+		if (!kpac_helper_copy_key(key))
+			gate = 11;
+		else {
+			gate = kpac_helper_signature_status(pkg, key);
+			wipe(key, sizeof(key));
+			if (gate == 0)
+				trust_override = "verified";
+		}
+	}
 	if (gate != 0) {
 		kpac_close(pkg);
 		PQfinish(db);
 		send_status(conn, gate);
 		return;
 	}
+	int base_status = kpac_helper_requires_status(pkg);
+	if (base_status != 0) {
+		kpac_close(pkg);
+		PQfinish(db);
+		send_status(conn, base_status);
+		return;
+	}
 
 	kpac_activate_opts opt;
 	opt.scope = "system";
 	opt.blob_dir = "/data/blobs";
-	opt.kpac_path = path;
+	opt.kpac_path = nullptr;
 	kpac_status st = kpac_activate(db, pkg, &opt);
 	const char *trust = library_trust(pkg);
 	int committed = st == KPAC_OK;

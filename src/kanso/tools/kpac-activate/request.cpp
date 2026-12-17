@@ -2,18 +2,111 @@
 
 #include <libpq-fe.h>
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
+#include <sys/socket.h>
 #include <sys/stat.h>
+
+static const char kImageKey[] =
+	"/usr/share/kanso/keys/kanso-packages-2026.pub";
+
+static int g_key_status = -1;
+static uint8_t g_key[32];
+static const char kPackageKeyId[] = "kanso-packages-2026";
+
+int
+kpac_helper_read_key(const char *path, uint8_t out[32])
+{
+	if (path == nullptr || out == nullptr)
+		return 0;
+	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0)
+		return 0;
+	uint8_t buf[33];
+	size_t n = 0;
+	while (n < sizeof(buf)) {
+		ssize_t got = read(fd, buf + n, sizeof(buf) - n);
+		if (got < 0) {
+			if (errno == EINTR)
+				continue;
+			close(fd);
+			explicit_bzero(buf, sizeof(buf));
+			return 0;
+		}
+		if (got == 0)
+			break;
+		n += (size_t)got;
+	}
+	close(fd);
+	int ok = n == 32;
+	if (ok)
+		memcpy(out, buf, 32);
+	explicit_bzero(buf, sizeof(buf));
+	return ok;
+}
+
+int
+kpac_helper_key_file(const char *path, uint8_t out[32])
+{
+	if (path == nullptr)
+		return 11;
+	struct stat st;
+	if (lstat(path, &st) != 0)
+		return 0;
+	if (!S_ISREG(st.st_mode) || st.st_size != 32 || out == nullptr)
+		return 11;
+	if (!kpac_helper_read_key(path, out))
+		return 11;
+	return 1;
+}
+
+int
+kpac_helper_key_status(void)
+{
+	if (g_key_status >= 0)
+		return g_key_status;
+	g_key_status = kpac_helper_key_file(kImageKey, g_key);
+	if (g_key_status != 1)
+		explicit_bzero(g_key, sizeof(g_key));
+	return g_key_status;
+}
 
 int
 kpac_helper_have_key(void)
 {
-	/* Gate 6 of the signature rule. The key is still unnamed. */
+	return kpac_helper_key_status() == 1;
+}
+
+int
+kpac_helper_signature_status(const kpac *pkg, const uint8_t key[32])
+{
+	if (pkg == nullptr || key == nullptr)
+		return 11;
+	const uint8_t *id = nullptr;
+	size_t id_len = 0;
+	if (kpac_signature_key_id(pkg, &id, &id_len) != 1)
+		return 11;
+	if (id_len != sizeof(kPackageKeyId) - 1
+		|| memcmp(id, kPackageKeyId, id_len) != 0)
+		return 11;
+	if (kpac_signature_verify(pkg, key) != 1)
+		return 11;
 	return 0;
+}
+
+int
+kpac_helper_copy_key(uint8_t out[32])
+{
+	if (out == nullptr || !kpac_helper_have_key())
+		return 0;
+	memcpy(out, g_key, 32);
+	return 1;
 }
 
 static int
@@ -28,79 +121,285 @@ user_char(unsigned char c)
 	return c == '_';
 }
 
-int
-kpac_req_parse(const char *buf, size_t n,
-	char *user, size_t user_cap,
-	char *path, size_t path_cap,
-	const char **pass, size_t *pass_len)
+static int
+name_char(unsigned char c, int first)
 {
-	if (buf == nullptr || user == nullptr || path == nullptr
-		|| pass == nullptr || pass_len == nullptr)
-		return 8;
-	for (size_t i = 0; i < n; i++) {
-		if (buf[i] == '\0')
-			return 8;
-	}
-	if (user_cap < 33 || path_cap < 2)
-		return 8;
-	*pass = nullptr;
-	*pass_len = 0;
-	user[0] = '\0';
-	path[0] = '\0';
+	if (c >= 'A' && c <= 'Z')
+		return 1;
+	if (c >= 'a' && c <= 'z')
+		return 1;
+	if (c >= '0' && c <= '9')
+		return 1;
+	if (first)
+		return 0;
+	return c == '_' || c == '.' || c == ':' || c == '/' || c == '+'
+		|| c == '-';
+}
 
-	const char *nl1 = nullptr;
-	for (size_t i = 0; i < n; i++) {
+static int
+package_name_ok(const char *s, size_t n)
+{
+	if (n < 1 || n > 128 || !name_char((unsigned char)s[0], 1))
+		return 0;
+	for (size_t i = 1; i < n; i++) {
+		if (!name_char((unsigned char)s[i], 0))
+			return 0;
+	}
+	return 1;
+}
+
+static int
+find_nl(const char *buf, size_t n, size_t from, const char **nl)
+{
+	for (size_t i = from; i < n; i++) {
 		if (buf[i] == '\n') {
-			nl1 = buf + i;
-			break;
+			*nl = buf + i;
+			return 0;
 		}
 	}
-	if (nl1 == nullptr)
-		return 8;
-	const char *nl2 = nullptr;
-	for (const char *p = nl1 + 1; p < buf + n; p++) {
-		if (*p == '\n') {
-			nl2 = p;
-			break;
-		}
-	}
-	if (nl2 == nullptr)
-		return 8;
-	if ((size_t)(nl2 + 1 - buf) != n)
-		return 8;
+	return -1;
+}
 
-	static const char kAct[] = "ACTIVATE ";
-	if ((size_t)(nl1 - buf) < sizeof(kAct) - 1
-		|| memcmp(buf, kAct, sizeof(kAct) - 1) != 0)
-		return 8;
-	const char *u = buf + (sizeof(kAct) - 1);
-	size_t ulen = 0;
-	while (u + ulen < nl1 && user_char((unsigned char)u[ulen]))
-		ulen++;
-	if (ulen < 1 || ulen > 32 || u + ulen >= nl1 || u[ulen] != ' ')
-		return 8;
-	const char *path_b = u + ulen + 1;
-	size_t plen = (size_t)(nl1 - path_b);
-	if (plen < 1 || path_b[0] != '/' || plen >= path_cap)
-		return 8;
-	memcpy(user, u, ulen);
-	user[ulen] = '\0';
-	memcpy(path, path_b, plen);
-	path[plen] = '\0';
-
+static int
+parse_pass(const char *line, const char *nl, const char **pass,
+	size_t *pass_len)
+{
 	static const char kPass[] = "PASS ";
-	const char *line2 = nl1 + 1;
-	size_t line2_n = (size_t)(nl2 - line2);
-	if (line2_n < sizeof(kPass) - 1
-		|| memcmp(line2, kPass, sizeof(kPass) - 1) != 0)
+	size_t line_n = (size_t)(nl - line);
+	if (line_n < sizeof(kPass) - 1
+		|| memcmp(line, kPass, sizeof(kPass) - 1) != 0)
 		return 8;
-	const char *pw = line2 + (sizeof(kPass) - 1);
-	size_t pw_n = (size_t)(nl2 - pw);
+	const char *pw = line + (sizeof(kPass) - 1);
+	size_t pw_n = (size_t)(nl - pw);
 	if (pw_n < 1 || pw_n > 128)
 		return 8;
 	*pass = pw;
 	*pass_len = pw_n;
 	return 0;
+}
+
+int
+kpac_req_parse(const char *buf, size_t n, int *op,
+	char *user, size_t user_cap,
+	char *name, size_t name_cap,
+	const char **pass, size_t *pass_len)
+{
+	if (buf == nullptr || op == nullptr || user == nullptr
+		|| name == nullptr || pass == nullptr || pass_len == nullptr)
+		return 8;
+	for (size_t i = 0; i < n; i++) {
+		if (buf[i] == '\0')
+			return 8;
+	}
+	if (user_cap < 33 || name_cap < 129)
+		return 8;
+	*op = KPAC_OP_NONE;
+	*pass = nullptr;
+	*pass_len = 0;
+	user[0] = '\0';
+	name[0] = '\0';
+
+	const char *nl1 = nullptr;
+	if (find_nl(buf, n, 0, &nl1) != 0)
+		return 8;
+	if ((size_t)(nl1 - buf) == 4 && memcmp(buf, "LIST", 4) == 0) {
+		if ((size_t)(nl1 + 1 - buf) != n)
+			return 8;
+		*op = KPAC_OP_LIST;
+		return 0;
+	}
+
+	const char *nl2 = nullptr;
+	if (find_nl(buf, n, (size_t)(nl1 + 1 - buf), &nl2) != 0)
+		return 8;
+	if ((size_t)(nl2 + 1 - buf) != n)
+		return 8;
+
+	int kind = 0;
+	const char *rest = nullptr;
+	if ((size_t)(nl1 - buf) >= 8 && memcmp(buf, "INSTALL ", 8) == 0) {
+		kind = KPAC_OP_INSTALL;
+		rest = buf + 8;
+	} else if ((size_t)(nl1 - buf) >= 7 && memcmp(buf, "REMOVE ", 7) == 0) {
+		kind = KPAC_OP_REMOVE;
+		rest = buf + 7;
+	} else
+		return 8;
+
+	size_t ulen = 0;
+	while (rest + ulen < nl1 && user_char((unsigned char)rest[ulen]))
+		ulen++;
+	if (ulen < 1 || ulen > 32)
+		return 8;
+	if (kind == KPAC_OP_INSTALL) {
+		if (rest + ulen != nl1)
+			return 8;
+	} else {
+		if (rest + ulen >= nl1 || rest[ulen] != ' ')
+			return 8;
+		const char *nb = rest + ulen + 1;
+		size_t nlen = (size_t)(nl1 - nb);
+		if (!package_name_ok(nb, nlen) || nlen >= name_cap)
+			return 8;
+		memcpy(name, nb, nlen);
+		name[nlen] = '\0';
+	}
+	memcpy(user, rest, ulen);
+	user[ulen] = '\0';
+	if (parse_pass(nl1 + 1, nl2, pass, pass_len) != 0)
+		return 8;
+	*op = kind;
+	return 0;
+}
+
+int
+kpac_helper_requires_status(const kpac *pkg)
+{
+	if (pkg == nullptr)
+		return 12;
+	uint32_t n = kpac_resolvable_count(pkg);
+	int saw_base = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		kpac_resolvable row;
+		if (kpac_resolvable_at(pkg, i, &row) != KPAC_OK)
+			return 12;
+		if (row.kind != 2)
+			continue;
+		if (row.name == nullptr || strcmp(row.name, "kanso_base") != 0)
+			return 12;
+		saw_base = 1;
+	}
+	return saw_base ? 0 : 12;
+}
+
+int
+kpac_req_fd_status(int op, int fd_count)
+{
+	if (op == KPAC_OP_INSTALL) {
+		if (fd_count == 0)
+			return 10;
+		if (fd_count != 1)
+			return 8;
+		return 0;
+	}
+	if (fd_count != 0)
+		return 8;
+	return 0;
+}
+
+static int
+request_ready(const char *buf, size_t n)
+{
+	size_t lines = 0;
+	size_t first_nl = 0;
+	for (size_t i = 0; i < n; i++) {
+		if (buf[i] != '\n')
+			continue;
+		if (lines == 0)
+			first_nl = i;
+		lines++;
+	}
+	if (lines == 0)
+		return 0;
+	if (first_nl == 4 && memcmp(buf, "LIST", 4) == 0)
+		return 1;
+	return lines >= 2;
+}
+
+static int
+collect_fds(struct msghdr *msg, int *pkg_fd, int *fd_count)
+{
+	int trunc = (msg->msg_flags & MSG_CTRUNC) != 0;
+	for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(msg); cmsg != nullptr;
+		cmsg = CMSG_NXTHDR(msg, cmsg)) {
+		if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS)
+			continue;
+		if (cmsg->cmsg_len < CMSG_LEN(0))
+			continue;
+		size_t bytes = cmsg->cmsg_len - CMSG_LEN(0);
+		size_t nfd = bytes / sizeof(int);
+		int *fds = reinterpret_cast<int *>(CMSG_DATA(cmsg));
+		for (size_t i = 0; i < nfd; i++) {
+			(*fd_count)++;
+			if (*pkg_fd < 0)
+				*pkg_fd = fds[i];
+			else
+				close(fds[i]);
+		}
+	}
+	return trunc ? -1 : 0;
+}
+
+int
+kpac_req_recv(int fd, char *buf, size_t cap, size_t *out_n,
+	int *pkg_fd, int *fd_count)
+{
+	if (buf == nullptr || out_n == nullptr || pkg_fd == nullptr
+		|| fd_count == nullptr || cap < 2)
+		return -1;
+	*out_n = 0;
+	*pkg_fd = -1;
+	*fd_count = 0;
+	while (*out_n + 1 < cap && !request_ready(buf, *out_n)) {
+		struct iovec iov;
+		iov.iov_base = buf + *out_n;
+		iov.iov_len = cap - 1 - *out_n;
+		union {
+			char raw[CMSG_SPACE(sizeof(int) * 8)];
+			struct cmsghdr align;
+		} control;
+		memset(&control, 0, sizeof(control));
+		struct msghdr msg;
+		memset(&msg, 0, sizeof(msg));
+		msg.msg_iov = &iov;
+		msg.msg_iovlen = 1;
+		msg.msg_control = control.raw;
+		msg.msg_controllen = sizeof(control.raw);
+		ssize_t got = recvmsg(fd, &msg, MSG_CMSG_CLOEXEC);
+		if (got < 0) {
+			if (errno == EINTR)
+				continue;
+			return -1;
+		}
+		if (got == 0)
+			break;
+		if (collect_fds(&msg, pkg_fd, fd_count) != 0)
+			return 8;
+		*out_n += (size_t)got;
+	}
+
+	char extra;
+	struct iovec iov;
+	iov.iov_base = &extra;
+	iov.iov_len = 1;
+	union {
+		char raw[CMSG_SPACE(sizeof(int) * 8)];
+		struct cmsghdr align;
+	} control;
+	memset(&control, 0, sizeof(control));
+	struct msghdr msg;
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = control.raw;
+	msg.msg_controllen = sizeof(control.raw);
+	ssize_t got = recvmsg(fd, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	if (got < 0 && errno == EINTR)
+		got = recvmsg(fd, &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+	if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+		return 0;
+	if (got == 0)
+		return 0;
+	int extra_fd = -1;
+	int extra_count = 0;
+	int harvested = 0;
+	if (got > 0)
+		harvested = collect_fds(&msg, &extra_fd, &extra_count);
+	if (extra_fd >= 0)
+		close(extra_fd);
+	if (got > 0 || extra_count > 0 || harvested != 0)
+		return 8;
+	return -1;
 }
 
 int
@@ -153,6 +452,8 @@ reply_line(int status)
 		return "kpac-activate: no file";
 	if (status == 11)
 		return "kpac-activate: signature required";
+	if (status == 12)
+		return "kpac-activate: requires only kanso_base";
 	if (status >= 1 && status <= 6)
 		return "kpac-activate: activate failed";
 	return "kpac-activate: bad request";

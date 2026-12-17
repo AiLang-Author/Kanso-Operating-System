@@ -3,6 +3,7 @@ add_library(libkpac STATIC
 	kpac_create.cpp
 	kpac_read.cpp
 	kpac_rsrc.cpp
+	kpac_sign.cpp
 )
 set_target_properties(libkpac PROPERTIES OUTPUT_NAME kpac)
 target_include_directories(libkpac PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

@@ -1,7 +1,10 @@
 #ifndef KANSO_KPAC_ACTIVATE_REQ_H
 #define KANSO_KPAC_ACTIVATE_REQ_H
 
+#include "kpac.h"
+
 #include <stddef.h>
+#include <stdint.h>
 #include <sys/types.h>
 
 #ifdef __cplusplus
@@ -10,28 +13,77 @@ extern "C" {
 
 typedef struct pg_conn PGconn;
 
-/* 0 while the accepted Ed25519 public key is unnamed. The helper calls
-   this. Status 11 is not returned, and packages.trust is not set to
-   verified, until a named key makes this return 1. */
+enum {
+	KPAC_OP_NONE = 0,
+	KPAC_OP_INSTALL = 1,
+	KPAC_OP_REMOVE = 2,
+	KPAC_OP_LIST = 3
+};
+
+/* 1 when /usr/share/kanso/keys/kanso-packages-2026.pub is exactly 32
+   bytes. A host build does not have that file, so this stays 0 there. */
 int kpac_helper_have_key(void);
 
-/* 0 and fills user, path, and a password pointer into buf.
-   8 when the request is not exactly:
-     ACTIVATE <username> <absolute-path>\n
+/* 0 when path is missing. 1 when it is a regular file of exactly 32
+   bytes, copied to out. 11 when something is there and it is not that
+   file. out is left unchanged unless the return is 1. */
+int kpac_helper_key_file(const char *path, uint8_t out[32]);
+
+/* Cached kpac_helper_key_file of the image public key. */
+int kpac_helper_key_status(void);
+
+/* 1 when path is exactly 32 bytes, copied to out. 0 otherwise.
+   out is left unchanged on failure. */
+int kpac_helper_read_key(const char *path, uint8_t out[32]);
+
+/* 0 when the trailer key id is kanso-packages-2026 and the signature
+   verifies with key. 11 when the flag is clear, the key id differs,
+   or the signature does not match. A corrupt trailer does not reach
+   this: kpac_open already returned KPAC_ERR_FORMAT. */
+int kpac_helper_signature_status(const kpac *pkg, const uint8_t key[32]);
+
+/* Copies the image public key. 0 when kpac_helper_have_key is 0. */
+int kpac_helper_copy_key(uint8_t out[32]);
+
+/* 0 and fills op.
+   INSTALL is exactly:
+     INSTALL <username>\n
      PASS <password>\n
-   username is [A-Za-z0-9_]{1,32}. The password is 1..128 bytes and
-   contains no newline. Any byte after the password line is status 8.
-   pass points into buf. The caller wipes buf. */
-int kpac_req_parse(const char *buf, size_t n,
+   REMOVE is exactly:
+     REMOVE <username> <name>\n
+     PASS <password>\n
+   LIST is exactly:
+     LIST\n
+   username is [A-Za-z0-9_]{1,32}. name matches a package name.
+   The password is 1..128 bytes and contains no newline. Any other
+   byte, including an old ACTIVATE line, is status 8. pass points
+   into buf for INSTALL and REMOVE. The caller wipes buf. */
+int kpac_req_parse(const char *buf, size_t n, int *op,
 	char *user, size_t user_cap,
-	char *path, size_t path_cap,
+	char *name, size_t name_cap,
 	const char **pass, size_t *pass_len);
+
+/* Read one request from fd into buf. pkg_fd is the first SCM_RIGHTS
+   fd, or -1. Extra fds are closed. fd_count is how many arrived.
+   0 when the read finished. 8 when a trailer byte or a truncated
+   control message arrived. -1 on a socket error. */
+int kpac_req_recv(int fd, char *buf, size_t cap, size_t *out_n,
+	int *pkg_fd, int *fd_count);
+
+/* 0 when the fd count matches op. 10 when INSTALL brought no fd.
+   8 when the count is otherwise wrong. */
+int kpac_req_fd_status(int op, int fd_count);
+
+/* 0 when every requires line is kanso_base and at least one is
+   present. 12 otherwise. Other resolvable kinds are ignored. */
+int kpac_helper_requires_status(const kpac *pkg);
 
 /* 0 when uid is 0 or uid >= 1000. 7 otherwise. */
 int kpac_peer_status(uid_t uid);
 
 /* 10 when the path is missing or not a regular file. 0 when it is.
-   A symlink is not a regular file. */
+   A symlink is not a regular file. The install path does not call
+   this: INSTALL carries an open fd. */
 int kpac_helper_file_status(const char *path);
 
 /* have_key 0: return 0 and set *trust to NULL. The library writes

@@ -60,6 +60,10 @@ typedef struct kpac_applet {
 kpac_status kpac_create(const char *stage_dir, const char *meta_path,
 	const char *output_path);
 kpac_status kpac_open(const char *path, kpac **out);
+
+/* Read a regular file that is already open. Does not close fd and does
+   not open a path. */
+kpac_status kpac_open_fd(int fd, kpac **out);
 void kpac_close(kpac *pkg);
 kpac_status kpac_verify(kpac *pkg);
 kpac_status kpac_extract(kpac *pkg, const char *member_path,
@@ -86,6 +90,25 @@ int kpac_signature_present(const kpac *pkg);
    a public key. A caller with no key does not call this. kpac_status
    stays 0 through 6. */
 int kpac_signature_verify(const kpac *pkg, const uint8_t key[32]);
+
+/* 1 when a well-formed trailer is present. id points into pkg and len is
+   key_id_len. 0 when the flag is clear or the trailer is not well-formed.
+   This does not check the key id value or the Ed25519 signature. */
+int kpac_signature_key_id(const kpac *pkg, const uint8_t **id, size_t *len);
+
+/* Append an Ed25519 KSIG trailer over the bytes [0, old size). The key id
+   written is kanso-packages-2026. seed is the 32-byte private key. A file
+   that already has a signature is KPAC_ERR_FORMAT and is left unchanged.
+   The passphrase never reaches this function. */
+kpac_status kpac_sign(const char *path, const uint8_t seed[32]);
+
+/* Read a PKCS#8 Ed25519 PEM. cb is used when the PEM is encrypted. It has
+   the OpenSSL pem_password_cb shape and may be NULL for an unencrypted
+   key. On success seed is 32 bytes. On failure seed is left unchanged. */
+typedef int (*kpac_pem_pass_cb)(char *buf, int size, int rwflag,
+	void *userdata);
+kpac_status kpac_load_ed25519_seed(const char *path, kpac_pem_pass_cb cb,
+	void *userdata, uint8_t seed[32]);
 
 /* After kpac_verify returns KPAC_ERR_CHECKSUM: kind is "header", "body",
    "zstd", or "member". path is "header", "body", or the member path. */
