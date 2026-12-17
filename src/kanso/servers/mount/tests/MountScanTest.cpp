@@ -259,6 +259,17 @@ TEST(MOUNT, MountDataAndFlags)
 	EXPECT_EQ(MountFlagsFor(false, "udf"), base | MS_RDONLY);
 }
 
+TEST(MOUNT, VolumeLeaf)
+{
+	EXPECT_TRUE(IsVolumeLeaf("/run/kanso/volumes/1000/SanDisk"));
+	EXPECT_FALSE(IsVolumeLeaf("/run/kanso/volumes/1000"));
+	EXPECT_FALSE(IsVolumeLeaf("/run/kanso/volumes"));
+	EXPECT_FALSE(IsVolumeLeaf("/run/kanso/volumes-not"));
+	EXPECT_FALSE(IsVolumeLeaf("/run/kanso/volumes/1000/SanDisk/extra"));
+	EXPECT_FALSE(IsVolumeLeaf("/run/kanso/volumes//SanDisk"));
+	EXPECT_FALSE(IsVolumeLeaf("/media/SanDisk"));
+}
+
 TEST(MOUNT, DirtyVolume)
 {
 	EXPECT_TRUE(MountRetriesReadOnly("ntfs3"));

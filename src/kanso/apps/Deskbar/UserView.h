@@ -3,7 +3,7 @@
  * All rights reserved. SCSL.
  *
  * The signed-in account's name at the left end of the Deskbar tray.
- * A click opens Switch user and Users.
+ * A click opens Switch user, Sign out, and Users.
  */
 #pragma once
 

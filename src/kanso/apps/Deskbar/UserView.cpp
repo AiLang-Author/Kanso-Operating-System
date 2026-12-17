@@ -104,6 +104,10 @@ TUserView::MouseDown(BPoint where)
 	item->SetTarget(be_app);
 	menu->AddItem(item);
 
+	item = new BMenuItem("Sign out", new BMessage(kSignOut));
+	item->SetTarget(be_app);
+	menu->AddItem(item);
+
 	menu->AddItem(new BMenuItem("Users" B_UTF8_ELLIPSIS,
 		new BMessage(kOpenUsers)));
 

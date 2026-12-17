@@ -38,6 +38,9 @@
 #include <Menu.h>
 #include <Path.h>
 #include <Partition.h>
+
+#include "linux/LinuxDisk.h"
+#include "linux/VolumeMount.h"
 #include <PartitioningInfo.h>
 #include <Roster.h>
 #include <Screen.h>
@@ -155,6 +158,26 @@ private:
 };
 
 
+// ntfs3 and exfat that refused read-write are mounted read-only. The
+// sentence is the same one mount_server shows.
+static void
+NoteDirtyVolume(BPartition* partition)
+{
+	if (partition == NULL)
+		return;
+	BPath path;
+	if (partition->GetPath(&path) != B_OK || path.Path() == NULL)
+		return;
+	if (!kanso::disk::BlockCatalog::Get().TakeDirtyReadOnly(path.Path()))
+		return;
+	std::string text = DirtyWindowsText(partition->ContentName().String());
+	BAlert* alert = new BAlert("Mount", text.c_str(), B_TRANSLATE("OK"),
+		NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+	alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
+	alert->Go(NULL);
+}
+
+
 class MountAllVisitor : public BDiskDeviceVisitor {
 public:
 	MountAllVisitor()
@@ -163,15 +186,18 @@ public:
 
 	virtual bool Visit(BDiskDevice* device)
 	{
-		if (device->ContainsFileSystem())
-			device->Mount();
+		if (device->ContainsFileSystem()) {
+			if (device->Mount() == B_OK)
+				NoteDirtyVolume(device);
+		}
 
 		return false; // Don't stop yet!
 	}
 
 	virtual bool Visit(BPartition* partition, int32 level)
 	{
-		partition->Mount();
+		if (partition->Mount() == B_OK)
+			NoteDirtyVolume(partition);
 		return false; // Don't stop yet!
 	}
 
@@ -1414,6 +1440,7 @@ MainWindow::_Mount(BDiskDevice* disk, partition_id selectedPartition)
 			_DisplayPartitionError(B_TRANSLATE("Could not mount partition %s."),
 				partition, status);
 		} else {
+			NoteDirtyVolume(partition);
 			// successful mount, adapt to the changes
 			_ScanDrives();
 		}

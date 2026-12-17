@@ -221,6 +221,19 @@ DeskbarSwitchUser(char* error, size_t errorLen)
 
 
 status_t
+DeskbarSignOut(char* error, size_t errorLen)
+{
+	if (ask_init("SIGNOUT\n")) {
+		set_error(error, errorLen, "");
+		return B_OK;
+	}
+	set_error(error, errorLen,
+		"Sign out did not start. The system did not answer.");
+	return B_ERROR;
+}
+
+
+status_t
 DeskbarSleep(bool hibernate, char* error, size_t errorLen)
 {
 	status_t ready = DeskbarCanSleep(hibernate, error, errorLen);

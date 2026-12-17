@@ -29,7 +29,7 @@
 // PostgreSQL, bootstraps the service table, execs /usr/sbin/kanso-svc, and
 // reaps children.
 //
-// Shutdown is the abstract socket \0kanso/init/control (POWEROFF / REBOOT).
+// The control socket \0kanso/init/control takes POWEROFF, REBOOT, and SIGNOUT.
 // reboot() runs only when getpid()==1 and KANSO_INIT_TEST is unset. Test
 // mode writes KANSO_INIT_ACTION and exits. BusyBox is not PID 1; the kernel
 // command line init=/bin/sh still reaches a shell.
@@ -1648,6 +1648,83 @@ Function.Init_ResumeLock {
     }
 }
 
+// Stop the session on the glass. Writes /run/kanso/signed-out with its
+// uid while active-uid still names it, so its volumes unmount and are
+// not mounted again for that uid. Then clears active-uid. A frozen
+// session is left in place. Returns 1 when a session was ended.
+Function.Init_EndActiveSession {
+    Output: Integer
+    Body: {
+        i = Sess_Active()
+        IfCondition LessThan(i, 0) ThenBlock: { ReturnValue(0) }
+        uid = Sess_Uid(i)
+        IfCondition LessEqual(uid, 0) ThenBlock: { ReturnValue(0) }
+        Sess_MarkEnding(i)
+        n = Dev_RevokeInputs()
+        PrintMessage("[INIT] sign out: revoked ")
+        PrintNumber(n)
+        PrintMessage(" input files\n")
+        ctl = Sess_CtlName(uid)
+        Ctrl_SendStop(ctl)
+        pid = Sess_DaemonPid(i)
+        Init_StopPid(pid)
+        Sess_ClearDaemon(i)
+        Sess_KillCgroup(i)
+        us = NumberToString(uid)
+        Rk_Mkdir("/run/kanso")
+        wrote = Rk_WriteFile("/run/kanso/signed-out", us)
+        IfCondition EqualTo(wrote, 0) ThenBlock: {
+            PrintMessage("[INIT] signed-out write failed\n")
+        }
+        Sess_RemoveTree(i)
+        conn = Sess_Conn(i)
+        IfCondition NotEqual(conn, 0) ThenBlock: {
+            IfCondition EqualTo(InitRun.sys_conn, conn) ThenBlock: {
+                InitRun.sys_conn = 0
+            }
+            PG_Disconnect(conn)
+        }
+        Sess_Drop(i)
+        Rk_WriteFile("/run/kanso/active-uid", "")
+        InitRun.session = 0
+        InitRun.session_uid = -1
+        PrintMessage("[INIT] signed out ")
+        PrintNumber(uid)
+        PrintMessage("\n")
+        ReturnValue(1)
+    }
+}
+
+// End the session on the glass and show the login picture. The next
+// account gets a new session. A uid below 1000 is refused, the same way
+// a switch refuses one. The machine daemon stays up.
+Function.Init_SignOut {
+    Body: {
+        ended = Init_EndActiveSession()
+        IfCondition EqualTo(ended, 0) ThenBlock: { ReturnValue(0) }
+        want = Init_LoginWanted()
+        name = Init_SessionUser()
+        schema = Init_OpenSchema()
+        IfCondition EqualTo(schema, 0) ThenBlock: {
+            PrintMessage("[INIT] sign out: no database\n")
+            ReturnValue(0)
+        }
+        IfCondition EqualTo(want, 1) ThenBlock: {
+            name = Init_LoginGate(schema)
+        }
+        nuid = Pw_SessionUid(schema, name)
+        PG_Disconnect(schema)
+        IfCondition LessThan(nuid, 1000) ThenBlock: {
+            PrintMessage("[INIT] sign out: account refused\n")
+            ReturnValue(0)
+        }
+        row = Init_StartSession(name, nuid)
+        IfCondition LessThan(row, 0) ThenBlock: {
+            PrintMessage("[INIT] sign out: session did not start\n")
+        }
+    }
+}
+
 Function.Init_Watchdog {
     Body: {
         WhileLoop EqualTo(InitRun.stopping, 0) {
@@ -1701,6 +1778,9 @@ Function.Init_Watchdog {
             IfCondition EqualTo(act, 5) ThenBlock: {
                 InitRun.lock_switch = 1
                 InitRun.lock_armed = 1
+            }
+            IfCondition EqualTo(act, 6) ThenBlock: {
+                Init_SignOut()
             }
             IfCondition And(GreaterThan(act, 0), LessThan(act, 3)) ThenBlock: {
                 Init_Shutdown(act)

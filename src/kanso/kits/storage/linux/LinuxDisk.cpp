@@ -1,4 +1,5 @@
 #include "LinuxDisk.h"
+#include "VolumeMount.h"
 
 #include <linux/cdrom.h>
 #include <linux/loop.h>
@@ -43,6 +44,9 @@ struct LiveMount {
 	bool created = false;
 };
 std::vector<LiveMount> gLive;
+// Paths whose ntfs3 or exfat mount fell back to read-only. Cleared when
+// DriveSetup reads one.
+std::vector<std::string> gDirtyPaths;
 
 // Flat dirent.h puts d_name at a different offset than glibc readdir().
 // Read directory names with the Linux record so a kit build still sees
@@ -672,43 +676,16 @@ ApplyProbe(BlockNode* node)
 }
 
 std::vector<std::string>
-TakenPoints(const std::vector<MountRow>& mounts)
+TakenPoints(const std::vector<MountRow>& mounts, const std::string& home)
 {
 	std::vector<std::string> taken;
 	for (const MountRow& row : mounts)
 		taken.push_back(row.point);
-	for (const std::string& name : DirNames("/media"))
-		taken.push_back("/media/" + name);
+	if (home.empty())
+		return taken;
+	for (const std::string& name : DirNames(home.c_str()))
+		taken.push_back(home + "/" + name);
 	return taken;
-}
-
-std::string
-MountPointFor(const std::string& label, const std::string& devName,
-	const std::vector<std::string>& taken)
-{
-	auto busy = [&taken](const std::string& point) {
-		return std::find(taken.begin(), taken.end(), point) != taken.end();
-	};
-	std::string leaf = Sanitize(label);
-	if (leaf.empty())
-		leaf = Sanitize(devName);
-	if (leaf.empty())
-		leaf = "disk";
-	std::string point = "/media/" + leaf;
-	if (!busy(point))
-		return point;
-	std::string dev = Sanitize(devName);
-	if (dev.empty())
-		dev = "disk";
-	point = "/media/" + leaf + "-" + dev;
-	if (!busy(point))
-		return point;
-	for (int n = 2; n < 1000; n++) {
-		std::string alt = point + "-" + std::to_string(n);
-		if (!busy(alt))
-			return alt;
-	}
-	return point + "-x";
 }
 
 int
@@ -1574,21 +1551,32 @@ BlockCatalog::Mount(const BlockNode& node)
 		return 0;
 	if (DeniedFs(node.fsLinux))
 		return EINVAL;
-	if (UnmountProtected(node.path, node.mountPoint))
+	if (WriteProtected(node.path) || UnmountProtected(node.path, node.mountPoint)) {
+		fprintf(stderr, "disk: refused to mount the boot disk %s\n",
+			Canonical(node.path).c_str());
 		return EPERM;
+	}
 	std::string fs = MountType(node.fsLinux);
 	if (fs.empty())
 		return ENODEV;
-	std::vector<std::string> taken = TakenPoints(ReadMounts());
-	std::string point = MountPointFor(node.label, node.name, taken);
-	if (mkdir("/media", 0755) != 0 && errno != EEXIST)
-		return errno;
+	uid_t uid = 0;
+	gid_t gid = 0;
+	if (!ReadActiveAccount(&uid, &gid)) {
+		fprintf(stderr, "disk: no signed-in user; %s was not mounted\n",
+			node.path.c_str());
+		return EPERM;
+	}
+	std::string home;
+	if (!EnsureVolumeHome(uid, gid, &home))
+		return errno == 0 ? EIO : errno;
+	std::vector<std::string> taken = TakenPoints(ReadMounts(), home);
+	std::string point = MountPointFor(home, node.label, node.name, taken);
 	bool created = mkdir(point.c_str(), 0755) == 0;
 	if (!created && errno != EEXIST)
 		return errno;
-	unsigned long flags = MS_NOSUID | MS_NODEV;
-	if (node.readOnly || node.fsLinux == "iso9660" || node.fsLinux == "udf")
-		flags |= MS_RDONLY;
+	unsigned long flags = MountFlagsFor(node.readOnly, fs);
+	std::string data = MountDataFor(fs, uid, gid);
+	const char* options = data.empty() ? nullptr : data.c_str();
 	std::string source = node.path;
 	std::string loop;
 	if (node.isFile) {
@@ -1600,13 +1588,21 @@ BlockCatalog::Mount(const BlockNode& node)
 		}
 		source = loop;
 	}
-	if (mount(source.c_str(), point.c_str(), fs.c_str(), flags, nullptr) != 0) {
+	bool readOnlyFallback = false;
+	if (mount(source.c_str(), point.c_str(), fs.c_str(), flags, options) != 0) {
 		int error = errno;
-		if (!loop.empty())
-			DetachLoop(loop);
-		if (created)
-			rmdir(point.c_str());
-		return error;
+		if ((flags & MS_RDONLY) == 0 && MountRetriesReadOnly(fs)) {
+			flags |= MS_RDONLY;
+			if (mount(source.c_str(), point.c_str(), fs.c_str(), flags, options) == 0)
+				readOnlyFallback = true;
+		}
+		if (!readOnlyFallback) {
+			if (!loop.empty())
+				DetachLoop(loop);
+			if (created)
+				rmdir(point.c_str());
+			return error;
+		}
 	}
 	LiveMount live;
 	live.path = node.path;
@@ -1614,11 +1610,29 @@ BlockCatalog::Mount(const BlockNode& node)
 	live.point = point;
 	live.loop = loop;
 	live.created = created;
-	std::lock_guard<std::mutex> guard(gLock);
-	gLive.push_back(live);
-	fprintf(stderr, "disk: mounted %s at %s (%s)\n", source.c_str(),
-		point.c_str(), fs.c_str());
+	{
+		std::lock_guard<std::mutex> guard(gLock);
+		gLive.push_back(live);
+		if (readOnlyFallback)
+			gDirtyPaths.push_back(node.path);
+	}
+	fprintf(stderr, "disk: mounted %s at %s (%s%s)\n", source.c_str(),
+		point.c_str(), fs.c_str(), readOnlyFallback ? ", read-only" : "");
 	return 0;
+}
+
+bool
+BlockCatalog::TakeDirtyReadOnly(const std::string& path)
+{
+	std::lock_guard<std::mutex> guard(gLock);
+	std::string canon = Canonical(path);
+	for (auto it = gDirtyPaths.begin(); it != gDirtyPaths.end(); ++it) {
+		if (*it == path || *it == canon || Canonical(*it) == canon) {
+			gDirtyPaths.erase(it);
+			return true;
+		}
+	}
+	return false;
 }
 
 int
@@ -1653,6 +1667,10 @@ BlockCatalog::Unmount(const BlockNode& node, bool force)
 			point.c_str());
 		return EPERM;
 	}
+	// A clean unmount writes the cache back first. A forced unmount does
+	// not: the caller already decided the disk will not answer.
+	if (!force)
+		sync();
 	int error = 0;
 	bool done = false;
 	for (int attempt = 0; attempt < 8; attempt++) {
@@ -1685,7 +1703,7 @@ BlockCatalog::Unmount(const BlockNode& node, bool force)
 				return live.path == node.path && live.offset == node.offset;
 			}), gLive.end());
 	}
-	if (created)
+	if (created || IsVolumeLeaf(point))
 		rmdir(point.c_str());
 	fprintf(stderr, "disk: unmounted %s\n", point.c_str());
 	return 0;

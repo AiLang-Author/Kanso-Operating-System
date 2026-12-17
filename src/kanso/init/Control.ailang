@@ -156,7 +156,8 @@ Function.Ctrl_Listen {
 }
 
 // Returns 0 (no action), 1 POWEROFF, 2 REBOOT, 3 LOCK, 4 SUSPEND,
-// 5 SWITCH (the lock screen, asking for another account).
+// 5 SWITCH (the lock screen, asking for another account),
+// 6 SIGNOUT (end the session on the glass).
 // OK is written before the return so the client sees it before shutdown.
 Function.Ctrl_Handle {
     Input: listen_fd: Integer
@@ -193,6 +194,7 @@ Function.Ctrl_Handle {
         is_lock = Rk_StrEq(line, "LOCK")
         is_sleep = Rk_StrEq(line, "SUSPEND")
         is_switch = Rk_StrEq(line, "SWITCH")
+        is_out = Rk_StrEq(line, "SIGNOUT")
         act = 0
         IfCondition EqualTo(is_off, 1) ThenBlock: {
             act = 1
@@ -208,6 +210,9 @@ Function.Ctrl_Handle {
         }
         IfCondition EqualTo(is_switch, 1) ThenBlock: {
             act = 5
+        }
+        IfCondition EqualTo(is_out, 1) ThenBlock: {
+            act = 6
         }
         IfCondition EqualTo(act, 0) ThenBlock: {
             Ctrl_Write(client, "ERR unknown command\n")

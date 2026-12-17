@@ -21,7 +21,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
-#include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -230,72 +229,6 @@ TakenPoints(const std::vector<MountedNow>& mounts, const std::string& home)
 	for (const std::string& name : ListDir(home))
 		taken.push_back(home + "/" + name);
 	return taken;
-}
-
-bool
-AccountGid(uid_t uid, gid_t* gid)
-{
-	char buf[4096];
-	struct passwd entry;
-	struct passwd* found = nullptr;
-	if (getpwuid_r(uid, &entry, buf, sizeof(buf), &found) != 0 || found == nullptr)
-		return false;
-	*gid = found->pw_gid;
-	return true;
-}
-
-// The account on the glass. uid 0 is not a signed-in user. When the
-// account has no passwd row, the gid is the uid, which is how the
-// session directory is owned.
-bool
-ReadActiveAccount(uid_t* uid, gid_t* gid)
-{
-	std::string text = ReadText("/run/kanso/active-uid");
-	size_t end = text.find_first_of("\r\n");
-	if (end != std::string::npos)
-		text.resize(end);
-	if (text.empty())
-		return false;
-	for (char c : text) {
-		if (c < '0' || c > '9')
-			return false;
-	}
-	char* stop = nullptr;
-	unsigned long value = strtoul(text.c_str(), &stop, 10);
-	if (stop == nullptr || *stop != '\0' || value == 0)
-		return false;
-	*uid = static_cast<uid_t>(value);
-	if (!AccountGid(*uid, gid))
-		*gid = *uid;
-	return true;
-}
-
-bool
-MakeOwnedDir(const std::string& path, mode_t mode, uid_t uid, gid_t gid)
-{
-	if (mkdir(path.c_str(), mode) != 0 && errno != EEXIST)
-		return false;
-	struct stat st;
-	if (lstat(path.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
-		return false;
-	if (chmod(path.c_str(), mode) != 0)
-		return false;
-	if (chown(path.c_str(), uid, gid) != 0)
-		return false;
-	return true;
-}
-
-// /run/kanso/volumes is root:root 0755. The account directory under it
-// is 0700, so another account cannot walk into this user's sticks.
-bool
-EnsureVolumeHome(uid_t uid, gid_t gid, std::string* home)
-{
-	if (mkdir("/run/kanso", 0755) != 0 && errno != EEXIST)
-		return false;
-	if (!MakeOwnedDir("/run/kanso/volumes", 0755, 0, 0))
-		return false;
-	*home = "/run/kanso/volumes/" + std::to_string(uid);
-	return MakeOwnedDir(*home, 0700, uid, gid);
 }
 
 }  // namespace
@@ -636,14 +569,24 @@ private:
 
 	// A rewrite of active-uid is a switch or a sign-in. Volumes already
 	// mounted stay where they are. A stick that is in and not mounted
-	// is mounted for the account now on the glass.
+	// is mounted for the account now on the glass. signed-out names the
+	// account that just left; its volumes are unmounted.
 	void AccountFileChanged(const char* name, uint32_t mask)
 	{
-		if (strcmp(name, "active-uid") != 0)
-			return;
 		if ((mask & (IN_CLOSE_WRITE | IN_MOVED_TO)) == 0)
 			return;
-		PostMessage(kSessionHere);
+		if (strcmp(name, "active-uid") == 0) {
+			PostMessage(kSessionHere);
+			return;
+		}
+		if (strcmp(name, "signed-out") != 0)
+			return;
+		uid_t uid = 0;
+		if (!ReadUidFile("/run/kanso/signed-out", &uid))
+			return;
+		BMessage gone(kOwnerGone);
+		gone.AddInt32("uid", static_cast<int32>(uid));
+		PostMessage(&gone);
 	}
 
 	// The session cgroup going away is the owner signing out. A switch
@@ -958,7 +901,9 @@ private:
 		}
 		fSettings.mounted.erase(std::remove(fSettings.mounted.begin(),
 			fSettings.mounted.end(), devPath), fSettings.mounted.end());
-		if (created)
+		// A leaf DriveSetup created is removed too. The account directory
+		// above it stays, so the next stick has a place to land.
+		if (created || IsVolumeLeaf(point))
 			rmdir(point.c_str());
 		SaveSettingsFile();
 		if (eject && optical && fSettings.ejectWhenUnmounting)
@@ -983,6 +928,26 @@ private:
 			else
 				removed = true;
 		}
+		// DriveSetup mounts are not in fLive. A volume leaf whose source
+		// is this device is detached the same way, once.
+		std::vector<MountedNow> now = CurrentMounts();
+		for (const MountedNow& mount : now) {
+			if (!IsVolumeLeaf(mount.point))
+				continue;
+			if (!SameDevice(mount.source, gonePath))
+				continue;
+			if (label.empty()) {
+				size_t slash = mount.point.rfind('/');
+				if (slash != std::string::npos && slash + 1 < mount.point.size())
+					label = mount.point.substr(slash + 1);
+			}
+			std::string error = UnmountPath(mount.source, mount.point,
+				false, false, true);
+			if (!error.empty())
+				Notify(error);
+			else
+				removed = true;
+		}
 		if (removed)
 			Notify(RemovedEarlyText(label));
 	}
@@ -992,12 +957,29 @@ private:
 	// is mounted for that account. The same account is not mounted again.
 	void OwnerSignedOut(uid_t uid)
 	{
+		std::string prefix = "/run/kanso/volumes/" + std::to_string(uid) + "/";
 		std::vector<LiveMount> copy = fLive;
 		for (const LiveMount& live : copy) {
-			if (live.uid != uid)
+			bool owned = live.uid == uid
+				|| live.point.compare(0, prefix.size(), prefix) == 0;
+			if (!owned)
 				continue;
 			std::string error = UnmountPath(live.devPath, live.point,
 				live.optical, false, false);
+			if (!error.empty())
+				Notify(error);
+		}
+		// A mount DriveSetup made is not in fLive. It still sits under
+		// this account's directory, and it goes with the account.
+		std::vector<MountedNow> now = CurrentMounts();
+		for (const MountedNow& mount : now) {
+			if (mount.point.compare(0, prefix.size(), prefix) != 0)
+				continue;
+			if (!IsVolumeLeaf(mount.point))
+				continue;
+			bool optical = mount.source.compare(0, 7, "/dev/sr") == 0;
+			std::string error = UnmountPath(mount.source, mount.point,
+				optical, false, false);
 			if (!error.empty())
 				Notify(error);
 		}
