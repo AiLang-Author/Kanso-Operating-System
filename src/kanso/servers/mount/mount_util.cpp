@@ -558,3 +558,30 @@ MountFlagsFor(bool readOnly, const std::string& fsType)
 		flags |= MS_RDONLY;
 	return flags;
 }
+
+bool
+MountRetriesReadOnly(const std::string& fsType)
+{
+	return fsType == "ntfs3" || fsType == "exfat";
+}
+
+static std::string
+VolumeName(const std::string& label)
+{
+	if (label.empty())
+		return "The volume";
+	return label;
+}
+
+std::string
+DirtyWindowsText(const std::string& label)
+{
+	return VolumeName(label)
+		+ " was not shut down cleanly in Windows; it is read-only.";
+}
+
+std::string
+RemovedEarlyText(const std::string& label)
+{
+	return VolumeName(label) + " was removed before it was ejected.";
+}

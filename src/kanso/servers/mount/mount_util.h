@@ -113,4 +113,14 @@ std::string MountDataFor(const std::string& fsType, uid_t uid, gid_t gid);
 // udf also get MS_RDONLY. Programs are not run from a stick.
 unsigned long MountFlagsFor(bool readOnly, const std::string& fsType);
 
+// ntfs3 and exfat can refuse a read-write mount when Windows left the
+// volume dirty. The caller retries that mount once, read-only.
+bool MountRetriesReadOnly(const std::string& fsType);
+
+// The one sentence for that read-only retry. An empty label is "The volume".
+std::string DirtyWindowsText(const std::string& label);
+
+// The one sentence when the device is pulled before Eject.
+std::string RemovedEarlyText(const std::string& label);
+
 #endif

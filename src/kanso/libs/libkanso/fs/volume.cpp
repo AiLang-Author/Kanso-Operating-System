@@ -551,8 +551,14 @@ classify_desktop_volumes(const std::vector<DesktopMountRow>& rows,
 		// hide a mount only because its mount-point directory lives on /.
 		if (rep->fstype.empty() || is_desktop_pseudo(rep->fstype))
 			continue;
+		// /proc, /sys, /dev, and /run are not desktop disks. A stick
+		// mounted under /run/kanso/volumes is the exception.
 		if (path_is_under(rep->point, "/proc") || path_is_under(rep->point, "/sys")
-			|| path_is_under(rep->point, "/dev") || path_is_under(rep->point, "/run")) {
+			|| path_is_under(rep->point, "/dev")) {
+			continue;
+		}
+		if (path_is_under(rep->point, "/run")
+			&& !path_is_under(rep->point, "/run/kanso/volumes")) {
 			continue;
 		}
 		if (!is_mount_root(rep->point) && !is_mount_root(rep->fsroot))

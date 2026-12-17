@@ -48,6 +48,8 @@ namespace {
 const uint32 kRescan = 'mrsc';
 const uint32 kDeviceGone = 'mgon';
 const uint32 kShutdown = 'mstp';
+const uint32 kOwnerGone = 'mown';
+const uint32 kSessionHere = 'mact';
 
 int gStopFd = -1;
 
@@ -86,9 +88,48 @@ struct LiveMount {
 	std::string devPath;
 	std::string point;
 	std::string id;
+	std::string label;
+	uid_t uid = 0;
 	bool created = false;
 	bool optical = false;
 };
+
+// inotify watches. A missing directory is watched through its parent
+// until the directory appears.
+struct VolumeWatches {
+	int notify = -1;
+	int dev = -1;
+	int account = -1;
+	int accountParent = -1;
+	int sessions = -1;
+	int sessionParent = -1;
+};
+
+// session-<uid> under /sys/fs/cgroup/kanso. uid 0 is not a session.
+bool
+SessionDirectoryUid(const char* name, uid_t* uid)
+{
+	static const char prefix[] = "session-";
+	const size_t prefixLen = sizeof(prefix) - 1;
+	if (name == nullptr || strncmp(name, prefix, prefixLen) != 0)
+		return false;
+	const char* digits = name + prefixLen;
+	if (*digits == '\0')
+		return false;
+	for (const char* p = digits; *p != '\0'; p++) {
+		if (*p < '0' || *p > '9')
+			return false;
+	}
+	errno = 0;
+	char* stop = nullptr;
+	unsigned long value = strtoul(digits, &stop, 10);
+	if (errno != 0 || stop == nullptr || *stop != '\0' || value == 0)
+		return false;
+	if (value > static_cast<unsigned long>(static_cast<uid_t>(-1)))
+		return false;
+	*uid = static_cast<uid_t>(value);
+	return true;
+}
 
 struct MountedNow {
 	dev_t dev = 0;
@@ -348,6 +389,17 @@ public:
 					ForgetDevice(std::string("/dev/") + name);
 				break;
 			}
+			case kOwnerGone:
+			{
+				int32 wire = 0;
+				if (message->FindInt32("uid", &wire) == B_OK && wire > 0)
+					OwnerSignedOut(static_cast<uid_t>(wire));
+				break;
+			}
+			case kSessionHere:
+				if (WantHotplug(fSettings, fSafe))
+					MountEligible(false);
+				break;
 			case kShutdown:
 				SaveSettingsFile();
 				PostMessage(B_QUIT_REQUESTED);
@@ -380,10 +432,10 @@ public:
 			}
 		}
 		int notify = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-		if (notify >= 0 && inotify_add_watch(notify, "/dev", IN_CREATE | IN_MOVED_TO) < 0) {
-			close(notify);
-			notify = -1;
-		}
+		VolumeWatches watches;
+		watches.notify = notify;
+		if (notify >= 0)
+			ArmWatches(&watches);
 		int ep = epoll_create1(EPOLL_CLOEXEC);
 		if (ep < 0) {
 			if (uevent >= 0)
@@ -427,7 +479,7 @@ public:
 				break;
 			}
 			if (fd == notify)
-				DrainInotify(notify, &pending);
+				DrainInotify(notify, &pending, &watches);
 			else if (fd == uevent)
 				DrainUevent(uevent, &pending);
 		}
@@ -508,7 +560,107 @@ private:
 		}
 	}
 
-	void DrainInotify(int fd, std::set<std::string>* pending)
+	void ArmWatches(VolumeWatches* watches)
+	{
+		watches->dev = inotify_add_watch(watches->notify, "/dev",
+			IN_CREATE | IN_MOVED_TO);
+		watches->account = inotify_add_watch(watches->notify, "/run/kanso",
+			IN_CLOSE_WRITE | IN_MOVED_TO);
+		if (watches->account < 0) {
+			watches->accountParent = inotify_add_watch(watches->notify, "/run",
+				IN_CREATE | IN_MOVED_TO);
+		}
+		watches->sessions = inotify_add_watch(watches->notify,
+			"/sys/fs/cgroup/kanso", IN_DELETE | IN_MOVED_FROM);
+		if (watches->sessions < 0) {
+			watches->sessionParent = inotify_add_watch(watches->notify,
+				"/sys/fs/cgroup", IN_CREATE | IN_MOVED_TO);
+		}
+		if (watches->account < 0 && watches->accountParent < 0) {
+			fprintf(stderr, "mount_server: not watching /run/kanso: %s\n",
+				strerror(errno));
+		}
+		if (watches->sessions < 0 && watches->sessionParent < 0) {
+			fprintf(stderr, "mount_server: not watching session cgroups: %s\n",
+				strerror(errno));
+		}
+	}
+
+	void NoteWatchGone(VolumeWatches* watches, int wd)
+	{
+		if (wd == watches->dev) {
+			watches->dev = -1;
+			return;
+		}
+		if (wd == watches->account) {
+			watches->account = -1;
+			if (watches->accountParent < 0) {
+				watches->accountParent = inotify_add_watch(watches->notify,
+					"/run", IN_CREATE | IN_MOVED_TO);
+			}
+			return;
+		}
+		if (wd == watches->sessions) {
+			watches->sessions = -1;
+			if (watches->sessionParent < 0) {
+				watches->sessionParent = inotify_add_watch(watches->notify,
+					"/sys/fs/cgroup", IN_CREATE | IN_MOVED_TO);
+			}
+		}
+	}
+
+	void AccountDirAppeared(VolumeWatches* watches, const char* name, uint32_t mask)
+	{
+		if (strcmp(name, "kanso") != 0)
+			return;
+		if ((mask & (IN_CREATE | IN_MOVED_TO)) == 0 || (mask & IN_ISDIR) == 0)
+			return;
+		int wd = inotify_add_watch(watches->notify, "/run/kanso",
+			IN_CLOSE_WRITE | IN_MOVED_TO);
+		if (wd >= 0)
+			watches->account = wd;
+		PostMessage(kSessionHere);
+	}
+
+	void SessionDirAppeared(VolumeWatches* watches, const char* name, uint32_t mask)
+	{
+		if (strcmp(name, "kanso") != 0)
+			return;
+		if ((mask & (IN_CREATE | IN_MOVED_TO)) == 0 || (mask & IN_ISDIR) == 0)
+			return;
+		int wd = inotify_add_watch(watches->notify, "/sys/fs/cgroup/kanso",
+			IN_DELETE | IN_MOVED_FROM);
+		if (wd >= 0)
+			watches->sessions = wd;
+	}
+
+	// A rewrite of active-uid is a switch or a sign-in. Volumes already
+	// mounted stay where they are. A stick that is in and not mounted
+	// is mounted for the account now on the glass.
+	void AccountFileChanged(const char* name, uint32_t mask)
+	{
+		if (strcmp(name, "active-uid") != 0)
+			return;
+		if ((mask & (IN_CLOSE_WRITE | IN_MOVED_TO)) == 0)
+			return;
+		PostMessage(kSessionHere);
+	}
+
+	// The session cgroup going away is the owner signing out. A switch
+	// freezes that directory and leaves it in place.
+	void SessionDirectoryChanged(const char* name, uint32_t mask)
+	{
+		if ((mask & (IN_DELETE | IN_MOVED_FROM)) == 0 || (mask & IN_ISDIR) == 0)
+			return;
+		uid_t uid = 0;
+		if (!SessionDirectoryUid(name, &uid))
+			return;
+		BMessage gone(kOwnerGone);
+		gone.AddInt32("uid", static_cast<int32>(uid));
+		PostMessage(&gone);
+	}
+
+	void DrainInotify(int fd, std::set<std::string>* pending, VolumeWatches* watches)
 	{
 		char buf[4096];
 		ssize_t n = read(fd, buf, sizeof(buf));
@@ -516,9 +668,25 @@ private:
 			return;
 		for (ssize_t at = 0; at < n;) {
 			auto* event = reinterpret_cast<inotify_event*>(buf + at);
-			if (event->len > 0 && pending->erase(event->name) > 0)
-				PostMessage(kRescan);
 			at += static_cast<ssize_t>(sizeof(inotify_event) + event->len);
+			if ((event->mask & IN_IGNORED) != 0) {
+				NoteWatchGone(watches, event->wd);
+				continue;
+			}
+			if (event->len == 0)
+				continue;
+			if (event->wd == watches->dev) {
+				if (pending->erase(event->name) > 0)
+					PostMessage(kRescan);
+			} else if (event->wd == watches->account) {
+				AccountFileChanged(event->name, event->mask);
+			} else if (event->wd == watches->accountParent) {
+				AccountDirAppeared(watches, event->name, event->mask);
+			} else if (event->wd == watches->sessions) {
+				SessionDirectoryChanged(event->name, event->mask);
+			} else if (event->wd == watches->sessionParent) {
+				SessionDirAppeared(watches, event->name, event->mask);
+			}
 		}
 	}
 
@@ -658,24 +826,38 @@ private:
 
 		// The stick is untrusted. Programs come from the depot, so the
 		// mount is noexec. A device the kernel reports read-only, and
-		// optical filesystems, are mounted ro. An unclean filesystem
-		// fails here. Nothing runs fsck.
+		// optical filesystems, are mounted ro. ntfs3 and exfat that
+		// refuse read-write because Windows left them dirty are mounted
+		// read-only. Nothing runs fsck.
 		unsigned long flags = MountFlagsFor(part.readOnly, part.fsType);
 		std::string data = MountDataFor(part.fsType, uid, gid);
 		const char* options = data.empty() ? nullptr : data.c_str();
+		bool readOnlyFallback = false;
 		if (mount(part.devPath.c_str(), point.c_str(), part.fsType.c_str(), flags,
 				options) != 0) {
 			int err = errno;
-			if (created)
-				rmdir(point.c_str());
-			return ErrnoText("Could not mount", part.devPath, err);
+			if ((flags & MS_RDONLY) == 0 && MountRetriesReadOnly(part.fsType)) {
+				flags |= MS_RDONLY;
+				if (mount(part.devPath.c_str(), point.c_str(), part.fsType.c_str(),
+						flags, options) == 0) {
+					readOnlyFallback = true;
+				}
+			}
+			if (!readOnlyFallback) {
+				if (created)
+					rmdir(point.c_str());
+				return ErrnoText("Could not mount", part.devPath, err);
+			}
 		}
-		fprintf(stderr, "mount_server: mounted %s at %s (%s)\n",
-			part.devPath.c_str(), point.c_str(), part.fsType.c_str());
+		fprintf(stderr, "mount_server: mounted %s at %s (%s%s)\n",
+			part.devPath.c_str(), point.c_str(), part.fsType.c_str(),
+			readOnlyFallback ? ", read-only" : "");
 		LiveMount live;
 		live.devPath = part.devPath;
 		live.point = point;
 		live.id = part.uuid.empty() ? part.devPath : part.uuid;
+		live.label = part.label;
+		live.uid = uid;
 		live.created = created;
 		live.optical = part.optical;
 		fLive.push_back(live);
@@ -683,6 +865,8 @@ private:
 				== fSettings.mounted.end()) {
 			fSettings.mounted.push_back(live.id);
 		}
+		if (readOnlyFallback)
+			Notify(DirtyWindowsText(part.label));
 		return std::string();
 	}
 
@@ -725,26 +909,34 @@ private:
 		// compare() takes a count. "/dev/sr" is 7 characters; 6 never matches.
 		if (!optical && devPath.compare(0, 7, "/dev/sr") == 0)
 			optical = true;
-		return UnmountPath(devPath, point, optical, true);
+		return UnmountPath(devPath, point, optical, true, false);
 	}
 
 	std::string UnmountPath(const std::string& devPath, const std::string& point,
-		bool optical, bool eject)
+		bool optical, bool eject, bool detach)
 	{
-		// The Tracker's menu may still be releasing the volume directory
-		// when this request arrives. Retry a busy mount briefly.
+		// Eject and sign-out write the cache back, then unmount. A stick
+		// that was pulled is detached without sync: sync waits on the
+		// dead disk. The Tracker's menu may still be releasing the
+		// directory, so a busy eject is retried briefly.
+		if (!detach)
+			sync();
+		int flags = detach ? MNT_DETACH : 0;
 		int err = 0;
 		bool unmounted = false;
-		for (int attempt = 0; attempt < 8; attempt++) {
-			if (umount2(point.c_str(), 0) == 0) {
+		int attempts = detach ? 1 : 8;
+		for (int attempt = 0; attempt < attempts; attempt++) {
+			if (umount2(point.c_str(), flags) == 0) {
 				unmounted = true;
 				break;
 			}
 			err = errno;
-			if (err != EBUSY)
+			if (detach || err != EBUSY)
 				break;
 			usleep(25000);
 		}
+		if (!unmounted && detach && (err == EINVAL || err == ENOENT))
+			unmounted = true;
 		if (!unmounted)
 			return ErrnoText("Could not unmount", point, err);
 		fprintf(stderr, "mount_server: unmounted %s\n", point.c_str());
@@ -776,14 +968,46 @@ private:
 
 	void ForgetDevice(const std::string& gonePath)
 	{
+		std::string label;
+		bool removed = false;
 		std::vector<LiveMount> copy = fLive;
 		for (const LiveMount& live : copy) {
 			if (!SameDevice(live.devPath, gonePath))
 				continue;
-			std::string error = UnmountPath(live.devPath, live.point, live.optical, false);
+			if (label.empty())
+				label = live.label;
+			std::string error = UnmountPath(live.devPath, live.point,
+				live.optical, false, true);
+			if (!error.empty())
+				Notify(error);
+			else
+				removed = true;
+		}
+		if (removed)
+			Notify(RemovedEarlyText(label));
+	}
+
+	// The owner's session cgroup is gone. Their volumes are unmounted.
+	// When another account is on the glass, a stick that is still in
+	// is mounted for that account. The same account is not mounted again.
+	void OwnerSignedOut(uid_t uid)
+	{
+		std::vector<LiveMount> copy = fLive;
+		for (const LiveMount& live : copy) {
+			if (live.uid != uid)
+				continue;
+			std::string error = UnmountPath(live.devPath, live.point,
+				live.optical, false, false);
 			if (!error.empty())
 				Notify(error);
 		}
+		uid_t active = 0;
+		gid_t gid = 0;
+		if (!ReadActiveAccount(&active, &gid) || active == uid)
+			return;
+		(void)gid;
+		if (WantHotplug(fSettings, fSafe))
+			MountEligible(false);
 	}
 
 	std::string Eject(const std::string& devPath)

@@ -259,6 +259,23 @@ TEST(MOUNT, MountDataAndFlags)
 	EXPECT_EQ(MountFlagsFor(false, "udf"), base | MS_RDONLY);
 }
 
+TEST(MOUNT, DirtyVolume)
+{
+	EXPECT_TRUE(MountRetriesReadOnly("ntfs3"));
+	EXPECT_TRUE(MountRetriesReadOnly("exfat"));
+	EXPECT_FALSE(MountRetriesReadOnly("vfat"));
+	EXPECT_FALSE(MountRetriesReadOnly("ext4"));
+	EXPECT_FALSE(MountRetriesReadOnly("iso9660"));
+	EXPECT_EQ(DirtyWindowsText("SanDisk"),
+		"SanDisk was not shut down cleanly in Windows; it is read-only.");
+	EXPECT_EQ(DirtyWindowsText(""),
+		"The volume was not shut down cleanly in Windows; it is read-only.");
+	EXPECT_EQ(RemovedEarlyText("SanDisk"),
+		"SanDisk was removed before it was ejected.");
+	EXPECT_EQ(RemovedEarlyText(""),
+		"The volume was removed before it was ejected.");
+}
+
 TEST(MOUNT, FilesystemAllowList)
 {
 	const char* proc = "nodev\tproc\nnodev\tsysfs\n\text4\n\tvfat\n";
@@ -338,6 +355,8 @@ TEST(MOUNT, DesktopShowsMediaHidesRun)
 		{1, "/media/stick", "/", "vfat", "STICK"},
 		{2, "/run/media/hidden", "/", "vfat", "HIDDEN"},
 		{3, "/", "/", "ext4", ""},
+		{4, "/run/kanso/volumes/1000/SanDisk", "/", "ntfs3", "SanDisk"},
+		{5, "/run/kanso/volumes-not", "/", "ext4", "NO"},
 	};
 	std::vector<DesktopDisk> disks;
 	kanso::fs::classify_desktop_volumes(rows, &disks);
@@ -345,6 +364,8 @@ TEST(MOUNT, DesktopShowsMediaHidesRun)
 	const DesktopDisk* media = nullptr;
 	const DesktopDisk* run = nullptr;
 	const DesktopDisk* root = nullptr;
+	const DesktopDisk* stick = nullptr;
+	const DesktopDisk* almost = nullptr;
 	for (const DesktopDisk& disk : disks) {
 		if (disk.dev == 1)
 			media = &disk;
@@ -352,9 +373,16 @@ TEST(MOUNT, DesktopShowsMediaHidesRun)
 			run = &disk;
 		if (disk.dev == 3)
 			root = &disk;
+		if (disk.dev == 4)
+			stick = &disk;
+		if (disk.dev == 5)
+			almost = &disk;
 	}
 	ASSERT_NE(media, nullptr);
 	EXPECT_EQ(media->name, "STICK");
 	EXPECT_EQ(run, nullptr);
 	ASSERT_NE(root, nullptr);
+	ASSERT_NE(stick, nullptr);
+	EXPECT_EQ(stick->name, "SanDisk");
+	EXPECT_EQ(almost, nullptr);
 }

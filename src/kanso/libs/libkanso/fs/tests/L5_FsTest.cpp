@@ -608,11 +608,12 @@ TEST_F(L5_Fs, DesktopDiskPseudoAndPaths)
 		{15, "/dev", "/", "devtmpfs", ""},
 		{16, "/srv", "/", "", ""},
 		{17, "/run/media/disk", "/", "ext4", ""},
+		{18, "/run/kanso/volumes/1000/SanDisk", "/", "ntfs3", "SanDisk"},
 	};
 	std::vector<DesktopDisk> disks;
 	kanso::fs::classify_desktop_volumes(rows, &disks);
 	std::vector<dev_t> shown;
 	for (const DesktopDisk& disk : disks)
 		shown.push_back(disk.dev);
-	EXPECT_EQ(shown, (std::vector<dev_t>{1, 2, 3, 4, 5}));
+	EXPECT_EQ(shown, (std::vector<dev_t>{1, 2, 3, 4, 5, 18}));
 }
