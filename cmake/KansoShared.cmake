@@ -223,6 +223,12 @@ if(TARGET print_check)
 	target_link_libraries(print_check PRIVATE
 		kanso_print kanso_be kanso)
 endif()
+# The no-net window probe. Not installed under /usr/bin.
+if(TARGET kanso-nonet-probe)
+	target_link_options(kanso-nonet-probe PRIVATE "-Wl,-z,defs")
+	kanso_configure_kit(kanso-nonet-probe)
+	target_link_libraries(kanso-nonet-probe PRIVATE kanso_be kanso)
+endif()
 
 # bluetooth_server speaks the kernel management socket. It runs as root
 # because changing an adapter requires CAP_NET_ADMIN. bluetooth_check stays

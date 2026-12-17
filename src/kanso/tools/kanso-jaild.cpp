@@ -15,6 +15,11 @@
 // forks the program, drops to the account, and waits. When the reaper
 // exits every process in the jail dies.
 //
+// A catalog program row whose fourth field is "no" is the no-net
+// profile. That launch keeps the host namespaces, including the
+// network, skips pivot_root, and fexecve's after the no-net seccomp
+// filter. The user's files stay visible.
+//
 // Every step fails closed: a failure ends the worker, and the program
 // never starts. The worker reports to the client:
 //   OK <host pid>      the program is running
@@ -22,6 +27,7 @@
 //   EXIT <status>      the jail ended (status as from waitpid)
 // The client may send TERM; closing the connection kills the jail.
 
+#include "jail_nonet.h"
 #include "jail_share.h"
 
 #include <fcntl.h>
@@ -97,6 +103,7 @@ struct Row {
 	std::string binary;
 	std::string root;
 	std::vector<Share> shares;
+	bool no_net = false;
 };
 
 struct Account {
@@ -400,6 +407,7 @@ FindRow(const std::string& id, const Account& account, Row* row,
 	}
 	const std::string own = "/users/" + account.name;
 	bool found = false;
+	row->no_net = false;
 	for (const std::string& line : Split(text, '\n')) {
 		if (line.empty() || line[0] == '#')
 			continue;
@@ -419,9 +427,14 @@ FindRow(const std::string& id, const Account& account, Row* row,
 		}
 		if (found || f[1].empty())
 			continue;
+		if (f.size() > 4 || (f.size() == 4 && f[3] != "yes" && f[3] != "no")) {
+			*why = "catalog net field";
+			return false;
+		}
 		row->id = f[0];
 		row->binary = f[1];
 		row->root = f[2];
+		row->no_net = f.size() == 4 && f[3] == "no";
 		found = true;
 	}
 	if (!found) {
@@ -904,6 +917,130 @@ RunProgram(const Plan& plan, int report)
 	Fail(report, "exec");
 }
 
+#ifndef AT_EMPTY_PATH
+#define AT_EMPTY_PATH 0x1000
+#endif
+
+std::vector<std::string>
+NoNetEnv(const Plan& plan)
+{
+	std::string home = "/root";
+	struct passwd* pw = getpwuid(plan.account.uid);
+	if (pw != nullptr && pw->pw_dir != nullptr && pw->pw_dir[0] != '\0')
+		home = pw->pw_dir;
+	return {
+		"HOME=" + home,
+		"PATH=/usr/bin:/bin",
+		"LANG=C.UTF-8",
+		"USER=" + plan.account.name,
+		"LOGNAME=" + plan.account.name,
+		"KANSO_SESSION_USER=" + plan.account.name,
+	};
+}
+
+void Reply(int conn, const std::string& line);
+void Refuse(int conn, int err, const std::string& why);
+int Supervise(int conn, pid_t reaper);
+
+// No file jail and no new network namespace. The seccomp filter is the
+// last step before fexecve.
+[[noreturn]] void
+RunNoNet(const Plan& plan, int report)
+{
+	if (!WriteKnob(plan.cgroup, "cgroup.procs", "0"))
+		Fail(report, "joining the jail cgroup");
+	int prog = open(plan.row.binary.c_str(), O_RDONLY | O_CLOEXEC);
+	if (prog < 0)
+		Fail(report, "program");
+	if (report == 3) {
+		int moved = fcntl(report, F_DUPFD_CLOEXEC, 4);
+		if (moved < 0)
+			Fail(report, "descriptors");
+		close(report);
+		report = moved;
+	}
+	if (dup2(prog, 3) != 3)
+		Fail(report, "program");
+	if (prog != 3)
+		close(prog);
+	prog = 3;
+	std::string home = "/root";
+	struct passwd* pw = getpwuid(plan.account.uid);
+	if (pw != nullptr && pw->pw_dir != nullptr && pw->pw_dir[0] != '\0')
+		home = pw->pw_dir;
+	std::vector<std::string> envStore = NoNetEnv(plan);
+	if (!DropToAccount(plan.account))
+		Fail(report, "privileges");
+	if (report > 4 && syscall(SYS_close_range, 4, report - 1, 0) != 0)
+		Fail(report, "descriptors");
+	if (syscall(SYS_close_range, static_cast<unsigned>(report) + 1, ~0U, 0)
+		!= 0)
+		Fail(report, "descriptors");
+	if (chdir(home.c_str()) != 0)
+		Fail(report, "chdir");
+	std::vector<std::string> argStore;
+	argStore.push_back(plan.row.binary);
+	for (const std::string& arg : plan.args)
+		argStore.push_back(arg);
+	std::vector<char*> argv;
+	for (std::string& arg : argStore)
+		argv.push_back(arg.data());
+	argv.push_back(nullptr);
+	std::vector<char*> envp;
+	for (std::string& entry : envStore)
+		envp.push_back(entry.data());
+	envp.push_back(nullptr);
+	if (!kanso_install_nonet_seccomp())
+		Fail(report, "seccomp");
+	syscall(SYS_execveat, prog, "", argv.data(), envp.data(), AT_EMPTY_PATH);
+	Fail(report, "exec");
+}
+
+[[noreturn]] void
+NoNetSupervise(int conn, Plan& plan)
+{
+	int report[2];
+	if (pipe2(report, O_CLOEXEC) != 0) {
+		Refuse(conn, errno, "pipe");
+		RemoveCgroup(plan.cgroup);
+		_exit(1);
+	}
+	pid_t child = fork();
+	if (child < 0) {
+		Refuse(conn, errno, "fork");
+		RemoveCgroup(plan.cgroup);
+		_exit(1);
+	}
+	if (child == 0) {
+		close(report[0]);
+		close(conn);
+		RunNoNet(plan, report[1]);
+	}
+	close(report[1]);
+	char status[256];
+	ssize_t got = read(report[0], status, sizeof(status) - 1);
+	close(report[0]);
+	if (got > 0) {
+		status[got] = '\0';
+		Log("%s failed for %s: %s", plan.row.id.c_str(),
+			plan.account.name.c_str(), status);
+		Reply(conn, std::string("ERR ") + status);
+		int st = 0;
+		while (waitpid(child, &st, 0) < 0 && errno == EINTR) {
+		}
+		RemoveCgroup(plan.cgroup);
+		Reply(conn, "EXIT " + std::to_string(st));
+		_exit(0);
+	}
+	Log("%s started for %s, pid %d", plan.row.id.c_str(),
+		plan.account.name.c_str(), static_cast<int>(child));
+	Reply(conn, "OK " + std::to_string(child));
+	int st = Supervise(conn, child);
+	RemoveCgroup(plan.cgroup);
+	Reply(conn, "EXIT " + std::to_string(st));
+	_exit(0);
+}
+
 pid_t gProgram = -1;
 
 void
@@ -1158,20 +1295,25 @@ Worker(int conn)
 	}
 	if (!FindRow(request.id, plan.account, &plan.row, &why)
 		|| !ProgramTrusted(plan.row.binary, &why)
-		|| !PrepareTree(&plan, &why)) {
+		|| (!plan.row.no_net && !PrepareTree(&plan, &why))) {
 		Refuse(conn, EACCES, why);
 		_exit(1);
 	}
-	plan.newroot = std::string(kJailDirs) + "/" + std::to_string(getpid());
-	if (!MakeDirs(kJailDirs, 0700) || mkdir(plan.newroot.c_str(), 0700) != 0) {
-		Refuse(conn, errno, "cannot make the jail directory");
-		_exit(1);
+	if (!plan.row.no_net) {
+		plan.newroot = std::string(kJailDirs) + "/" + std::to_string(getpid());
+		if (!MakeDirs(kJailDirs, 0700) || mkdir(plan.newroot.c_str(), 0700) != 0) {
+			Refuse(conn, errno, "cannot make the jail directory");
+			_exit(1);
+		}
 	}
 	if (!MakeCgroup(&plan, &why)) {
-		rmdir(plan.newroot.c_str());
+		if (!plan.row.no_net)
+			rmdir(plan.newroot.c_str());
 		Refuse(conn, errno, why);
 		_exit(1);
 	}
+	if (plan.row.no_net)
+		NoNetSupervise(conn, plan);
 	// The gate stays in the host namespaces: fork it before unsharing.
 	pid_t gate = StartGate(&plan, &why);
 	if (gate < 0) {

@@ -20,9 +20,29 @@ endif()
 
 # JAIL-001: the jail launcher, the hostile probe, and a load_image runner.
 # The launcher and the probe use glibc only.
-add_executable(kanso-jaild kanso-jaild.cpp jail_share.cpp)
+add_executable(kanso-jaild kanso-jaild.cpp jail_share.cpp jail_nonet.cpp)
 target_compile_features(kanso-jaild PRIVATE cxx_std_17)
 target_compile_options(kanso-jaild PRIVATE -Wall -Wextra)
+target_include_directories(kanso-jaild PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_executable(kanso-nonet-check kanso-nonet-check.cpp jail_nonet.cpp)
+target_compile_features(kanso-nonet-check PRIVATE cxx_std_17)
+target_compile_options(kanso-nonet-check PRIVATE -Wall -Wextra)
+target_include_directories(kanso-nonet-check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+if(KANSO_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
+	add_test(NAME nonet_seccomp COMMAND kanso-nonet-check)
+endif()
+
+if(KANSO_LINK_PROGRAMS)
+	add_executable(kanso-nonet-probe kanso-nonet-probe.cpp)
+	target_include_directories(kanso-nonet-probe PRIVATE
+		${KANSO_SOURCE_DIR}/libs/include/flat)
+	target_compile_features(kanso-nonet-probe PRIVATE cxx_std_17)
+	target_compile_options(kanso-nonet-probe PRIVATE -Wall -Wextra)
+	# Not a Deskbar program. kanso-stage.sh copies kanso-bin, not this directory.
+	set_target_properties(kanso-nonet-probe PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/kanso")
+endif()
 
 # jaild's share sequence, run by init_ftk against the kernel view.
 add_executable(kanso-jailshare-check kanso-jailshare-check.cpp jail_share.cpp)
