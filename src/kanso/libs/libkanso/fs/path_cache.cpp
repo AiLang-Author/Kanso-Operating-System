@@ -309,7 +309,12 @@ learn_ref_directory(dev_t dev, ino_t dir, const char* path)
 		return;
 	std::string normal = normalize_path(path);
 	struct stat st;
-	if (lstat(normal.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)
+	// A document folder's ref names the FileTree id. lstat would answer
+	// with the FUSE mount's inode, which never matches it.
+	status_t found = vfs_document_path(normal)
+		? vfs_stat_path(normal, &st)
+		: (lstat(normal.c_str(), &st) == 0 ? B_OK : B_ENTRY_NOT_FOUND);
+	if (found != B_OK || !S_ISDIR(st.st_mode)
 		|| st.st_dev != dev || st.st_ino != dir) {
 		return;
 	}
