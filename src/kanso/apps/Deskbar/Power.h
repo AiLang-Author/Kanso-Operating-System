@@ -15,3 +15,6 @@ status_t DeskbarSleep(bool hibernate, char* error, size_t errorLen);
 // Shows the lock screen with an empty name, for another account to sign
 // in. This desktop stays, frozen, until its owner signs in again.
 status_t DeskbarSwitchUser(char* error, size_t errorLen);
+
+// Ends the session on the glass. Its programs stop and its disks unmount.
+status_t DeskbarSignOut(char* error, size_t errorLen);

@@ -98,29 +98,6 @@ IsChildName(const std::string& parent, const std::string& name)
 		&& name[parent.size() + 1] >= '0' && name[parent.size() + 1] <= '9';
 }
 
-std::string
-Sanitize(const std::string& in)
-{
-	std::string out;
-	out.reserve(in.size());
-	for (char c : in) {
-		if (c == '/' || c == '\\')
-			out.push_back('_');
-		else
-			out.push_back(c);
-	}
-	size_t begin = 0;
-	while (begin < out.size() && (out[begin] == ' ' || out[begin] == '.'))
-		begin++;
-	size_t end = out.size();
-	while (end > begin && (out[end - 1] == ' ' || out[end - 1] == '.'))
-		end--;
-	out = out.substr(begin, end - begin);
-	if (out.empty() || out == "." || out == "..")
-		return std::string();
-	return out;
-}
-
 bool
 FindBool(const BMessage& message, const char* name, bool fallback)
 {
@@ -495,33 +472,4 @@ ParseUevent(const char* buf, size_t length, Uevent* out)
 			out->devtype = value;
 	}
 	return !out->devname.empty();
-}
-
-std::string
-MountPointFor(const std::string& label, const std::string& devName,
-	const std::vector<std::string>& taken)
-{
-	auto busy = [&taken](const std::string& point) {
-		return std::find(taken.begin(), taken.end(), point) != taken.end();
-	};
-	std::string leaf = Sanitize(label);
-	if (leaf.empty())
-		leaf = Sanitize(devName);
-	if (leaf.empty())
-		leaf = "disk";
-	std::string point = "/media/" + leaf;
-	if (!busy(point))
-		return point;
-	std::string dev = Sanitize(devName);
-	if (dev.empty())
-		dev = "disk";
-	point = "/media/" + leaf + "-" + dev;
-	if (!busy(point))
-		return point;
-	for (int n = 2; n < 1000; n++) {
-		std::string alt = point + "-" + std::to_string(n);
-		if (!busy(alt))
-			return alt;
-	}
-	return point + "-x";
 }

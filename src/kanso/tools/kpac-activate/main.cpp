@@ -3,8 +3,10 @@
  * Listens on the abstract socket \0kanso/kpac. Not an Init unit.
  * Not the kanso/install socket. INSTALL carries the package as an
  * open file descriptor. The helper does not open a caller path.
- * When /usr/share/kanso/keys/kanso-packages-2026.pub is present, a
- * package that does not verify is status 11.
+ * A missing or unusable
+ * /usr/share/kanso/keys/kanso-packages-2026.pub is status 11, the same
+ * as a package that does not verify. KPAC_TEST_UNSIGNED is the only
+ * build that skips the check, and the image build does not set it.
  */
 
 #include "activate_req.h"
@@ -277,9 +279,7 @@ serve(int conn)
 	int key_status = kpac_helper_key_status();
 	const char *trust_override = nullptr;
 	int gate = 0;
-	if (key_status == 11)
-		gate = 11;
-	else if (key_status == 1) {
+	if (key_status == 1) {
 		uint8_t key[32];
 		if (!kpac_helper_copy_key(key))
 			gate = 11;
@@ -289,7 +289,14 @@ serve(int conn)
 			if (gate == 0)
 				trust_override = "verified";
 		}
-	}
+	} else if (key_status == 0) {
+#ifdef KPAC_TEST_UNSIGNED
+		gate = 0;
+#else
+		gate = 11;
+#endif
+	} else
+		gate = 11;
 	if (gate != 0) {
 		kpac_close(pkg);
 		PQfinish(db);
@@ -333,10 +340,6 @@ helper_main(void)
 	if (geteuid() != 0) {
 		fprintf(stderr, "kpac-activate: the helper has to run as root\n");
 		return 1;
-	}
-	if (kpac_helper_have_key() == 0) {
-		fprintf(stderr,
-			"kpac-activate: public key is not named; not for the real PC\n");
 	}
 	signal(SIGPIPE, SIG_IGN);
 	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);

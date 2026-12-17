@@ -1,6 +1,6 @@
 # Launching an installed KPac
 
-Revised after review. No code in this change.
+Revised after review. jaild installs the no-net seccomp filter below. The memfd copy of a store executable, the catalog row, and `load_image`'s store-package path are still this design.
 
 `a498d11` starts `kpac-activate --helper` from `kanso-boot.sh` and detaches it. That start is not the design. The implementation removes it. `kanso-svc` owns the helper, as below.
 
@@ -23,7 +23,7 @@ Deskbar is unchanged. A menu entry is an `applications` row. `FtSrv_DoApps` retu
 
 The FileTree socket rejects a read above 1 MiB, and `KPAC.md` already says a package payload does not travel on that socket. The worker resolves the path through the VFS, then reads `/data/blobs/{uuid}.blob` itself. It does not call `FtSrv_DoRead` for the program bytes.
 
-Activation sets `packages.binary_path` to the exec path and `packages.net` to the header value. It ensures a `sandboxes` row whose id is the package name, for both profiles, so the existing `LAUNCH <id>` request still reaches jaild. The row keeps `kind` `quarantine` and `root_path` `/data/sandboxes/` plus the package name, which is the line Init already writes. The profile comes from `packages.net`, not from a new kind. If that id already belongs to another package, activation returns `KPAC_ERR_META` and writes nothing. After commit it rewrites `/run/kanso/sandboxes.tab` the way Init does. Deactivate deletes the sandbox row this activation inserted, clears `binary_path` and `net`, and rewrites the tab. An image package's row is left as it is. The worker reads `packages.net`. It does not open the archive again.
+Activation sets `packages.binary_path` to the exec path and `packages.net` to the header value. It ensures a `sandboxes` row whose id is the package name, for both profiles, so the existing `LAUNCH <id>` request still reaches jaild. The row keeps `kind` `quarantine` and `root_path` `/data/sandboxes/` plus the package name, which is the line Init already writes. The profile comes from `packages.net`, not from a new kind. If that id already belongs to another package, activation returns `KPAC_ERR_META` and writes nothing. After commit it rewrites `/run/kanso/sandboxes.tab` the way Init does, and the program row's fourth field is `no` when `packages.net` is 1. Deactivate deletes the sandbox row this activation inserted, clears `binary_path` and `net`, and rewrites the tab. An image package's row is left as it is. The worker reads that fourth field. It does not open the archive again.
 
 ## The executable
 
@@ -49,11 +49,13 @@ libkanso reports the logical path `/usr/bin/<Name>` for the `B_APP_IMAGE` of a s
 
 The package carries one net capability. Header `u16` at offset 106, formerly `reserved0`, is `0` for network allowed and `1` for no network. Any other value is `KPAC_ERR_FORMAT`. The metadata line is `net yes` or `net no`. A missing line is `net yes`. The store shows `net` or `no net` from this field before install.
 
-Both profiles are built by the same jaild root worker. Neither profile adds a cgroup rule or a seccomp rule beyond what jaild already installs.
+Both profiles are built by the same jaild root worker. Neither profile adds a cgroup rule. The net profile uses the seccomp filter jaild already installs. The no-net profile installs its own filter, in place of that one, immediately before `fexecve`.
 
-**net** (the default). The jail jaild already builds: the package's own private and shared trees, and no other files except what the open panel hands in. Network is the network that jail already allows.
+A catalog program row is `id`, binary, root, and an optional fourth field `yes` or `no`. Absent and `yes` are the net profile. `no` is the no-net profile.
 
-**no net.** No file jail and no `pivot_root`. The process sees the user's files the way StyledEdit does. The network namespace is empty: no interfaces, and no loopback, so it cannot reach a service on the host. The worker still applies jaild's existing cgroup and seccomp, and still uses the sealed memfd. When the package ships a library, `/pkg` is mounted in a new mount namespace so that tmpfs is not the host's `/pkg`. The other files stay the user's.
+**net** (the default). The jail jaild already builds: the package's own private and shared trees, and no other files except what the open panel hands in. Network is the host network namespace that jail already keeps.
+
+**no net.** No file jail and no `pivot_root`. The process sees the user's files the way StyledEdit does. The network namespace stays the host's. An empty network namespace is not used: it would remove every abstract socket, including ports, `\0kanso/filetree`, the registrar, the jail client, and media, and the app could not open a window or read a file. Before `fexecve`, jaild installs a seccomp filter. `socket()` and `socketpair()` are allowed for `AF_UNIX` only. Any other address family returns `EAFNOSUPPORT`, so `connect()` to `1.1.1.1:443` fails. `io_uring_setup` returns `ENOSYS`. When the package ships a library, `/pkg` is mounted in a new mount namespace so that tmpfs is not the host's `/pkg`. The other files stay the user's.
 
 ## Deskbar
 
@@ -81,14 +83,12 @@ The launch test is a real Kanso Ports app, repackaged, with an icon and menus. D
 
 ## The signature check
 
-Specified here, not implemented. `kpac_helper_have_key` still returns 0.
-
 The key id is the 19 bytes `kanso-packages-2026`. This change does not generate a key. The private key is not in the repository. The public key is the 32 raw bytes already at `config/buildroot/board/kanso/qemu-x86_64/rootfs_overlay/usr/share/kanso/keys/kanso-packages-2026.pub`, installed as `/usr/share/kanso/keys/kanso-packages-2026.pub`. SHA-256 of those bytes is `c59825f50abbdf927df612060c3786b28fd8b043627d2269076065c84424f5c1`. The `.pub.pem` beside it is the same key for people. The helper reads the raw file.
 
 `kpac sign --key FILE ARCHIVE` reads a passphrase-protected PKCS#8 PEM private key through OpenSSL libcrypto (`EVP`). It does not run the `openssl` program. The passphrase is not an argument. The trailer key id is those 19 bytes.
 
-The helper verifies `[0, signature_offset)` with the 32-byte public key. The release image contains the file, so the check is on. A missing file leaves the check off. A present file that is not exactly 32 bytes, an unsigned package, a well-formed trailer with a different key id, and a bad signature are status 11 (`kpac-activate: signature required`) before `kpac_activate`. A corrupt trailer stays `KPAC_ERR_FORMAT`. A signature that verifies sets `packages.trust` to `verified` after commit. Library activation still writes only `unsigned` or `present`. Status 11 is helper-only. The byte rules are the signature section of `docs/plan/KPAC.md`.
+The helper verifies `[0, signature_offset)` with the 32-byte public key. A missing `/usr/share/kanso/keys/kanso-packages-2026.pub` is status 11, the same as a file that is not exactly 32 bytes, an unsigned package, a well-formed trailer with a different key id, or a bad signature (`kpac-activate: signature required`) before `kpac_activate`. The only build that skips the check is CMake option `KPAC_TEST_UNSIGNED`, and the image build does not set it. Host tests pass a key path explicitly. A corrupt trailer stays `KPAC_ERR_FORMAT`. A signature that verifies sets `packages.trust` to `verified` after commit. Library activation still writes only `unsigned` or `present`. Status 11 is helper-only. The byte rules are the signature section of `docs/plan/KPAC.md`.
 
 ## Out of scope
 
-Home scope. A package-manager window. Replacing the ext4 StyledEdit, Iceweasel, or Mail Hound binaries. A new cgroup or seccomp policy.
+Home scope. A package-manager window. Replacing the ext4 StyledEdit, Iceweasel, or Mail Hound binaries. A new cgroup policy.

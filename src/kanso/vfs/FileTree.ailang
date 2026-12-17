@@ -62,6 +62,7 @@ Function.FT_BufInt {
             FTBuf.off = Add(FTBuf.off, 1)
             i = Add(i, 1)
         }
+        FT_FreeStr(ns)
     }
 }
 
@@ -264,6 +265,7 @@ Function.FT_IdPath {
         id_s = NumberToString(file_id)
         sql = "WITH RECURSIVE up AS (SELECT id, parent_id, name, 1 AS lvl FROM files WHERE id = $1::bigint UNION ALL SELECT f.id, f.parent_id, f.name, up.lvl + 1 FROM files f JOIN up ON f.id = up.parent_id) SELECT name FROM up ORDER BY lvl DESC"
         r = FT_Text1(conn, sql, id_s)
+        FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
         n = Array.Size(r)
         path = 0
@@ -276,11 +278,15 @@ Function.FT_IdPath {
             } ElseBlock: {
                 plen = StringLength(path)
                 IfCondition EqualTo(plen, 1) ThenBlock: {
-                    path = StringConcat(path, nm)
+                    joined = StringConcat(path, nm)
+                    FT_FreeStr(path)
+                    path = joined
                 }
                 IfCondition GreaterThan(plen, 1) ThenBlock: {
                     mid = StringConcat(path, "/")
+                    FT_FreeStr(path)
                     path = StringConcat(mid, nm)
+                    FT_FreeStr(mid)
                 }
             }
             i = Add(i, 1)
@@ -304,6 +310,7 @@ Function.FT_JoinChild {
         }
         mid = StringConcat(parent, "/")
         child = StringConcat(mid, name)
+        FT_FreeStr(mid)
         ReturnValue(child)
     }
 }
@@ -345,6 +352,7 @@ Function.FT_CheckAccess {
         }
         slashed = StringConcat(path, "/")
         hit2 = Cap_Check(conn, principal, "path_prefix", slashed, verb)
+        FT_FreeStr(slashed)
         FT_FreeStr(principal)
         IfCondition EqualTo(hit2, 1) ThenBlock: { ReturnValue(1) }
         ReturnValue(0)
@@ -362,6 +370,7 @@ Function.FT_Gate {
         src = FT_IdPath(conn, file_id)
         IfCondition NotEqual(src, 0) ThenBlock: {
             allowed = FT_CheckAccess(conn, src, verb)
+            FT_FreeStr(src)
             IfCondition EqualTo(allowed, 0) ThenBlock: { ReturnValue(0) }
             ReturnValue(1)
         }
@@ -392,12 +401,14 @@ Function.FT_FilterDir {
                 nm = Hash.Get(row, "name")
                 child = FT_JoinChild(parent, nm)
                 keep = FT_CheckAccess(conn, child, "read")
+                FT_FreeStr(child)
             }
             IfCondition EqualTo(keep, 0) ThenBlock: {
                 Array.Delete(rows, i)
             }
             i = Subtract(i, 1)
         }
+        FT_FreeStr(parent)
         ReturnValue(rows)
     }
 }
@@ -480,6 +491,7 @@ Function.FileTree_Resolve {
             // SELECT id FROM files WHERE parent_id=$1 AND name=$2
             id_s = NumberToString(current_id)
             r = FT_Text2(conn, "SELECT id FROM files WHERE parent_id=$1 AND name=$2", id_s, comp_buf)
+            FT_FreeStr(id_s)
 
             IfCondition EqualTo(r, 0) ThenBlock: {
                 Deallocate(comp_buf, 256)
@@ -514,6 +526,7 @@ Function.FileTree_ListDir {
     Body: {
         id_s = NumberToString(dir_id)
         r = FT_Text1(conn, "SELECT id, name, type, blob_uuid, blob_size, owner, permissions FROM files WHERE parent_id=$1 ORDER BY type DESC, name ASC", id_s)
+        FT_FreeStr(id_s)
         filtered = FT_FilterDir(conn, dir_id, r)
         ReturnValue(filtered)
     }
@@ -534,6 +547,8 @@ Function.FileTree_CreateDir {
         parent_path = FT_IdPath(conn, parent_id)
         child_path = FT_JoinChild(parent_path, name)
         allowed = FT_CheckAccess(conn, child_path, "write")
+        FT_FreeStr(parent_path)
+        FT_FreeStr(child_path)
         IfCondition EqualTo(allowed, 0) ThenBlock: { ReturnValue(0) }
         id_s = NumberToString(parent_id)
         role = owner_role
@@ -541,6 +556,7 @@ Function.FileTree_CreateDir {
             role = ""
         }
         r = FT_Text3(conn, "INSERT INTO files (parent_id, name, type, owner_role) VALUES ($1::bigint, $2, 'dir', COALESCE(NULLIF($3, ''), (SELECT owner_role FROM files WHERE id = $1::bigint), 'system')) RETURNING id", id_s, name, role)
+        FT_FreeStr(id_s)
 
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
         cnt = Array.Size(r)
@@ -574,6 +590,8 @@ Function.FileTree_CreateFile {
         parent_path = FT_IdPath(conn, parent_id)
         child_path = FT_JoinChild(parent_path, name)
         allowed = FT_CheckAccess(conn, child_path, "write")
+        FT_FreeStr(parent_path)
+        FT_FreeStr(child_path)
         IfCondition EqualTo(allowed, 0) ThenBlock: { ReturnValue(0) }
         // Generate UUID for blob storage
         uuid = UUID_Generate()
@@ -586,6 +604,7 @@ Function.FileTree_CreateFile {
         rc = UUID_Create(uuid, data, size)
         IfCondition NotEqual(rc, 0) ThenBlock: {
             PrintMessage("[FT] ERROR: blob write failed\n")
+            FT_FreeStr(uuid)
             ReturnValue(0)
         }
 
@@ -604,17 +623,21 @@ Function.FileTree_CreateFile {
         Array.Push(params, role)
         r = PG_QueryParamsText(conn, "INSERT INTO files (parent_id, name, type, blob_uuid, blob_size, owner_role) VALUES ($1::bigint, $2, 'file', $3, $4::bigint, COALESCE(NULLIF($5, ''), (SELECT owner_role FROM files WHERE id = $1::bigint), 'system')) RETURNING id", 5, params)
         Array.Destroy(params)
+        FT_FreeStr(id_s)
+        FT_FreeStr(sz_s)
 
         IfCondition EqualTo(r, 0) ThenBlock: {
             // PG insert failed — clean up the blob
             UUID_Delete(uuid)
             PrintMessage("[FT] ERROR: file row insert failed\n")
+            FT_FreeStr(uuid)
             ReturnValue(0)
         }
         cnt = Array.Size(r)
         IfCondition EqualTo(cnt, 0) ThenBlock: {
             PG_DestroyResult(r)
             UUID_Delete(uuid)
+            FT_FreeStr(uuid)
             ReturnValue(0)
         }
 
@@ -623,6 +646,7 @@ Function.FileTree_CreateFile {
         new_id = StringToNumber(id_str)
         PG_DestroyResult(r)
 
+        FT_FreeStr(uuid)
         ReturnValue(new_id)
     }
 }
@@ -643,6 +667,7 @@ Function.FileTree_ReadFile {
         // Get blob_uuid from files table
         id_s = NumberToString(file_id)
         r = FT_Text1(conn, "SELECT blob_uuid FROM files WHERE id=$1", id_s)
+        FT_FreeStr(id_s)
 
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         cnt = Array.Size(r)
@@ -684,6 +709,7 @@ Function.FileTree_Lookup {
     Body: {
         id_s = NumberToString(parent_id)
         r = FT_Text2(conn, "SELECT id FROM files WHERE parent_id=$1::bigint AND name=$2", id_s, name)
+        FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
         cnt = Array.Size(r)
         IfCondition EqualTo(cnt, 0) ThenBlock: {
@@ -714,6 +740,7 @@ Function.FileTree_StatNode {
         IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(0) }
         id_s = NumberToString(file_id)
         r = FT_Text1(conn, "SELECT id, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE id=$1::bigint", id_s)
+        FT_FreeStr(id_s)
         ReturnValue(r)
     }
 }
@@ -735,6 +762,7 @@ Function.FileTree_ReadAt {
         IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(-1) }
         id_s = NumberToString(file_id)
         r = FT_Text1(conn, "SELECT blob_uuid FROM files WHERE id=$1::bigint", id_s)
+        FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         cnt = Array.Size(r)
         IfCondition EqualTo(cnt, 0) ThenBlock: {
@@ -770,6 +798,7 @@ Function.FileTree_GetInfo {
         IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(0) }
         id_s = NumberToString(file_id)
         r = FT_Text1(conn, "SELECT id, parent_id, name, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE id=$1", id_s)
+        FT_FreeStr(id_s)
         ReturnValue(r)
     }
 }
@@ -789,10 +818,14 @@ Function.FileTree_Delete {
         id_s = NumberToString(file_id)
         r = FT_Text1(conn, "SELECT blob_uuid, type FROM files WHERE id=$1", id_s)
 
-        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        IfCondition EqualTo(r, 0) ThenBlock: {
+            FT_FreeStr(id_s)
+            ReturnValue(-1)
+        }
         cnt = Array.Size(r)
         IfCondition EqualTo(cnt, 0) ThenBlock: {
             PG_DestroyResult(r)
+            FT_FreeStr(id_s)
             ReturnValue(-1)
         }
 
@@ -829,6 +862,7 @@ Function.FileTree_Delete {
                     PrintMessage("[FT] ERROR: directory not empty\n")
                     FT_FreeStr(uuid)
                     FT_FreeStr(ftype)
+                    FT_FreeStr(id_s)
                     ReturnValue(-1)
                 }
             }
@@ -848,6 +882,7 @@ Function.FileTree_Delete {
         FT_FreeStr(uuid)
         FT_FreeStr(ftype)
 
+        FT_FreeStr(id_s)
         ReturnValue(0)
     }
 }
@@ -874,11 +909,15 @@ Function.FileTree_Move {
         IfCondition NotEqual(dest_parent, 0) ThenBlock: {
             dest = FT_JoinChild(dest_parent, new_name)
             dest_ok = FT_CheckAccess(conn, dest, "write")
+            FT_FreeStr(dest)
+            FT_FreeStr(dest_parent)
             IfCondition EqualTo(dest_ok, 0) ThenBlock: { ReturnValue(-1) }
         }
         parent_s = NumberToString(new_parent)
         id_s = NumberToString(file_id)
         r = FT_Text3(conn, "UPDATE files SET parent_id=$1, name=$2 WHERE id=$3", parent_s, new_name, id_s)
+        FT_FreeStr(parent_s)
+        FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         PG_DestroyResult(r)
         ReturnValue(0)
@@ -903,10 +942,14 @@ Function.FileTree_UpdateFile {
         id_s = NumberToString(file_id)
         r = FT_Text1(conn, "SELECT blob_uuid FROM files WHERE id=$1", id_s)
 
-        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        IfCondition EqualTo(r, 0) ThenBlock: {
+            FT_FreeStr(id_s)
+            ReturnValue(-1)
+        }
         cnt = Array.Size(r)
         IfCondition EqualTo(cnt, 0) ThenBlock: {
             PG_DestroyResult(r)
+            FT_FreeStr(id_s)
             ReturnValue(-1)
         }
 
@@ -915,10 +958,14 @@ Function.FileTree_UpdateFile {
         uuid = FT_StrDup(uuid_pg)
         PG_DestroyResult(r)
 
-        IfCondition EqualTo(uuid, 0) ThenBlock: { ReturnValue(-1) }
+        IfCondition EqualTo(uuid, 0) ThenBlock: {
+            FT_FreeStr(id_s)
+            ReturnValue(-1)
+        }
         ulen = StringLength(uuid)
         IfCondition EqualTo(ulen, 0) ThenBlock: {
             FT_FreeStr(uuid)
+            FT_FreeStr(id_s)
             ReturnValue(-1)
         }
 
@@ -926,15 +973,18 @@ Function.FileTree_UpdateFile {
         rc = UUID_Overwrite(uuid, data, size)
         IfCondition NotEqual(rc, 0) ThenBlock: {
             FT_FreeStr(uuid)
+            FT_FreeStr(id_s)
             ReturnValue(-1)
         }
 
         // Update size in PG
         sz_s = NumberToString(size)
         ur = FT_Text2(conn, "UPDATE files SET blob_size=$1 WHERE id=$2", sz_s, id_s)
+        FT_FreeStr(sz_s)
         IfCondition NotEqual(ur, 0) ThenBlock: { PG_DestroyResult(ur) }
         FT_FreeStr(uuid)
 
+        FT_FreeStr(id_s)
         ReturnValue(0)
     }
 }
@@ -981,6 +1031,7 @@ Function.FileTree_ResolveMkdir {
             // Try to resolve this component
             id_s = NumberToString(current_id)
             r = FT_Text2(conn, "SELECT id FROM files WHERE parent_id=$1 AND name=$2", id_s, comp_buf)
+            FT_FreeStr(id_s)
 
             IfCondition EqualTo(r, 0) ThenBlock: {
                 // Query failed — create directory. 0 inherits the parent role.
@@ -1133,6 +1184,8 @@ Function.FileTree_SetAttr {
         sql = "INSERT INTO file_attributes (file_id, name, type_code, value) VALUES ($1, $2, $3, $4) ON CONFLICT (file_id, name) DO UPDATE SET type_code = $3, value = $4"
         r = PG_QueryParams(conn, sql, 4, vals, lens, fmts)
         Array.Destroy(vals)
+        FT_FreeStr(fid_s)
+        FT_FreeStr(tc_s)
         Array.Destroy(lens)
         Array.Destroy(fmts)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
@@ -1155,6 +1208,7 @@ Function.FileTree_GetAttr {
     Body: {
         fid_s = NumberToString(file_id)
         r = FT_Text2(conn, "SELECT type_code, value FROM file_attributes WHERE file_id=$1 AND name=$2", fid_s, name)
+        FT_FreeStr(fid_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         cnt = Array.Size(r)
         IfCondition EqualTo(cnt, 0) ThenBlock: {
@@ -1192,6 +1246,7 @@ Function.FileTree_StatAttr {
     Body: {
         fid_s = NumberToString(file_id)
         r = FT_Text2(conn, "SELECT type_code, octet_length(value) AS vsize FROM file_attributes WHERE file_id=$1 AND name=$2", fid_s, name)
+        FT_FreeStr(fid_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         cnt = Array.Size(r)
         IfCondition EqualTo(cnt, 0) ThenBlock: {
@@ -1228,6 +1283,7 @@ Function.FileTree_ListAttrs {
     Body: {
         fid_s = NumberToString(file_id)
         r = FT_Text1(conn, "SELECT name, type_code, octet_length(value) AS vsize FROM file_attributes WHERE file_id=$1 ORDER BY name", fid_s)
+        FT_FreeStr(fid_s)
         ReturnValue(r)
     }
 }
@@ -1242,6 +1298,7 @@ Function.FileTree_RemoveAttr {
     Body: {
         fid_s = NumberToString(file_id)
         r = FT_Text2(conn, "DELETE FROM file_attributes WHERE file_id=$1 AND name=$2", fid_s, name)
+        FT_FreeStr(fid_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         PG_DestroyResult(r)
         ReturnValue(0)
@@ -1260,6 +1317,8 @@ Function.FileTree_CopyAttrs {
         dst_s = NumberToString(dst_file_id)
         sql = "INSERT INTO file_attributes (file_id, name, type_code, value) SELECT $2, name, type_code, value FROM file_attributes WHERE file_id=$1 ON CONFLICT (file_id, name) DO UPDATE SET type_code = EXCLUDED.type_code, value = EXCLUDED.value"
         r = FT_Text2(conn, sql, src_s, dst_s)
+        FT_FreeStr(src_s)
+        FT_FreeStr(dst_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         PG_DestroyResult(r)
         ReturnValue(0)
@@ -1391,6 +1450,7 @@ Function.FileTree_CreateIndex {
         tc_s = NumberToString(type_code)
         ins = "INSERT INTO attribute_indexes (name, type_code, created_at) VALUES ($1, $2::integer, EXTRACT(EPOCH FROM NOW())::bigint) ON CONFLICT DO NOTHING"
         r = FT_Text2(conn, ins, attr_name, tc_s)
+        FT_FreeStr(tc_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         PG_DestroyResult(r)
 
@@ -1516,6 +1576,7 @@ Function.FT_QueryExec {
         Array.Push(fmts, 0)
         r = PG_QueryParams(conn, sql, 3, vals, lens, fmts)
         Array.Destroy(vals)
+        FT_FreeStr(pid_s)
         Array.Destroy(lens)
         Array.Destroy(fmts)
         ReturnValue(r)
@@ -1533,6 +1594,7 @@ Function.FT_QueryExecText {
     Body: {
         pid_s = NumberToString(parent_id)
         r = FT_Text3(conn, sql, name, value, pid_s)
+        FT_FreeStr(pid_s)
         ReturnValue(r)
     }
 }
@@ -1735,6 +1797,7 @@ Function.FT_ChildId {
     Body: {
         id_s = NumberToString(parent_id)
         r = FT_Text2(conn, "SELECT id FROM files WHERE parent_id=$1 AND name=$2", id_s, name)
+        FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         cnt = Array.Size(r)
         IfCondition EqualTo(cnt, 0) ThenBlock: {
@@ -1758,6 +1821,7 @@ Function.FT_PkgLinked {
     Body: {
         fid_s = NumberToString(file_id)
         r = FT_Text2(conn, "SELECT file_id FROM package_files WHERE package_name=$1 AND file_id=$2::bigint", package_name, fid_s)
+        FT_FreeStr(fid_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         cnt = Array.Size(r)
         PG_DestroyResult(r)
@@ -1930,6 +1994,8 @@ Function.FileTree_InsertOwned {
             IfCondition NotEqual(existing, 0) ThenBlock: {
                 FT_FreeStr(parent)
                 FT_FreeStr(name)
+                FT_FreeStr(parent_s)
+                FT_FreeStr(mode_s)
                 ReturnValue(-1)
             }
             sz_s = NumberToString(blob_size)
@@ -1941,9 +2007,12 @@ Function.FileTree_InsertOwned {
             Array.Push(params, mode_s)
             ins = PG_QueryParamsText(conn, "INSERT INTO files (parent_id, name, type, blob_uuid, blob_size, permissions, owner_role) VALUES ($1::bigint, $2, 'file', $3, $4::bigint, $5::integer, COALESCE((SELECT owner_role FROM files WHERE id = $1::bigint), 'system')) RETURNING id", 5, params)
             Array.Destroy(params)
+            FT_FreeStr(sz_s)
             IfCondition EqualTo(ins, 0) ThenBlock: {
                 FT_FreeStr(parent)
                 FT_FreeStr(name)
+                FT_FreeStr(parent_s)
+                FT_FreeStr(mode_s)
                 ReturnValue(-1)
             }
             icnt = Array.Size(ins)
@@ -1951,6 +2020,8 @@ Function.FileTree_InsertOwned {
                 PG_DestroyResult(ins)
                 FT_FreeStr(parent)
                 FT_FreeStr(name)
+                FT_FreeStr(parent_s)
+                FT_FreeStr(mode_s)
                 ReturnValue(-1)
             }
             irow = Array.Get(ins, 0)
@@ -1962,6 +2033,8 @@ Function.FileTree_InsertOwned {
             IfCondition NotEqual(existing, 0) ThenBlock: {
                 FT_FreeStr(parent)
                 FT_FreeStr(name)
+                FT_FreeStr(parent_s)
+                FT_FreeStr(mode_s)
                 ReturnValue(-1)
             }
             target = link_target
@@ -1970,6 +2043,8 @@ Function.FileTree_InsertOwned {
             IfCondition EqualTo(ins, 0) ThenBlock: {
                 FT_FreeStr(parent)
                 FT_FreeStr(name)
+                FT_FreeStr(parent_s)
+                FT_FreeStr(mode_s)
                 ReturnValue(-1)
             }
             icnt = Array.Size(ins)
@@ -1977,6 +2052,8 @@ Function.FileTree_InsertOwned {
                 PG_DestroyResult(ins)
                 FT_FreeStr(parent)
                 FT_FreeStr(name)
+                FT_FreeStr(parent_s)
+                FT_FreeStr(mode_s)
                 ReturnValue(-1)
             }
             irow = Array.Get(ins, 0)
@@ -1990,6 +2067,8 @@ Function.FileTree_InsertOwned {
                 IfCondition EqualTo(ins, 0) ThenBlock: {
                     FT_FreeStr(parent)
                     FT_FreeStr(name)
+                    FT_FreeStr(parent_s)
+                    FT_FreeStr(mode_s)
                     ReturnValue(-1)
                 }
                 icnt = Array.Size(ins)
@@ -1997,6 +2076,8 @@ Function.FileTree_InsertOwned {
                     PG_DestroyResult(ins)
                     FT_FreeStr(parent)
                     FT_FreeStr(name)
+                    FT_FreeStr(parent_s)
+                    FT_FreeStr(mode_s)
                     ReturnValue(-1)
                 }
                 irow = Array.Get(ins, 0)
@@ -2010,6 +2091,9 @@ Function.FileTree_InsertOwned {
                 IfCondition EqualTo(tr, 0) ThenBlock: {
                     FT_FreeStr(parent)
                     FT_FreeStr(name)
+                    FT_FreeStr(parent_s)
+                    FT_FreeStr(mode_s)
+                    FT_FreeStr(id_s)
                     ReturnValue(-1)
                 }
                 tcnt = Array.Size(tr)
@@ -2017,6 +2101,9 @@ Function.FileTree_InsertOwned {
                     PG_DestroyResult(tr)
                     FT_FreeStr(parent)
                     FT_FreeStr(name)
+                    FT_FreeStr(parent_s)
+                    FT_FreeStr(mode_s)
+                    FT_FreeStr(id_s)
                     ReturnValue(-1)
                 }
                 trow = Array.Get(tr, 0)
@@ -2026,12 +2113,18 @@ Function.FileTree_InsertOwned {
                 IfCondition EqualTo(is_existing_dir, 0) ThenBlock: {
                     FT_FreeStr(parent)
                     FT_FreeStr(name)
+                    FT_FreeStr(parent_s)
+                    FT_FreeStr(mode_s)
+                    FT_FreeStr(id_s)
                     ReturnValue(-1)
                 }
                 pr = FT_Text1(conn, "SELECT file_id FROM package_files WHERE file_id=$1::bigint LIMIT 1", id_s)
                 IfCondition EqualTo(pr, 0) ThenBlock: {
                     FT_FreeStr(parent)
                     FT_FreeStr(name)
+                    FT_FreeStr(parent_s)
+                    FT_FreeStr(mode_s)
+                    FT_FreeStr(id_s)
                     ReturnValue(-1)
                 }
                 pcnt = Array.Size(pr)
@@ -2039,24 +2132,34 @@ Function.FileTree_InsertOwned {
                 IfCondition GreaterThan(pcnt, 0) ThenBlock: {
                     FT_FreeStr(parent)
                     FT_FreeStr(name)
+                    FT_FreeStr(parent_s)
+                    FT_FreeStr(mode_s)
+                    FT_FreeStr(id_s)
                     ReturnValue(-1)
                 }
                 ur = FT_Text2(conn, "UPDATE files SET permissions=$1::integer WHERE id=$2::bigint", mode_s, id_s)
                 IfCondition EqualTo(ur, 0) ThenBlock: {
                     FT_FreeStr(parent)
                     FT_FreeStr(name)
+                    FT_FreeStr(parent_s)
+                    FT_FreeStr(mode_s)
+                    FT_FreeStr(id_s)
                     ReturnValue(-1)
                 }
                 PG_DestroyResult(ur)
+                FT_FreeStr(id_s)
                 file_id = existing
             }
         }
         FT_FreeStr(parent)
         FT_FreeStr(name)
+        FT_FreeStr(parent_s)
+        FT_FreeStr(mode_s)
         IfCondition LessEqual(file_id, 0) ThenBlock: { ReturnValue(-1) }
 
         fid_s = NumberToString(file_id)
         lr = FT_Text3(conn, "INSERT INTO package_files (package_name, file_id, file_path) VALUES ($1, $2::bigint, $3)", package_name, fid_s, path)
+        FT_FreeStr(fid_s)
         IfCondition EqualTo(lr, 0) ThenBlock: { ReturnValue(-1) }
         PG_DestroyResult(lr)
         ReturnValue(file_id)
@@ -2112,6 +2215,7 @@ Function.FT_ActivateEntry {
             }
             parent_s = NumberToString(parent_id)
             ins = FT_Text2(conn, "INSERT INTO files (parent_id, name, type, owner_role) VALUES ($1::bigint, $2, 'file', COALESCE((SELECT owner_role FROM files WHERE id = $1::bigint), 'system')) RETURNING id", parent_s, name)
+            FT_FreeStr(parent_s)
             FT_FreeStr(parent)
             FT_FreeStr(name)
             IfCondition EqualTo(ins, 0) ThenBlock: { ReturnValue(-1) }
@@ -2145,6 +2249,7 @@ Function.FT_ActivateEntry {
         fid_s = NumberToString(file_id)
         link_sql = "INSERT INTO package_files (package_name, file_id, file_path) VALUES ($1, $2::bigint, $3)"
         lr = FT_Text3(conn, link_sql, package_name, fid_s, path)
+        FT_FreeStr(fid_s)
         IfCondition EqualTo(lr, 0) ThenBlock: { ReturnValue(-1) }
         PG_DestroyResult(lr)
         ReturnValue(0)
@@ -2185,6 +2290,8 @@ Function.FileTree_ActivatePackage {
         now_s = NumberToString(now)
         upd_sql = "UPDATE packages SET installed=true, file_count=$2::integer, activated_at=$3::bigint WHERE name=$1"
         ur = FT_Text3(conn, upd_sql, package_name, count_s, now_s)
+        FT_FreeStr(count_s)
+        FT_FreeStr(now_s)
         IfCondition EqualTo(ur, 0) ThenBlock: {
             FileTree_Rollback(conn)
             ReturnValue(-1)

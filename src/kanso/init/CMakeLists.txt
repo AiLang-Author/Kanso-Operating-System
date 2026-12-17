@@ -70,6 +70,7 @@ if(EXISTS "${AILANG_COMPILER}")
             Syscalls.ailang
             Seed.ailang
             Login.ailang
+            Sessions.ailang
             "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/Login.ailang"
         VERBATIM
     )

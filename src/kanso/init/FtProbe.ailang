@@ -1,0 +1,321 @@
+// FtProbe: per-request arena accounting for the file-tree servers.
+//
+// On only when /etc/kanso/ftprobe exists the first time a request is
+// counted. Each request records the live arena bytes before and after, by
+// kernel op (slot = FUSE opcode, 0..63) or socket verb (slot 64 + index).
+// Every 5 seconds a line goes to /run/kanso/ftprobe.log:
+//   pid=N rss_kb=N live=N large=N | k1 n=calls b=bytes kept ... | RESOLVE n= b= ...
+// n and b cover the 5 seconds since the last line. live is every arena
+// byte not yet freed, so a leak shows as live growing with the b column
+// of the op that leaks.
+
+FixedPool.FtProbe {
+    "state":  Initialize=0, CanChange=True
+    "calls":  Initialize=0, CanChange=True
+    "bytes":  Initialize=0, CanChange=True
+    "last":   Initialize=0, CanChange=True
+    "line":   Initialize=0, CanChange=True
+    "fd":     Initialize=0, CanChange=True
+}
+
+FixedPool.FtProbeConst {
+    "SLOTS":    Initialize=128
+    "LINE_MAX": Initialize=8192
+    "PERIOD":   Initialize=5
+}
+
+// Arena bytes handed out and not yet freed, by size class.
+Function.FtProbe_Live {
+    Output: Integer
+    Body: {
+        t = Multiply(Subtract(Slab24.alloc_count, Slab24.free_count), 24)
+        t = Add(t, Multiply(Subtract(Slab32.alloc_count, Slab32.free_count), 32))
+        t = Add(t, Multiply(Subtract(Slab64.alloc_count, Slab64.free_count), 64))
+        t = Add(t, Multiply(Subtract(Slab128.alloc_count, Slab128.free_count), 128))
+        t = Add(t, Multiply(Subtract(Slab256.alloc_count, Slab256.free_count), 256))
+        t = Add(t, Multiply(Subtract(Slab512.alloc_count, Slab512.free_count), 512))
+        t = Add(t, Multiply(Subtract(Slab1024.alloc_count, Slab1024.free_count), 1024))
+        t = Add(t, Multiply(Subtract(Slab2048.alloc_count, Slab2048.free_count), 2048))
+        t = Add(t, Multiply(Subtract(Slab4096.alloc_count, Slab4096.free_count), 4096))
+        t = Add(t, Multiply(Subtract(Slab8192.alloc_count, Slab8192.free_count), 8192))
+        t = Add(t, Multiply(Subtract(Slab16384.alloc_count, Slab16384.free_count), 16384))
+        t = Add(t, Multiply(Subtract(Slab32768.alloc_count, Slab32768.free_count), 32768))
+        t = Add(t, Multiply(Subtract(Slab65536.alloc_count, Slab65536.free_count), 65536))
+        ReturnValue(t)
+    }
+}
+
+// Large blocks (over 64 KiB) handed out and not yet released.
+Function.FtProbe_Large {
+    Output: Integer
+    Body: {
+        got = Add(LargeMmapCache.hits, LargeMmapCache.misses)
+        ReturnValue(Subtract(got, LargeMmapCache.releases))
+    }
+}
+
+Function.FtProbe_Secs {
+    Output: Integer
+    Body: {
+        ts = Allocate(16)
+        MemorySet(ts, 0, 16)
+        SystemCall(RkSys.SYS_CLOCK_GETTIME, 1, ts, 0)
+        s = RDMEM_64(ts, 0)
+        Deallocate(ts, 16)
+        ReturnValue(s)
+    }
+}
+
+// 1 when counting. Decided once per process.
+Function.FtProbe_On {
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(FtProbe.state, 1) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(FtProbe.state, 2) ThenBlock: { ReturnValue(0) }
+        rc = SystemCall(RkSys.SYS_ACCESS, "/etc/kanso/ftprobe", 0, 0)
+        IfCondition NotEqual(rc, 0) ThenBlock: {
+            FtProbe.state = 2
+            ReturnValue(0)
+        }
+        size = Multiply(FtProbeConst.SLOTS, 8)
+        FtProbe.calls = Allocate(size)
+        MemorySet(FtProbe.calls, 0, size)
+        FtProbe.bytes = Allocate(size)
+        MemorySet(FtProbe.bytes, 0, size)
+        FtProbe.line = Allocate(FtProbeConst.LINE_MAX)
+        FtProbe.last = FtProbe_Secs()
+        // O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC
+        FtProbe.fd = SystemCall(RkSys.SYS_OPEN, "/run/kanso/ftprobe.log", 525377, 420)
+        FtProbe.state = 1
+        ReturnValue(1)
+    }
+}
+
+// Live bytes now, to pass to FtProbe_End. 0 when off.
+Function.FtProbe_Begin {
+    Output: Integer
+    Body: {
+        on = FtProbe_On()
+        IfCondition EqualTo(on, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(FtProbe_Live())
+    }
+}
+
+Function.FtProbe_End {
+    Input: slot: Integer
+    Input: before: Integer
+    Body: {
+        IfCondition NotEqual(FtProbe.state, 1) ThenBlock: { ReturnValue(0) }
+        IfCondition LessThan(slot, 0) ThenBlock: { slot = 0 }
+        IfCondition GreaterEqual(slot, FtProbeConst.SLOTS) ThenBlock: { slot = 0 }
+        kept = Subtract(FtProbe_Live(), before)
+        off = Multiply(slot, 8)
+        WRMEM_64(FtProbe.calls, off, Add(RDMEM_64(FtProbe.calls, off), 1))
+        WRMEM_64(FtProbe.bytes, off, Add(RDMEM_64(FtProbe.bytes, off), kept))
+        now = FtProbe_Secs()
+        IfCondition GreaterEqual(Subtract(now, FtProbe.last), FtProbeConst.PERIOD) ThenBlock: {
+            FtProbe_Report()
+            FtProbe.last = now
+        }
+    }
+}
+
+// Appends s to the report line at pos. Returns the new pos.
+Function.FtProbe_Put {
+    Input: pos: Integer
+    Input: s: Address
+    Output: Integer
+    Body: {
+        n = StringLength(s)
+        room = Subtract(Subtract(FtProbeConst.LINE_MAX, 2), pos)
+        IfCondition GreaterThan(n, room) ThenBlock: { n = room }
+        IfCondition LessEqual(n, 0) ThenBlock: { ReturnValue(pos) }
+        MemoryCopy(Add(FtProbe.line, pos), s, n)
+        ReturnValue(Add(pos, n))
+    }
+}
+
+// Appends the decimal of n (may be negative). Returns the new pos.
+Function.FtProbe_PutNum {
+    Input: pos: Integer
+    Input: n: Integer
+    Output: Integer
+    Body: {
+        IfCondition GreaterThan(pos, Subtract(FtProbeConst.LINE_MAX, 24)) ThenBlock: { ReturnValue(pos) }
+        IfCondition LessThan(n, 0) ThenBlock: {
+            WRMEM_8(FtProbe.line, pos, 45)
+            pos = Add(pos, 1)
+            n = Subtract(0, n)
+        }
+        IfCondition EqualTo(n, 0) ThenBlock: {
+            WRMEM_8(FtProbe.line, pos, 48)
+            ReturnValue(Add(pos, 1))
+        }
+        tmp = Allocate(24)
+        nd = 0
+        x = n
+        WhileLoop GreaterThan(x, 0) {
+            WRMEM_8(tmp, nd, Add(48, Modulo(x, 10)))
+            nd = Add(nd, 1)
+            x = Divide(x, 10)
+        }
+        i = 0
+        WhileLoop LessThan(i, nd) {
+            WRMEM_8(FtProbe.line, Add(pos, i), RDMEM_8(tmp, Subtract(Subtract(nd, i), 1)))
+            i = Add(i, 1)
+        }
+        Deallocate(tmp, 24)
+        ReturnValue(Add(pos, nd))
+    }
+}
+
+// Resident KiB from /proc/self/statm (second field, in pages).
+Function.FtProbe_RssKb {
+    Output: Integer
+    Body: {
+        fd = SystemCall(RkSys.SYS_OPEN, "/proc/self/statm", 524288, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        buf = Allocate(128)
+        MemorySet(buf, 0, 128)
+        n = SystemCall(RkSys.SYS_READ, fd, buf, 127)
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        i = 0
+        WhileLoop And(LessThan(i, n), NotEqual(RDMEM_8(buf, i), 32)) { i = Add(i, 1) }
+        i = Add(i, 1)
+        pages = 0
+        WhileLoop LessThan(i, n) {
+            c = RDMEM_8(buf, i)
+            IfCondition Or(LessThan(c, 48), GreaterThan(c, 57)) ThenBlock: { i = n }
+            IfCondition And(GreaterEqual(c, 48), LessEqual(c, 57)) ThenBlock: {
+                pages = Add(Multiply(pages, 10), Subtract(c, 48))
+                i = Add(i, 1)
+            }
+        }
+        Deallocate(buf, 128)
+        ReturnValue(Multiply(pages, 4))
+    }
+}
+
+// Name of a socket verb slot (64 + index in FtProbe_VerbSlot's list).
+Function.FtProbe_VerbName {
+    Input: k: Integer
+    Output: Address
+    Body: {
+        IfCondition EqualTo(k, 0) ThenBlock: { ReturnValue("RESOLVE") }
+        IfCondition EqualTo(k, 1) ThenBlock: { ReturnValue("LIST") }
+        IfCondition EqualTo(k, 2) ThenBlock: { ReturnValue("STAT") }
+        IfCondition EqualTo(k, 3) ThenBlock: { ReturnValue("READ") }
+        IfCondition EqualTo(k, 4) ThenBlock: { ReturnValue("WRITE") }
+        IfCondition EqualTo(k, 5) ThenBlock: { ReturnValue("CREATE") }
+        IfCondition EqualTo(k, 6) ThenBlock: { ReturnValue("MKDIR") }
+        IfCondition EqualTo(k, 7) ThenBlock: { ReturnValue("GETATTR") }
+        IfCondition EqualTo(k, 8) ThenBlock: { ReturnValue("SETATTR") }
+        IfCondition EqualTo(k, 9) ThenBlock: { ReturnValue("STATATTR") }
+        IfCondition EqualTo(k, 10) ThenBlock: { ReturnValue("LISTATTR") }
+        IfCondition EqualTo(k, 11) ThenBlock: { ReturnValue("DELATTR") }
+        IfCondition EqualTo(k, 12) ThenBlock: { ReturnValue("DELETE") }
+        IfCondition EqualTo(k, 13) ThenBlock: { ReturnValue("RENAME") }
+        IfCondition EqualTo(k, 14) ThenBlock: { ReturnValue("WALK") }
+        IfCondition EqualTo(k, 15) ThenBlock: { ReturnValue("READLINK") }
+        IfCondition EqualTo(k, 16) ThenBlock: { ReturnValue("SYMLINK") }
+        IfCondition EqualTo(k, 17) ThenBlock: { ReturnValue("APPS") }
+        IfCondition EqualTo(k, 18) ThenBlock: { ReturnValue("QUERY") }
+        ReturnValue("OTHER")
+    }
+}
+
+// Slot for the request line's first word: 64 + its index, 95 when unknown.
+Function.FtProbe_VerbSlot {
+    Input: line: Address
+    Output: Integer
+    Body: {
+        IfCondition NotEqual(FtProbe.state, 1) ThenBlock: { ReturnValue(95) }
+        IfCondition EqualTo(line, 0) ThenBlock: { ReturnValue(95) }
+        k = 0
+        WhileLoop LessThan(k, 19) {
+            nm = FtProbe_VerbName(k)
+            n = StringLength(nm)
+            same = 1
+            i = 0
+            WhileLoop And(LessThan(i, n), EqualTo(same, 1)) {
+                IfCondition NotEqual(RDMEM_8(line, i), RDMEM_8(nm, i)) ThenBlock: { same = 0 }
+                i = Add(i, 1)
+            }
+            IfCondition EqualTo(same, 1) ThenBlock: {
+                end = RDMEM_8(line, n)
+                IfCondition Or(EqualTo(end, 32), Or(EqualTo(end, 10), EqualTo(end, 0))) ThenBlock: {
+                    ReturnValue(Add(64, k))
+                }
+            }
+            k = Add(k, 1)
+        }
+        ReturnValue(95)
+    }
+}
+
+// One line with every slot that had a call, then the counts start over.
+Function.FtProbe_Report {
+    Body: {
+        IfCondition LessThan(FtProbe.fd, 0) ThenBlock: { ReturnValue(0) }
+        pos = FtProbe_Put(0, "pid=")
+        pos = FtProbe_PutNum(pos, SystemCall(RkSys.SYS_GETPID, 0, 0, 0))
+        pos = FtProbe_Put(pos, " rss_kb=")
+        pos = FtProbe_PutNum(pos, FtProbe_RssKb())
+        pos = FtProbe_Put(pos, " live=")
+        pos = FtProbe_PutNum(pos, FtProbe_Live())
+        pos = FtProbe_Put(pos, " large=")
+        pos = FtProbe_PutNum(pos, FtProbe_Large())
+        s = 0
+        WhileLoop LessThan(s, FtProbeConst.SLOTS) {
+            off = Multiply(s, 8)
+            c = RDMEM_64(FtProbe.calls, off)
+            IfCondition GreaterThan(c, 0) ThenBlock: {
+                pos = FtProbe_Put(pos, " | ")
+                IfCondition LessThan(s, 64) ThenBlock: {
+                    pos = FtProbe_Put(pos, "k")
+                    pos = FtProbe_PutNum(pos, s)
+                }
+                IfCondition And(GreaterEqual(s, 64), LessThan(s, 96)) ThenBlock: {
+                    pos = FtProbe_Put(pos, FtProbe_VerbName(Subtract(s, 64)))
+                }
+                IfCondition GreaterEqual(s, 96) ThenBlock: {
+                    pos = FtProbe_Put(pos, "s")
+                    pos = FtProbe_PutNum(pos, s)
+                }
+                pos = FtProbe_Put(pos, " n=")
+                pos = FtProbe_PutNum(pos, c)
+                pos = FtProbe_Put(pos, " b=")
+                pos = FtProbe_PutNum(pos, RDMEM_64(FtProbe.bytes, off))
+                WRMEM_64(FtProbe.calls, off, 0)
+                WRMEM_64(FtProbe.bytes, off, 0)
+            }
+            s = Add(s, 1)
+        }
+        WRMEM_8(FtProbe.line, pos, 10)
+        pos = Add(pos, 1)
+        SystemCall(RkSys.SYS_WRITE, FtProbe.fd, FtProbe.line, pos)
+    }
+}
+
+// A section inside a request: counted like a request, never reports.
+Function.FtProbe_Sec {
+    Input: slot: Integer
+    Input: before: Integer
+    Body: {
+        IfCondition NotEqual(FtProbe.state, 1) ThenBlock: { ReturnValue(0) }
+        kept = Subtract(FtProbe_Live(), before)
+        off = Multiply(slot, 8)
+        WRMEM_64(FtProbe.calls, off, Add(RDMEM_64(FtProbe.calls, off), 1))
+        WRMEM_64(FtProbe.bytes, off, Add(RDMEM_64(FtProbe.bytes, off), kept))
+    }
+}
+
+// Live bytes when counting, else 0. No first-use check: a section always
+// runs inside a request that already made it.
+Function.FtProbe_Mark {
+    Output: Integer
+    Body: {
+        IfCondition NotEqual(FtProbe.state, 1) ThenBlock: { ReturnValue(0) }
+        ReturnValue(FtProbe_Live())
+    }
+}

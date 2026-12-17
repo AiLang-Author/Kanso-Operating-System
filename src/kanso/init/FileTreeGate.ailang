@@ -68,6 +68,9 @@ Function.FtGate_Who {
         head = StringConcat("/proc/", ps)
         path = StringConcat(head, "/ns/mnt")
         pn = FtGate_Ns(path, peerb)
+        Deallocate(ps, Add(StringLength(ps), 1))
+        Deallocate(head, Add(StringLength(head), 1))
+        Deallocate(path, Add(StringLength(path), 1))
         verdict = FtGate.REFUSED
         IfCondition And(GreaterThan(sn, 0), GreaterThan(pn, 0)) ThenBlock: {
             verdict = FtGate.JAIL

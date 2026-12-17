@@ -4,6 +4,8 @@
 #ifndef KANSO_MOUNT_UTIL_H
 #define KANSO_MOUNT_UTIL_H
 
+#include "../../kits/storage/linux/VolumeMount.h"
+
 #include <Message.h>
 
 #include <cstdint>
@@ -97,10 +99,5 @@ struct Uevent {
 // buf is a NETLINK_KOBJECT_UEVENT payload: "action@path" then NUL-separated
 // KEY=VALUE fields. Returns false when DEVNAME is missing.
 bool ParseUevent(const char* buf, size_t length, Uevent* out);
-
-// /media/<label>, or /media/<dev> when the label is empty. A name already
-// in `taken` gets a -dev suffix, then -2, -3, ...
-std::string MountPointFor(const std::string& label, const std::string& devName,
-	const std::vector<std::string>& taken);
 
 #endif

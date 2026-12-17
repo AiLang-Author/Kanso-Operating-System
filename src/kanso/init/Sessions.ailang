@@ -8,7 +8,8 @@
 //
 // One row per signed-in account, 128 bytes:
 //   0 uid, 8 name, 16 console (VT), 24 daemon pid, 32 daemon restarts,
-//   40 state (Sess.ACTIVE on the glass, Sess.FROZEN set aside),
+//   40 state (Sess.ACTIVE on the glass, Sess.FROZEN set aside,
+//   Sess.ENDING while that session is being signed out),
 //   48 file connection (the account's PG role), 56 display file PID 1
 //   keeps while the session is set aside (-1 when none), 64 cgroup path
 // At most Sess.MAX rows. One row is active at a time.
@@ -17,7 +18,9 @@
 // and every process it starts stays there. The session's jails run in
 // sibling cgroups (jail-*). Setting a session aside freezes
 // session-<uid> (cgroup.freeze), which freezes both; bringing it back
-// thaws it.
+// thaws it. Sign-out kills the session cgroup and removes the directory
+// when nothing is left in it. A jail directory can keep the parent, and
+// the signed-out file is what unmounts the volumes then.
 // Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
 
 LibraryImport.Arena
@@ -39,6 +42,7 @@ FixedPool.SessConst {
     "ROW":     Initialize=128
     "ACTIVE":  Initialize=1
     "FROZEN":  Initialize=2
+    "ENDING":  Initialize=3
     "RESTARTS": Initialize=10
 }
 
@@ -491,8 +495,68 @@ Function.Sess_Begin {
     }
 }
 
+// The row is being signed out. A daemon that exits in this state is not
+// started again.
+Function.Sess_MarkEnding {
+    Input: i: Integer
+    Body: {
+        row = Sess_Row(i)
+        WRMEM_64(row, 40, SessConst.ENDING)
+    }
+}
+
+// SIGKILL every process in the session cgroup, including its jails.
+Function.Sess_KillCgroup {
+    Input: i: Integer
+    Body: {
+        row = Sess_Row(i)
+        cg = RDMEM_64(row, 64)
+        IfCondition EqualTo(cg, 0) ThenBlock: { ReturnValue(0) }
+        Sess_WriteKnob(cg, "cgroup.kill", "1")
+    }
+}
+
+// Remove apps, then the session directory. A leftover jail directory
+// makes the second rmdir fail. The directory is reused at the next
+// sign-in, so that failure is logged and left.
+Function.Sess_RemoveTree {
+    Input: i: Integer
+    Body: {
+        row = Sess_Row(i)
+        cg = RDMEM_64(row, 64)
+        IfCondition EqualTo(cg, 0) ThenBlock: { ReturnValue(0) }
+        apps = StringConcat(cg, "/apps")
+        SystemCall(RkSys.SYS_RMDIR, apps, 0, 0)
+        rc = SystemCall(RkSys.SYS_RMDIR, cg, 0, 0)
+        IfCondition LessThan(rc, 0) ThenBlock: {
+            PrintMessage("[INIT] session cgroup remains ")
+            PrintString(cg)
+            PrintMessage("\n")
+        }
+    }
+}
+
+// Take the row out of the table. The last row moves into the hole.
+Function.Sess_Drop {
+    Input: i: Integer
+    Body: {
+        IfCondition LessThan(i, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterEqual(i, Sess.count) ThenBlock: { ReturnValue(0) }
+        last = Subtract(Sess.count, 1)
+        IfCondition LessThan(i, last) ThenBlock: {
+            dst = Sess_Row(i)
+            src = Sess_Row(last)
+            MemoryCopy(dst, src, SessConst.ROW)
+        }
+        gone = Sess_Row(last)
+        MemorySet(gone, 0, SessConst.ROW)
+        Sess.count = last
+    }
+}
+
 // A kanso-svc exited. Starts it again, up to SessConst.RESTARTS times per
-// daemon. Returns 1 when pid was one of the daemons.
+// daemon. A session that is ending is not started again. Returns 1 when
+// pid was one of the daemons.
 Function.Sess_DaemonExited {
     Input: pid: Integer
     Output: Integer
@@ -509,7 +573,9 @@ Function.Sess_DaemonExited {
         i = Sess_FindDaemon(pid)
         IfCondition LessThan(i, 0) ThenBlock: { ReturnValue(0) }
         row = Sess_Row(i)
+        state = RDMEM_64(row, 40)
         WRMEM_64(row, 24, 0)
+        IfCondition EqualTo(state, SessConst.ENDING) ThenBlock: { ReturnValue(1) }
         tries = RDMEM_64(row, 32)
         IfCondition LessThan(tries, SessConst.RESTARTS) ThenBlock: {
             WRMEM_64(row, 32, Add(tries, 1))

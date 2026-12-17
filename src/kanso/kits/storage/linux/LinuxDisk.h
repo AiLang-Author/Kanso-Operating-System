@@ -71,6 +71,9 @@ public:
 
 	int Mount(const BlockNode& node);
 	int Unmount(const BlockNode& node, bool force);
+	// True once after Mount fell back to read-only for a dirty ntfs3 or
+	// exfat volume. Cleared when read.
+	bool TakeDirtyReadOnly(const std::string& path);
 	int Eject(const BlockNode& node);
 
 	int Format(const BlockNode& node, const std::string& pretty,

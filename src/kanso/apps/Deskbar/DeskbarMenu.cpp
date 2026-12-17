@@ -316,6 +316,11 @@ TDeskbarMenu::AddStandardDeskbarMenuItems()
 	item->SetEnabled(!dragging);
 	shutdownMenu->AddItem(item);
 
+	item = new BMenuItem(B_TRANSLATE("Sign out"),
+		new BMessage(kSignOut));
+	item->SetEnabled(!dragging);
+	shutdownMenu->AddItem(item);
+
 	item = new BMenuItem(B_TRANSLATE("Suspend"),
 		new BMessage(kSuspendSystem));
 	item->SetEnabled(!dragging);
@@ -391,6 +396,7 @@ TDeskbarMenu::ResetTargets()
 				case kSuspendSystem:
 				case kHibernateSystem:
 				case kSwitchUser:
+				case kSignOut:
 				case kShutdownSystem:
 				case kRealignReplicants:
 				case kShowHideTime:

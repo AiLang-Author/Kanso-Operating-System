@@ -5,6 +5,7 @@
 #include "fs/desktop_volume.h"
 #include "fs/path_cache.h"
 #include "fs/posix_status.h"
+#include "fs/vfs_session.h"
 #include "fs/vfs_volume.h"
 
 #include <kanso_volume.h>
@@ -491,6 +492,26 @@ fill_info(const Mount& mount, struct fs_info* info)
 	return 0;
 }
 
+// The device that document refs (/users, /shared) carry. It is not a host
+// mount and not in next_dev's list; fs_stat_dev answers for it so that
+// BVolume::KnowsAttr is true and the registrar writes BEOS:TYPE there.
+static int
+fill_document_info(struct fs_info* info)
+{
+	Mount mount;
+	mount.synthetic = true;
+	mount.dev = vfs_node_dev();
+	mount.root = 1;
+	mount.major = major(mount.dev);
+	mount.minor = minor(mount.dev);
+	mount.point = "/users";
+	mount.fsroot = "/";
+	mount.source = "filetree";
+	mount.fstype = "filetree";
+	mount.options = "rw";
+	return fill_vfs_info(mount, info);
+}
+
 static const Mount*
 representative_of(const std::vector<Mount>& mounts, dev_t device)
 {
@@ -530,8 +551,14 @@ classify_desktop_volumes(const std::vector<DesktopMountRow>& rows,
 		// hide a mount only because its mount-point directory lives on /.
 		if (rep->fstype.empty() || is_desktop_pseudo(rep->fstype))
 			continue;
+		// /proc, /sys, /dev, and /run are not desktop disks. A stick
+		// mounted under /run/kanso/volumes is the exception.
 		if (path_is_under(rep->point, "/proc") || path_is_under(rep->point, "/sys")
-			|| path_is_under(rep->point, "/dev") || path_is_under(rep->point, "/run")) {
+			|| path_is_under(rep->point, "/dev")) {
+			continue;
+		}
+		if (path_is_under(rep->point, "/run")
+			&& !path_is_under(rep->point, "/run/kanso/volumes")) {
 			continue;
 		}
 		if (!is_mount_root(rep->point) && !is_mount_root(rep->fsroot))
@@ -663,6 +690,8 @@ fs_stat_dev(dev_t device, struct fs_info* info)
 		return -1;
 	}
 	const kanso::fs::Mount* mount = kanso::fs::representative_of(mounts, device);
+	if (mount == nullptr && device == kanso::fs::vfs_node_dev())
+		return kanso::fs::fill_document_info(info);
 	if (mount == nullptr) {
 		errno = ENOENT;
 		return -1;

@@ -142,6 +142,10 @@ if(KANSO_BUILD_KITS)
         add_subdirectory(src/kanso/apps/${app})
     endforeach()
 
+    # Depot is the store window. It is not in KANSO_TIER1_APPS. The net
+    # jail row is a later step.
+    add_subdirectory(src/kanso/apps/depot)
+
     # Mail Hound lives in Kanso-Ports. Its Deskbar launcher builds here when
     # that checkout is present; kanso-stage.sh adds the engine.
     set(KANSO_PORTS_DIR "$ENV{HOME}/Kanso-Ports" CACHE PATH "Kanso-Ports checkout")
@@ -183,6 +187,19 @@ add_subdirectory(src/kanso/libs/libkanso)
 
 # KPac v1 container. The kpac CLI is built from src/kanso/tools.
 add_subdirectory(src/kanso/libs/libkpac)
+# Depot's directory is configured before this library exists.
+if(TARGET kanso_port_Depot)
+    target_link_libraries(kanso_port_Depot PUBLIC libkpac)
+endif()
+if(TARGET Depot)
+    target_link_libraries(Depot PRIVATE libkpac)
+endif()
+if(TARGET depot-catalog-test)
+    target_link_libraries(depot-catalog-test PRIVATE libkpac)
+    if(KANSO_BUILD_TESTS)
+        add_test(NAME depot_catalog COMMAND depot-catalog-test)
+    endif()
+endif()
 
 if(KANSO_BUILD_TESTS AND TARGET kanso AND TARGET GTest::gtest_main)
     add_subdirectory(src/kanso/kits/media/tests)

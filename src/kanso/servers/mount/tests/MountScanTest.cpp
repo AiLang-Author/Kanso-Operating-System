@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -224,14 +225,66 @@ TEST(MOUNT, ProbeFilesystemImages)
 
 TEST(MOUNT, MountPointNames)
 {
+	const std::string home = "/run/kanso/volumes/1000";
 	std::vector<std::string> taken;
-	EXPECT_EQ(MountPointFor("A/B", "sda1", taken), "/media/A_B");
-	EXPECT_EQ(MountPointFor("", "sda1", taken), "/media/sda1");
-	EXPECT_EQ(MountPointFor("..", "", taken), "/media/disk");
-	taken.push_back("/media/A_B");
-	EXPECT_EQ(MountPointFor("A/B", "sda1", taken), "/media/A_B-sda1");
-	taken.push_back("/media/A_B-sda1");
-	EXPECT_EQ(MountPointFor("A/B", "sda1", taken), "/media/A_B-sda1-2");
+	EXPECT_EQ(MountPointFor(home, "A/B", "sda1", taken),
+		"/run/kanso/volumes/1000/A_B");
+	EXPECT_EQ(MountPointFor(home, "", "sda1", taken),
+		"/run/kanso/volumes/1000/sda1");
+	EXPECT_EQ(MountPointFor(home, "..", "", taken),
+		"/run/kanso/volumes/1000/disk");
+	taken.push_back("/run/kanso/volumes/1000/A_B");
+	EXPECT_EQ(MountPointFor(home, "A/B", "sda1", taken),
+		"/run/kanso/volumes/1000/A_B-sda1");
+	taken.push_back("/run/kanso/volumes/1000/A_B-sda1");
+	EXPECT_EQ(MountPointFor(home, "A/B", "sda1", taken),
+		"/run/kanso/volumes/1000/A_B-sda1-2");
+}
+
+TEST(MOUNT, MountDataAndFlags)
+{
+	EXPECT_EQ(MountDataFor("vfat", 1000, 1000),
+		"uid=1000,gid=1000,fmask=0077,dmask=0077,iocharset=utf8,shortname=mixed");
+	EXPECT_EQ(MountDataFor("exfat", 1000, 1001),
+		"uid=1000,gid=1001,fmask=0077,dmask=0077,iocharset=utf8");
+	EXPECT_EQ(MountDataFor("ntfs3", 1000, 1000),
+		"uid=1000,gid=1000,umask=077");
+	EXPECT_EQ(MountDataFor("ext4", 1000, 1000), "");
+	EXPECT_EQ(MountDataFor("iso9660", 1000, 1000), "");
+	const unsigned long base = MS_NOSUID | MS_NODEV | MS_NOEXEC;
+	EXPECT_EQ(MountFlagsFor(false, "vfat"), base);
+	EXPECT_EQ(MountFlagsFor(false, "ntfs3"), base);
+	EXPECT_EQ(MountFlagsFor(true, "vfat"), base | MS_RDONLY);
+	EXPECT_EQ(MountFlagsFor(false, "iso9660"), base | MS_RDONLY);
+	EXPECT_EQ(MountFlagsFor(false, "udf"), base | MS_RDONLY);
+}
+
+TEST(MOUNT, VolumeLeaf)
+{
+	EXPECT_TRUE(IsVolumeLeaf("/run/kanso/volumes/1000/SanDisk"));
+	EXPECT_FALSE(IsVolumeLeaf("/run/kanso/volumes/1000"));
+	EXPECT_FALSE(IsVolumeLeaf("/run/kanso/volumes"));
+	EXPECT_FALSE(IsVolumeLeaf("/run/kanso/volumes-not"));
+	EXPECT_FALSE(IsVolumeLeaf("/run/kanso/volumes/1000/SanDisk/extra"));
+	EXPECT_FALSE(IsVolumeLeaf("/run/kanso/volumes//SanDisk"));
+	EXPECT_FALSE(IsVolumeLeaf("/media/SanDisk"));
+}
+
+TEST(MOUNT, DirtyVolume)
+{
+	EXPECT_TRUE(MountRetriesReadOnly("ntfs3"));
+	EXPECT_TRUE(MountRetriesReadOnly("exfat"));
+	EXPECT_FALSE(MountRetriesReadOnly("vfat"));
+	EXPECT_FALSE(MountRetriesReadOnly("ext4"));
+	EXPECT_FALSE(MountRetriesReadOnly("iso9660"));
+	EXPECT_EQ(DirtyWindowsText("SanDisk"),
+		"SanDisk was not shut down cleanly in Windows; it is read-only.");
+	EXPECT_EQ(DirtyWindowsText(""),
+		"The volume was not shut down cleanly in Windows; it is read-only.");
+	EXPECT_EQ(RemovedEarlyText("SanDisk"),
+		"SanDisk was removed before it was ejected.");
+	EXPECT_EQ(RemovedEarlyText(""),
+		"The volume was removed before it was ejected.");
 }
 
 TEST(MOUNT, FilesystemAllowList)
@@ -313,6 +366,8 @@ TEST(MOUNT, DesktopShowsMediaHidesRun)
 		{1, "/media/stick", "/", "vfat", "STICK"},
 		{2, "/run/media/hidden", "/", "vfat", "HIDDEN"},
 		{3, "/", "/", "ext4", ""},
+		{4, "/run/kanso/volumes/1000/SanDisk", "/", "ntfs3", "SanDisk"},
+		{5, "/run/kanso/volumes-not", "/", "ext4", "NO"},
 	};
 	std::vector<DesktopDisk> disks;
 	kanso::fs::classify_desktop_volumes(rows, &disks);
@@ -320,6 +375,8 @@ TEST(MOUNT, DesktopShowsMediaHidesRun)
 	const DesktopDisk* media = nullptr;
 	const DesktopDisk* run = nullptr;
 	const DesktopDisk* root = nullptr;
+	const DesktopDisk* stick = nullptr;
+	const DesktopDisk* almost = nullptr;
 	for (const DesktopDisk& disk : disks) {
 		if (disk.dev == 1)
 			media = &disk;
@@ -327,9 +384,16 @@ TEST(MOUNT, DesktopShowsMediaHidesRun)
 			run = &disk;
 		if (disk.dev == 3)
 			root = &disk;
+		if (disk.dev == 4)
+			stick = &disk;
+		if (disk.dev == 5)
+			almost = &disk;
 	}
 	ASSERT_NE(media, nullptr);
 	EXPECT_EQ(media->name, "STICK");
 	EXPECT_EQ(run, nullptr);
 	ASSERT_NE(root, nullptr);
+	ASSERT_NE(stick, nullptr);
+	EXPECT_EQ(stick->name, "SanDisk");
+	EXPECT_EQ(almost, nullptr);
 }

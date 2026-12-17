@@ -1782,7 +1782,10 @@ Function.FtSrv_Accept {
             SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
             ReturnValue(0)
         }
+        pb = FtProbe_Begin()
+        pslot = FtProbe_VerbSlot(line)
         FtSrv_Dispatch(client, conn, line)
+        FtProbe_End(pslot, pb)
         Deallocate(line, 4096)
         SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
         ReturnValue(1)

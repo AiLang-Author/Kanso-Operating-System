@@ -9,6 +9,11 @@
 # PID 1 stays at SSE2: the Phenom II also has SSE3 and SSE4a, and the
 # compiler's default -march is native CPUID. Import.* stays cwd-relative,
 # so callers still cd into src/kanso/init.
+#
+# The compiler must be AILang cf417014 or later (ailang.x of 2026-12-17).
+# Before it, NumberToString returned a pointer inside its 24-byte block:
+# every call leaked the block, and freeing the result corrupted the heap.
+# FileTree frees those strings, so an older compiler builds a broken init.
 set -eu
 COMPILER=$1
 shift
