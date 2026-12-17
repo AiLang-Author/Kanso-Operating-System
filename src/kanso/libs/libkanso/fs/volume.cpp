@@ -5,6 +5,7 @@
 #include "fs/desktop_volume.h"
 #include "fs/path_cache.h"
 #include "fs/posix_status.h"
+#include "fs/vfs_session.h"
 #include "fs/vfs_volume.h"
 
 #include <kanso_volume.h>
@@ -491,6 +492,26 @@ fill_info(const Mount& mount, struct fs_info* info)
 	return 0;
 }
 
+// The device that document refs (/users, /shared) carry. It is not a host
+// mount and not in next_dev's list; fs_stat_dev answers for it so that
+// BVolume::KnowsAttr is true and the registrar writes BEOS:TYPE there.
+static int
+fill_document_info(struct fs_info* info)
+{
+	Mount mount;
+	mount.synthetic = true;
+	mount.dev = vfs_node_dev();
+	mount.root = 1;
+	mount.major = major(mount.dev);
+	mount.minor = minor(mount.dev);
+	mount.point = "/users";
+	mount.fsroot = "/";
+	mount.source = "filetree";
+	mount.fstype = "filetree";
+	mount.options = "rw";
+	return fill_vfs_info(mount, info);
+}
+
 static const Mount*
 representative_of(const std::vector<Mount>& mounts, dev_t device)
 {
@@ -663,6 +684,8 @@ fs_stat_dev(dev_t device, struct fs_info* info)
 		return -1;
 	}
 	const kanso::fs::Mount* mount = kanso::fs::representative_of(mounts, device);
+	if (mount == nullptr && device == kanso::fs::vfs_node_dev())
+		return kanso::fs::fill_document_info(info);
 	if (mount == nullptr) {
 		errno = ENOENT;
 		return -1;
