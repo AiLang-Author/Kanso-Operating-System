@@ -5,7 +5,10 @@ add_library(libkpac STATIC
 	kpac_rsrc.cpp
 	kpac_sign.cpp
 )
-set_target_properties(libkpac PROPERTIES OUTPUT_NAME kpac)
+# Depot.so links this archive. A shared module needs position-independent objects.
+set_target_properties(libkpac PROPERTIES
+	OUTPUT_NAME kpac
+	POSITION_INDEPENDENT_CODE ON)
 target_include_directories(libkpac PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(libkpac PUBLIC cxx_std_17)
 target_compile_options(libkpac PRIVATE -Wall -Wextra)

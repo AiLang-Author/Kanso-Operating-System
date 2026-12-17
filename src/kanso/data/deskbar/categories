@@ -46,6 +46,8 @@ applications Screenshot
 applications Iceweasel
 # Mail Hound, from Kanso-Ports.
 applications Mailhound
+# The store window. The net jail row is a later step.
+applications Depot
 
 # Desktop applets. The canonical symlink lives in apps/.
 applets NetworkStatus
