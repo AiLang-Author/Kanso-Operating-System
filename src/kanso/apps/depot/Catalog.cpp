@@ -6,6 +6,9 @@
 #include <sys/stat.h>
 #include <time.h>
 
+#include <solv/evr.h>
+#include <solv/pool.h>
+
 #include <algorithm>
 
 namespace {
@@ -646,6 +649,22 @@ ApplyInstalled(DepotCatalog *catalog,
 }
 
 bool
+CatalogNewer(const char *installed_version, const char *catalog_version)
+{
+	if (installed_version == nullptr || catalog_version == nullptr)
+		return false;
+	if (installed_version[0] == '\0' || catalog_version[0] == '\0')
+		return false;
+	Pool *pool = pool_create();
+	if (pool == nullptr)
+		return false;
+	int cmp = pool_evrcmp_str(pool, installed_version, catalog_version,
+		EVRCMP_COMPARE);
+	pool_free(pool);
+	return cmp < 0;
+}
+
+bool
 QueryMatches(const std::string &name, const std::string &summary,
 	const std::string &query)
 {
@@ -662,9 +681,9 @@ PackageShown(const DepotPackage &pkg, const std::string &category,
 		return false;
 	if (category == kCategoryInstalled)
 		return pkg.installed;
-	// Version compare is a later step. Updates stays empty until then.
 	if (category == kCategoryUpdates)
-		return false;
+		return pkg.installed && CatalogNewer(pkg.installed_version.c_str(),
+			pkg.version.c_str());
 	return pkg.category == category;
 }
 

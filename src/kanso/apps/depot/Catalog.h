@@ -52,6 +52,11 @@ bool UrlIsDepot(const char *url);
 
 void ApplyInstalled(DepotCatalog *catalog,
 	const std::vector<InstalledPackage> &installed);
+
+// True when catalog_version is newer than installed_version.
+// libsolv pool_evrcmp_str, EVRCMP_COMPARE. Equal versions are not newer.
+bool CatalogNewer(const char *installed_version, const char *catalog_version);
+
 bool PackageShown(const DepotPackage &pkg, const std::string &category,
 	const std::string &query);
 bool QueryMatches(const std::string &name, const std::string &summary,

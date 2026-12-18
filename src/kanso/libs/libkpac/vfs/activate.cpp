@@ -562,6 +562,11 @@ tab_has(const std::vector<std::string> &keys, const std::string &section,
 	return false;
 }
 
+static kpac_status drop_owned_files(PGconn *conn, const char *package_name,
+	std::vector<std::string> *uuids);
+static kpac_status unlink_unreferenced(PGconn *conn, const std::string &dir,
+	const std::vector<std::string> &uuids);
+
 static kpac_status
 activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 {
@@ -589,15 +594,6 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 		return vst;
 
 	const char *name_vals[1] = { pkg->name.c_str() };
-	PGresult *pre = nullptr;
-	st = sql_rows(conn, "SELECT activated_at FROM packages WHERE name=$1",
-		1, name_vals, &pre);
-	if (st != KPAC_OK)
-		return st;
-	bool active = at_active(pre);
-	PQclear(pre);
-	if (active)
-		return KPAC_ERR_META;
 
 	std::string dir = blob_dir_of(opts != nullptr ? opts->blob_dir : nullptr);
 	bool has_binary = false;
@@ -650,10 +646,16 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 	if (st != KPAC_OK)
 		return st;
 	bool row = PQntuples(locked) > 0;
-	active = at_active(locked);
+	bool active = at_active(locked);
 	PQclear(locked);
-	if (active)
-		return KPAC_ERR_META;
+	// An installed package is replaced in this same transaction. The old
+	// file rows go first, then the new manifest is inserted, then COMMIT.
+	std::vector<std::string> replaced_blobs;
+	if (active) {
+		st = drop_owned_files(conn, pkg->name.c_str(), &replaced_blobs);
+		if (st != KPAC_OK)
+			return st;
+	}
 
 	const char *trust = kpac_signature_present(pkg) ? "present" : "unsigned";
 	const char *has_text = has_binary ? "true" : "false";
@@ -989,7 +991,7 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 	}
 	PQclear(committed);
 	attempt.keep();
-	return KPAC_OK;
+	return unlink_unreferenced(conn, dir, replaced_blobs);
 }
 
 static kpac_status
@@ -1024,46 +1026,24 @@ unlink_unreferenced(PGconn *conn, const std::string &dir,
 	return st;
 }
 
+// Deletes the package's file rows and remembers blob uuids. The package
+// row itself stays. Caller holds the transaction.
 static kpac_status
-deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
+drop_owned_files(PGconn *conn, const char *package_name,
+	std::vector<std::string> *uuids)
 {
-	if (conn == nullptr || package_name == nullptr || package_name[0] == '\0')
-		return KPAC_ERR_USAGE;
-	kpac_status st = require_writer(conn);
-	if (st != KPAC_OK)
-		return st;
-	std::string dir = blob_dir_of(blob_dir);
-	Attempt attempt(conn);
-	PGresult *began = PQexec(conn, "BEGIN");
-	if (began == nullptr || PQresultStatus(began) != PGRES_COMMAND_OK) {
-		if (began != nullptr)
-			PQclear(began);
-		return KPAC_ERR_IO;
-	}
-	PQclear(began);
-	attempt.open_tx = true;
-
 	const char *nv[1] = { package_name };
-	PGresult *prow = nullptr;
-	st = sql_rows(conn, "SELECT name FROM packages WHERE name=$1 FOR UPDATE",
-		1, nv, &prow);
-	if (st != KPAC_OK)
-		return st;
-	bool found = PQntuples(prow) > 0;
-	PQclear(prow);
-	if (!found)
-		return KPAC_ERR_NOT_FOUND;
-
 	PGresult *blobs = nullptr;
-	st = sql_rows(conn,
+	kpac_status st = sql_rows(conn,
 		"SELECT f.blob_uuid FROM package_files pf JOIN files f ON f.id=pf.file_id WHERE pf.package_name=$1 AND f.blob_uuid IS NOT NULL",
 		1, nv, &blobs);
 	if (st != KPAC_OK)
 		return st;
-	std::vector<std::string> uuids;
-	for (int i = 0; i < PQntuples(blobs); i++) {
-		if (!PQgetisnull(blobs, i, 0))
-			uuids.push_back(PQgetvalue(blobs, i, 0));
+	if (uuids != nullptr) {
+		for (int i = 0; i < PQntuples(blobs); i++) {
+			if (!PQgetisnull(blobs, i, 0))
+				uuids->push_back(PQgetvalue(blobs, i, 0));
+		}
 	}
 	PQclear(blobs);
 
@@ -1117,7 +1097,42 @@ deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
 			return st;
 	}
 
-	st = sql_exec(conn, "DELETE FROM package_files WHERE package_name=$1", 1, nv);
+	return sql_exec(conn, "DELETE FROM package_files WHERE package_name=$1",
+		1, nv);
+}
+
+static kpac_status
+deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
+{
+	if (conn == nullptr || package_name == nullptr || package_name[0] == '\0')
+		return KPAC_ERR_USAGE;
+	kpac_status st = require_writer(conn);
+	if (st != KPAC_OK)
+		return st;
+	std::string dir = blob_dir_of(blob_dir);
+	Attempt attempt(conn);
+	PGresult *began = PQexec(conn, "BEGIN");
+	if (began == nullptr || PQresultStatus(began) != PGRES_COMMAND_OK) {
+		if (began != nullptr)
+			PQclear(began);
+		return KPAC_ERR_IO;
+	}
+	PQclear(began);
+	attempt.open_tx = true;
+
+	const char *nv[1] = { package_name };
+	PGresult *prow = nullptr;
+	st = sql_rows(conn, "SELECT name FROM packages WHERE name=$1 FOR UPDATE",
+		1, nv, &prow);
+	if (st != KPAC_OK)
+		return st;
+	bool found = PQntuples(prow) > 0;
+	PQclear(prow);
+	if (!found)
+		return KPAC_ERR_NOT_FOUND;
+
+	std::vector<std::string> uuids;
+	st = drop_owned_files(conn, package_name, &uuids);
 	if (st != KPAC_OK)
 		return st;
 	st = sql_exec(conn, "DELETE FROM package_manifest WHERE package_name=$1",

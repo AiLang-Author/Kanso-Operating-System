@@ -39,7 +39,7 @@ public:
 
 private:
 			void				Ready();
-			void				LoadCached();
+			bool				LoadCached();
 			void				RefreshInstalled();
 			void				FillCategories();
 			void				Refill();

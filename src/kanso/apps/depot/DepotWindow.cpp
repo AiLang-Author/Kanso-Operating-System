@@ -76,6 +76,13 @@ struct ActionJob {
 };
 
 bool
+IsUpdate(const DepotPackage& pkg)
+{
+	return pkg.installed && CatalogNewer(pkg.installed_version.c_str(),
+		pkg.version.c_str());
+}
+
+bool
 MakeDepotDir(std::string* dir)
 {
 	BPath path;
@@ -337,7 +344,7 @@ DepotWindow::DepotWindow()
 	fSigned = new BStringView("pkg-signed", "");
 	fStatus = new BStringView("status", "");
 	fUpdated = new BStringView("updated", "");
-	// Launch is not implemented, so this button is Install or Remove.
+	// Launch is not implemented. The button is Install, Update or Remove.
 	fAction = new BButton("action", "Install", new BMessage(kMsgAction));
 	fAction->SetEnabled(false);
 
@@ -383,23 +390,24 @@ DepotWindow::SetStatus(const char* text)
 	fStatus->SetText(text == nullptr ? "" : text);
 }
 
-void
+bool
 DepotWindow::LoadCached()
 {
 	std::string body;
 	std::string etag;
 	if (!LoadCache(fDir, &body, &etag))
-		return;
+		return true;
 	std::string error;
 	if (!CatalogFromJson(body.data(), body.size(), &fCatalog, &error)) {
 		fCatalog.packages.clear();
 		SetStatus(error.c_str());
-		return;
+		return false;
 	}
 	fEtag = etag.empty() ? fCatalog.etag : etag;
 	std::string stamp;
 	if (CacheStamp(fDir, &stamp))
 		fUpdated->SetText(stamp.c_str());
+	return true;
 }
 
 void
@@ -527,11 +535,14 @@ DepotWindow::Refill()
 		if (!PackageShown(pkg, fCategory, query))
 			continue;
 		BRow* row = new BRow();
-		std::string version = pkg.installed && !pkg.installed_version.empty()
-			? pkg.installed_version : pkg.version;
+		bool update = IsUpdate(pkg);
+		std::string version = update ? pkg.version
+			: (pkg.installed && !pkg.installed_version.empty()
+				? pkg.installed_version : pkg.version);
 		std::string size = pkg.size_bytes == 0
 			? std::string() : FormatBytes(pkg.size_bytes);
-		const char* state = pkg.installed ? "Installed" : "Install";
+		const char* state = update ? "Update"
+			: (pkg.installed ? "Installed" : "Install");
 		row->SetField(new BStringField(pkg.name.c_str()), 0);
 		row->SetField(new BStringField(version.c_str()), 1);
 		row->SetField(new BStringField(size.c_str()), 2);
@@ -588,9 +599,11 @@ DepotWindow::ShowSelected()
 		return;
 	}
 	bool installed = extra_on || (pkg != nullptr && pkg->installed);
+	bool update = pkg != nullptr && IsUpdate(*pkg);
 	const char* version = extra_on ? extra.version.c_str()
-		: (installed && !pkg->installed_version.empty()
-			? pkg->installed_version.c_str() : pkg->version.c_str());
+		: (update ? pkg->version.c_str()
+			: (installed && !pkg->installed_version.empty()
+				? pkg->installed_version.c_str() : pkg->version.c_str()));
 	fName->SetText(fSelected.c_str());
 	fVersion->SetText(version);
 	fSummary->SetText(pkg != nullptr ? pkg->summary.c_str() : "");
@@ -613,7 +626,10 @@ DepotWindow::ShowSelected()
 		fSigned->SetText("Open is not available yet.");
 	else
 		fSigned->SetText("");
-	fAction->SetLabel(installed ? "Remove" : "Install");
+	if (update)
+		fAction->SetLabel("Update");
+	else
+		fAction->SetLabel(installed ? "Remove" : "Install");
 	fAction->SetEnabled(!fBusy);
 }
 
@@ -716,7 +732,8 @@ DepotWindow::StartAction()
 	bool extra_on = pkg == nullptr && FindExtra(fSelected, &extra);
 	if (pkg == nullptr && !extra_on)
 		return;
-	bool remove = extra_on || (pkg != nullptr && pkg->installed);
+	bool update = pkg != nullptr && IsUpdate(*pkg);
+	bool remove = !update && (extra_on || (pkg != nullptr && pkg->installed));
 	if (remove) {
 		fBusy = true;
 		fAction->SetEnabled(false);
@@ -817,12 +834,14 @@ DepotWindow::MessageReceived(BMessage* message)
 				SetStatus("Offline");
 			return;
 		}
-		if (fresh)
-			LoadCached();
+		if (fresh && !LoadCached())
+			return;
 		RefreshInstalled();
 		FillCategories();
 		Refill();
-		if (fStatus->Text() != nullptr
+		if (fCatalog.packages.empty())
+			SetStatus("No packages yet");
+		else if (fStatus->Text() != nullptr
 			&& strcmp(fStatus->Text(), "Offline") == 0)
 			SetStatus("");
 		return;

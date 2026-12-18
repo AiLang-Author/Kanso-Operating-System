@@ -108,8 +108,33 @@ main()
 	Expect(!PackageShown(catalog.packages[0], "Network", "zzz"), "search miss");
 	Expect(PackageShown(catalog.packages[0], kCategoryInstalled, ""),
 		"installed filter");
+	Expect(PackageShown(catalog.packages[0], kCategoryUpdates, ""),
+		"updates when catalog is newer");
+	catalog.packages[0].installed_version = "1.24.5-1";
 	Expect(!PackageShown(catalog.packages[0], kCategoryUpdates, ""),
-		"updates waits for version compare");
+		"equal version is not an update");
+	catalog.packages[0].installed_version = "9.0";
+	Expect(!PackageShown(catalog.packages[0], kCategoryUpdates, ""),
+		"older catalog is not an update");
+	catalog.packages[0].installed = false;
+	Expect(!PackageShown(catalog.packages[0], kCategoryUpdates, ""),
+		"not installed is not an update");
+
+	Expect(CatalogNewer("1.9", "1.10"), "1.9 < 1.10");
+	Expect(!CatalogNewer("1.10", "1.9"), "1.10 is not older than 1.9");
+	Expect(!CatalogNewer("1.10", "1.10"), "equal versions");
+	Expect(CatalogNewer("1.0-1", "1.0-2"), "1.0-1 < 1.0-2");
+	Expect(!CatalogNewer("1.0-2", "1.0-1"), "1.0-2 is not older than 1.0-1");
+	Expect(CatalogNewer("1.0", "1:1.0"), "epoch 0 < epoch 1");
+	Expect(!CatalogNewer("1:1.0", "1.0"), "epoch 1 is not older than epoch 0");
+	Expect(CatalogNewer("1:1.0", "2:1.0"), "epoch 1 < epoch 2");
+	Expect(!CatalogNewer("", "1.0"), "empty installed");
+	Expect(!CatalogNewer(nullptr, "1.0"), "null installed");
+
+	const char kEmpty[] =
+		"{\"count\":0,\"catalog_etag\":\"e\",\"packages\":[]}";
+	Expect(CatalogFromJson(kEmpty, strlen(kEmpty), &catalog, &error)
+		&& error.empty() && catalog.packages.empty(), "empty catalog");
 
 	Expect(HelperAccepts("admin", "secret", nullptr) == 1, "install creds");
 	Expect(HelperAccepts("admin", "secret", "wget") == 1, "remove creds");
