@@ -7,6 +7,7 @@
 #include "ProxyAudioSupplier.h"
 
 #include <algorithm>
+#include <math.h>
 #include <new>
 #include <stdio.h>
 #include <string.h>
@@ -143,6 +144,7 @@ ProxyAudioSupplier::GetFrames(void* buffer, int64 frameCount,
 	#endif
 
 	int64 framesRead = 0;
+	void* const bufferStart = buffer;
 	while (!playingIntervals.IsEmpty()) {
 		PlayingInterval* interval
 			= (PlayingInterval*)playingIntervals.RemoveItem((int32)0);
@@ -160,6 +162,13 @@ ProxyAudioSupplier::GetFrames(void* buffer, int64 frameCount,
 		float absSpeed = interval->speed * playingDirection;
 		int64 framesToRead = _AudioFrameForTime(interval->end_time)
 			- _AudioFrameForTime(interval->start_time);
+		// The producer buffer holds exactly frameCount frames. A time
+		// conversion that asks for one more writes past that buffer.
+		int64 room = frameCount - framesRead;
+		if (framesToRead > room)
+			framesToRead = room;
+		if (framesToRead < 0)
+			framesToRead = 0;
 
 		TRACE("GetFrames() - interval (%ld) [%lld, %lld]: [%lld, %lld], "
 			"frames: %lld\n", intervalIndex,
@@ -193,9 +202,11 @@ ProxyAudioSupplier::GetFrames(void* buffer, int64 frameCount,
 		intervalIndex++;
 		#endif
 	}
-	// read silence on error
-	if (error != B_OK) {
-		_ReadSilence(buffer, frameCount);
+	// A short interval list used to leave the tail of the producer buffer
+	// untouched. That stale frame is a click. Silence is the remainder.
+	if (framesRead < frameCount) {
+		_ReadSilence(_SkipFrames(bufferStart, framesRead),
+			frameCount - framesRead);
 		error = B_OK;
 	}
 
@@ -317,7 +328,9 @@ ProxyAudioSupplier::_VideoFrameForAudioFrame(int64 frame) const
 int64
 ProxyAudioSupplier::_AudioFrameForTime(bigtime_t time) const
 {
-	return (int64)((double)time * Format().u.raw_audio.frame_rate
+	// 256 frames at 48000 Hz is 5333.333 us. Truncating both directions
+	// repeats or drops one frame on every mixer buffer, on both channels.
+	return (int64)llround((double)time * Format().u.raw_audio.frame_rate
 		/ 1000000.0);
 }
 

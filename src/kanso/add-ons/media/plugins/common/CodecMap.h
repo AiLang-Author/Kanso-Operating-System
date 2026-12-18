@@ -22,10 +22,42 @@ inline bool codec_is_video(int codec_id)
 		case AV_CODEC_ID_H264:
 		case AV_CODEC_ID_HEVC:
 		case AV_CODEC_ID_VP9:
+		case AV_CODEC_ID_VP8:
+		case AV_CODEC_ID_VP6:
+		case AV_CODEC_ID_VP3:
+		case AV_CODEC_ID_VP6F:
 		case AV_CODEC_ID_AV1:
 		case AV_CODEC_ID_MPEG4:
 		case AV_CODEC_ID_MPEG2VIDEO:
 		case AV_CODEC_ID_MPEG1VIDEO:
+		case AV_CODEC_ID_MJPEG:
+		case AV_CODEC_ID_H263:
+		case AV_CODEC_ID_H263P:
+		case AV_CODEC_ID_MSMPEG4V1:
+		case AV_CODEC_ID_MSMPEG4V2:
+		case AV_CODEC_ID_MSMPEG4V3:
+		case AV_CODEC_ID_WMV1:
+		case AV_CODEC_ID_WMV2:
+		case AV_CODEC_ID_WMV3:
+		case AV_CODEC_ID_VC1:
+		case AV_CODEC_ID_FLV1:
+		case AV_CODEC_ID_THEORA:
+		case AV_CODEC_ID_CINEPAK:
+		case AV_CODEC_ID_MSVIDEO1:
+		case AV_CODEC_ID_SVQ1:
+		case AV_CODEC_ID_SVQ3:
+		case AV_CODEC_ID_RV10:
+		case AV_CODEC_ID_RV20:
+		case AV_CODEC_ID_RV30:
+		case AV_CODEC_ID_RV40:
+		case AV_CODEC_ID_DVVIDEO:
+		case AV_CODEC_ID_HUFFYUV:
+		case AV_CODEC_ID_FFV1:
+		case AV_CODEC_ID_PRORES:
+		case AV_CODEC_ID_QTRLE:
+		case AV_CODEC_ID_RPZA:
+		case AV_CODEC_ID_PNG:
+		case AV_CODEC_ID_GIF:
 			return true;
 		default:
 			return false;

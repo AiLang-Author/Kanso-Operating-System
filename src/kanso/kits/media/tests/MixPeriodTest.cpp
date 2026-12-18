@@ -174,3 +174,33 @@ TEST(MediaMix, TwoStreamsCancelAndSaturate)
 	kanso::media::ring_close(&tone);
 	kanso::media::ring_close(&invert);
 }
+
+TEST(MediaMix, TwoFullScaleStreamsKeepTheirShape)
+{
+	constexpr uint32_t kFrames = 32;
+	kanso::media::ConnectionRing a;
+	kanso::media::ConnectionRing b;
+	ASSERT_EQ(kanso::media::ring_create(2, kFrames * sizeof(int16_t), &a), B_OK);
+	ASSERT_EQ(kanso::media::ring_create(2, kFrames * sizeof(int16_t), &b), B_OK);
+
+	int16_t hot[kFrames];
+	int16_t hotter[kFrames];
+	for (uint32_t i = 0; i < kFrames; i++) {
+		hot[i] = 30000;
+		hotter[i] = static_cast<int16_t>(i % 2 == 0 ? 30000 : -30000);
+	}
+	ASSERT_EQ(kanso::media::ring_publish(&a, hot, sizeof(hot)), B_OK);
+	ASSERT_EQ(kanso::media::ring_publish(&b, hotter, sizeof(hotter)), B_OK);
+
+	kanso::media::ConnectionRing* rings[] = { &a, &b };
+	uint32_t gains[] = { 65536, 65536 };
+	int16_t period[kFrames];
+	ASSERT_EQ(kanso::media::mix_period(rings, gains, 2, period, kFrames, 1), B_OK);
+	for (uint32_t i = 0; i < kFrames; i++) {
+		int32_t expect = (30000 + hotter[i]) / 2;
+		EXPECT_EQ(period[i], static_cast<int16_t>(expect));
+	}
+
+	kanso::media::ring_close(&a);
+	kanso::media::ring_close(&b);
+}

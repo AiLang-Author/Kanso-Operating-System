@@ -21,6 +21,7 @@
 
 #include <pthread.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 
@@ -487,11 +488,6 @@ publish_samples(const media_source& source, const void* data, size_t size)
 		pthread_mutex_unlock(&gRingLock);
 		return;
 	}
-	uint8_t padded[kRingStride];
-	memset(padded, 0, sizeof(padded));
-	size_t copy = size < kRingStride ? size : kRingStride;
-	memcpy(padded, data, copy);
-	kanso::media::ring_publish(&slot->ring, padded, kRingStride);
 	if (!slot->sent) {
 		int conn = kanso::media::service_connect_system("media_rings");
 		if (conn >= 0) {
@@ -512,6 +508,33 @@ publish_samples(const media_source& source, const void* data, size_t size)
 			} else
 				close(conn);
 		}
+	}
+	// One media buffer is several mixer periods. Publish every byte.
+	// A full ring used to drop the period, which is a click on both channels.
+	// The hello goes out first so a wait has a consumer on the other side.
+	const uint8_t* bytes = static_cast<const uint8_t*>(data);
+	size_t offset = 0;
+	while (offset < size) {
+		size_t chunk = size - offset;
+		if (chunk > kRingStride)
+			chunk = kRingStride;
+		status_t published = B_WOULD_BLOCK;
+		for (int attempt = 0; attempt < 40 && published == B_WOULD_BLOCK;
+				attempt++) {
+			published = kanso::media::ring_publish(&slot->ring,
+				bytes + offset, chunk);
+			if (published != B_WOULD_BLOCK)
+				break;
+			pthread_mutex_unlock(&gRingLock);
+			struct timespec delay;
+			delay.tv_sec = 0;
+			delay.tv_nsec = 2000000;
+			nanosleep(&delay, NULL);
+			pthread_mutex_lock(&gRingLock);
+		}
+		if (published != B_OK)
+			break;
+		offset += chunk;
 	}
 	pthread_mutex_unlock(&gRingLock);
 }

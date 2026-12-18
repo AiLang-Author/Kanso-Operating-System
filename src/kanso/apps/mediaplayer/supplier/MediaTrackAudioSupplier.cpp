@@ -481,6 +481,10 @@ status_t
 MediaTrackAudioSupplier::_ReadBuffer(Buffer* buffer, int64 position,
 	bigtime_t time)
 {
+	// ReadFrames uses *size as the capacity in frames and writes back how
+	// many it decoded. The cache slots start at size 0, and the per-codec
+	// decoders return B_BAD_VALUE for a zero capacity instead of guessing.
+	buffer->size = _FramesPerBuffer();
 	status_t error = fMediaTrack->ReadFrames(buffer->data, &buffer->size);
 
 	TRACE("_ReadBuffer(%p, %lld): %s\n", buffer->data, buffer->size,
@@ -684,6 +688,22 @@ MediaTrackAudioSupplier::_SeekToKeyFrameBackward(int64& position)
 		int64 wantedPosition = position;
 		error = fMediaTrack->FindKeyFrameForFrame(&position,
 			B_MEDIA_SEEK_CLOSEST_BACKWARD);
+		if (error == B_NOT_SUPPORTED) {
+			// Demux has no keyframe index. Seek to the requested frame
+			// instead of filling the buffer with silence.
+			position = wantedPosition;
+			error = fMediaTrack->SeekToFrame(&position, 0);
+			if (error != B_OK) {
+				position = fMediaTrack->CurrentFrame();
+				printf("  seek to key frame backward: %" B_PRId64 " -> %"
+					B_PRId64 " (%" B_PRId64 ") - %s\n", wantedPosition,
+					position, fMediaTrack->CurrentFrame(), strerror(error));
+				fReportSeekError = false;
+			} else {
+				fReportSeekError = true;
+			}
+			return error;
+		}
 		if (error == B_OK && currentPosition > position
 			&& currentPosition < wantedPosition) {
 			// The current position is before the wanted position,

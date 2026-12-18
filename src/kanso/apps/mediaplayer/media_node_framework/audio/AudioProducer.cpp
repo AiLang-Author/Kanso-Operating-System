@@ -728,12 +728,29 @@ AudioProducer::_SpecializeFormat(media_format* format)
 	if (format->type != B_MEDIA_RAW_AUDIO) {
 		TRACE("  not raw audio\n");
 		return B_MEDIA_BAD_FORMAT;
-// TODO: we might want to support different audio formats
-	} else if (format->u.raw_audio.format
-			!= fPreferredFormat.u.raw_audio.format) {
-		TRACE("  format does not match\n");
-		return B_MEDIA_BAD_FORMAT;
 	}
+
+	// The system mixer only accepts 16-bit stereo at the device rate.
+	// AudioFormatConverter, AudioResampler and AudioChannelConverter
+	// turn the file into that, so a fully specified PCM format is fine.
+	// A wildcard sample format still becomes the preferred float format.
+	uint32 sampleFormat = format->u.raw_audio.format;
+	if (sampleFormat == media_raw_audio_format::wildcard.format)
+		sampleFormat = fPreferredFormat.u.raw_audio.format;
+	else {
+		switch (sampleFormat) {
+			case media_raw_audio_format::B_AUDIO_FLOAT:
+			case media_raw_audio_format::B_AUDIO_SHORT:
+			case media_raw_audio_format::B_AUDIO_INT:
+			case media_raw_audio_format::B_AUDIO_CHAR:
+			case media_raw_audio_format::B_AUDIO_UCHAR:
+				break;
+			default:
+				TRACE("  format does not match\n");
+				return B_MEDIA_BAD_FORMAT;
+		}
+	}
+	format->u.raw_audio.format = sampleFormat;
 
 	if (format->u.raw_audio.channel_count
 			== media_raw_audio_format::wildcard.channel_count) {

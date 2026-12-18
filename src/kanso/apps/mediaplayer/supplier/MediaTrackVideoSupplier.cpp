@@ -197,6 +197,12 @@ MediaTrackVideoSupplier::SeekToTime(bigtime_t* performanceTime)
 	bigtime_t _performanceTime = *performanceTime;
 	status_t ret = fVideoTrack->FindKeyFrameForTime(performanceTime,
 		B_MEDIA_SEEK_CLOSEST_BACKWARD);
+	// The demux reader has no keyframe index and returns B_NOT_SUPPORTED.
+	// Seek to the requested time anyway, or the picture stays blank.
+	if (ret == B_NOT_SUPPORTED) {
+		*performanceTime = _performanceTime;
+		ret = B_OK;
+	}
 	if (ret < B_OK)
 		return ret;
 
@@ -230,6 +236,11 @@ MediaTrackVideoSupplier::SeekToFrame(int64* frame)
 
 	status_t ret = fVideoTrack->FindKeyFrameForFrame(frame,
 		B_MEDIA_SEEK_CLOSEST_BACKWARD);
+	// No keyframe index: keep the requested frame and seek there.
+	if (ret == B_NOT_SUPPORTED) {
+		*frame = wantFrame;
+		ret = B_OK;
+	}
 	if (ret != B_OK)
 		return ret;
 	if (wantFrame > *frame) {
@@ -391,10 +402,10 @@ MediaTrackVideoSupplier::_SetDecodedFormat(uint32 width, uint32 height,
 	// specifiy the decoded format. we derive this information from
 	// the encoded format (width & height).
 	fFormat.Clear();
-//	fFormat.u.raw_video.last_active = height - 1;
-//	fFormat.u.raw_video.orientation = B_VIDEO_TOP_LEFT_RIGHT;
-//	fFormat.u.raw_video.pixel_width_aspect = 1;
-//	fFormat.u.raw_video.pixel_height_aspect = 1;
+	// DecodedFormat only honors the requested colorspace when the type is
+	// raw video. A cleared format looks unspecified, and the split decoders
+	// then answer with B_YUV420, which BBitmap cannot create.
+	fFormat.type = B_MEDIA_RAW_VIDEO;
 	fFormat.u.raw_video.display.format = format;
 	fFormat.u.raw_video.display.line_width = width;
 	fFormat.u.raw_video.display.line_count = height;

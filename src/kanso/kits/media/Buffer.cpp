@@ -237,6 +237,21 @@ BBuffer::BBuffer(const buffer_clone_info& info)
 		return;
 	}
 
+	// media_server assigns an id and echoes the request. It does not remember
+	// the area, and area ids are only valid in this team. A later BBuffer
+	// built from the id alone (the producer group, or the consumer cache)
+	// recovers the area from the buffer already registered here.
+	if (reply.info.area <= 0 && info.buffer > 0 && fBufferList != NULL) {
+		area_id area = 0;
+		size_t offset = 0;
+		size_t bytes = 0;
+		if (fBufferList->LookupArea(info.buffer, &area, &offset, &bytes)) {
+			reply.info.area = area;
+			reply.info.offset = offset;
+			reply.info.size = bytes;
+		}
+	}
+
 	ASSERT(reply.info.buffer > 0);
 	ASSERT(reply.info.area > 0);
 	ASSERT(reply.info.size > 0);
