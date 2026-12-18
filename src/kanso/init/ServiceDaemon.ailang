@@ -35,13 +35,15 @@ Import.Control
 //   64 started (monotonic ms), 72 retry_at (monotonic ms, 0 = none),
 //   80 depends_on
 //
-// Restarts. A service that exits (or dies within Svc_WaitAlive's half second
-// after a relaunch) is not started again at once: it waits 0.5 s, doubling to
-// 30 s, and until every depends_on service is up. Ten restarts without a
-// minute of uptime between them is a give-up, logged. A minute of uptime
-// clears the count. Without this, input_server killed together with
-// app_server was relaunched before app_server listened, died inside the
-// half-second check, and was never tried again: no keyboard or mouse.
+// Restarts. A service that exits is not started again at once: it waits
+// 0.5 s, doubling to 30 s, and until every depends_on service is up. An
+// exit less than 500 ms after started is an early death. EXIT_RUNAS and
+// EXIT_EXEC are logged, and the same backoff applies. Ten restarts without
+// a minute of uptime between them is a give-up, logged. A minute of uptime
+// clears the count. Without the backoff and the depends_on wait,
+// input_server killed together with app_server was relaunched before
+// app_server listened, died at once, and was never tried again: no
+// keyboard or mouse.
 FixedPool.SvcState {
     "conn":       Initialize=0, CanChange=True
     "table":      Initialize=0, CanChange=True
@@ -526,35 +528,9 @@ Function.Svc_CloseExtra {
     }
 }
 
-// >0 still running, 0 missing binary, -1 fork/died, -2 run_as, -3 exec.
-Function.Svc_WaitAlive {
-    Input: pid: Integer
-    Output: Integer
-    Body: {
-        i = 0
-        WhileLoop LessThan(i, 10) {
-            ws = Allocate(8)
-            MemorySet(ws, 0, 8)
-            rc = SystemCall(RkSys.SYS_WAIT4, pid, ws, RkConst.WNOHANG, 0)
-            st = RDMEM_32(ws, 0)
-            Deallocate(ws, 8)
-            IfCondition EqualTo(rc, pid) ThenBlock: {
-                code = Rk_ExitCode(st)
-                IfCondition EqualTo(code, RkConst.EXIT_RUNAS) ThenBlock: {
-                    ReturnValue(-2)
-                }
-                IfCondition EqualTo(code, RkConst.EXIT_EXEC) ThenBlock: {
-                    ReturnValue(-3)
-                }
-                ReturnValue(-1)
-            }
-            Rk_SleepMs(50)
-            i = Add(i, 1)
-        }
-        ReturnValue(pid)
-    }
-}
-
+// Returns the child pid, 0 when the binary is missing, -1 when fork fails.
+// The parent does not wait. An exit within 500 ms of started is an early
+// death, handled when the child is reaped.
 Function.Svc_Launch {
     Input: path: Address
     Input: name: Address
@@ -590,8 +566,7 @@ Function.Svc_Launch {
         IfCondition LessThan(pid, 0) ThenBlock: {
             ReturnValue(-1)
         }
-        lived = Svc_WaitAlive(pid)
-        ReturnValue(lived)
+        ReturnValue(pid)
     }
 }
 
@@ -687,6 +662,14 @@ Function.Svc_Consider {
                     IfCondition EqualTo(pid, 0) ThenBlock: {
                         msg = StringConcat("missing ", name)
                         Svc_Note(msg)
+                        Svc_Insert(name, path, uid, gid, 0, pol)
+                        last = Subtract(SvcState.count, 1)
+                        e2 = Svc_Entry(last)
+                        kept_env = Svc_Copy(envv)
+                        WRMEM_64(e2, 56, kept_env)
+                        kept_deps = Svc_Copy(deps)
+                        WRMEM_64(e2, 80, kept_deps)
+                        Svc_Schedule(e2)
                         WRMEM_8(settled, index, 1)
                     }
                     IfCondition EqualTo(pid, -2) ThenBlock: {
@@ -902,10 +885,20 @@ Function.Svc_OnExit {
                 b = StringConcat(a, " code ")
                 msg = StringConcat(b, cs)
                 Svc_Note(msg)
+                started = RDMEM_64(e, 64)
+                now = Rk_NowMs()
+                up = Subtract(now, started)
+                IfCondition LessThan(up, 500) ThenBlock: {
+                    IfCondition EqualTo(code, RkConst.EXIT_RUNAS) ThenBlock: {
+                        msg = StringConcat("run_as failed ", name)
+                        Svc_Note(msg)
+                    }
+                    IfCondition EqualTo(code, RkConst.EXIT_EXEC) ThenBlock: {
+                        msg = StringConcat("exec failed ", name)
+                        Svc_Note(msg)
+                    }
+                }
                 IfCondition EqualTo(again, 1) ThenBlock: {
-                    started = RDMEM_64(e, 64)
-                    now = Rk_NowMs()
-                    up = Subtract(now, started)
                     IfCondition GreaterEqual(up, 60000) ThenBlock: {
                         WRMEM_64(e, 48, 0)
                     }
@@ -961,13 +954,13 @@ Function.Svc_RetryDue {
                         IfCondition EqualTo(np, 0) ThenBlock: {
                             msg = StringConcat("missing ", name)
                             Svc_Note(msg)
+                            Svc_Schedule(e)
                         }
                         IfCondition EqualTo(np, -2) ThenBlock: {
                             msg = StringConcat("run_as failed ", name)
                             Svc_Note(msg)
                         }
-                        // Died inside the half-second check, or exec
-                        // failed (a binary being replaced): try again later.
+                        // Fork failed. Try again later.
                         IfCondition EqualTo(np, -1) ThenBlock: {
                             Svc_Schedule(e)
                         }
