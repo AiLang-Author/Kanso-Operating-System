@@ -524,6 +524,12 @@ Function.VFS_Schema_SeedData {
         r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('jailprobe', 'Jail probe', '/usr/lib/kanso/jailprobe/kanso-jailprobe', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
         VFS_Schema_CreateSandbox(conn, "jailprobe", "jailprobe")
+        // App Store. The catalog row has no net field, which is the net
+        // profile. No /users grant, so the jail root has no user files.
+        // The helper is the abstract socket \0kanso/kpac.
+        r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('depot', 'App Store', '/usr/bin/Depot', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_CreateSandbox(conn, "depot", "depot")
         PrintMessage("[SCHEMA]   sandboxes seeded\n")
 
         // --- Default settings ---

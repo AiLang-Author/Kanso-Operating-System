@@ -142,8 +142,9 @@ if(KANSO_BUILD_KITS)
         add_subdirectory(src/kanso/apps/${app})
     endforeach()
 
-    # Depot is the store window. It is not in KANSO_TIER1_APPS. The net
-    # jail row is a later step.
+    # Depot is the store window. It is not in KANSO_TIER1_APPS. The
+    # sandbox row is the net profile: network, its private directory,
+    # no /users grant.
     add_subdirectory(src/kanso/apps/depot)
 
     # Mail Hound lives in Kanso-Ports. Its Deskbar launcher builds here when
