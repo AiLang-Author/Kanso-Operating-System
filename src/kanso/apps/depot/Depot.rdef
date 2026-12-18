@@ -1,6 +1,6 @@
 resource app_signature "application/x-vnd.Kanso-Depot";
 
-resource app_name_catalog_entry "x-vnd.Kanso-Depot:System name:Depot";
+resource app_name_catalog_entry "x-vnd.Kanso-Depot:System name:App Store";
 
 resource app_flags B_SINGLE_LAUNCH;
 
@@ -12,6 +12,6 @@ resource app_version {
 	variety = B_APPV_BETA,
 	internal = 0,
 
-	short_info = "Depot",
-	long_info = "Depot"
+	short_info = "App Store",
+	long_info = "App Store"
 };
