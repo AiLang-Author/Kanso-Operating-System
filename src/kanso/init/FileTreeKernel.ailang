@@ -56,6 +56,7 @@ FixedPool.FtK {
     "notifier":    Initialize=0, CanChange=True
     "nrestarts":   Initialize=0, CanChange=True
     "downloads":   Initialize=0, CanChange=True
+    "dirs":        Initialize=0, CanChange=True
 }
 
 // IN_SIZE holds a WRITE of MAX_WRITE plus its headers (K2). OUT_SIZE holds
@@ -365,8 +366,11 @@ Function.FtK_DoInit {
         WRMEM_32(body, 0, 7)
         WRMEM_32(body, 4, minor)
         WRMEM_32(body, 8, ahead)
-        // FUSE_ASYNC_READ | FUSE_BIG_WRITES
-        WRMEM_32(body, 12, 33)
+        // FUSE_ASYNC_READ | FUSE_BIG_WRITES, and from minor 21 also
+        // FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO (bits 13 and 14).
+        flags = 33
+        IfCondition GreaterEqual(minor, 21) ThenBlock: { flags = 24609 }
+        WRMEM_32(body, 12, flags)
         WRMEM_16(body, 16, 16)
         WRMEM_16(body, 18, 12)
         WRMEM_32(body, 20, FtKConst.MAX_WRITE)
@@ -539,8 +543,64 @@ Function.FtK_DoOpen {
         }
         body = Add(FtK.outbuf, FtKConst.OUT_HDR)
         MemorySet(body, 0, 16)
+        IfCondition EqualTo(wantdir, 1) ThenBlock: {
+            fh = FtK_DirHold(id)
+            WRMEM_64(body, 0, fh)
+        }
         FtK_Reply(fd, unique, 0, 16)
         ReturnValue(0)
+    }
+}
+
+// 32 directory listings, kept from OPENDIR until RELEASEDIR. A slot is
+// 16 bytes: the result, then the folder id. The handle the kernel sends
+// back is the slot number plus one, so 0 still means "list it now".
+Function.FtK_DirHold {
+    Input: id: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(FtK.dirs, 0) ThenBlock: { ReturnValue(0) }
+        rows = FileTree_ListDir(FtK.conn, id)
+        IfCondition EqualTo(rows, 0) ThenBlock: { ReturnValue(0) }
+        i = 0
+        WhileLoop LessThan(i, 32) {
+            slot = Add(FtK.dirs, Multiply(i, 16))
+            cur = RDMEM_64(slot, 0)
+            IfCondition EqualTo(cur, 0) ThenBlock: {
+                WRMEM_64(slot, 0, rows)
+                WRMEM_64(slot, 8, id)
+                ReturnValue(Add(i, 1))
+            }
+            i = Add(i, 1)
+        }
+        PG_DestroyResult(rows)
+        ReturnValue(0)
+    }
+}
+
+Function.FtK_DirRows {
+    Input: fh: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(FtK.dirs, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition LessThan(fh, 1) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterThan(fh, 32) ThenBlock: { ReturnValue(0) }
+        slot = Add(FtK.dirs, Multiply(Subtract(fh, 1), 16))
+        ReturnValue(RDMEM_64(slot, 0))
+    }
+}
+
+Function.FtK_DirDrop {
+    Input: fh: Integer
+    Body: {
+        IfCondition EqualTo(FtK.dirs, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition LessThan(fh, 1) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterThan(fh, 32) ThenBlock: { ReturnValue(0) }
+        slot = Add(FtK.dirs, Multiply(Subtract(fh, 1), 16))
+        rows = RDMEM_64(slot, 0)
+        IfCondition NotEqual(rows, 0) ThenBlock: { PG_DestroyResult(rows) }
+        WRMEM_64(slot, 0, 0)
+        WRMEM_64(slot, 8, 0)
     }
 }
 
@@ -645,23 +705,100 @@ Function.FtK_DotDot {
     }
 }
 
+// "." or ".." plus its entry_out. 160 bytes. row may be 0.
+Function.FtK_PutPlusDot {
+    Input: dst: Address
+    Input: room: Integer
+    Input: index: Integer
+    Input: ino: Integer
+    Input: row: Integer
+    Input: root: Integer
+    Output: Integer
+    Body: {
+        IfCondition GreaterThan(160, room) ThenBlock: { ReturnValue(0) }
+        MemorySet(dst, 0, 160)
+        WRMEM_64(dst, 0, ino)
+        WRMEM_64(dst, 16, 1)
+        WRMEM_64(dst, 24, 1)
+        IfCondition NotEqual(row, 0) ThenBlock: {
+            FtK_PutAttr(Add(dst, 40), ino, row, FtK_OwnerFor(root))
+        }
+        dent = Add(dst, 128)
+        nlen = Add(index, 1)
+        WRMEM_64(dent, 0, ino)
+        WRMEM_64(dent, 8, Add(index, 1))
+        WRMEM_32(dent, 16, nlen)
+        WRMEM_32(dent, 20, 4)
+        WRMEM_8(dent, 24, 46)
+        IfCondition EqualTo(index, 1) ThenBlock: { WRMEM_8(dent, 25, 46) }
+        ReturnValue(160)
+    }
+}
+
+// One child as entry_out plus its dirent. 0 when it does not fit.
+Function.FtK_PutPlus {
+    Input: dst: Address
+    Input: room: Integer
+    Input: row: Integer
+    Input: index: Integer
+    Input: root: Integer
+    Output: Integer
+    Body: {
+        name = Hash.Get(row, "name")
+        IfCondition EqualTo(name, 0) ThenBlock: { ReturnValue(-1) }
+        plain = FtK_Plain(name)
+        IfCondition EqualTo(plain, 0) ThenBlock: { ReturnValue(-1) }
+        nlen = StringLength(name)
+        dsize = Multiply(Divide(Add(Add(24, nlen), 7), 8), 8)
+        total = Add(128, dsize)
+        IfCondition GreaterThan(total, room) ThenBlock: { ReturnValue(0) }
+        MemorySet(dst, 0, total)
+        id = FtK_Num(row, "id")
+        ino = FtK_Ino(id, root)
+        WRMEM_64(dst, 0, ino)
+        WRMEM_64(dst, 16, 1)
+        WRMEM_64(dst, 24, 1)
+        FtK_PutAttr(Add(dst, 40), ino, row, FtK_OwnerFor(root))
+        dtype = 8
+        isdir = FtK_IsDir(row)
+        IfCondition EqualTo(isdir, 1) ThenBlock: { dtype = 4 }
+        islink = FtK_IsLink(row)
+        IfCondition EqualTo(islink, 1) ThenBlock: { dtype = 10 }
+        dent = Add(dst, 128)
+        WRMEM_64(dent, 0, ino)
+        WRMEM_64(dent, 8, Add(index, 1))
+        WRMEM_32(dent, 16, nlen)
+        WRMEM_32(dent, 20, dtype)
+        MemoryCopy(Add(dent, 24), name, nlen)
+        ReturnValue(total)
+    }
+}
+
 // "." and "..", then the children from the entry at offset, as many as fit
 // in the asked size: offsets 0 and 1 are the two dots, child i is i + 2.
-// A name FileTree may not hold is skipped, and its offset with it.
-Function.FtK_DoReaddir {
+// plus 1 writes entry_out before each dirent (READDIRPLUS). The listing
+// made at OPENDIR is reused; a handle of 0 lists now and frees it.
+Function.FtK_ListChunk {
     Input: fd: Integer
     Input: unique: Integer
     Input: node: Integer
     Input: root: Integer
+    Input: plus: Integer
     Body: {
         ib = FtK.inbuf
+        fh = RDMEM_64(ib, FtKConst.HDR)
         offset = RDMEM_64(ib, 48)
         size = RDMEM_32(ib, 56)
         IfCondition GreaterThan(size, FtKConst.MAX_WRITE) ThenBlock: {
             size = FtKConst.MAX_WRITE
         }
         id = FtK_Id(node, root)
-        rows = FileTree_ListDir(FtK.conn, id)
+        rows = FtK_DirRows(fh)
+        mine = 0
+        IfCondition EqualTo(rows, 0) ThenBlock: {
+            rows = FileTree_ListDir(FtK.conn, id)
+            mine = 1
+        }
         IfCondition EqualTo(rows, 0) ThenBlock: {
             FtK_Reply(fd, unique, FtKErr.EIO, 0)
             ReturnValue(0)
@@ -670,8 +807,17 @@ Function.FtK_DoReaddir {
         body = Add(FtK.outbuf, FtKConst.OUT_HDR)
         used = 0
         index = offset
+        dotrow = 0
+        IfCondition And(EqualTo(plus, 1), LessThan(index, 2)) ThenBlock: {
+            dotrow = FileTree_NodeRow(FtK.conn, id)
+        }
         IfCondition EqualTo(index, 0) ThenBlock: {
-            put0 = FtK_PutDot(body, size, 0, node)
+            put0 = 0
+            IfCondition EqualTo(plus, 1) ThenBlock: {
+                put0 = FtK_PutPlusDot(body, size, 0, node, dotrow, root)
+            } ElseBlock: {
+                put0 = FtK_PutDot(body, size, 0, node)
+            }
             IfCondition GreaterThan(put0, 0) ThenBlock: {
                 used = put0
                 index = 1
@@ -679,25 +825,72 @@ Function.FtK_DoReaddir {
         }
         IfCondition EqualTo(index, 1) ThenBlock: {
             up = FtK_DotDot(id, root)
-            put1 = FtK_PutDot(Add(body, used), Subtract(size, used), 1, up)
+            uprow = 0
+            IfCondition EqualTo(plus, 1) ThenBlock: {
+                info = FileTree_GetInfo(FtK.conn, id)
+                parent = 0
+                IfCondition NotEqual(info, 0) ThenBlock: {
+                    icnt = Array.Size(info)
+                    IfCondition GreaterThan(icnt, 0) ThenBlock: {
+                        parent = FtK_Num(Array.Get(info, 0), "parent_id")
+                    }
+                    PG_DestroyResult(info)
+                }
+                IfCondition GreaterThan(parent, 0) ThenBlock: {
+                    uprow = FileTree_NodeRow(FtK.conn, parent)
+                }
+            }
+            put1 = 0
+            IfCondition EqualTo(plus, 1) ThenBlock: {
+                put1 = FtK_PutPlusDot(Add(body, used), Subtract(size, used), 1, up, uprow, root)
+            } ElseBlock: {
+                put1 = FtK_PutDot(Add(body, used), Subtract(size, used), 1, up)
+            }
+            IfCondition NotEqual(uprow, 0) ThenBlock: { PG_DestroyResult(uprow) }
             IfCondition GreaterThan(put1, 0) ThenBlock: {
                 used = Add(used, put1)
                 index = 2
             }
         }
+        IfCondition NotEqual(dotrow, 0) ThenBlock: { PG_DestroyResult(dotrow) }
         last = Add(n, 2)
         WhileLoop And(GreaterEqual(index, 2), LessThan(index, last)) {
             row = Array.Get(rows, Subtract(index, 2))
-            put = FtK_PutDirent(Add(body, used), Subtract(size, used), row, index, root)
+            put = 0
+            IfCondition EqualTo(plus, 1) ThenBlock: {
+                put = FtK_PutPlus(Add(body, used), Subtract(size, used), row, index, root)
+            } ElseBlock: {
+                put = FtK_PutDirent(Add(body, used), Subtract(size, used), row, index, root)
+            }
             IfCondition EqualTo(put, 0) ThenBlock: { BreakLoop }
             IfCondition GreaterThan(put, 0) ThenBlock: {
                 used = Add(used, put)
             }
             index = Add(index, 1)
         }
-        PG_DestroyResult(rows)
+        IfCondition EqualTo(mine, 1) ThenBlock: { PG_DestroyResult(rows) }
         FtK_Reply(fd, unique, 0, used)
         ReturnValue(0)
+    }
+}
+
+Function.FtK_DoReaddir {
+    Input: fd: Integer
+    Input: unique: Integer
+    Input: node: Integer
+    Input: root: Integer
+    Body: {
+        FtK_ListChunk(fd, unique, node, root, 0)
+    }
+}
+
+Function.FtK_DoReaddirPlus {
+    Input: fd: Integer
+    Input: unique: Integer
+    Input: node: Integer
+    Input: root: Integer
+    Body: {
+        FtK_ListChunk(fd, unique, node, root, 1)
     }
 }
 
@@ -1612,6 +1805,13 @@ Function.FtK_Handle {
             FtK_Reply(fd, unique, 0, 0)
             ReturnValue(-1)
         }
+        // RELEASEDIR carries no pid: the kernel sends it with no
+        // credentials, and the gate refuses a pid of 0. The listing
+        // belongs to the OPENDIR that handed out this handle, so free
+        // it before the gate. The reply below is unchanged.
+        IfCondition EqualTo(op, 29) ThenBlock: {
+            FtK_DirDrop(RDMEM_64(ib, FtKConst.HDR))
+        }
         allowed = FtGate_Who(uid, pid, FtK.uid)
         IfCondition EqualTo(allowed, FtGate.JAIL) ThenBlock: {
             allowed = FtK_InScope(op, node, root)
@@ -1646,13 +1846,18 @@ Function.FtK_Handle {
             FtK_DoReaddir(fd, unique, node, root)
             ReturnValue(0)
         }
+        IfCondition EqualTo(op, 44) ThenBlock: {
+            FtK_DoReaddirPlus(fd, unique, node, root)
+            ReturnValue(0)
+        }
         IfCondition EqualTo(op, 17) ThenBlock: {
             FtK_DoStatfs(fd, unique)
             ReturnValue(0)
         }
         wrote = FtK_HandleWrite(fd, op, unique, node, root)
         IfCondition EqualTo(wrote, 1) ThenBlock: { ReturnValue(0) }
-        // RELEASE, FLUSH, RELEASEDIR, FSYNCDIR: nothing is held.
+        // RELEASE, FLUSH, FSYNCDIR: nothing is held. RELEASEDIR frees the
+        // listing kept at OPENDIR.
         done = 0
         IfCondition EqualTo(op, 18) ThenBlock: { done = 1 }
         IfCondition EqualTo(op, 25) ThenBlock: { done = 1 }
@@ -1685,6 +1890,8 @@ Function.FtK_Serve {
     Body: {
         FtK.inbuf = Allocate(FtKConst.IN_SIZE)
         FtK.outbuf = Allocate(FtKConst.OUT_SIZE)
+        FtK.dirs = Allocate(512)
+        MemorySet(FtK.dirs, 0, 512)
         FtK.started = FtK_WallSecs()
         pfd = Allocate(24)
         running = 1
@@ -1698,6 +1905,15 @@ Function.FtK_Serve {
                     IfCondition NotEqual(sv, 0) ThenBlock: { running = 0 }
                 }
             }
+        }
+        i = 1
+        WhileLoop LessEqual(i, 32) {
+            FtK_DirDrop(i)
+            i = Add(i, 1)
+        }
+        IfCondition NotEqual(FtK.dirs, 0) ThenBlock: {
+            Deallocate(FtK.dirs, 512)
+            FtK.dirs = 0
         }
         Deallocate(pfd, 24)
     }

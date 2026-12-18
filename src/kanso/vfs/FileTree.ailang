@@ -268,7 +268,7 @@ Function.FT_PrepareAll {
         IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
         FT_Hot(conn, 0, "ft_lookup", "SELECT id, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE parent_id=$1::bigint AND name=$2")
         FT_Hot(conn, 1, "ft_node", "SELECT id, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE id=$1::bigint")
-        FT_Hot(conn, 2, "ft_list", "SELECT id, name, type, blob_uuid, blob_size, owner, permissions FROM files WHERE parent_id=$1 ORDER BY type DESC, name ASC")
+        FT_Hot(conn, 2, "ft_list", "SELECT id, name, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE parent_id=$1 ORDER BY type DESC, name ASC")
         FT_Hot(conn, 3, "ft_blob", "SELECT blob_uuid FROM files WHERE id=$1::bigint")
         FT_Hot(conn, 4, "ft_size", "UPDATE files SET blob_size=$1 WHERE id=$2")
         FT_Hot(conn, 5, "ft_path", "WITH RECURSIVE up AS (SELECT id, parent_id, name, 1 AS lvl FROM files WHERE id = $1::bigint UNION ALL SELECT f.id, f.parent_id, f.name, up.lvl + 1 FROM files f JOIN up ON f.id = up.parent_id) SELECT name FROM up ORDER BY lvl DESC")
@@ -619,7 +619,7 @@ Function.FileTree_ListDir {
     Output: Integer
     Body: {
         id_s = NumberToString(dir_id)
-        r = FT_Exec1(conn, 2, "ft_list", "SELECT id, name, type, blob_uuid, blob_size, owner, permissions FROM files WHERE parent_id=$1 ORDER BY type DESC, name ASC", id_s)
+        r = FT_Exec1(conn, 2, "ft_list", "SELECT id, name, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE parent_id=$1 ORDER BY type DESC, name ASC", id_s)
         FT_FreeStr(id_s)
         filtered = FT_FilterDir(conn, dir_id, r)
         ReturnValue(filtered)
