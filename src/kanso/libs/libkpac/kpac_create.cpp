@@ -15,10 +15,20 @@
 namespace {
 
 struct Meta {
+	Meta()
+		:
+		net(0),
+		have_net(false)
+	{
+	}
+
 	std::string name;
 	std::string version;
 	std::string architecture;
 	std::string summary;
+	// 0 uses the network (the default). 1 does not.
+	uint16_t net;
+	bool have_net;
 	std::vector<KpacResolvable> resolvables;
 	std::vector<KpacApplet> applets;
 	struct Attr {
@@ -108,6 +118,19 @@ parse_meta(const std::vector<uint8_t> &bytes, Meta &meta)
 			if (!kpac_summary_ok(meta.summary))
 				return KPAC_ERR_META;
 			have_summary = true;
+			continue;
+		}
+		if (line.compare(0, 4, "net ") == 0) {
+			if (meta.have_net)
+				return KPAC_ERR_META;
+			std::string value = line.substr(4);
+			if (value == "yes")
+				meta.net = 0;
+			else if (value == "no")
+				meta.net = 1;
+			else
+				return KPAC_ERR_META;
+			meta.have_net = true;
 			continue;
 		}
 		if (line.compare(0, 6, "applet") == 0) {
@@ -587,6 +610,7 @@ build_archive(const Meta &meta, std::vector<KpacMember> &members,
 	kpac_store_u64(header + kOffSigOff, 0);
 	kpac_store_u64(header + kOffPayloadBytes, payload_bytes);
 	kpac_store_u16(header + kOffCompression, any_frame ? 1 : 0);
+	kpac_store_u16(header + kOffNet, meta.net);
 
 	uint8_t header_sha[32];
 	if (!kpac_sha256(header, sizeof(header), header_sha))

@@ -477,6 +477,10 @@ run_pg(const char *conninfo)
 
 	expect_st(kpac_deactivate(conn, "stylededit", blobs.c_str()), KPAC_OK,
 		"deactivate");
+	check(read_text(tab).find("StyledEdit") == std::string::npos,
+		"tab line gone");
+	check(q1(conn, "SELECT count(*)::text FROM applications WHERE name='StyledEdit'") == "0",
+		"stylededit menu");
 	check(q1(conn, "SELECT permissions::text FROM files WHERE name='bin' AND parent_id=(SELECT id FROM files WHERE name='usr' AND parent_id=1)") == "448",
 		"usr/bin kept");
 	check(q1(conn, "SELECT count(*)::text FROM package_files WHERE package_name='sidetool'") == "1",
@@ -518,6 +522,13 @@ run_pg(const char *conninfo)
 		"boom package");
 	check(q1(conn, "SELECT count(*)::text FROM files WHERE name='BoomLate'") == "1",
 		"preexisting child");
+
+	expect_st(kpac_deactivate(conn, "sidetool", blobs.c_str()), KPAC_OK,
+		"sidetool off");
+	check(q1(conn, "SELECT count(*)::text FROM applications WHERE name='SideTool'") == "0",
+		"sidetool menu");
+	check(read_text(tab).find("SideTool") == std::string::npos,
+		"sidetool not in tab");
 
 	kpac_close(boom);
 	kpac_close(side);

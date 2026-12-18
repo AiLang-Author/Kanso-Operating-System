@@ -134,7 +134,7 @@ SignedByKanso(const char *path)
 {
 	uint8_t key[32];
 	if (ReadKey(key) != 0)
-		return 0;
+		return -1;
 	kpac *pkg = nullptr;
 	if (kpac_open(path, &pkg) != KPAC_OK) {
 		explicit_bzero(key, sizeof(key));

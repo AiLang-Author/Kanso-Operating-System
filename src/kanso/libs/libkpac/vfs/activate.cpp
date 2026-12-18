@@ -1101,6 +1101,198 @@ drop_owned_files(PGconn *conn, const char *package_name,
 		1, nv);
 }
 
+// A program the package owns. Shared directories are not programs.
+static bool
+program_path_ok(const std::string &path)
+{
+	if (path.size() < 10 || path[0] != '/')
+		return false;
+	if (path.find('\n') != std::string::npos
+		|| path.find('\r') != std::string::npos)
+		return false;
+	static const char *kPrefix[] = {
+		"/usr/bin/",
+		"/usr/lib/kanso/",
+		"/usr/share/kanso/",
+	};
+	bool prefixed = false;
+	for (size_t i = 0; i < sizeof(kPrefix) / sizeof(kPrefix[0]); i++) {
+		size_t n = strlen(kPrefix[i]);
+		if (path.size() > n && path.compare(0, n, kPrefix[i]) == 0)
+			prefixed = true;
+	}
+	if (!prefixed)
+		return false;
+	size_t i = 0;
+	while (i < path.size()) {
+		if (path[i] == '/')
+			i++;
+		size_t j = path.find('/', i);
+		if (j == std::string::npos)
+			j = path.size();
+		if (j == i)
+			return false;
+		std::string comp = path.substr(i, j - i);
+		if (comp == "." || comp == "..")
+			return false;
+		i = j;
+	}
+	return path.back() != '/';
+}
+
+static kpac_status
+collect_text(PGconn *conn, const char *sql, const char *const *vals,
+	std::vector<std::string> *out)
+{
+	PGresult *rows = nullptr;
+	kpac_status st = sql_rows(conn, sql, 1, vals, &rows);
+	if (st != KPAC_OK)
+		return st;
+	for (int i = 0; i < PQntuples(rows); i++) {
+		if (!PQgetisnull(rows, i, 0) && PQgetvalue(rows, i, 0)[0] != '\0')
+			out->push_back(PQgetvalue(rows, i, 0));
+	}
+	PQclear(rows);
+	return KPAC_OK;
+}
+
+static const char *
+tab_path(void)
+{
+	const char *path = getenv("KANSO_APPLIST");
+	if (path == nullptr || path[0] == '\0')
+		return "/usr/share/kanso/deskbar/applications.tab";
+	return path;
+}
+
+// Drop menu lines whose program path is one this package installed.
+// The replacement is written beside the list and renamed after COMMIT.
+static kpac_status
+prepare_tab(const std::vector<std::string> &paths, std::string *pending)
+{
+	pending->clear();
+	if (paths.empty())
+		return KPAC_OK;
+	const char *path = tab_path();
+	FILE *f = fopen(path, "rb");
+	if (f == nullptr)
+		return errno == ENOENT ? KPAC_OK : KPAC_ERR_IO;
+	std::string data;
+	char buf[4096];
+	bool too_big = false;
+	while (true) {
+		size_t n = fread(buf, 1, sizeof(buf), f);
+		if (n > 0)
+			data.append(buf, n);
+		if (data.size() > 262144) {
+			too_big = true;
+			break;
+		}
+		if (n < sizeof(buf))
+			break;
+	}
+	int err = ferror(f);
+	fclose(f);
+	if (err != 0 || too_big)
+		return KPAC_ERR_IO;
+	std::string next;
+	bool dropped = false;
+	size_t i = 0;
+	while (i < data.size()) {
+		size_t line = i;
+		while (i < data.size() && data[i] != '\n')
+			i++;
+		size_t end = i;
+		if (i < data.size() && data[i] == '\n')
+			i++;
+		std::string one = data.substr(line, end - line);
+		if (!one.empty() && one[one.size() - 1] == '\r')
+			one.erase(one.size() - 1);
+		size_t t1 = one.find('\t');
+		size_t t2 = t1 == std::string::npos ? t1 : one.find('\t', t1 + 1);
+		bool drop = false;
+		if (t2 != std::string::npos) {
+			std::string prog = one.substr(t2 + 1);
+			size_t t3 = prog.find('\t');
+			if (t3 != std::string::npos)
+				prog.resize(t3);
+			for (size_t p = 0; p < paths.size(); p++) {
+				if (paths[p] == prog)
+					drop = true;
+			}
+		}
+		if (drop) {
+			dropped = true;
+			continue;
+		}
+		next.append(data, line, i - line);
+	}
+	if (!dropped)
+		return KPAC_OK;
+	std::string tmp = std::string(path) + ".kpac-new";
+	int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0)
+		return KPAC_ERR_IO;
+	size_t off = 0;
+	while (off < next.size()) {
+		ssize_t w = write(fd, next.data() + off, next.size() - off);
+		if (w < 0) {
+			if (errno == EINTR)
+				continue;
+			close(fd);
+			unlink(tmp.c_str());
+			return KPAC_ERR_IO;
+		}
+		off += (size_t)w;
+	}
+	if (fsync(fd) != 0) {
+		close(fd);
+		unlink(tmp.c_str());
+		return KPAC_ERR_IO;
+	}
+	close(fd);
+	*pending = tmp;
+	return KPAC_OK;
+}
+
+static kpac_status
+commit_tab(const std::string &pending)
+{
+	if (pending.empty())
+		return KPAC_OK;
+	std::string dest = pending;
+	const std::string suffix = ".kpac-new";
+	if (dest.size() <= suffix.size()
+		|| dest.compare(dest.size() - suffix.size(), suffix.size(), suffix) != 0)
+		return KPAC_ERR_IO;
+	dest.erase(dest.size() - suffix.size());
+	if (rename(pending.c_str(), dest.c_str()) != 0) {
+		unlink(pending.c_str());
+		return KPAC_ERR_IO;
+	}
+	return KPAC_OK;
+}
+
+static kpac_status
+unlink_programs(const std::vector<std::string> &paths)
+{
+	for (size_t i = 0; i < paths.size(); i++) {
+		if (!program_path_ok(paths[i]))
+			continue;
+		struct stat st;
+		if (lstat(paths[i].c_str(), &st) != 0) {
+			if (errno == ENOENT)
+				continue;
+			return KPAC_ERR_IO;
+		}
+		if (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode))
+			continue;
+		if (unlink(paths[i].c_str()) != 0 && errno != ENOENT)
+			return KPAC_ERR_IO;
+	}
+	return KPAC_OK;
+}
+
 static kpac_status
 deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
 {
@@ -1131,6 +1323,18 @@ deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
 	if (!found)
 		return KPAC_ERR_NOT_FOUND;
 
+	std::vector<std::string> menu_paths;
+	st = collect_text(conn, "SELECT path FROM applets WHERE package=$1",
+		nv, &menu_paths);
+	if (st != KPAC_OK)
+		return st;
+	std::vector<std::string> disk_paths;
+	st = collect_text(conn,
+		"SELECT path FROM package_manifest WHERE package_name=$1 AND attr_name='' AND kind IN ('file','symlink')",
+		nv, &disk_paths);
+	if (st != KPAC_OK)
+		return st;
+
 	std::vector<std::string> uuids;
 	st = drop_owned_files(conn, package_name, &uuids);
 	if (st != KPAC_OK)
@@ -1142,6 +1346,12 @@ deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
 	st = delete_resolvables(conn, package_name);
 	if (st != KPAC_OK)
 		return st;
+	// The image list and a package-added row both name this program.
+	st = sql_exec(conn,
+		"DELETE FROM applications WHERE origin=$1 OR path IN (SELECT path FROM applets WHERE package=$1)",
+		1, nv);
+	if (st != KPAC_OK)
+		return st;
 	st = sql_exec(conn, "DELETE FROM applets WHERE package=$1", 1, nv);
 	if (st != KPAC_OK)
 		return st;
@@ -1151,15 +1361,28 @@ deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
 	if (st != KPAC_OK)
 		return st;
 
+	std::string pending_tab;
+	st = prepare_tab(menu_paths, &pending_tab);
+	if (st != KPAC_OK)
+		return st;
+
 	PGresult *committed = PQexec(conn, "COMMIT");
 	if (committed == nullptr
 		|| PQresultStatus(committed) != PGRES_COMMAND_OK) {
 		if (committed != nullptr)
 			PQclear(committed);
+		if (!pending_tab.empty())
+			unlink(pending_tab.c_str());
 		return KPAC_ERR_IO;
 	}
 	PQclear(committed);
 	attempt.keep();
+	st = commit_tab(pending_tab);
+	if (st != KPAC_OK)
+		return st;
+	st = unlink_programs(disk_paths);
+	if (st != KPAC_OK)
+		return st;
 	return unlink_unreferenced(conn, dir, uuids);
 }
 

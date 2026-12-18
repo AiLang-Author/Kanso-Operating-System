@@ -274,6 +274,18 @@ ActionThread(void* arg)
 	int net = -1;
 	ReadNet(path.c_str(), &net);
 	int signed_ok = SignedByKanso(path.c_str());
+	if (signed_ok != 1) {
+		close(fd);
+		unlink(path.c_str());
+		explicit_bzero(job->pass, sizeof(job->pass));
+		if (signed_ok < 0)
+			PostDone(job, -1,
+				"The Kanso signing key is not on this system");
+		else
+			PostDone(job, 11, "");
+		delete job;
+		return 0;
+	}
 	BMessage facts(kMsgFacts);
 	facts.AddString("name", job->name.c_str());
 	facts.AddInt32("net", net);
@@ -651,6 +663,8 @@ DepotWindow::ShowSelected()
 		fSigned->SetText("Signed by Kanso");
 	else if (fFactName == fSelected && fFactSigned == 0)
 		fSigned->SetText("Not signed by the Kanso key");
+	else if (fFactName == fSelected && fFactSigned < 0)
+		fSigned->SetText("The Kanso signing key is not on this system");
 	else if (installed)
 		fSigned->SetText("Open is not available yet.");
 	else
@@ -991,6 +1005,9 @@ DepotWindow::MessageReceived(BMessage* message)
 			SetStatus("could not keep the download");
 			return;
 		}
+		// The last progress line is a partial byte count. The file has
+		// already checked out, so that count is not a warning.
+		SetStatus("");
 		StartHelper(false);
 		return;
 	}

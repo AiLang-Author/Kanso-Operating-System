@@ -48,7 +48,9 @@ enum {
 	kOffSigOff = 88,
 	kOffPayloadBytes = 96,
 	kOffCompression = 104,
-	kOffReserved0 = 106,
+	// 0: the package may use the network. 1: it may not. A missing
+	// metadata line stores 0. Anything else is not a v1 package.
+	kOffNet = 106,
 	kOffReserved1 = 108,
 	kOffHeaderSha = 112,
 	kOffBodySha = 144
@@ -92,6 +94,7 @@ struct kpac {
 	std::vector<uint8_t> bytes;
 	uint32_t flags;
 	uint16_t compression;
+	uint16_t net;
 	uint64_t signature_offset;
 	std::string name;
 	std::string version;

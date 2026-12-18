@@ -728,7 +728,8 @@ BuildRoot(const Plan& plan, std::string* failed)
 	// ca-certificates: /etc/ssl/certs entries are links into that tree.
 	// Without it, TLS cannot find an issuer.
 	for (const char* dir : {"/usr/share/fonts", "/usr/share/zoneinfo",
-			"/usr/share/kanso/mime_db", "/usr/share/ca-certificates"}) {
+			"/usr/share/kanso/mime_db", "/usr/share/ca-certificates",
+			"/usr/share/kanso/keys"}) {
 		struct stat st;
 		if (stat(dir, &st) != 0)
 			continue;

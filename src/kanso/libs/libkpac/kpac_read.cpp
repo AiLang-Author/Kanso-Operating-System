@@ -377,8 +377,10 @@ parse_package(kpac *pkg)
 	if (compression > 1)
 		return KPAC_ERR_FORMAT;
 	pkg->compression = compression;
-	if (kpac_load_u16(b.data() + kOffReserved0) != 0)
+	uint16_t net = kpac_load_u16(b.data() + kOffNet);
+	if (net > 1)
 		return KPAC_ERR_FORMAT;
+	pkg->net = net;
 	if (kpac_load_u32(b.data() + kOffReserved1) != 0)
 		return KPAC_ERR_FORMAT;
 
@@ -817,6 +819,7 @@ open_parsed(std::vector<uint8_t> &bytes, kpac **out)
 		pkg = new kpac();
 		pkg->flags = 0;
 		pkg->compression = 0;
+		pkg->net = 0;
 		pkg->signature_offset = 0;
 		memset(&pkg->identity, 0, sizeof(pkg->identity));
 		pkg->bytes.swap(bytes);
@@ -1242,9 +1245,10 @@ kpac_write_info_human(const kpac *pkg, FILE *out)
 	if (pkg == nullptr || out == nullptr)
 		return;
 	fprintf(out, "KPac version 1\n");
-	fprintf(out, "Name: %s\nVersion: %s\nArchitecture: %s\nSummary: %s\n\n",
+	fprintf(out, "Name: %s\nVersion: %s\nArchitecture: %s\nSummary: %s\n",
 		pkg->name.c_str(), pkg->version.c_str(), pkg->architecture.c_str(),
 		pkg->summary.c_str());
+	fprintf(out, "Network: %s\n\n", pkg->net == 1 ? "no" : "yes");
 	fprintf(out, "Resolvables:\n");
 	for (size_t i = 0; i < pkg->resolvables.size(); i++) {
 		const KpacResolvable &r = pkg->resolvables[i];
