@@ -477,6 +477,36 @@ Function.UUID_WriteAt {
     }
 }
 
+// Same write, but the blob must already exist. A missing blob returns -2
+// and is not created. -1 is a write error. Otherwise the size after the write.
+Function.UUID_WriteOpen {
+    Input: uuid:   Integer
+    Input: data:   Integer
+    Input: offset: Integer
+    Input: size:   Integer
+    Output: Integer
+    Body: {
+        path = UUID_StorePath(uuid)
+        fd = SystemCall(UUIDSys.SYS_OPEN, path, UUIDFlags.O_WRONLY, 0, 0, 0)
+        Deallocate(path, 128)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(Subtract(0, 2)) }
+        written = 0
+        failed = 0
+        WhileLoop LessThan(written, size) {
+            w = SystemCall(UUIDSys.SYS_PWRITE64, fd, Add(data, written), Subtract(size, written), Add(offset, written), 0)
+            IfCondition LessEqual(w, 0) ThenBlock: {
+                failed = 1
+                BreakLoop
+            }
+            written = Add(written, w)
+        }
+        end = SystemCall(UUIDSys.SYS_LSEEK, fd, 0, UUIDFlags.SEEK_END, 0, 0)
+        SystemCall(UUIDSys.SYS_CLOSE, fd, 0, 0, 0, 0)
+        IfCondition EqualTo(failed, 1) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(end)
+    }
+}
+
 // =============================================================================
 // UUID TRUNCATE — cut or extend the blob to size bytes.
 // Returns 0 on success, -1 on error.

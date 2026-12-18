@@ -57,6 +57,7 @@ FixedPool.FtK {
     "nrestarts":   Initialize=0, CanChange=True
     "downloads":   Initialize=0, CanChange=True
     "dirs":        Initialize=0, CanChange=True
+    "files":       Initialize=0, CanChange=True
 }
 
 // IN_SIZE holds a WRITE of MAX_WRITE plus its headers (K2). OUT_SIZE holds
@@ -397,7 +398,13 @@ Function.FtK_EntryFromRow {
         WRMEM_64(body, 24, 1)
         FtK_PutAttr(Add(body, 40), ino, row, FtK_OwnerFor(root))
         blen = 128
-        IfCondition EqualTo(withopen, 1) ThenBlock: { blen = 144 }
+        IfCondition EqualTo(withopen, 1) ThenBlock: {
+            uuid = FT_StrDup(Hash.Get(row, "blob_uuid"))
+            sz = FtK_Num(row, "blob_size")
+            fh = FtK_FileHold(child, uuid, sz)
+            WRMEM_64(body, 128, fh)
+            blen = 144
+        }
         FtK_Reply(fd, unique, 0, blen)
     }
 }
@@ -531,22 +538,32 @@ Function.FtK_DoOpen {
             FtK_Reply(fd, unique, FtKErr.ENOENT, 0)
             ReturnValue(0)
         }
-        isdir = FtK_IsDir(Array.Get(r, 0))
-        PG_DestroyResult(r)
+        row = Array.Get(r, 0)
+        isdir = FtK_IsDir(row)
         IfCondition And(EqualTo(wantdir, 1), EqualTo(isdir, 0)) ThenBlock: {
+            PG_DestroyResult(r)
             FtK_Reply(fd, unique, FtKErr.ENOTDIR, 0)
             ReturnValue(0)
         }
         IfCondition And(EqualTo(wantdir, 0), EqualTo(isdir, 1)) ThenBlock: {
+            PG_DestroyResult(r)
             FtK_Reply(fd, unique, FtKErr.EISDIR, 0)
             ReturnValue(0)
         }
+        fh = 0
+        IfCondition EqualTo(wantdir, 1) ThenBlock: {
+            PG_DestroyResult(r)
+            fh = FtK_DirHold(id)
+        }
+        IfCondition EqualTo(wantdir, 0) ThenBlock: {
+            uuid = FT_StrDup(Hash.Get(row, "blob_uuid"))
+            sz = FtK_Num(row, "blob_size")
+            fh = FtK_FileHold(id, uuid, sz)
+            PG_DestroyResult(r)
+        }
         body = Add(FtK.outbuf, FtKConst.OUT_HDR)
         MemorySet(body, 0, 16)
-        IfCondition EqualTo(wantdir, 1) ThenBlock: {
-            fh = FtK_DirHold(id)
-            WRMEM_64(body, 0, fh)
-        }
+        WRMEM_64(body, 0, fh)
         FtK_Reply(fd, unique, 0, 16)
         ReturnValue(0)
     }
@@ -604,6 +621,118 @@ Function.FtK_DirDrop {
     }
 }
 
+// 32 open files, kept from OPEN or CREATE until RELEASE. A slot is 32
+// bytes: the file id, the uuid text, the size known at the last growth.
+// The handle is the slot number plus one, so 0 still means "look it up".
+// Directory handles live in FtK.dirs and are not reused here. The uuid
+// is text only: the blob is opened and closed inside one request.
+Function.FtK_FileHold {
+    Input: id: Integer
+    Input: uuid: Integer
+    Input: size: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(uuid, 0) ThenBlock: { ReturnValue(0) }
+        ulen = StringLength(uuid)
+        IfCondition EqualTo(ulen, 0) ThenBlock: {
+            FT_FreeStr(uuid)
+            ReturnValue(0)
+        }
+        IfCondition Or(EqualTo(FtK.files, 0), EqualTo(id, 0)) ThenBlock: {
+            FT_FreeStr(uuid)
+            ReturnValue(0)
+        }
+        i = 0
+        WhileLoop LessThan(i, 32) {
+            slot = Add(FtK.files, Multiply(i, 32))
+            cur = RDMEM_64(slot, 0)
+            IfCondition EqualTo(cur, 0) ThenBlock: {
+                WRMEM_64(slot, 0, id)
+                WRMEM_64(slot, 8, uuid)
+                WRMEM_64(slot, 16, size)
+                ReturnValue(Add(i, 1))
+            }
+            i = Add(i, 1)
+        }
+        FT_FreeStr(uuid)
+        ReturnValue(0)
+    }
+}
+
+// The uuid text when fh belongs to id. 0 otherwise. The caller does not free it.
+Function.FtK_FileUuid {
+    Input: fh: Integer
+    Input: id: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(FtK.files, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition LessThan(fh, 1) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterThan(fh, 32) ThenBlock: { ReturnValue(0) }
+        slot = Add(FtK.files, Multiply(Subtract(fh, 1), 32))
+        cur = RDMEM_64(slot, 0)
+        IfCondition NotEqual(cur, id) ThenBlock: { ReturnValue(0) }
+        ReturnValue(RDMEM_64(slot, 8))
+    }
+}
+
+Function.FtK_FileSize {
+    Input: fh: Integer
+    Input: id: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(FtK_FileUuid(fh, id), 0) ThenBlock: { ReturnValue(0) }
+        slot = Add(FtK.files, Multiply(Subtract(fh, 1), 32))
+        ReturnValue(RDMEM_64(slot, 16))
+    }
+}
+
+Function.FtK_FileSetSize {
+    Input: fh: Integer
+    Input: id: Integer
+    Input: size: Integer
+    Body: {
+        IfCondition EqualTo(FtK_FileUuid(fh, id), 0) ThenBlock: { ReturnValue(0) }
+        slot = Add(FtK.files, Multiply(Subtract(fh, 1), 32))
+        WRMEM_64(slot, 16, size)
+        ReturnValue(0)
+    }
+}
+
+// Every open of id learns the size a truncate just stored.
+Function.FtK_FileResize {
+    Input: id: Integer
+    Input: size: Integer
+    Body: {
+        IfCondition EqualTo(FtK.files, 0) ThenBlock: { ReturnValue(0) }
+        i = 0
+        WhileLoop LessThan(i, 32) {
+            slot = Add(FtK.files, Multiply(i, 32))
+            cur = RDMEM_64(slot, 0)
+            IfCondition EqualTo(cur, id) ThenBlock: {
+                WRMEM_64(slot, 16, size)
+            }
+            i = Add(i, 1)
+        }
+        ReturnValue(0)
+    }
+}
+
+Function.FtK_FileDrop {
+    Input: fh: Integer
+    Body: {
+        IfCondition EqualTo(FtK.files, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition LessThan(fh, 1) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterThan(fh, 32) ThenBlock: { ReturnValue(0) }
+        slot = Add(FtK.files, Multiply(Subtract(fh, 1), 32))
+        uuid = RDMEM_64(slot, 8)
+        FT_FreeStr(uuid)
+        WRMEM_64(slot, 0, 0)
+        WRMEM_64(slot, 8, 0)
+        WRMEM_64(slot, 16, 0)
+        ReturnValue(0)
+    }
+}
+
 Function.FtK_DoRead {
     Input: fd: Integer
     Input: unique: Integer
@@ -617,8 +746,16 @@ Function.FtK_DoRead {
             size = FtKConst.MAX_WRITE
         }
         id = FtK_Id(node, root)
+        fh = RDMEM_64(ib, FtKConst.HDR)
         body = Add(FtK.outbuf, FtKConst.OUT_HDR)
-        got = FileTree_ReadAt(FtK.conn, id, body, offset, size)
+        held = FtK_FileUuid(fh, id)
+        got = 0
+        IfCondition EqualTo(held, 0) ThenBlock: {
+            got = FileTree_ReadAt(FtK.conn, id, body, offset, size)
+        }
+        IfCondition NotEqual(held, 0) ThenBlock: {
+            got = FileTree_ReadHeld(FtK.conn, id, held, body, offset, size)
+        }
         IfCondition LessThan(got, 0) ThenBlock: {
             FtK_Reply(fd, unique, FtKErr.EIO, 0)
             ReturnValue(0)
@@ -1137,13 +1274,39 @@ Function.FtK_DoWrite {
     Input: root: Integer
     Body: {
         ib = FtK.inbuf
+        fh = RDMEM_64(ib, FtKConst.HDR)
         offset = RDMEM_64(ib, 48)
         size = RDMEM_32(ib, 56)
         id = FtK_Id(node, root)
-        put = FileTree_WriteAt(FtK.conn, id, Add(ib, 80), offset, size)
-        IfCondition LessThan(put, 0) ThenBlock: {
-            FtK_Reply(fd, unique, FtKErr.EIO, 0)
-            ReturnValue(0)
+        held = FtK_FileUuid(fh, id)
+        put = size
+        IfCondition EqualTo(held, 0) ThenBlock: {
+            put = FileTree_WriteAt(FtK.conn, id, Add(ib, 80), offset, size)
+            IfCondition LessThan(put, 0) ThenBlock: {
+                FtK_Reply(fd, unique, FtKErr.EIO, 0)
+                ReturnValue(0)
+            }
+        }
+        IfCondition NotEqual(held, 0) ThenBlock: {
+            end = FileTree_WriteHeld(FtK.conn, id, held, Add(ib, 80), offset, size)
+            missing = Subtract(0, 2)
+            IfCondition EqualTo(end, missing) ThenBlock: {
+                FtK_Reply(fd, unique, FtKErr.ENOENT, 0)
+                ReturnValue(0)
+            }
+            IfCondition LessThan(end, 0) ThenBlock: {
+                FtK_Reply(fd, unique, FtKErr.EIO, 0)
+                ReturnValue(0)
+            }
+            known = FtK_FileSize(fh, id)
+            IfCondition GreaterThan(end, known) ThenBlock: {
+                rc = FTE_SetSize(FtK.conn, id, end)
+                IfCondition LessThan(rc, 0) ThenBlock: {
+                    FtK_Reply(fd, unique, FtKErr.EIO, 0)
+                    ReturnValue(0)
+                }
+                FtK_FileSetSize(fh, id, end)
+            }
         }
         body = Add(FtK.outbuf, FtKConst.OUT_HDR)
         MemorySet(body, 0, 8)
@@ -1226,6 +1389,7 @@ Function.FtK_DoSetattr {
                 FtK_Reply(fd, unique, FtKErr.EACCES, 0)
                 ReturnValue(0)
             }
+            FtK_FileResize(id, newsize)
         }
         IfCondition NotEqual(BitwiseAnd(valid, FtKSet.MODE), 0) ThenBlock: {
             newmode = RDMEM_32(ib, 108)
@@ -1813,6 +1977,11 @@ Function.FtK_Handle {
         IfCondition EqualTo(op, 29) ThenBlock: {
             FtK_DirDrop(RDMEM_64(ib, FtKConst.HDR))
         }
+        // RELEASE carries no pid either. Free the file slot before the
+        // gate, as RELEASEDIR does, or a pid of 0 would leak it.
+        IfCondition EqualTo(op, 18) ThenBlock: {
+            FtK_FileDrop(RDMEM_64(ib, FtKConst.HDR))
+        }
         allowed = FtGate_Who(uid, pid, FtK.uid)
         IfCondition EqualTo(allowed, FtGate.JAIL) ThenBlock: {
             allowed = FtK_InScope(op, node, root)
@@ -1857,8 +2026,8 @@ Function.FtK_Handle {
         }
         wrote = FtK_HandleWrite(fd, op, unique, node, root)
         IfCondition EqualTo(wrote, 1) ThenBlock: { ReturnValue(0) }
-        // RELEASE and FSYNCDIR hold nothing. RELEASEDIR's listing was
-        // freed before the gate. FLUSH falls through to ENOSYS.
+        // RELEASE's file slot and RELEASEDIR's listing were freed before
+        // the gate. FSYNCDIR holds nothing. FLUSH falls through to ENOSYS.
         done = 0
         IfCondition EqualTo(op, 18) ThenBlock: { done = 1 }
         IfCondition EqualTo(op, 29) ThenBlock: { done = 1 }
@@ -1894,6 +2063,8 @@ Function.FtK_Serve {
         FtK.outbuf = Allocate(FtKConst.OUT_SIZE)
         FtK.dirs = Allocate(512)
         MemorySet(FtK.dirs, 0, 512)
+        FtK.files = Allocate(1024)
+        MemorySet(FtK.files, 0, 1024)
         FtK.started = FtK_WallSecs()
         pfd = Allocate(24)
         running = 1
@@ -1916,6 +2087,15 @@ Function.FtK_Serve {
         IfCondition NotEqual(FtK.dirs, 0) ThenBlock: {
             Deallocate(FtK.dirs, 512)
             FtK.dirs = 0
+        }
+        i = 1
+        WhileLoop LessEqual(i, 32) {
+            FtK_FileDrop(i)
+            i = Add(i, 1)
+        }
+        IfCondition NotEqual(FtK.files, 0) ThenBlock: {
+            Deallocate(FtK.files, 1024)
+            FtK.files = 0
         }
         Deallocate(pfd, 24)
     }

@@ -86,6 +86,42 @@ Function.FileTree_WriteAt {
     }
 }
 
+// A write through a uuid the caller already holds. The uuid is not freed
+// and the descriptor is not kept. Does not update blob_size: the caller
+// does that when the file grows. -2 when the blob is gone, -1 on error,
+// otherwise the size after the write.
+Function.FileTree_WriteHeld {
+    Input: conn:    Integer
+    Input: file_id: Integer
+    Input: uuid:    Integer
+    Input: data:    Integer
+    Input: offset:  Integer
+    Input: size:    Integer
+    Output: Integer
+    Body: {
+        gate = FT_Gate(conn, file_id, "write")
+        IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(UUID_WriteOpen(uuid, data, offset, size))
+    }
+}
+
+// A read through a uuid the caller already holds. The uuid is not freed.
+// Returns the byte count, or -1 when the caller may not read it.
+Function.FileTree_ReadHeld {
+    Input: conn:    Integer
+    Input: file_id: Integer
+    Input: uuid:    Integer
+    Input: buf:     Integer
+    Input: offset:  Integer
+    Input: max:     Integer
+    Output: Integer
+    Body: {
+        gate = FT_Gate(conn, file_id, "read")
+        IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(UUID_ReadAt(uuid, buf, offset, max))
+    }
+}
+
 // =============================================================================
 // TRUNCATE — the file becomes size bytes long. Returns 0 or -1.
 // =============================================================================
