@@ -266,7 +266,7 @@ Function.FT_PrepareAll {
     Input: conn: Integer
     Body: {
         IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
-        FT_Hot(conn, 0, "ft_lookup", "SELECT id FROM files WHERE parent_id=$1::bigint AND name=$2")
+        FT_Hot(conn, 0, "ft_lookup", "SELECT id, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE parent_id=$1::bigint AND name=$2")
         FT_Hot(conn, 1, "ft_node", "SELECT id, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE id=$1::bigint")
         FT_Hot(conn, 2, "ft_list", "SELECT id, name, type, blob_uuid, blob_size, owner, permissions FROM files WHERE parent_id=$1 ORDER BY type DESC, name ASC")
         FT_Hot(conn, 3, "ft_blob", "SELECT blob_uuid FROM files WHERE id=$1::bigint")
@@ -584,7 +584,7 @@ Function.FileTree_Resolve {
 
             // SELECT id FROM files WHERE parent_id=$1 AND name=$2
             id_s = NumberToString(current_id)
-            r = FT_Exec2(conn, 0, "ft_lookup", "SELECT id FROM files WHERE parent_id=$1::bigint AND name=$2", id_s, comp_buf)
+            r = FT_Exec2(conn, 0, "ft_lookup", "SELECT id, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE parent_id=$1::bigint AND name=$2", id_s, comp_buf)
             FT_FreeStr(id_s)
 
             IfCondition EqualTo(r, 0) ThenBlock: {
@@ -791,18 +791,19 @@ Function.FileTree_ReadFile {
 }
 
 // =============================================================================
-// LOOKUP — the child of parent_id named name, as the kernel view asks one
-// path component at a time. Returns its id, or 0 when there is none or the
-// caller may not read it: a hidden node and a missing node look the same.
+// LOOKUP ROW — the child of parent_id named name, one query, one gate.
+// Returns the result (one row: id, type, blob, size, owner, mode, link),
+// or 0 when there is none or the caller may not read it. A hidden node
+// and a missing node look the same. Caller must PG_DestroyResult.
 // =============================================================================
-Function.FileTree_Lookup {
+Function.FileTree_LookupRow {
     Input: conn:      Integer
     Input: parent_id: Integer
     Input: name:      Integer
     Output: Integer
     Body: {
         id_s = NumberToString(parent_id)
-        r = FT_Exec2(conn, 0, "ft_lookup", "SELECT id FROM files WHERE parent_id=$1::bigint AND name=$2", id_s, name)
+        r = FT_Exec2(conn, 0, "ft_lookup", "SELECT id, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE parent_id=$1::bigint AND name=$2", id_s, name)
         FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
         cnt = Array.Size(r)
@@ -813,17 +814,49 @@ Function.FileTree_Lookup {
         row = Array.Get(r, 0)
         id_str = Hash.Get(row, "id")
         id = StringToNumber(id_str)
-        PG_DestroyResult(r)
         gate = FT_Gate(conn, id, "read")
-        IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(gate, 0) ThenBlock: {
+            PG_DestroyResult(r)
+            ReturnValue(0)
+        }
+        ReturnValue(r)
+    }
+}
+
+// LOOKUP — the id of that child, or 0. Same one query and one gate.
+Function.FileTree_Lookup {
+    Input: conn:      Integer
+    Input: parent_id: Integer
+    Input: name:      Integer
+    Output: Integer
+    Body: {
+        r = FileTree_LookupRow(conn, parent_id, name)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        row = Array.Get(r, 0)
+        id_str = Hash.Get(row, "id")
+        id = StringToNumber(id_str)
+        PG_DestroyResult(r)
         ReturnValue(id)
     }
 }
 
 // =============================================================================
-// STAT NODE — what the kernel view reports for a node: type, blob, size,
-// owner, mode bits and a symlink's target. Caller must PG_DestroyResult. Returns 0
-// when the node is missing or the caller may not read it.
+// NODE ROW — the stat columns for an id the caller has already gated.
+// Caller must PG_DestroyResult. Returns 0 on a query error.
+Function.FileTree_NodeRow {
+    Input: conn:    Integer
+    Input: file_id: Integer
+    Output: Integer
+    Body: {
+        id_s = NumberToString(file_id)
+        r = FT_Exec1(conn, 1, "ft_node", "SELECT id, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE id=$1::bigint", id_s)
+        FT_FreeStr(id_s)
+        ReturnValue(r)
+    }
+}
+
+// STAT NODE — one read gate, then the row. Caller must PG_DestroyResult.
+// Returns 0 when the node is missing or the caller may not read it.
 // =============================================================================
 Function.FileTree_StatNode {
     Input: conn:    Integer
@@ -832,10 +865,7 @@ Function.FileTree_StatNode {
     Body: {
         gate = FT_Gate(conn, file_id, "read")
         IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(0) }
-        id_s = NumberToString(file_id)
-        r = FT_Exec1(conn, 1, "ft_node", "SELECT id, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE id=$1::bigint", id_s)
-        FT_FreeStr(id_s)
-        ReturnValue(r)
+        ReturnValue(FileTree_NodeRow(conn, file_id))
     }
 }
 
@@ -1124,7 +1154,7 @@ Function.FileTree_ResolveMkdir {
 
             // Try to resolve this component
             id_s = NumberToString(current_id)
-            r = FT_Exec2(conn, 0, "ft_lookup", "SELECT id FROM files WHERE parent_id=$1::bigint AND name=$2", id_s, comp_buf)
+            r = FT_Exec2(conn, 0, "ft_lookup", "SELECT id, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE parent_id=$1::bigint AND name=$2", id_s, comp_buf)
             FT_FreeStr(id_s)
 
             IfCondition EqualTo(r, 0) ThenBlock: {
@@ -1890,7 +1920,7 @@ Function.FT_ChildId {
     Output: Integer
     Body: {
         id_s = NumberToString(parent_id)
-        r = FT_Exec2(conn, 0, "ft_lookup", "SELECT id FROM files WHERE parent_id=$1::bigint AND name=$2", id_s, name)
+        r = FT_Exec2(conn, 0, "ft_lookup", "SELECT id, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE parent_id=$1::bigint AND name=$2", id_s, name)
         FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         cnt = Array.Size(r)

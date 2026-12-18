@@ -375,6 +375,29 @@ Function.FtK_DoInit {
     }
 }
 
+// entry_out from a row the caller already read and gated. withopen 1
+// appends open_out, as CREATE answers.
+Function.FtK_EntryFromRow {
+    Input: fd: Integer
+    Input: unique: Integer
+    Input: child: Integer
+    Input: root: Integer
+    Input: row: Integer
+    Input: withopen: Integer
+    Body: {
+        body = Add(FtK.outbuf, FtKConst.OUT_HDR)
+        MemorySet(body, 0, 144)
+        ino = FtK_Ino(child, root)
+        WRMEM_64(body, 0, ino)
+        WRMEM_64(body, 16, 1)
+        WRMEM_64(body, 24, 1)
+        FtK_PutAttr(Add(body, 40), ino, row, FtK_OwnerFor(root))
+        blen = 128
+        IfCondition EqualTo(withopen, 1) ThenBlock: { blen = 144 }
+        FtK_Reply(fd, unique, 0, blen)
+    }
+}
+
 // entry_out for child (with open_out after it when withopen is 1, as
 // CREATE answers). Replies ENOENT when the node cannot be read back.
 Function.FtK_EntryReply {
@@ -396,17 +419,8 @@ Function.FtK_EntryReply {
             ReturnValue(0)
         }
         row = Array.Get(r, 0)
-        body = Add(FtK.outbuf, FtKConst.OUT_HDR)
-        MemorySet(body, 0, 144)
-        ino = FtK_Ino(child, root)
-        WRMEM_64(body, 0, ino)
-        WRMEM_64(body, 16, 1)
-        WRMEM_64(body, 24, 1)
-        FtK_PutAttr(Add(body, 40), ino, row, FtK_OwnerFor(root))
+        FtK_EntryFromRow(fd, unique, child, root, row, withopen)
         PG_DestroyResult(r)
-        blen = 128
-        IfCondition EqualTo(withopen, 1) ThenBlock: { blen = 144 }
-        FtK_Reply(fd, unique, 0, blen)
         ReturnValue(0)
     }
 }
@@ -424,12 +438,16 @@ Function.FtK_DoLookup {
             ReturnValue(0)
         }
         parent = FtK_Id(node, root)
-        child = FileTree_Lookup(FtK.conn, parent, name)
-        IfCondition EqualTo(child, 0) ThenBlock: {
+        r = FileTree_LookupRow(FtK.conn, parent, name)
+        IfCondition EqualTo(r, 0) ThenBlock: {
             FtK_Reply(fd, unique, FtKErr.ENOENT, 0)
             ReturnValue(0)
         }
-        FtK_EntryReply(fd, unique, child, root, 0)
+        row = Array.Get(r, 0)
+        id_str = Hash.Get(row, "id")
+        child = StringToNumber(id_str)
+        FtK_EntryFromRow(fd, unique, child, root, row, 0)
+        PG_DestroyResult(r)
         ReturnValue(0)
     }
 }
@@ -473,17 +491,32 @@ Function.FtK_DoOpen {
     Body: {
         flags = RDMEM_32(FtK.inbuf, FtKConst.HDR)
         id = FtK_Id(node, root)
-        // An open for writing asks the gate for "write" now, so a refused
-        // caller hears it at open and not at its first write.
+        // One gate. A writing open asks for "write" now, so a refused
+        // caller hears it at open and not at its first write. A sandbox
+        // that may write still has to be allowed to read the node.
         acc = BitwiseAnd(flags, 3)
+        verb = "read"
+        denied = FtKErr.ENOENT
         IfCondition NotEqual(acc, 0) ThenBlock: {
-            wgate = FT_Gate(FtK.conn, id, "write")
-            IfCondition EqualTo(wgate, 0) ThenBlock: {
-                FtK_Reply(fd, unique, FtKErr.EACCES, 0)
-                ReturnValue(0)
+            verb = "write"
+            denied = FtKErr.EACCES
+        }
+        gate = FT_Gate(FtK.conn, id, verb)
+        IfCondition EqualTo(gate, 0) ThenBlock: {
+            FtK_Reply(fd, unique, denied, 0)
+            ReturnValue(0)
+        }
+        IfCondition NotEqual(acc, 0) ThenBlock: {
+            sand = FT_IsSandboxConn(FtK.conn)
+            IfCondition EqualTo(sand, 1) ThenBlock: {
+                rgate = FT_Gate(FtK.conn, id, "read")
+                IfCondition EqualTo(rgate, 0) ThenBlock: {
+                    FtK_Reply(fd, unique, FtKErr.ENOENT, 0)
+                    ReturnValue(0)
+                }
             }
         }
-        r = FileTree_StatNode(FtK.conn, id)
+        r = FileTree_NodeRow(FtK.conn, id)
         IfCondition EqualTo(r, 0) ThenBlock: {
             FtK_Reply(fd, unique, FtKErr.ENOENT, 0)
             ReturnValue(0)
