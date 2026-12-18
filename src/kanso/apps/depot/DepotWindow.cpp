@@ -82,6 +82,25 @@ IsUpdate(const DepotPackage& pkg)
 		pkg.version.c_str());
 }
 
+void
+AddPackageRow(BColumnListView* list, const DepotPackage& pkg)
+{
+	BRow* row = new BRow();
+	bool update = IsUpdate(pkg);
+	std::string version = update ? pkg.version
+		: (pkg.installed && !pkg.installed_version.empty()
+			? pkg.installed_version : pkg.version);
+	std::string size = pkg.size_bytes == 0
+		? std::string() : FormatBytes(pkg.size_bytes);
+	const char* state = update ? "Update"
+		: (pkg.installed ? "Installed" : "Install");
+	row->SetField(new BStringField(pkg.name.c_str()), 0);
+	row->SetField(new BStringField(version.c_str()), 1);
+	row->SetField(new BStringField(size.c_str()), 2);
+	row->SetField(new BStringField(state), 3);
+	list->AddRow(row);
+}
+
 bool
 MakeDepotDir(std::string* dir)
 {
@@ -298,6 +317,8 @@ DepotWindow::DepotWindow()
 	fFactSigned(0),
 	fBusy(false),
 	fFilling(false),
+	fReady(false),
+	fHaveOpened(false),
 	fPkgFd(-1)
 {
 	fCategories = new BListView("categories");
@@ -418,6 +439,17 @@ DepotWindow::RefreshInstalled()
 		return;
 	fInstalled.swap(result.installed);
 	ApplyInstalled(&fCatalog, fInstalled);
+	if (!fHaveOpened)
+		return;
+	fOpened.installed = false;
+	fOpened.installed_version.clear();
+	for (size_t i = 0; i < fInstalled.size(); i++) {
+		if (fInstalled[i].name != fOpened.name)
+			continue;
+		fOpened.installed = true;
+		fOpened.installed_version = fInstalled[i].version;
+		break;
+	}
 }
 
 void
@@ -430,6 +462,10 @@ DepotWindow::Remember(const std::string& name, bool on,
 		fCatalog.packages[i].installed = on;
 		fCatalog.packages[i].installed_version = on ? version : std::string();
 		break;
+	}
+	if (fHaveOpened && fOpened.name == name) {
+		fOpened.installed = on;
+		fOpened.installed_version = on ? version : std::string();
 	}
 	for (size_t i = 0; i < fInstalled.size(); i++) {
 		if (fInstalled[i].name != name)
@@ -451,6 +487,8 @@ DepotWindow::Remember(const std::string& name, bool on,
 const DepotPackage*
 DepotWindow::FindPackage(const std::string& name) const
 {
+	if (fHaveOpened && fOpened.name == name)
+		return &fOpened;
 	for (size_t i = 0; i < fCatalog.packages.size(); i++) {
 		if (fCatalog.packages[i].name == name)
 			return &fCatalog.packages[i];
@@ -532,23 +570,14 @@ DepotWindow::Refill()
 	std::string query = fSearch->Text() == nullptr ? "" : fSearch->Text();
 	for (size_t i = 0; i < fCatalog.packages.size(); i++) {
 		const DepotPackage& pkg = fCatalog.packages[i];
+		if (fHaveOpened && pkg.name == fOpened.name)
+			continue;
 		if (!PackageShown(pkg, fCategory, query))
 			continue;
-		BRow* row = new BRow();
-		bool update = IsUpdate(pkg);
-		std::string version = update ? pkg.version
-			: (pkg.installed && !pkg.installed_version.empty()
-				? pkg.installed_version : pkg.version);
-		std::string size = pkg.size_bytes == 0
-			? std::string() : FormatBytes(pkg.size_bytes);
-		const char* state = update ? "Update"
-			: (pkg.installed ? "Installed" : "Install");
-		row->SetField(new BStringField(pkg.name.c_str()), 0);
-		row->SetField(new BStringField(version.c_str()), 1);
-		row->SetField(new BStringField(size.c_str()), 2);
-		row->SetField(new BStringField(state), 3);
-		fPackages->AddRow(row);
+		AddPackageRow(fPackages, pkg);
 	}
+	if (fHaveOpened && QueryMatches(fOpened.name, fOpened.summary, query))
+		AddPackageRow(fPackages, fOpened);
 	if (fCategory == kCategoryInstalled) {
 		for (size_t i = 0; i < fInstalled.size(); i++) {
 			if (FindPackage(fInstalled[i].name) != nullptr)
@@ -740,6 +769,21 @@ DepotWindow::StartAction()
 		StartHelper(true);
 		return;
 	}
+	// A .kpac opened from the file is installed as that file. The helper
+	// still checks the signature. The user's file is not deleted.
+	if (fHaveOpened && fSelected == fOpened.name && !fOpenedPath.empty()) {
+		int fd = open(fOpenedPath.c_str(), O_RDONLY | O_CLOEXEC);
+		if (fd < 0) {
+			SetStatus("Not a file");
+			return;
+		}
+		fPkgFd = fd;
+		fPkgPath.clear();
+		fBusy = true;
+		fAction->SetEnabled(false);
+		StartHelper(false);
+		return;
+	}
 	std::string url = PackageUrl(pkg->download_url);
 	if (url.empty() || !UrlIsDepot(url.c_str())) {
 		SetStatus("The download URL is not on kansoos.com");
@@ -778,6 +822,12 @@ DepotWindow::Ready()
 {
 	if (!MakeDepotDir(&fDir)) {
 		SetStatus("could not open the settings directory");
+		fReady = true;
+		if (!fPendingOpen.empty()) {
+			std::string path = fPendingOpen;
+			fPendingOpen.clear();
+			OpenPackage(path);
+		}
 		return;
 	}
 	if (!ReadOsVersion(&fVersionId))
@@ -787,6 +837,50 @@ DepotWindow::Ready()
 	FillCategories();
 	Refill();
 	StartFetch();
+	fReady = true;
+	if (!fPendingOpen.empty()) {
+		std::string path = fPendingOpen;
+		fPendingOpen.clear();
+		OpenPackage(path);
+	}
+}
+
+void
+DepotWindow::OpenPackage(const std::string& path)
+{
+	DepotPackage pkg;
+	int net = -1;
+	int signed_ok = 0;
+	if (ReadPackageFile(path.c_str(), &pkg, &net, &signed_ok) != 0) {
+		SetStatus("Not a Kanso package");
+		return;
+	}
+	for (size_t i = 0; i < fCatalog.packages.size(); i++) {
+		if (fCatalog.packages[i].name != pkg.name)
+			continue;
+		if (pkg.description.empty())
+			pkg.description = fCatalog.packages[i].description;
+		if (pkg.summary.empty())
+			pkg.summary = fCatalog.packages[i].summary;
+		if (pkg.category.empty())
+			pkg.category = fCatalog.packages[i].category;
+		break;
+	}
+	for (size_t i = 0; i < fInstalled.size(); i++) {
+		if (fInstalled[i].name != pkg.name)
+			continue;
+		pkg.installed = true;
+		pkg.installed_version = fInstalled[i].version;
+		break;
+	}
+	fOpened = pkg;
+	fHaveOpened = true;
+	fOpenedPath = path;
+	fSelected = pkg.name;
+	fFactName = pkg.name;
+	fFactNet = net;
+	fFactSigned = signed_ok;
+	Refill();
 }
 
 void
@@ -818,6 +912,18 @@ DepotWindow::MessageReceived(BMessage* message)
 	case kMsgAction:
 		StartAction();
 		return;
+	case kMsgOpen:
+	{
+		const char* path = nullptr;
+		if (message->FindString("path", &path) != B_OK || path == nullptr)
+			return;
+		if (!fReady) {
+			fPendingOpen = path;
+			return;
+		}
+		OpenPackage(path);
+		return;
+	}
 	case kMsgCatalog:
 	{
 		bool ok = false;

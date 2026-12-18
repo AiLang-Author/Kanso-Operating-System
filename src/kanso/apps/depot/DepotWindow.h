@@ -27,7 +27,8 @@ enum {
 	kMsgProgress = 'Dprg',
 	kMsgFacts = 'Dfct',
 	kMsgNeedPass = 'Dnps',
-	kMsgDone = 'Ddon'
+	kMsgDone = 'Ddon',
+	kMsgOpen = 'Dopn'
 };
 
 class DepotWindow : public BWindow {
@@ -46,6 +47,7 @@ private:
 			void				ShowSelected();
 			void				StartFetch();
 			void				StartAction();
+			void				OpenPackage(const std::string& path);
 			void				StartHelper(bool remove);
 			void				CloseDownload();
 			void				SetStatus(const char* text);
@@ -82,7 +84,12 @@ private:
 			int					fFactSigned;
 			bool				fBusy;
 			bool				fFilling;
+			bool				fReady;
+			bool				fHaveOpened;
 			int					fPkgFd;
+			DepotPackage		fOpened;
+			std::string			fOpenedPath;
+			std::string			fPendingOpen;
 			std::string			fPkgPath;
 			std::shared_ptr<std::atomic<bool> > fCancel;
 };

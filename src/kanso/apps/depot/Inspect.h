@@ -1,6 +1,8 @@
 #ifndef DEPOT_INSPECT_H
 #define DEPOT_INSPECT_H
 
+#include "Catalog.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -14,5 +16,10 @@ int Sha256Matches(const char *path, const char *expect);
 // 1 when the trailer key id is kanso-packages-2026 and it verifies
 // against the image public key. 0 otherwise.
 int SignedByKanso(const char *path);
+
+// 0 when path is a KPac. The page is the identity section: name,
+// version, summary, and the file size. net and signed_ok may be null.
+int ReadPackageFile(const char *path, DepotPackage *pkg, int *net,
+	int *signed_ok);
 
 #endif

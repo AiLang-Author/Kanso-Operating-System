@@ -9,7 +9,7 @@ resource(3, "META:L:DESC") #'MLDC' "Kanso software package file";
 
 resource(4, "META:SNIFF_RULE") "0.60 (\"hpkg\")";
 
-resource(5, "META:PREF_APP") #'MSIG' "application/x-vnd.Kanso-KansoDepot";
+resource(5, "META:PREF_APP") #'MSIG' "application/x-vnd.Kanso-Depot";
 
 resource(6, "META:EXTENS") message(234) {
 	"extensions" = "hpkg",

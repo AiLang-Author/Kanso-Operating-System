@@ -151,3 +151,56 @@ SignedByKanso(const char *path)
 	explicit_bzero(key, sizeof(key));
 	return ok ? 1 : 0;
 }
+
+int
+ReadPackageFile(const char *path, DepotPackage *pkg, int *net, int *signed_ok)
+{
+	if (path == nullptr || pkg == nullptr)
+		return -1;
+	*pkg = DepotPackage();
+	if (net != nullptr)
+		*net = -1;
+	if (signed_ok != nullptr)
+		*signed_ok = 0;
+	kpac *opened = nullptr;
+	if (kpac_open(path, &opened) != KPAC_OK || opened == nullptr)
+		return -1;
+	const kpac_identity *id = kpac_get_identity(opened);
+	if (id == nullptr || id->name == nullptr || id->name[0] == '\0') {
+		kpac_close(opened);
+		return -1;
+	}
+	pkg->name = id->name;
+	if (id->version != nullptr)
+		pkg->version = id->version;
+	if (id->summary != nullptr)
+		pkg->summary = id->summary;
+	kpac_close(opened);
+
+	struct stat st;
+	if (stat(path, &st) == 0 && st.st_size > 0)
+		pkg->size_bytes = (uint64_t)st.st_size;
+
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd >= 0) {
+		uint8_t header[176];
+		size_t n = 0;
+		while (n < sizeof(header)) {
+			ssize_t got = read(fd, header + n, sizeof(header) - n);
+			if (got < 0) {
+				if (errno == EINTR)
+					continue;
+				break;
+			}
+			if (got == 0)
+				break;
+			n += (size_t)got;
+		}
+		close(fd);
+		if (net != nullptr)
+			*net = NetFromHeader(header, n);
+	}
+	if (signed_ok != nullptr)
+		*signed_ok = SignedByKanso(path);
+	return 0;
+}
