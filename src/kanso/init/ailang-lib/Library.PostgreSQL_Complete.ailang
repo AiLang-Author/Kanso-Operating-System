@@ -60,17 +60,23 @@ Function.PG_Queries {
     }
 }
 
-// The connection block is the five header words, the role text, and six
-// prepared-statement handles. Both live in the block, not in a table keyed
-// by the block's address: PID 1 frees these blocks and a later connection
-// can reuse the same address for a different account.
+// The connection block is the five header words, the role text, six
+// prepared-statement handles, and the receive-buffer fields. The 16 KB
+// buffer itself is a separate allocation. Nothing here is keyed by the
+// block's address: PID 1 frees these blocks and a later connection can
+// reuse the same address for a different account.
 // A handle of 1 means that prepare failed. Do not try it again.
 FixedPool.PGConn {
-    "SIZE":      Initialize=152
+    "SIZE":      Initialize=184
     "ROLE":      Initialize=40
     "ROLE_ROOM": Initialize=64
     "STMT":      Initialize=104
     "STMT_N":    Initialize=6
+    "RBUF":      Initialize=152
+    "ROFF":      Initialize=160
+    "RLEN":      Initialize=168
+    "WAIT":      Initialize=176
+    "RBUF_N":    Initialize=16384
 }
 
 Function.PG_NewConn {
@@ -87,6 +93,9 @@ Function.PG_NewConn {
         WRMEM_64(conn, 16, secret)
         WRMEM_64(conn, 24, tx)
         WRMEM_64(conn, 32, 1)
+        rbuf = Allocate(PGConn.RBUF_N)
+        MemorySet(rbuf, 0, PGConn.RBUF_N)
+        WRMEM_64(conn, PGConn.RBUF, rbuf)
         ReturnValue(conn)
     }
 }
@@ -526,6 +535,111 @@ Function.PG_RecvExact {
             PrintMessage(" bytes\n")
         }
         ReturnValue(total_received)
+    }
+}
+
+// 1 when the socket can be read. wait_ms 0 does not wait and does not read the clock.
+Function.PG_SockReady {
+    Input: sock: Integer
+    Input: wait_ms: Integer
+    Output: Integer
+    Body: {
+        pfd = Allocate(8)
+        MemorySet(pfd, 0, 8)
+        WRMEM_32(pfd, 0, sock)
+        WRMEM_16(pfd, 4, 1)
+        rc = SystemCall(7, pfd, 1, wait_ms)
+        rev = RDMEM_16(pfd, 6)
+        Deallocate(pfd, 8)
+        IfCondition LessEqual(rc, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(rev, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(1)
+    }
+}
+
+// Pull one socket chunk into the connection's 16 KB buffer.
+// The clock runs only when the socket has nothing ready.
+Function.PG_ConnPull {
+    Input: conn: Address
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
+        sock = RDMEM_64(conn)
+        buf = RDMEM_64(conn, PGConn.RBUF)
+        IfCondition EqualTo(buf, 0) ThenBlock: { ReturnValue(0) }
+        off = RDMEM_64(conn, PGConn.ROFF)
+        len = RDMEM_64(conn, PGConn.RLEN)
+        have = Subtract(len, off)
+        IfCondition GreaterThan(off, 0) ThenBlock: {
+            i = 0
+            WhileLoop LessThan(i, have) {
+                b = RDMEM_8(buf, Add(off, i))
+                WRMEM_8(buf, i, b)
+                i = Add(i, 1)
+            }
+            WRMEM_64(conn, PGConn.ROFF, 0)
+            WRMEM_64(conn, PGConn.RLEN, have)
+            len = have
+        }
+        space = Subtract(PGConn.RBUF_N, len)
+        IfCondition LessEqual(space, 0) ThenBlock: { ReturnValue(0) }
+        ready = PG_SockReady(sock, 0)
+        IfCondition EqualTo(ready, 0) ThenBlock: {
+            now = PG_GetUnixTimeMS()
+            start = RDMEM_64(conn, PGConn.WAIT)
+            IfCondition EqualTo(start, 0) ThenBlock: {
+                start = now
+                WRMEM_64(conn, PGConn.WAIT, start)
+            }
+            elapsed = Subtract(now, start)
+            IfCondition LessThan(elapsed, 0) ThenBlock: {
+                elapsed = 0
+                WRMEM_64(conn, PGConn.WAIT, now)
+            }
+            IfCondition GreaterThan(elapsed, 30000) ThenBlock: { ReturnValue(0) }
+            left = Subtract(30000, elapsed)
+            ready = PG_SockReady(sock, left)
+            IfCondition EqualTo(ready, 0) ThenBlock: { ReturnValue(0) }
+        }
+        chunk = Socket.Recv(sock, Add(buf, len), space)
+        IfCondition LessEqual(chunk, 0) ThenBlock: { ReturnValue(0) }
+        WRMEM_64(conn, PGConn.RLEN, Add(len, chunk))
+        WRMEM_64(conn, PGConn.WAIT, 0)
+        ReturnValue(1)
+    }
+}
+
+// Copy n bytes out of the receive buffer, reading the socket only when it is short.
+// Bytes past ReadyForQuery stay in the buffer for the next reply.
+Function.PG_ConnTake {
+    Input: conn: Address
+    Input: dest: Address
+    Input: n: Integer
+    Output: Integer
+    Body: {
+        IfCondition LessEqual(n, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
+        // Each take gets its own 30 s wait. A previous take must not eat it.
+        WRMEM_64(conn, PGConn.WAIT, 0)
+        got = 0
+        WhileLoop LessThan(got, n) {
+            off = RDMEM_64(conn, PGConn.ROFF)
+            len = RDMEM_64(conn, PGConn.RLEN)
+            have = Subtract(len, off)
+            IfCondition LessEqual(have, 0) ThenBlock: {
+                pulled = PG_ConnPull(conn)
+                IfCondition EqualTo(pulled, 0) ThenBlock: { ReturnValue(0) }
+            } ElseBlock: {
+                need = Subtract(n, got)
+                chunk = have
+                IfCondition GreaterThan(chunk, need) ThenBlock: { chunk = need }
+                buf = RDMEM_64(conn, PGConn.RBUF)
+                MemoryCopy(Add(dest, got), Add(buf, off), chunk)
+                WRMEM_64(conn, PGConn.ROFF, Add(off, chunk))
+                got = Add(got, chunk)
+            }
+        }
+        ReturnValue(got)
     }
 }
 
@@ -1555,6 +1669,11 @@ Function.PG_Disconnect {
         }
         IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
         PG_StmtFreeClient(conn)
+        rbuf = RDMEM_64(conn, PGConn.RBUF)
+        IfCondition NotEqual(rbuf, 0) ThenBlock: {
+            Deallocate(rbuf, PGConn.RBUF_N)
+            WRMEM_64(conn, PGConn.RBUF, 0)
+        }
         
         connected = RDMEM_64(conn, 32)
         IfCondition EqualTo(connected, 0) ThenBlock: {
@@ -1585,7 +1704,7 @@ Function.PG_Disconnect {
 // ============================================================================
 
 Function.PG_DrainToReady {
-    Input: sock: Integer
+    Input: conn: Address
     Output: Integer
     Body: {
         Debug("postgres.trace", level=2) {
@@ -1597,7 +1716,7 @@ Function.PG_DrainToReady {
             drain_i = Add(drain_i, 1)
 
             dtbuf = Allocate(1)
-            dbr = PG_RecvExact(sock, dtbuf, 1)
+            dbr = PG_ConnTake(conn, dtbuf, 1)
             IfCondition LessEqual(dbr, 0) ThenBlock: {
                 Deallocate(dtbuf, 1)
                 ReturnValue(0)
@@ -1606,7 +1725,7 @@ Function.PG_DrainToReady {
             Deallocate(dtbuf, 1)
 
             dlbuf = Allocate(4)
-            dbr = PG_RecvExact(sock, dlbuf, 4)
+            dbr = PG_ConnTake(conn, dlbuf, 4)
             IfCondition LessEqual(dbr, 0) ThenBlock: {
                 Deallocate(dlbuf, 4)
                 ReturnValue(0)
@@ -1617,7 +1736,7 @@ Function.PG_DrainToReady {
             dpl = Subtract(dml, 4)
             IfCondition GreaterThan(dpl, 0) ThenBlock: {
                 dpay = Allocate(dpl)
-                dbr = PG_RecvExact(sock, dpay, dpl)
+                dbr = PG_ConnTake(conn, dpay, dpl)
                 IfCondition LessEqual(dbr, 0) ThenBlock: {
                     Deallocate(dpay, dpl)
                     ReturnValue(0)
@@ -1686,7 +1805,7 @@ Function.PG_Query {
         }
         
         // Read response
-        result = PG_ReadQueryResponse(sock)
+        result = PG_ReadQueryResponse(conn)
         Debug("postgres.trace", level=1) {
             PrintMessage("[PG_Query] EXIT, result_ptr=")
             PrintNumber(result)
@@ -1927,7 +2046,7 @@ Function.PG_QueryParams {
             ReturnValue(0)
         }
 
-        result = PG_ReadQueryResponse(sock)
+        result = PG_ReadQueryResponse(conn)
         Debug("postgres.trace", level=1) {
             PrintMessage("[PG_QueryParams] EXIT, result_ptr=")
             PrintNumber(result)
@@ -1953,7 +2072,7 @@ Function.PG_QueryParamsText {
 // Dynamic protocol-aware response handler
 // Dynamic protocol-aware response handler
 Function.PG_ReadQueryResponse {
-    Input: sock: Integer
+    Input: conn: Address
     Output: Address
     Body: {
         Debug("postgres.trace", level=1) {
@@ -1971,39 +2090,13 @@ Function.PG_ReadQueryResponse {
         
         current_state = state_waiting_for_desc
         
-        // Timeout detection using monotonic clock
-        last_activity = PG_GetUnixTimeMS()
-        timeout_ms = 30000  // 30 second timeout for any single message
-        
-        // Stall detection - tracks if we're making progress
+        // The 30 s timeout lives in PG_ConnPull, and only when a read waits.
+        // Stall detection counts messages that add no row, not clock calls.
         last_row_count = 0
         stall_checks = 0
         max_stall_checks = 100  // Allow more checks for large result sets
         
         WhileLoop EqualTo(1, 1) {
-            // Check for timeout
-            current_time = PG_GetUnixTimeMS()
-            elapsed = Subtract(current_time, last_activity)
-            
-            IfCondition GreaterThan(elapsed, timeout_ms) ThenBlock: {
-                Debug("postgres.trace", level=1) {
-                    PrintMessage("[PG_ReadQueryResponse] ERROR: Socket timeout after ")
-                    PrintNumber(elapsed)
-                    PrintMessage(" ms waiting for message\n")
-                    PrintMessage("  Last known state: ")
-                    PrintNumber(current_state)
-                    PrintMessage(", rows collected: ")
-                    PrintNumber(Array.Size(rows))
-                    PrintMessage("\n")
-                }
-                
-                IfCondition NotEqual(fields, 0) ThenBlock: {
-                    PG_DestroyFields(fields)
-                }
-                Array.Destroy(rows)
-                ReturnValue(0)
-            }
-            
             // Stall detection - check if we're stuck processing but not progressing
             current_row_count = Array.Size(rows)
             IfCondition EqualTo(current_row_count, last_row_count) ThenBlock: {
@@ -2033,9 +2126,9 @@ Function.PG_ReadQueryResponse {
                 last_row_count = current_row_count
             }
             
-            // Read message type (1 byte)
+            // Read message type (1 byte) from the connection buffer.
             tbuf = Allocate(1)
-            br = PG_RecvExact(sock, tbuf, 1)
+            br = PG_ConnTake(conn, tbuf, 1)
             
             IfCondition LessEqual(br, 0) ThenBlock: {
                 Deallocate(tbuf, 1)
@@ -2062,9 +2155,6 @@ Function.PG_ReadQueryResponse {
                 }
             }
             
-            // Update last activity time
-            last_activity = PG_GetUnixTimeMS()
-            
             mt = RDMEM_8(tbuf, 0)
             Deallocate(tbuf, 1)
             
@@ -2078,7 +2168,7 @@ Function.PG_ReadQueryResponse {
             
             // Read message length (4 bytes)
             lbuf = Allocate(4)
-            lbytes = PG_RecvExact(sock, lbuf, 4)
+            lbytes = PG_ConnTake(conn, lbuf, 4)
             
             IfCondition LessEqual(lbytes, 0) ThenBlock: {
                 Debug("postgres.trace", level=1) {
@@ -2095,9 +2185,6 @@ Function.PG_ReadQueryResponse {
             
             ml = PG_ReadInt32BE(lbuf, 0)
             Deallocate(lbuf, 4)
-            
-            // Update last activity
-            last_activity = PG_GetUnixTimeMS()
             
             // Validate message length (sanity check)
             IfCondition LessThan(ml, 4) ThenBlock: {
@@ -2120,7 +2207,7 @@ Function.PG_ReadQueryResponse {
             pay = 0
             IfCondition GreaterThan(pl, 0) ThenBlock: {
                 pay = Allocate(pl)
-                pbytes = PG_RecvExact(sock, pay, pl)
+                pbytes = PG_ConnTake(conn, pay, pl)
                 
                 IfCondition LessEqual(pbytes, 0) ThenBlock: {
                     Debug("postgres.trace", level=1) {
@@ -2135,9 +2222,6 @@ Function.PG_ReadQueryResponse {
                     Array.Destroy(rows)
                     ReturnValue(0)
                 }
-                
-                // Update last activity after reading payload
-                last_activity = PG_GetUnixTimeMS()
             }
             
             // ===== MESSAGE TYPE HANDLING =====
@@ -2251,7 +2335,7 @@ Function.PG_ReadQueryResponse {
                 }
 
                 Array.Destroy(rows)
-                PG_DrainToReady(sock)
+                PG_DrainToReady(conn)
                 ReturnValue(0)
             }
 
@@ -2361,7 +2445,7 @@ Function.PG_ReadQueryResponse {
 }
 
 Function.PG_ReadQueryResponseWithFields {
-    Input: sock: Integer
+    Input: conn: Address
     Input: stored_fields: Address
     Output: Address
     Body: {
@@ -2393,13 +2477,13 @@ Function.PG_ReadQueryResponseWithFields {
                     PrintMessage("[PG_ReadQueryResponseWithFields] ERROR: Response loop exceeded max iterations\n")
                 }
                 Array.Destroy(rows)
-                PG_DrainToReady(sock)
+                PG_DrainToReady(conn)
                 ReturnValue(0)
             }
             
             // Read message type (1 byte)
             tbuf = Allocate(1)
-            br = PG_RecvExact(sock, tbuf, 1)
+            br = PG_ConnTake(conn, tbuf, 1)
             
             Debug("postgres.trace", level=3) {
                 PrintMessage("Read message type, bytes=")
@@ -2426,7 +2510,7 @@ Function.PG_ReadQueryResponseWithFields {
             
             // Read message length (4 bytes)
             lbuf = Allocate(4)
-            lbytes = PG_RecvExact(sock, lbuf, 4)
+            lbytes = PG_ConnTake(conn, lbuf, 4)
             
             Debug("postgres.trace", level=3) {
                 PrintMessage("Read length, bytes=")
@@ -2466,7 +2550,7 @@ Function.PG_ReadQueryResponseWithFields {
                     PrintMessage("Allocating and reading payload\n")
                 }
                 pay = Allocate(pl)
-                pbytes = PG_RecvExact(sock, pay, pl)
+                pbytes = PG_ConnTake(conn, pay, pl)
                 Debug("payload_read", level=2) {
                     PrintMessage("Payload bytes read = ")
                     PrintNumber(pbytes)
@@ -2583,7 +2667,7 @@ Function.PG_ReadQueryResponseWithFields {
                     pay = 0
                 }
                 Array.Destroy(rows)
-                PG_DrainToReady(sock)
+                PG_DrainToReady(conn)
                 ReturnValue(0)
             }
 
@@ -2997,11 +3081,13 @@ Function.PG_ParseError {
 // ============================================================================
 
 Function.PG_Describe {
-    Input: sock: Integer
+    Input: conn: Address
     Input: stmt_name: Address
     Input: describe_type: Integer  // 'S' for statement, 'P' for portal
     Output: Address
     Body: {
+        IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
+        sock = RDMEM_64(conn)
         Debug("postgres.trace", level=2) {
             PrintMessage("Describing statement '")
             PrintString(stmt_name)
@@ -3111,14 +3197,14 @@ Function.PG_Describe {
         }
         
         // Read response
-        fields = PG_ReadDescribeResponse(sock)
+        fields = PG_ReadDescribeResponse(conn)
         
         ReturnValue(fields)
     }
 }
 
 Function.PG_ReadDescribeResponse {
-    Input: sock: Integer
+    Input: conn: Address
     Output: Address
     Body: {
         Debug("postgres.trace", level=2) {
@@ -3130,7 +3216,7 @@ Function.PG_ReadDescribeResponse {
         WhileLoop EqualTo(1, 1) {
             // Read message type
             tbuf = Allocate(1)
-            br = PG_RecvExact(sock, tbuf, 1)
+            br = PG_ConnTake(conn, tbuf, 1)
             
             IfCondition LessEqual(br, 0) ThenBlock: {
                 Deallocate(tbuf, 1)
@@ -3148,7 +3234,7 @@ Function.PG_ReadDescribeResponse {
             
             // Read length
             lbuf = Allocate(4)
-            PG_RecvExact(sock, lbuf, 4)
+            PG_ConnTake(conn, lbuf, 4)
             ml = PG_ReadInt32BE(lbuf, 0)
             Deallocate(lbuf, 4)
             
@@ -3158,7 +3244,7 @@ Function.PG_ReadDescribeResponse {
             pay = 0
             IfCondition GreaterThan(pl, 0) ThenBlock: {
                 pay = Allocate(pl)
-                PG_RecvExact(sock, pay, pl)
+                PG_ConnTake(conn, pay, pl)
             }
             
             // RowDescription (T / 84)
@@ -3212,7 +3298,7 @@ Function.PG_ReadDescribeResponse {
                 PG_ParseError(pay, pl)
                 Deallocate(pay, pl)
                 pay = 0
-                PG_DrainToReady(sock)
+                PG_DrainToReady(conn)
                 ReturnValue(0)
             }
             
@@ -3341,11 +3427,13 @@ Function.PG_FreeFields {
 // Close a named statement ('S') or portal ('P'), then read to ReadyForQuery.
 // A missing name answers with an error and still leaves the connection idle.
 Function.PG_CloseNamed {
-    Input: sock: Integer
+    Input: conn: Address
     Input: name: Address
     Input: kind: Integer
     Body: {
         IfCondition EqualTo(name, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
+        sock = RDMEM_64(conn)
         nl = StringLength(name)
         total = Add(nl, 7)
         msg = Allocate(total)
@@ -3366,7 +3454,7 @@ Function.PG_CloseNamed {
         PG_WriteInt32BE(sync, 1, 4)
         Socket.Send(sock, sync, 5)
         Deallocate(sync, 5)
-        PG_DrainToReady(sock)
+        PG_DrainToReady(conn)
     }
 }
 
@@ -3493,8 +3581,8 @@ Function.PG_Prepare {
             PG_WriteInt32BE(sync_msg, 1, 4)
             Socket.Send(sock, sync_msg, 5)
             Deallocate(sync_msg, 5)
-            PG_DrainToReady(sock)
-            PG_CloseNamed(sock, name, 83)
+            PG_DrainToReady(conn)
+            PG_CloseNamed(conn, name, 83)
             ReturnValue(0)
         }
         
@@ -3537,7 +3625,7 @@ Function.PG_Prepare {
             
             // Read message type (1 byte)
             tbuf = Allocate(1)
-            br = PG_RecvExact(sock, tbuf, 1)
+            br = PG_ConnTake(conn, tbuf, 1)
             
             IfCondition LessEqual(br, 0) ThenBlock: {
                 Debug("postgres.trace", level=1) {
@@ -3559,7 +3647,7 @@ Function.PG_Prepare {
             
             // Read message length (4 bytes)
             lbuf = Allocate(4)
-            lbytes = PG_RecvExact(sock, lbuf, 4)
+            lbytes = PG_ConnTake(conn, lbuf, 4)
             
             IfCondition LessEqual(lbytes, 0) ThenBlock: {
                 Debug("postgres.trace", level=1) {
@@ -3579,7 +3667,7 @@ Function.PG_Prepare {
             pay = 0
             IfCondition GreaterThan(pl, 0) ThenBlock: {
                 pay = Allocate(pl)
-                pbytes = PG_RecvExact(sock, pay, pl)
+                pbytes = PG_ConnTake(conn, pay, pl)
                 
                 IfCondition LessEqual(pbytes, 0) ThenBlock: {
                     Debug("postgres.trace", level=1) {
@@ -3658,13 +3746,13 @@ Function.PG_Prepare {
                 IfCondition NotEqual(pay, 0) ThenBlock: {
                     Deallocate(pay, pl)
                 }
-                PG_DrainToReady(sock)
+                PG_DrainToReady(conn)
                 PG_FreeFields(fields)
                 // Parse already succeeded, so the name is taken. A duplicate
                 // name (42P05) belongs to the earlier statement: leave it.
                 IfCondition EqualTo(parse_ok, 1) ThenBlock: {
                     IfCondition EqualTo(dup, 0) ThenBlock: {
-                        PG_CloseNamed(sock, name, 83)
+                        PG_CloseNamed(conn, name, 83)
                     }
                 }
                 ReturnValue(0)
@@ -3692,7 +3780,7 @@ Function.PG_Prepare {
             }
             PG_FreeFields(fields)
             IfCondition EqualTo(parse_ok, 1) ThenBlock: {
-                PG_CloseNamed(sock, name, 83)
+                PG_CloseNamed(conn, name, 83)
             }
             ReturnValue(0)
         }
@@ -4000,9 +4088,9 @@ Function.PG_Execute {
         
         // Read response - use stored fields if available
         IfCondition NotEqual(stored_fields, 0) ThenBlock: {
-            result = PG_ReadQueryResponseWithFields(sock, stored_fields)
+            result = PG_ReadQueryResponseWithFields(conn, stored_fields)
         } ElseBlock: {
-            result = PG_ReadQueryResponse(sock)
+            result = PG_ReadQueryResponse(conn)
         }
         
         Debug("postgres.trace", level=1) {
@@ -4017,7 +4105,7 @@ Function.PG_Execute {
 }
 
 Function.PG_WaitReady {
-    Input: sock: Integer
+    Input: conn: Address
     Output: Integer
     Body: {
         Debug("postgres.trace", level=2) {
@@ -4026,7 +4114,7 @@ Function.PG_WaitReady {
         WhileLoop EqualTo(1, 1) {
             // Allocate buffer FIRST
             tbuf = Allocate(1)
-            bytes_read = PG_RecvExact(sock, tbuf, 1)
+            bytes_read = PG_ConnTake(conn, tbuf, 1)
             
             IfCondition LessEqual(bytes_read, 0) ThenBlock: {
                 Deallocate(tbuf, 1)
@@ -4038,7 +4126,7 @@ Function.PG_WaitReady {
             
             // Allocate buffer for length
             lbuf = Allocate(4)
-            bytes_read = PG_RecvExact(sock, lbuf, 4)
+            bytes_read = PG_ConnTake(conn, lbuf, 4)
             
             IfCondition LessEqual(bytes_read, 0) ThenBlock: {
                 Deallocate(lbuf, 4)
@@ -4052,7 +4140,7 @@ Function.PG_WaitReady {
             
             IfCondition GreaterThan(pl, 0) ThenBlock: {
                 pay = Allocate(pl)
-                bytes_read = PG_RecvExact(sock, pay, pl)
+                bytes_read = PG_ConnTake(conn, pay, pl)
                 
                 IfCondition LessEqual(bytes_read, 0) ThenBlock: {
                     Deallocate(pay, pl)
