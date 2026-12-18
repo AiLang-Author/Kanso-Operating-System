@@ -13,6 +13,7 @@
 # not show as kept.
 WHO=${1:-admin}
 N=${2:-200}
+HOMEDIR=/users/$WHO
 LOG=/run/kanso/ftprobe.log
 D=$HOMEDIR/.ftbench.$$
 JOB=/tmp/ftbench.$$.sh
