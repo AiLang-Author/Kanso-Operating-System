@@ -973,6 +973,7 @@ Function.Init_FileSession {
         PrintMessage("[INIT] filetree session ")
         PrintString(name)
         PrintMessage("\n")
+        FT_PrepareAll(c)
         ReturnValue(c)
     }
 }

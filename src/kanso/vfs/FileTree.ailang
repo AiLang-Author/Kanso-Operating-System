@@ -196,6 +196,85 @@ Function.FT_Text4 {
     }
 }
 
+// One prepared statement per connection, kept in the connection block.
+// Slot 1 means the prepare failed; later calls use the simple query.
+Function.FT_Hot {
+    Input: conn: Integer
+    Input: slot: Integer
+    Input: name: Integer
+    Input: sql: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
+        s = PG_StmtAt(conn, slot)
+        IfCondition EqualTo(s, 1) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterThan(s, 1) ThenBlock: { ReturnValue(s) }
+        s = PG_Prepare(conn, name, sql)
+        IfCondition EqualTo(s, 0) ThenBlock: {
+            PG_StmtPut(conn, slot, 1)
+            ReturnValue(0)
+        }
+        PG_StmtPut(conn, slot, s)
+        ReturnValue(s)
+    }
+}
+
+Function.FT_Exec1 {
+    Input: conn: Integer
+    Input: slot: Integer
+    Input: name: Integer
+    Input: sql: Integer
+    Input: a: Integer
+    Output: Integer
+    Body: {
+        s = FT_Hot(conn, slot, name, sql)
+        IfCondition EqualTo(s, 0) ThenBlock: {
+            ReturnValue(FT_Text1(conn, sql, a))
+        }
+        params = Array.Create(1)
+        Array.Push(params, a)
+        r = PG_Execute(s, params)
+        Array.Destroy(params)
+        ReturnValue(r)
+    }
+}
+
+Function.FT_Exec2 {
+    Input: conn: Integer
+    Input: slot: Integer
+    Input: name: Integer
+    Input: sql: Integer
+    Input: a: Integer
+    Input: b: Integer
+    Output: Integer
+    Body: {
+        s = FT_Hot(conn, slot, name, sql)
+        IfCondition EqualTo(s, 0) ThenBlock: {
+            ReturnValue(FT_Text2(conn, sql, a, b))
+        }
+        params = Array.Create(2)
+        Array.Push(params, a)
+        Array.Push(params, b)
+        r = PG_Execute(s, params)
+        Array.Destroy(params)
+        ReturnValue(r)
+    }
+}
+
+// Prepare the six hot statements once, when the file-tree connection opens.
+Function.FT_PrepareAll {
+    Input: conn: Integer
+    Body: {
+        IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
+        FT_Hot(conn, 0, "ft_lookup", "SELECT id FROM files WHERE parent_id=$1::bigint AND name=$2")
+        FT_Hot(conn, 1, "ft_node", "SELECT id, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE id=$1::bigint")
+        FT_Hot(conn, 2, "ft_list", "SELECT id, name, type, blob_uuid, blob_size, owner, permissions FROM files WHERE parent_id=$1 ORDER BY type DESC, name ASC")
+        FT_Hot(conn, 3, "ft_blob", "SELECT blob_uuid FROM files WHERE id=$1::bigint")
+        FT_Hot(conn, 4, "ft_size", "UPDATE files SET blob_size=$1 WHERE id=$2")
+        FT_Hot(conn, 5, "ft_path", "WITH RECURSIVE up AS (SELECT id, parent_id, name, 1 AS lvl FROM files WHERE id = $1::bigint UNION ALL SELECT f.id, f.parent_id, f.name, up.lvl + 1 FROM files f JOIN up ON f.id = up.parent_id) SELECT name FROM up ORDER BY lvl DESC")
+    }
+}
+
 // current_user text, or 0 when the lookup fails. Caller FT_FreeStr.
 // The first read on a connection is kept in the connection block.
 // SET ROLE and RESET ROLE clear that text, so the next read asks again.
@@ -274,7 +353,7 @@ Function.FT_IdPath {
         IfCondition EqualTo(file_id, 0) ThenBlock: { ReturnValue(0) }
         id_s = NumberToString(file_id)
         sql = "WITH RECURSIVE up AS (SELECT id, parent_id, name, 1 AS lvl FROM files WHERE id = $1::bigint UNION ALL SELECT f.id, f.parent_id, f.name, up.lvl + 1 FROM files f JOIN up ON f.id = up.parent_id) SELECT name FROM up ORDER BY lvl DESC"
-        r = FT_Text1(conn, sql, id_s)
+        r = FT_Exec1(conn, 5, "ft_path", sql, id_s)
         FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
         n = Array.Size(r)
@@ -505,7 +584,7 @@ Function.FileTree_Resolve {
 
             // SELECT id FROM files WHERE parent_id=$1 AND name=$2
             id_s = NumberToString(current_id)
-            r = FT_Text2(conn, "SELECT id FROM files WHERE parent_id=$1 AND name=$2", id_s, comp_buf)
+            r = FT_Exec2(conn, 0, "ft_lookup", "SELECT id FROM files WHERE parent_id=$1::bigint AND name=$2", id_s, comp_buf)
             FT_FreeStr(id_s)
 
             IfCondition EqualTo(r, 0) ThenBlock: {
@@ -540,7 +619,7 @@ Function.FileTree_ListDir {
     Output: Integer
     Body: {
         id_s = NumberToString(dir_id)
-        r = FT_Text1(conn, "SELECT id, name, type, blob_uuid, blob_size, owner, permissions FROM files WHERE parent_id=$1 ORDER BY type DESC, name ASC", id_s)
+        r = FT_Exec1(conn, 2, "ft_list", "SELECT id, name, type, blob_uuid, blob_size, owner, permissions FROM files WHERE parent_id=$1 ORDER BY type DESC, name ASC", id_s)
         FT_FreeStr(id_s)
         filtered = FT_FilterDir(conn, dir_id, r)
         ReturnValue(filtered)
@@ -681,7 +760,7 @@ Function.FileTree_ReadFile {
         IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(-1) }
         // Get blob_uuid from files table
         id_s = NumberToString(file_id)
-        r = FT_Text1(conn, "SELECT blob_uuid FROM files WHERE id=$1", id_s)
+        r = FT_Exec1(conn, 3, "ft_blob", "SELECT blob_uuid FROM files WHERE id=$1::bigint", id_s)
         FT_FreeStr(id_s)
 
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
@@ -723,7 +802,7 @@ Function.FileTree_Lookup {
     Output: Integer
     Body: {
         id_s = NumberToString(parent_id)
-        r = FT_Text2(conn, "SELECT id FROM files WHERE parent_id=$1::bigint AND name=$2", id_s, name)
+        r = FT_Exec2(conn, 0, "ft_lookup", "SELECT id FROM files WHERE parent_id=$1::bigint AND name=$2", id_s, name)
         FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
         cnt = Array.Size(r)
@@ -754,7 +833,7 @@ Function.FileTree_StatNode {
         gate = FT_Gate(conn, file_id, "read")
         IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(0) }
         id_s = NumberToString(file_id)
-        r = FT_Text1(conn, "SELECT id, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE id=$1::bigint", id_s)
+        r = FT_Exec1(conn, 1, "ft_node", "SELECT id, type, blob_uuid, blob_size, owner, permissions, link_target FROM files WHERE id=$1::bigint", id_s)
         FT_FreeStr(id_s)
         ReturnValue(r)
     }
@@ -776,7 +855,7 @@ Function.FileTree_ReadAt {
         gate = FT_Gate(conn, file_id, "read")
         IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(-1) }
         id_s = NumberToString(file_id)
-        r = FT_Text1(conn, "SELECT blob_uuid FROM files WHERE id=$1::bigint", id_s)
+        r = FT_Exec1(conn, 3, "ft_blob", "SELECT blob_uuid FROM files WHERE id=$1::bigint", id_s)
         FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         cnt = Array.Size(r)
@@ -955,7 +1034,7 @@ Function.FileTree_UpdateFile {
         IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(-1) }
         // Get current blob_uuid
         id_s = NumberToString(file_id)
-        r = FT_Text1(conn, "SELECT blob_uuid FROM files WHERE id=$1", id_s)
+        r = FT_Exec1(conn, 3, "ft_blob", "SELECT blob_uuid FROM files WHERE id=$1::bigint", id_s)
 
         IfCondition EqualTo(r, 0) ThenBlock: {
             FT_FreeStr(id_s)
@@ -994,7 +1073,7 @@ Function.FileTree_UpdateFile {
 
         // Update size in PG
         sz_s = NumberToString(size)
-        ur = FT_Text2(conn, "UPDATE files SET blob_size=$1 WHERE id=$2", sz_s, id_s)
+        ur = FT_Exec2(conn, 4, "ft_size", "UPDATE files SET blob_size=$1 WHERE id=$2", sz_s, id_s)
         FT_FreeStr(sz_s)
         IfCondition NotEqual(ur, 0) ThenBlock: { PG_DestroyResult(ur) }
         FT_FreeStr(uuid)
@@ -1045,7 +1124,7 @@ Function.FileTree_ResolveMkdir {
 
             // Try to resolve this component
             id_s = NumberToString(current_id)
-            r = FT_Text2(conn, "SELECT id FROM files WHERE parent_id=$1 AND name=$2", id_s, comp_buf)
+            r = FT_Exec2(conn, 0, "ft_lookup", "SELECT id FROM files WHERE parent_id=$1::bigint AND name=$2", id_s, comp_buf)
             FT_FreeStr(id_s)
 
             IfCondition EqualTo(r, 0) ThenBlock: {
@@ -1811,7 +1890,7 @@ Function.FT_ChildId {
     Output: Integer
     Body: {
         id_s = NumberToString(parent_id)
-        r = FT_Text2(conn, "SELECT id FROM files WHERE parent_id=$1 AND name=$2", id_s, name)
+        r = FT_Exec2(conn, 0, "ft_lookup", "SELECT id FROM files WHERE parent_id=$1::bigint AND name=$2", id_s, name)
         FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
         cnt = Array.Size(r)

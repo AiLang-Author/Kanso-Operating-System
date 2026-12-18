@@ -1970,6 +1970,7 @@ Function.FtK_ChildRun {
             SystemCall(RkSys.SYS_EXIT, 1, 0, 0)
         }
         FtK.conn = c
+        FT_PrepareAll(c)
         FtG_Open(1)
         FtK_FindDownloads(name)
         FtK_Serve()

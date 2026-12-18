@@ -60,14 +60,17 @@ Function.PG_Queries {
     }
 }
 
-// The connection block is the five header words plus the role text.
-// The role lives in the block, not in a table keyed by the block's
-// address: PID 1 frees these blocks and a later connection can reuse
-// the same address for a different account.
+// The connection block is the five header words, the role text, and six
+// prepared-statement handles. Both live in the block, not in a table keyed
+// by the block's address: PID 1 frees these blocks and a later connection
+// can reuse the same address for a different account.
+// A handle of 1 means that prepare failed. Do not try it again.
 FixedPool.PGConn {
-    "SIZE":      Initialize=104
+    "SIZE":      Initialize=152
     "ROLE":      Initialize=40
     "ROLE_ROOM": Initialize=64
+    "STMT":      Initialize=104
+    "STMT_N":    Initialize=6
 }
 
 Function.PG_NewConn {
@@ -164,6 +167,68 @@ Function.PG_StmtChangesRole {
             round = Add(round, 1)
         }
         ReturnValue(0)
+    }
+}
+
+// Handle for prepared statement slot 0..5. 0 is empty, 1 is a failed prepare.
+Function.PG_StmtAt {
+    Input: conn: Address
+    Input: slot: Integer
+    Output: Address
+    Body: {
+        IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition Or(LessThan(slot, 0), GreaterThan(slot, 5)) ThenBlock: { ReturnValue(0) }
+        off = Add(PGConn.STMT, Multiply(slot, 8))
+        ReturnValue(RDMEM_64(conn, off))
+    }
+}
+
+Function.PG_StmtPut {
+    Input: conn: Address
+    Input: slot: Integer
+    Input: stmt: Address
+    Body: {
+        IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition Or(LessThan(slot, 0), GreaterThan(slot, 5)) ThenBlock: { ReturnValue(0) }
+        off = Add(PGConn.STMT, Multiply(slot, 8))
+        WRMEM_64(conn, off, stmt)
+    }
+}
+
+// Frees the client handles. The server drops its copies when the socket closes.
+Function.PG_StmtFreeClient {
+    Input: conn: Address
+    Body: {
+        IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
+        i = 0
+        WhileLoop LessThan(i, PGConn.STMT_N) {
+            s = PG_StmtAt(conn, i)
+            IfCondition GreaterThan(s, 1) ThenBlock: {
+                PG_DestroyStatement(s)
+            }
+            PG_StmtPut(conn, i, 0)
+            i = Add(i, 1)
+        }
+    }
+}
+
+// Drops every prepared statement on this connection, client and server.
+// SET ROLE calls this: a generic plan can fold current_user into row security.
+Function.PG_StmtDropAll {
+    Input: conn: Address
+    Body: {
+        IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
+        any = 0
+        i = 0
+        WhileLoop LessThan(i, PGConn.STMT_N) {
+            s = PG_StmtAt(conn, i)
+            IfCondition NotEqual(s, 0) ThenBlock: { any = 1 }
+            i = Add(i, 1)
+        }
+        IfCondition EqualTo(any, 0) ThenBlock: { ReturnValue(0) }
+        r = PG_Query(conn, "DEALLOCATE ALL")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        PG_StmtFreeClient(conn)
     }
 }
 
@@ -1489,6 +1554,7 @@ Function.PG_Disconnect {
             PrintMessage("[PG_Disconnect] ENTER\n")
         }
         IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
+        PG_StmtFreeClient(conn)
         
         connected = RDMEM_64(conn, 32)
         IfCondition EqualTo(connected, 0) ThenBlock: {
@@ -1588,7 +1654,10 @@ Function.PG_Query {
             ReturnValue(0)
         }
         chg = PG_StmtChangesRole(sql)
-        IfCondition EqualTo(chg, 1) ThenBlock: { PG_ClearRole(conn) }
+        IfCondition EqualTo(chg, 1) ThenBlock: {
+            PG_ClearRole(conn)
+            PG_StmtDropAll(conn)
+        }
         Debug("postgres.trace", level=1) {
             PrintMessage("[PG_Query] ENTER, sql='")
             PrintString(sql)
@@ -3217,6 +3286,90 @@ Function.PG_Rollback {
 // COMPLETE WORKING PG_Prepare and PG_DestroyStatement
 // Add these to Library.PostgreSQL_Complete.ailang
 
+// 1 when the error payload is SQLSTATE 42P05 (prepared statement already exists).
+Function.PG_ErrIsDupStmt {
+    Input: buf: Address
+    Input: len: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(buf, 0) ThenBlock: { ReturnValue(0) }
+        off = 0
+        WhileLoop LessThan(off, len) {
+            ft = RDMEM_8(buf, off)
+            IfCondition EqualTo(ft, 0) ThenBlock: { ReturnValue(0) }
+            off = Add(off, 1)
+            IfCondition EqualTo(ft, 67) ThenBlock: {
+                IfCondition LessThan(Add(off, 5), len) ThenBlock: {
+                c0 = RDMEM_8(buf, off)
+                c1 = RDMEM_8(buf, Add(off, 1))
+                c2 = RDMEM_8(buf, Add(off, 2))
+                c3 = RDMEM_8(buf, Add(off, 3))
+                c4 = RDMEM_8(buf, Add(off, 4))
+                c5 = RDMEM_8(buf, Add(off, 5))
+                IfCondition EqualTo(c0, 52) ThenBlock: {
+                    IfCondition EqualTo(c1, 50) ThenBlock: {
+                        IfCondition EqualTo(c2, 80) ThenBlock: {
+                            IfCondition EqualTo(c3, 48) ThenBlock: {
+                                IfCondition EqualTo(c4, 53) ThenBlock: {
+                                    IfCondition EqualTo(c5, 0) ThenBlock: {
+                                        ReturnValue(1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                }
+            }
+            WhileLoop LessThan(off, len) {
+                b = RDMEM_8(buf, off)
+                off = Add(off, 1)
+                IfCondition EqualTo(b, 0) ThenBlock: { BreakLoop }
+            }
+        }
+        ReturnValue(0)
+    }
+}
+
+Function.PG_FreeFields {
+    Input: fields: Address
+    Body: {
+        IfCondition NotEqual(fields, 0) ThenBlock: { PG_DestroyFields(fields) }
+    }
+}
+
+// Close a named statement ('S') or portal ('P'), then read to ReadyForQuery.
+// A missing name answers with an error and still leaves the connection idle.
+Function.PG_CloseNamed {
+    Input: sock: Integer
+    Input: name: Address
+    Input: kind: Integer
+    Body: {
+        IfCondition EqualTo(name, 0) ThenBlock: { ReturnValue(0) }
+        nl = StringLength(name)
+        total = Add(nl, 7)
+        msg = Allocate(total)
+        WRMEM_8(msg, 0, 67)
+        PG_WriteInt32BE(msg, 1, Add(nl, 6))
+        WRMEM_8(msg, 5, kind)
+        i = 0
+        WhileLoop LessThan(i, nl) {
+            b = RDMEM_8(name, i)
+            WRMEM_8(msg, Add(6, i), b)
+            i = Add(i, 1)
+        }
+        WRMEM_8(msg, Add(6, nl), 0)
+        Socket.Send(sock, msg, total)
+        Deallocate(msg, total)
+        sync = Allocate(5)
+        WRMEM_8(sync, 0, 83)
+        PG_WriteInt32BE(sync, 1, 4)
+        Socket.Send(sock, sync, 5)
+        Deallocate(sync, 5)
+        PG_DrainToReady(sock)
+    }
+}
+
 Function.PG_Prepare {
     Input: conn: Address
     Input: name: Address
@@ -3316,6 +3469,34 @@ Function.PG_Prepare {
             PrintNumber(sent)
             PrintMessage(" bytes\n")
         }
+
+        // Describe ('D', statement) so the reply carries the column names.
+        // An execute does not repeat them, and a NULL column needs a name.
+        dlen = Add(nl, 6)
+        dsize = Add(dlen, 1)
+        dmsg = Allocate(dsize)
+        WRMEM_8(dmsg, 0, 68)
+        PG_WriteInt32BE(dmsg, 1, dlen)
+        WRMEM_8(dmsg, 5, 83)
+        i = 0
+        WhileLoop LessThan(i, nl) {
+            b = RDMEM_8(name, i)
+            WRMEM_8(dmsg, Add(6, i), b)
+            i = Add(i, 1)
+        }
+        WRMEM_8(dmsg, Add(6, nl), 0)
+        sent = Socket.Send(sock, dmsg, dsize)
+        Deallocate(dmsg, dsize)
+        IfCondition LessEqual(sent, 0) ThenBlock: {
+            sync_msg = Allocate(5)
+            WRMEM_8(sync_msg, 0, 83)
+            PG_WriteInt32BE(sync_msg, 1, 4)
+            Socket.Send(sock, sync_msg, 5)
+            Deallocate(sync_msg, 5)
+            PG_DrainToReady(sock)
+            PG_CloseNamed(sock, name, 83)
+            ReturnValue(0)
+        }
         
         // Send Sync message to flush and get immediate response
         sync_msg = Allocate(5)
@@ -3330,6 +3511,7 @@ Function.PG_Prepare {
         
         // Read response messages until ReadyForQuery
         parse_ok = 0
+        described = 0
         fields = 0
         
         max_iterations = 100
@@ -3349,6 +3531,7 @@ Function.PG_Prepare {
                 Debug("postgres.trace", level=1) {
                     PrintMessage("[PG_Prepare] ERROR: Response loop exceeded max iterations\n")
                 }
+                PG_FreeFields(fields)
                 ReturnValue(0)
             }
             
@@ -3361,6 +3544,7 @@ Function.PG_Prepare {
                     PrintMessage("[PG_Prepare] ERROR: Failed to read message type\n")
                 }
                 Deallocate(tbuf, 1)
+                PG_FreeFields(fields)
                 ReturnValue(0)
             }
             
@@ -3382,6 +3566,7 @@ Function.PG_Prepare {
                     PrintMessage("[PG_Prepare] ERROR: Failed to read message length\n")
                 }
                 Deallocate(lbuf, 4)
+                PG_FreeFields(fields)
                 ReturnValue(0)
             }
             
@@ -3401,6 +3586,7 @@ Function.PG_Prepare {
                         PrintMessage("[PG_Prepare] ERROR: Failed to read payload\n")
                     }
                     Deallocate(pay, pl)
+                    PG_FreeFields(fields)
                     ReturnValue(0)
                 }
             }
@@ -3431,6 +3617,7 @@ Function.PG_Prepare {
                 Debug("postgres.trace", level=2) {
                     PrintMessage("PG_Prepare: Got NoData\n")
                 }
+                described = 1
                 IfCondition NotEqual(pay, 0) ThenBlock: {
                     Deallocate(pay, pl)
                 }
@@ -3441,7 +3628,9 @@ Function.PG_Prepare {
                 Debug("postgres.trace", level=2) {
                     PrintMessage("PG_Prepare: Got RowDescription\n")
                 }
+                PG_FreeFields(fields)
                 fields = PG_ParseRowDesc(pay, pl)
+                described = 1
                 Deallocate(pay, pl)
             }
             
@@ -3461,9 +3650,23 @@ Function.PG_Prepare {
                 Debug("postgres.trace", level=1) {
                     PrintMessage("[PG_Prepare] ERROR: PostgreSQL returned error during prepare:\n")
                 }
+                dup = 0
+                IfCondition NotEqual(pay, 0) ThenBlock: {
+                    dup = PG_ErrIsDupStmt(pay, pl)
+                }
                 PG_ParseError(pay, pl)
-                Deallocate(pay, pl)
+                IfCondition NotEqual(pay, 0) ThenBlock: {
+                    Deallocate(pay, pl)
+                }
                 PG_DrainToReady(sock)
+                PG_FreeFields(fields)
+                // Parse already succeeded, so the name is taken. A duplicate
+                // name (42P05) belongs to the earlier statement: leave it.
+                IfCondition EqualTo(parse_ok, 1) ThenBlock: {
+                    IfCondition EqualTo(dup, 0) ThenBlock: {
+                        PG_CloseNamed(sock, name, 83)
+                    }
+                }
                 ReturnValue(0)
             }
             
@@ -3478,10 +3681,18 @@ Function.PG_Prepare {
             }
         }
         
-        // Check if prepare was successful
-        IfCondition EqualTo(parse_ok, 0) ThenBlock: {
+        // Check if prepare was successful. Column names (or NoData) have to
+        // have arrived, or an execute cannot tell a NULL column from a missing one.
+        ready = 0
+        IfCondition EqualTo(parse_ok, 0) ThenBlock: { ready = 1 }
+        IfCondition EqualTo(described, 0) ThenBlock: { ready = 1 }
+        IfCondition EqualTo(ready, 1) ThenBlock: {
             Debug("postgres.trace", level=1) {
                 PrintMessage("[PG_Prepare] ERROR: Never received ParseComplete\n")
+            }
+            PG_FreeFields(fields)
+            IfCondition EqualTo(parse_ok, 1) ThenBlock: {
+                PG_CloseNamed(sock, name, 83)
             }
             ReturnValue(0)
         }
@@ -3800,77 +4011,7 @@ Function.PG_Execute {
             PrintMessage("\n")
         }
         
-        // CRITICAL FIX: Close the unnamed portal after execution
-        // This prevents portal exhaustion after ~64 executions
-        Debug("postgres.trace", level=2) {
-            PrintMessage("PG_Execute: Closing unnamed portal\n")
-        }
-        
-        // Close message format:
-        // 'C' (1 byte - NOT in length)
-        // int32 length (4 bytes - includes itself)
-        // type byte 'P' for Portal or 'S' for Statement (1 byte)
-        // name + null (1 byte for unnamed = just null)
-        // Total length field: 4 + 1 + 1 = 6
-        
-        close_msg = Allocate(7)  // 'C' + length(4) + type(1) + null(1) = 7 bytes
-        WRMEM_8(close_msg, 0, 67)  // 'C' (Close)
-        PG_WriteInt32BE(close_msg, 1, 6)  // Length = 6 (includes itself)
-        WRMEM_8(close_msg, 5, 80)  // 'P' (Portal)
-        WRMEM_8(close_msg, 6, 0)   // Null terminator for unnamed portal
-        
-        Socket.Send(sock, close_msg, 7)
-        Deallocate(close_msg, 7)
-        
-        // Send Sync to complete the Close
-        sync2_msg = Allocate(5)
-        WRMEM_8(sync2_msg, 0, 83)  // 'S' (Sync)
-        PG_WriteInt32BE(sync2_msg, 1, 4)
-        Socket.Send(sock, sync2_msg, 5)
-        Deallocate(sync2_msg, 5)
-        
-        // Read CloseComplete (3) + ReadyForQuery (Z) responses
-        close_iteration = 0
-        WhileLoop LessThan(close_iteration, 2) {
-            close_tbuf = Allocate(1)
-            close_br = PG_RecvExact(sock, close_tbuf, 1)
-            
-            IfCondition LessEqual(close_br, 0) ThenBlock: {
-                Deallocate(close_tbuf, 1)
-                BreakLoop
-            }
-            
-            close_mt = RDMEM_8(close_tbuf, 0)
-            Deallocate(close_tbuf, 1)
-            
-            Debug("postgres.trace", level=3) {
-                PrintMessage("PG_Execute: Close response type=")
-                PrintNumber(close_mt)
-                PrintMessage("\n")
-            }
-            
-            // Read length
-            close_lbuf = Allocate(4)
-            PG_RecvExact(sock, close_lbuf, 4)
-            close_ml = PG_ReadInt32BE(close_lbuf, 0)
-            Deallocate(close_lbuf, 4)
-            
-            // Read and discard payload if any
-            close_pl = Subtract(close_ml, 4)
-            IfCondition GreaterThan(close_pl, 0) ThenBlock: {
-                close_pay = Allocate(close_pl)
-                PG_RecvExact(sock, close_pay, close_pl)
-                Deallocate(close_pay, close_pl)
-            }
-            
-            // Break on ReadyForQuery
-            IfCondition EqualTo(close_mt, 90) ThenBlock: {
-                BreakLoop
-            }
-            
-            close_iteration = Add(close_iteration, 1)
-        }
-        
+        // Sync already ended the implicit transaction, which drops the unnamed portal.
         ReturnValue(result)
     }
 }
