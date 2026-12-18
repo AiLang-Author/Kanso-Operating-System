@@ -807,14 +807,13 @@ Function.FtK_ListChunk {
         body = Add(FtK.outbuf, FtKConst.OUT_HDR)
         used = 0
         index = offset
-        dotrow = 0
-        IfCondition And(EqualTo(plus, 1), LessThan(index, 2)) ThenBlock: {
-            dotrow = FileTree_NodeRow(FtK.conn, id)
-        }
+        // READDIRPLUS: the kernel ignores the attributes of "." and "..",
+        // so those two entries carry a zero attribute block and no query.
+        // Plain READDIR still needs the ".." inode from FtK_DotDot.
         IfCondition EqualTo(index, 0) ThenBlock: {
             put0 = 0
             IfCondition EqualTo(plus, 1) ThenBlock: {
-                put0 = FtK_PutPlusDot(body, size, 0, node, dotrow, root)
+                put0 = FtK_PutPlusDot(body, size, 0, node, 0, root)
             } ElseBlock: {
                 put0 = FtK_PutDot(body, size, 0, node)
             }
@@ -824,35 +823,21 @@ Function.FtK_ListChunk {
             }
         }
         IfCondition EqualTo(index, 1) ThenBlock: {
-            up = FtK_DotDot(id, root)
-            uprow = 0
-            IfCondition EqualTo(plus, 1) ThenBlock: {
-                info = FileTree_GetInfo(FtK.conn, id)
-                parent = 0
-                IfCondition NotEqual(info, 0) ThenBlock: {
-                    icnt = Array.Size(info)
-                    IfCondition GreaterThan(icnt, 0) ThenBlock: {
-                        parent = FtK_Num(Array.Get(info, 0), "parent_id")
-                    }
-                    PG_DestroyResult(info)
-                }
-                IfCondition GreaterThan(parent, 0) ThenBlock: {
-                    uprow = FileTree_NodeRow(FtK.conn, parent)
-                }
+            up = 0
+            IfCondition EqualTo(plus, 0) ThenBlock: {
+                up = FtK_DotDot(id, root)
             }
             put1 = 0
             IfCondition EqualTo(plus, 1) ThenBlock: {
-                put1 = FtK_PutPlusDot(Add(body, used), Subtract(size, used), 1, up, uprow, root)
+                put1 = FtK_PutPlusDot(Add(body, used), Subtract(size, used), 1, 0, 0, root)
             } ElseBlock: {
                 put1 = FtK_PutDot(Add(body, used), Subtract(size, used), 1, up)
             }
-            IfCondition NotEqual(uprow, 0) ThenBlock: { PG_DestroyResult(uprow) }
             IfCondition GreaterThan(put1, 0) ThenBlock: {
                 used = Add(used, put1)
                 index = 2
             }
         }
-        IfCondition NotEqual(dotrow, 0) ThenBlock: { PG_DestroyResult(dotrow) }
         last = Add(n, 2)
         WhileLoop And(GreaterEqual(index, 2), LessThan(index, last)) {
             row = Array.Get(rows, Subtract(index, 2))
