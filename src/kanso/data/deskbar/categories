@@ -1,7 +1,8 @@
 # Deskbar leaf categories. One installed /usr/bin program per line:
-#   <category> <binary> [menu-name]
+#   <category> <binary> [menu-name words...]
 # category is applications, applets, preferences, demos, or skip.
 # menu-name is the symlink name. It defaults to the binary name.
+# Words after the binary are one menu name, so it can contain spaces.
 # The lists are Kanso's DESKBAR_APPLICATIONS, DESKBAR_DESKTOP_APPLETS,
 # SYSTEM_PREFERENCES and SYSTEM_DEMOS (minimum + regular), plus Kanso
 # apps Kanso ships outside those lists. A staged program that is not
@@ -46,8 +47,8 @@ applications Screenshot
 applications Iceweasel
 # Mail Hound, from Kanso-Ports.
 applications Mailhound
-# The store window. The net jail row is a later step.
-applications Depot
+# App Store. The binary and the signature stay Depot.
+applications Depot App Store
 
 # Desktop applets. The canonical symlink lives in apps/.
 applets NetworkStatus

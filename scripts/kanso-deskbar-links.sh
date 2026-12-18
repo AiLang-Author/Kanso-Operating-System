@@ -47,7 +47,12 @@ awk '
 	{
 		cat = $1
 		bin = $2
-		name = $3
+		name = ""
+		for (i = 3; i <= NF; i++) {
+			if (name != "")
+				name = name " "
+			name = name $i
+		}
 		if (name == "")
 			name = bin
 		print bin "|" cat "|" name
