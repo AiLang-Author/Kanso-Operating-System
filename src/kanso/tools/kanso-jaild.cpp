@@ -620,6 +620,37 @@ BindLibrary(const std::string& root, const char* dir)
 	return BindDir(dir, root + dir, true, false);
 }
 
+// The catalog names one program. A program under a library bind is
+// already the host file. Any other program brings its host directory,
+// read-only and noexec, because the registrar opens that directory by
+// inode. The program file itself is a second bind and can be executed.
+bool
+BindProgram(const std::string& root, const std::string& binary)
+{
+	struct stat host;
+	if (stat(binary.c_str(), &host) != 0 || !S_ISREG(host.st_mode))
+		return false;
+	std::string target = root + binary;
+	struct stat there;
+	if (stat(target.c_str(), &there) == 0) {
+		return S_ISREG(there.st_mode) && there.st_ino == host.st_ino
+			&& there.st_dev == host.st_dev;
+	}
+	size_t slash = binary.rfind('/');
+	if (slash == std::string::npos || slash == 0)
+		return false;
+	std::string parent = binary.substr(0, slash);
+	if (!BindDir(parent, root + parent, true, true))
+		return false;
+	if (stat(target.c_str(), &there) != 0 || !S_ISREG(there.st_mode)
+		|| there.st_ino != host.st_ino || there.st_dev != host.st_dev)
+		return false;
+	if (mount(binary.c_str(), target.c_str(), nullptr, MS_BIND, nullptr) != 0)
+		return false;
+	return mount(nullptr, target.c_str(), nullptr,
+		MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV, nullptr) == 0;
+}
+
 // The jail's /etc: generated, plus the read-only pieces a program needs.
 bool
 BuildEtc(const std::string& root, const Account& account)
@@ -641,6 +672,11 @@ BuildEtc(const std::string& root, const Account& account)
 		|| !WriteText(etc + "/nsswitch.conf",
 			"passwd: files\ngroup: files\nhosts: files dns\n", 0644)
 		|| !WriteText(etc + "/resolv.conf", resolv, 0644))
+		return false;
+	// Public OS identity. The store reads VERSION_ID from it.
+	std::string release;
+	if (ReadText("/etc/os-release", &release) && !release.empty()
+		&& !WriteText(etc + "/os-release", release, 0644))
 		return false;
 	for (const char* dir : {"/etc/fonts", "/etc/ssl"}) {
 		struct stat st;
@@ -682,12 +718,17 @@ BuildRoot(const Plan& plan, std::string* failed)
 		if (!MakeDirs(root + "/usr", 0755) || !BindLibrary(root, dir))
 			return false;
 	}
+	*failed = "program";
+	if (!BindProgram(root, plan.row.binary))
+		return false;
 	*failed = "shared data";
 	// The system MIME database is public, root-owned type data. A jailed
 	// app reads it to hand a link to the preferred app (https -> Iceweasel)
 	// instead of Gecko's empty chooser. It holds nothing of the user's.
+	// ca-certificates: /etc/ssl/certs entries are links into that tree.
+	// Without it, TLS cannot find an issuer.
 	for (const char* dir : {"/usr/share/fonts", "/usr/share/zoneinfo",
-			"/usr/share/kanso/mime_db"}) {
+			"/usr/share/kanso/mime_db", "/usr/share/ca-certificates"}) {
 		struct stat st;
 		if (stat(dir, &st) != 0)
 			continue;
