@@ -474,6 +474,30 @@ Function.FT_Gate {
     }
 }
 
+// 1 when this connection may create name inside parent_id.
+// A role that is not a sandbox is allowed here; row security does the
+// rest, so the ancestor path is not built. A sandbox still takes the
+// whole path. A role that cannot be read is refused.
+Function.FT_CreateGate {
+    Input: conn: Integer
+    Input: parent_id: Integer
+    Input: name: Integer
+    Output: Integer
+    Body: {
+        role = FT_CurrentRole(conn)
+        IfCondition EqualTo(role, 0) ThenBlock: { ReturnValue(0) }
+        sand = FT_IsSandbox(role)
+        FT_FreeStr(role)
+        IfCondition EqualTo(sand, 0) ThenBlock: { ReturnValue(1) }
+        parent_path = FT_IdPath(conn, parent_id)
+        child_path = FT_JoinChild(parent_path, name)
+        allowed = FT_CheckAccess(conn, child_path, "write")
+        FT_FreeStr(parent_path)
+        FT_FreeStr(child_path)
+        ReturnValue(allowed)
+    }
+}
+
 // Drop sandbox children whose path has no read grant. Same array, so
 // the caller still frees it with PG_DestroyResult.
 Function.FT_FilterDir {
@@ -638,11 +662,7 @@ Function.FileTree_CreateDir {
     Input: owner_role: Integer
     Output: Integer
     Body: {
-        parent_path = FT_IdPath(conn, parent_id)
-        child_path = FT_JoinChild(parent_path, name)
-        allowed = FT_CheckAccess(conn, child_path, "write")
-        FT_FreeStr(parent_path)
-        FT_FreeStr(child_path)
+        allowed = FT_CreateGate(conn, parent_id, name)
         IfCondition EqualTo(allowed, 0) ThenBlock: { ReturnValue(0) }
         id_s = NumberToString(parent_id)
         role = owner_role
@@ -681,11 +701,7 @@ Function.FileTree_CreateFile {
     Input: owner_role: Integer
     Output: Integer
     Body: {
-        parent_path = FT_IdPath(conn, parent_id)
-        child_path = FT_JoinChild(parent_path, name)
-        allowed = FT_CheckAccess(conn, child_path, "write")
-        FT_FreeStr(parent_path)
-        FT_FreeStr(child_path)
+        allowed = FT_CreateGate(conn, parent_id, name)
         IfCondition EqualTo(allowed, 0) ThenBlock: { ReturnValue(0) }
         // Generate UUID for blob storage
         uuid = UUID_Generate()

@@ -268,11 +268,7 @@ Function.FileTree_CreateLink {
     Input: target:    Integer
     Output: Integer
     Body: {
-        parent_path = FT_IdPath(conn, parent_id)
-        child_path = FT_JoinChild(parent_path, name)
-        allowed = FT_CheckAccess(conn, child_path, "write")
-        FT_FreeStr(parent_path)
-        FT_FreeStr(child_path)
+        allowed = FT_CreateGate(conn, parent_id, name)
         IfCondition EqualTo(allowed, 0) ThenBlock: { ReturnValue(0) }
         id_s = NumberToString(parent_id)
         r = FT_Text3(conn, "INSERT INTO files (parent_id, name, type, link_target, owner_role) VALUES ($1::bigint, $2, 'symlink', $3, COALESCE((SELECT owner_role FROM files WHERE id = $1::bigint), 'system')) RETURNING id", id_s, name, target)
