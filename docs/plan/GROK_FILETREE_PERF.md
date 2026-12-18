@@ -92,10 +92,64 @@ out.
       Open without `O_CREAT` on this path and answer ENOENT.
     - RELEASE arrives with pid 0 like RELEASEDIR: free the slot before the
       gate, as 44ceff5 does.
+14. **Commit without waiting for the disk; remove blobs only after it.**
+    The owner has approved this. Measured in QEMU on 8f9e465 with 1000
+    creates: about 6.4 ms each with the flush, 2.2 ms without.
+    - Run `SET synchronous_commit = off` on the file-tree connections only,
+      right where `FT_PrepareAll` runs: in the kernel view child
+      (`FileTreeKernel.ailang`) and in `Init_FileSession` (`Init.ailang`).
+      Do not use `ALTER ROLE`, `ALTER SYSTEM` or `postgresql.conf`.
+      Logins, accounts, setup and packages keep waiting for the flush.
+    - Check that `SET ROLE` / `RESET ROLE` / `DEALLOCATE ALL` keep the
+      setting. They should, because it is a session setting. Also check
+      that nothing on these connections runs `RESET ALL` or
+      `DISCARD ALL`.
+    - A crash can now drop the last fraction of a second of commits. A
+      dropped create or rename puts the tree back as it was, which is
+      fine. A dropped delete would bring back a row whose blob is already
+      gone. So a blob whose row removal was committed is not unlinked
+      until that commit is on disk:
+      - After the commit, read `pg_current_wal_insert_lsn()` on the same
+        connection. Put the uuid and that LSN in a pending list owned by
+        the connection's server: one list in the kernel view child, one
+        in PID 1.
+      - Unlink a pending blob once `pg_current_wal_flush_lsn()` is at or
+        past its LSN. Compare as `pg_lsn` in SQL; don't parse the text.
+        Check at most once every 200 ms and only when the list is not
+        empty. Piggyback on the next request, plus the existing loop's
+        timeout so an idle server still drains. One query covers the
+        whole list. The WAL writer flushes within about 600 ms, so the
+        list stays short.
+      - Do this at both sites: `FileTree_Delete` (`FileTree.ailang`, after
+        `DELETE FROM files`) and the replace branch of rename
+        (`FileTreeEdit.ailang`, `old_blob` after `FileTree_Commit`).
+      - Leave the deletes on a failed create immediate. No committed row
+        ever pointed at that blob.
+      - On server stop, wait up to 1 s for the flush, unlink what is
+        durable, and leave the rest to the sweep. Free the list.
+    - Blob data is written with `pwrite` and is never fsynced, as today.
+      A dropped size update after a crash shows the file at its old size.
+      Leave that.
+    - Add an orphan sweep, once per boot, after the file-tree is up:
+      - List the blob store and compare it with `files.blob_uuid`.
+      - Use the system role (`ailang_system_role`). Under a user's role,
+        row security hides other users' rows, and their blobs would look
+        like orphans.
+      - Only remove blobs older than 10 minutes. A create writes the blob
+        before it inserts the row.
+      - Print a count on the boot line. Remove nothing when the query
+        fails.
+    - Measure with the flush on and with it off. Also run
+      `TestRLS`/`TestVisibility`/`TestCapabilities`, and confirm bytes
+      kept is 0 and the `[INIT] access OK` counts match.
+    - Test the crash case in QEMU. Create and delete 200 files, then use
+      `system_reset` on the monitor within a second. After the reboot,
+      every row in the tree must still have a readable blob, and the
+      sweep must report the orphans it removed.
 
 ## Ask before doing
 
-- `synchronous_commit` or `fsync` changes. That is a data-loss decision.
+- `fsync` changes, or `synchronous_commit` anywhere beyond step 14.
 - Entry or attribute timeouts above 1 s. The socket side changes files
   too.
 - Blob file descriptors held across requests, or FUSE passthrough.
