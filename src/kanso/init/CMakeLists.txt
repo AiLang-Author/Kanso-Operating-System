@@ -65,6 +65,7 @@ if(EXISTS "${AILANG_COMPILER}")
             FileTreeKernel.ailang
             FileTreeNotice.ailang
             FileTreeGate.ailang
+            FtProbe.ailang
             AppList.ailang
             Util.ailang
             Syscalls.ailang
@@ -129,6 +130,7 @@ if(EXISTS "${AILANG_COMPILER}")
         DEPENDS
             tests/ftk_serve.ailang
             FileTreeKernel.ailang
+            FtProbe.ailang
             FileTreeNotice.ailang
             FileTreeGate.ailang
             VFS_Schema.ailang
@@ -150,6 +152,7 @@ if(EXISTS "${AILANG_COMPILER}")
         DEPENDS
             tests/ftsrv_serve.ailang
             FileTreeServe.ailang
+            FtProbe.ailang
             FileTreeNotice.ailang
             FileTreeGate.ailang
             AppList.ailang

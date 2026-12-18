@@ -49,6 +49,7 @@ LibraryImport.StringUtils
 
 Import.Syscalls
 Import.Util
+Import.FtProbe
 Import.OS.FileTree
 Import.OS.FileTreeEdit
 Import.FileTreeNotice
