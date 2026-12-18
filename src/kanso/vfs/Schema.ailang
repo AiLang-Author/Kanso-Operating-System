@@ -88,6 +88,8 @@ Function.VFS_Schema_Bootstrap {
 
         r = PG_Query(conn, "CREATE INDEX IF NOT EXISTS idx_files_parent ON files(parent_id)")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        r = PG_Query(conn, "CREATE INDEX IF NOT EXISTS idx_files_parent_name ON files(parent_id, name)")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
         r = PG_Query(conn, "CREATE INDEX IF NOT EXISTS idx_files_blob ON files(blob_uuid)")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
 
