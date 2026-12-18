@@ -7,10 +7,12 @@
 #
 # Seconds per step, the CPU each side used, and the queries and system
 # calls behind one stat and one small create. With /etc/kanso/ftprobe
-# present at boot it also prints the bytes the server kept; that is 0.
+# present at boot it also prints the bytes the server kept: live= after
+# the run, once a new probe line has been written, minus live= before
+# the first step. That is 0. A listing freed in the next 5 s line does
+# not show as kept.
 WHO=${1:-admin}
 N=${2:-200}
-HOMEDIR=/users/$WHO
 LOG=/run/kanso/ftprobe.log
 D=$HOMEDIR/.ftbench.$$
 JOB=/tmp/ftbench.$$.sh
@@ -25,6 +27,29 @@ for p in /proc/[0-9]*; do
 done
 [ "${F:-1}" != 1 ] || { echo "no file-tree server; sign in first" >&2; exit 1; }
 su "$WHO" -c "mkdir $D" || exit 1
+
+# The server's live= on its newest probe line.
+live_of() {
+	awk -v p="$1" '
+		index($0, "pid=" p " ") == 1 {
+			n = split($0, a, " ")
+			for (i = 1; i <= n; i++)
+				if (substr(a[i], 1, 5) == "live=")
+					v = substr(a[i], 6)
+		}
+		END { print v + 0 }
+	' "$LOG"
+}
+
+# Block until the probe log grows, or about 12 s pass.
+wait_line() {
+	n=$(wc -l < "$LOG")
+	i=0
+	while [ "$(wc -l < "$LOG")" = "$n" ] && [ "$i" -lt 40 ]; do
+		sleep 0.3
+		i=$((i + 1))
+	done
+}
 
 cpu() { awk '{print $14+$15}' "/proc/$1/stat"; }
 pgcpu() {
@@ -51,6 +76,11 @@ remove() { rm -r d big; }
 for op in create list read_all write_20m read_20m remove; do t $op; done
 X
 chmod 755 "$JOB"
+LIVE0=0
+if [ -s "$LOG" ]; then
+	wait_line
+	LIVE0=$(live_of "$F")
+fi
 f0=$(cpu "$F"); p0=$(pgcpu)
 echo "== $N files, server pid $F"
 su "$WHO" -c "sh $JOB $D $N"
@@ -73,9 +103,7 @@ if command -v strace >/dev/null; then
 fi
 
 if [ -s "$LOG" ]; then
-	n=$(wc -l < "$LOG"); i=0
-	while [ "$(wc -l < "$LOG")" = "$n" ] && [ $i -lt 40 ]; do
-		su "$WHO" -c "ls $HOMEDIR" >/dev/null 2>&1; sleep 0.3; i=$((i + 1))
-	done
-	tail -n 20 "$LOG" | tr '|' '\n' | awk '/ n=/ {split($3, b, "="); k += b[2]} END {print "bytes kept: " k + 0}'
+	wait_line
+	LIVE1=$(live_of "$F")
+	echo "bytes kept: $((LIVE1 - LIVE0))"
 fi
