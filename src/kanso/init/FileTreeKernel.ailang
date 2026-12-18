@@ -901,6 +901,8 @@ Function.FtK_KindOf {
 }
 
 // The errno for a new name in parent: 0 when it is free and plain.
+// CREATE, MKDIR and SYMLINK no longer call this. The insert itself
+// inserts only when the name is free.
 Function.FtK_NameFree {
     Input: parent: Integer
     Input: name: Address
@@ -925,8 +927,36 @@ Function.FtK_Masked {
     }
 }
 
+// Answer CREATE / MKDIR / SYMLINK from the insert's row. An empty result
+// is EEXIST. 0 is a refusal or a failed insert.
+Function.FtK_ReplyMade {
+    Input: fd: Integer
+    Input: unique: Integer
+    Input: root: Integer
+    Input: r: Integer
+    Input: withopen: Integer
+    Body: {
+        IfCondition EqualTo(r, 0) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.EACCES, 0)
+            ReturnValue(0)
+        }
+        cnt = Array.Size(r)
+        IfCondition EqualTo(cnt, 0) ThenBlock: {
+            PG_DestroyResult(r)
+            FtK_Reply(fd, unique, FtKErr.EEXIST, 0)
+            ReturnValue(0)
+        }
+        row = Array.Get(r, 0)
+        id = FtK_Num(row, "id")
+        FtK_EntryFromRow(fd, unique, id, root, row, withopen)
+        PG_DestroyResult(r)
+        ReturnValue(0)
+    }
+}
+
 // CREATE: a new empty file, opened. fuse_create_in is flags, mode, umask,
-// open_flags; the name follows.
+// open_flags; the name follows. The insert sets the mode and answers
+// from its own row.
 Function.FtK_DoCreate {
     Input: fd: Integer
     Input: unique: Integer
@@ -937,20 +967,15 @@ Function.FtK_DoCreate {
         mode = RDMEM_32(ib, 44)
         umask = RDMEM_32(ib, 48)
         name = Add(ib, 56)
+        plain = FtK_Plain(name)
+        IfCondition EqualTo(plain, 0) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.EINVAL, 0)
+            ReturnValue(0)
+        }
         parent = FtK_Id(node, root)
-        err = FtK_NameFree(parent, name)
-        IfCondition NotEqual(err, 0) ThenBlock: {
-            FtK_Reply(fd, unique, err, 0)
-            ReturnValue(0)
-        }
-        id = FileTree_CreateFile(FtK.conn, parent, name, 0, 0, 0)
-        IfCondition EqualTo(id, 0) ThenBlock: {
-            FtK_Reply(fd, unique, FtKErr.EACCES, 0)
-            ReturnValue(0)
-        }
         perm = FtK_Masked(mode, umask)
-        FileTree_SetMode(FtK.conn, id, perm)
-        FtK_EntryReply(fd, unique, id, root, 1)
+        r = FileTree_CreateEmptyRow(FtK.conn, parent, name, perm)
+        FtK_ReplyMade(fd, unique, root, r, 1)
         ReturnValue(0)
     }
 }
@@ -966,20 +991,15 @@ Function.FtK_DoMkdir {
         mode = RDMEM_32(ib, 40)
         umask = RDMEM_32(ib, 44)
         name = Add(ib, 48)
+        plain = FtK_Plain(name)
+        IfCondition EqualTo(plain, 0) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.EINVAL, 0)
+            ReturnValue(0)
+        }
         parent = FtK_Id(node, root)
-        err = FtK_NameFree(parent, name)
-        IfCondition NotEqual(err, 0) ThenBlock: {
-            FtK_Reply(fd, unique, err, 0)
-            ReturnValue(0)
-        }
-        id = FileTree_CreateDir(FtK.conn, parent, name, 0)
-        IfCondition EqualTo(id, 0) ThenBlock: {
-            FtK_Reply(fd, unique, FtKErr.EACCES, 0)
-            ReturnValue(0)
-        }
         perm = FtK_Masked(mode, umask)
-        FileTree_SetMode(FtK.conn, id, perm)
-        FtK_EntryReply(fd, unique, id, root, 0)
+        r = FileTree_CreateDirRow(FtK.conn, parent, name, 0, perm)
+        FtK_ReplyMade(fd, unique, root, r, 0)
         ReturnValue(0)
     }
 }
@@ -1268,18 +1288,14 @@ Function.FtK_DoSymlink {
             FtK_Reply(fd, unique, FtKErr.EINVAL, 0)
             ReturnValue(0)
         }
+        plain = FtK_Plain(name)
+        IfCondition EqualTo(plain, 0) ThenBlock: {
+            FtK_Reply(fd, unique, FtKErr.EINVAL, 0)
+            ReturnValue(0)
+        }
         parent = FtK_Id(node, root)
-        err = FtK_NameFree(parent, name)
-        IfCondition NotEqual(err, 0) ThenBlock: {
-            FtK_Reply(fd, unique, err, 0)
-            ReturnValue(0)
-        }
-        id = FileTree_CreateLink(FtK.conn, parent, name, target)
-        IfCondition EqualTo(id, 0) ThenBlock: {
-            FtK_Reply(fd, unique, FtKErr.EACCES, 0)
-            ReturnValue(0)
-        }
-        FtK_EntryReply(fd, unique, id, root, 0)
+        r = FileTree_CreateLinkRow(FtK.conn, parent, name, target)
+        FtK_ReplyMade(fd, unique, root, r, 0)
         ReturnValue(0)
     }
 }

@@ -498,6 +498,25 @@ Function.FT_CreateGate {
     }
 }
 
+// The id of the first row, or 0. Destroys r, including an empty result.
+Function.FT_ResultId {
+    Input: r: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        cnt = Array.Size(r)
+        IfCondition EqualTo(cnt, 0) ThenBlock: {
+            PG_DestroyResult(r)
+            ReturnValue(0)
+        }
+        row = Array.Get(r, 0)
+        id_str = Hash.Get(row, "id")
+        new_id = StringToNumber(id_str)
+        PG_DestroyResult(r)
+        ReturnValue(new_id)
+    }
+}
+
 // Drop sandbox children whose path has no read grant. Same array, so
 // the caller still frees it with PG_DestroyResult.
 Function.FT_FilterDir {
@@ -651,15 +670,17 @@ Function.FileTree_ListDir {
 }
 
 // =============================================================================
-// CREATE DIRECTORY — insert a dir row in files table
+// CREATE DIRECTORY — one insert. The name check is in the statement, and
+// permissions is set there too. An empty result means the name is taken.
+// 0 means the caller may not write there, or the insert failed.
 // owner_role 0 inherits the parent directory, then 'system'.
-// Returns new dir ID or 0 on error.
 // =============================================================================
-Function.FileTree_CreateDir {
+Function.FileTree_CreateDirRow {
     Input: conn:       Integer
     Input: parent_id:  Integer
     Input: name:       Integer
     Input: owner_role: Integer
+    Input: mode:       Integer
     Output: Integer
     Body: {
         allowed = FT_CreateGate(conn, parent_id, name)
@@ -669,28 +690,79 @@ Function.FileTree_CreateDir {
         IfCondition EqualTo(owner_role, 0) ThenBlock: {
             role = ""
         }
-        r = FT_Text3(conn, "INSERT INTO files (parent_id, name, type, owner_role) VALUES ($1::bigint, $2, 'dir', COALESCE(NULLIF($3, ''), (SELECT owner_role FROM files WHERE id = $1::bigint), 'system')) RETURNING id", id_s, name, role)
+        perm_s = NumberToString(BitwiseAnd(mode, 511))
+        r = FT_Text4(conn, "INSERT INTO files (parent_id, name, type, owner_role, permissions) SELECT $1::bigint, $2, 'dir', COALESCE(NULLIF($3, ''), (SELECT owner_role FROM files WHERE id = $1::bigint), 'system'), $4::integer WHERE NOT EXISTS (SELECT 1 FROM files WHERE parent_id = $1::bigint AND name = $2) RETURNING id, type, blob_uuid, blob_size, owner, permissions, link_target", id_s, name, role, perm_s)
         FT_FreeStr(id_s)
+        FT_FreeStr(perm_s)
+        ReturnValue(r)
+    }
+}
 
-        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
-        cnt = Array.Size(r)
-        IfCondition EqualTo(cnt, 0) ThenBlock: {
-            PG_DestroyResult(r)
+Function.FileTree_CreateDir {
+    Input: conn:       Integer
+    Input: parent_id:  Integer
+    Input: name:       Integer
+    Input: owner_role: Integer
+    Output: Integer
+    Body: {
+        r = FileTree_CreateDirRow(conn, parent_id, name, owner_role, 420)
+        ReturnValue(FT_ResultId(r))
+    }
+}
+
+// An empty file, for the kernel. One insert sets the mode and inserts
+// only when the name is free. An empty result means the name is taken
+// and the blob has been deleted. 0 means refused or the insert failed.
+// Six inputs is the register limit, so data, size and owner stay fixed:
+// an empty blob, and the parent directory's owner role.
+Function.FileTree_CreateEmptyRow {
+    Input: conn:      Integer
+    Input: parent_id: Integer
+    Input: name:      Integer
+    Input: mode:      Integer
+    Output: Integer
+    Body: {
+        allowed = FT_CreateGate(conn, parent_id, name)
+        IfCondition EqualTo(allowed, 0) ThenBlock: { ReturnValue(0) }
+        uuid = UUID_Generate()
+        IfCondition EqualTo(uuid, 0) ThenBlock: {
+            PrintMessage("[FT] ERROR: UUID generation failed\n")
             ReturnValue(0)
         }
-
-        row = Array.Get(r, 0)
-        id_str = Hash.Get(row, "id")
-        new_id = StringToNumber(id_str)
-        PG_DestroyResult(r)
-        ReturnValue(new_id)
+        rc = UUID_Create(uuid, 0, 0)
+        IfCondition NotEqual(rc, 0) ThenBlock: {
+            PrintMessage("[FT] ERROR: blob write failed\n")
+            FT_FreeStr(uuid)
+            ReturnValue(0)
+        }
+        id_s = NumberToString(parent_id)
+        perm_s = NumberToString(BitwiseAnd(mode, 511))
+        r = FT_Text4(conn, "INSERT INTO files (parent_id, name, type, blob_uuid, blob_size, owner_role, permissions) SELECT $1::bigint, $2, 'file', $3, 0, COALESCE((SELECT owner_role FROM files WHERE id = $1::bigint), 'system'), $4::integer WHERE NOT EXISTS (SELECT 1 FROM files WHERE parent_id = $1::bigint AND name = $2) RETURNING id, type, blob_uuid, blob_size, owner, permissions, link_target", id_s, name, uuid, perm_s)
+        FT_FreeStr(id_s)
+        FT_FreeStr(perm_s)
+        IfCondition EqualTo(r, 0) ThenBlock: {
+            UUID_Delete(uuid)
+            PrintMessage("[FT] ERROR: file row insert failed\n")
+            FT_FreeStr(uuid)
+            ReturnValue(0)
+        }
+        cnt = Array.Size(r)
+        IfCondition EqualTo(cnt, 0) ThenBlock: {
+            UUID_Delete(uuid)
+            FT_FreeStr(uuid)
+            ReturnValue(r)
+        }
+        FT_FreeStr(uuid)
+        ReturnValue(r)
     }
 }
 
 // =============================================================================
-// CREATE FILE — generate UUID, write blob to disk, insert PG row
+// CREATE FILE — one insert. The name check is in the statement.
+// permissions stays the column default, 420. An empty result deletes the
+// blob and returns 0, the same as a refusal.
 // owner_role 0 inherits the parent directory, then 'system'.
-// Returns new file ID or 0 on error.
+// Returns the new id, or 0.
 // =============================================================================
 Function.FileTree_CreateFile {
     Input: conn:       Integer
@@ -703,22 +775,17 @@ Function.FileTree_CreateFile {
     Body: {
         allowed = FT_CreateGate(conn, parent_id, name)
         IfCondition EqualTo(allowed, 0) ThenBlock: { ReturnValue(0) }
-        // Generate UUID for blob storage
         uuid = UUID_Generate()
         IfCondition EqualTo(uuid, 0) ThenBlock: {
             PrintMessage("[FT] ERROR: UUID generation failed\n")
             ReturnValue(0)
         }
-
-        // Write blob to disk
         rc = UUID_Create(uuid, data, size)
         IfCondition NotEqual(rc, 0) ThenBlock: {
             PrintMessage("[FT] ERROR: blob write failed\n")
             FT_FreeStr(uuid)
             ReturnValue(0)
         }
-
-        // Insert row in files table. Five binds: FT_Text4 is already at six inputs.
         id_s = NumberToString(parent_id)
         sz_s = NumberToString(size)
         role = owner_role
@@ -731,13 +798,11 @@ Function.FileTree_CreateFile {
         Array.Push(params, uuid)
         Array.Push(params, sz_s)
         Array.Push(params, role)
-        r = PG_QueryParamsText(conn, "INSERT INTO files (parent_id, name, type, blob_uuid, blob_size, owner_role) VALUES ($1::bigint, $2, 'file', $3, $4::bigint, COALESCE(NULLIF($5, ''), (SELECT owner_role FROM files WHERE id = $1::bigint), 'system')) RETURNING id", 5, params)
+        r = PG_QueryParamsText(conn, "INSERT INTO files (parent_id, name, type, blob_uuid, blob_size, owner_role) SELECT $1::bigint, $2, 'file', $3, $4::bigint, COALESCE(NULLIF($5, ''), (SELECT owner_role FROM files WHERE id = $1::bigint), 'system') WHERE NOT EXISTS (SELECT 1 FROM files WHERE parent_id = $1::bigint AND name = $2) RETURNING id", 5, params)
         Array.Destroy(params)
         FT_FreeStr(id_s)
         FT_FreeStr(sz_s)
-
         IfCondition EqualTo(r, 0) ThenBlock: {
-            // PG insert failed — clean up the blob
             UUID_Delete(uuid)
             PrintMessage("[FT] ERROR: file row insert failed\n")
             FT_FreeStr(uuid)
@@ -750,12 +815,10 @@ Function.FileTree_CreateFile {
             FT_FreeStr(uuid)
             ReturnValue(0)
         }
-
         row = Array.Get(r, 0)
         id_str = Hash.Get(row, "id")
         new_id = StringToNumber(id_str)
         PG_DestroyResult(r)
-
         FT_FreeStr(uuid)
         ReturnValue(new_id)
     }

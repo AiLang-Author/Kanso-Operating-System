@@ -256,12 +256,12 @@ Function.FileTree_Replace {
 }
 
 // =============================================================================
-// CREATE LINK — a symbolic link named name in parent_id, pointing at
-// target. A link is a row: type 'symlink', the target in link_target, no
-// blob. FileTree never follows it; the kernel does, as the caller.
-// Returns the new id, or 0 when the caller may not write there.
+// CREATE LINK — one insert. The name check is in the statement. An empty
+// result means the name is taken. 0 means the caller may not write there,
+// or the insert failed. A link is a row: type 'symlink', the target in
+// link_target, no blob. FileTree never follows it; the kernel does.
 // =============================================================================
-Function.FileTree_CreateLink {
+Function.FileTree_CreateLinkRow {
     Input: conn:      Integer
     Input: parent_id: Integer
     Input: name:      Integer
@@ -271,19 +271,21 @@ Function.FileTree_CreateLink {
         allowed = FT_CreateGate(conn, parent_id, name)
         IfCondition EqualTo(allowed, 0) ThenBlock: { ReturnValue(0) }
         id_s = NumberToString(parent_id)
-        r = FT_Text3(conn, "INSERT INTO files (parent_id, name, type, link_target, owner_role) VALUES ($1::bigint, $2, 'symlink', $3, COALESCE((SELECT owner_role FROM files WHERE id = $1::bigint), 'system')) RETURNING id", id_s, name, target)
+        r = FT_Text3(conn, "INSERT INTO files (parent_id, name, type, link_target, owner_role) SELECT $1::bigint, $2, 'symlink', $3, COALESCE((SELECT owner_role FROM files WHERE id = $1::bigint), 'system') WHERE NOT EXISTS (SELECT 1 FROM files WHERE parent_id = $1::bigint AND name = $2) RETURNING id, type, blob_uuid, blob_size, owner, permissions, link_target", id_s, name, target)
         FT_FreeStr(id_s)
-        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
-        cnt = Array.Size(r)
-        IfCondition EqualTo(cnt, 0) ThenBlock: {
-            PG_DestroyResult(r)
-            ReturnValue(0)
-        }
-        row = Array.Get(r, 0)
-        id_str = Hash.Get(row, "id")
-        new_id = StringToNumber(id_str)
-        PG_DestroyResult(r)
-        ReturnValue(new_id)
+        ReturnValue(r)
+    }
+}
+
+Function.FileTree_CreateLink {
+    Input: conn:      Integer
+    Input: parent_id: Integer
+    Input: name:      Integer
+    Input: target:    Integer
+    Output: Integer
+    Body: {
+        r = FileTree_CreateLinkRow(conn, parent_id, name, target)
+        ReturnValue(FT_ResultId(r))
     }
 }
 
