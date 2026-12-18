@@ -1856,11 +1856,10 @@ Function.FtK_Handle {
         }
         wrote = FtK_HandleWrite(fd, op, unique, node, root)
         IfCondition EqualTo(wrote, 1) ThenBlock: { ReturnValue(0) }
-        // RELEASE, FLUSH, FSYNCDIR: nothing is held. RELEASEDIR frees the
-        // listing kept at OPENDIR.
+        // RELEASE and FSYNCDIR hold nothing. RELEASEDIR's listing was
+        // freed before the gate. FLUSH falls through to ENOSYS.
         done = 0
         IfCondition EqualTo(op, 18) ThenBlock: { done = 1 }
-        IfCondition EqualTo(op, 25) ThenBlock: { done = 1 }
         IfCondition EqualTo(op, 29) ThenBlock: { done = 1 }
         IfCondition EqualTo(op, 30) ThenBlock: { done = 1 }
         IfCondition EqualTo(done, 1) ThenBlock: {
@@ -1872,8 +1871,10 @@ Function.FtK_Handle {
             FtK_Reply(fd, unique, FtKErr.EPERM, 0)
             ReturnValue(0)
         }
-        // ACCESS, xattrs (until K3) and the rest: not offered. The kernel remembers
-        // ENOSYS and stops asking.
+        // FLUSH is answered here so the kernel stops sending it. GETXATTR
+        // stays a real answer: ENOSYS on it would turn off user attributes
+        // as well, and there is no way to refuse only security.capability.
+        // ACCESS and the rest are not offered. The kernel remembers ENOSYS.
         FtK_Reply(fd, unique, FtKErr.ENOSYS, 0)
         ReturnValue(0)
     }
