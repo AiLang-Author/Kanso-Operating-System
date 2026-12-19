@@ -679,9 +679,12 @@ Function.PG_Connect {
         res = -1
         IfCondition EqualTo(unix, 1) ThenBlock: {
             ps = NumberToString(port)
-            spath = StringConcat(host, "/.s.PGSQL.")
-            spath = StringConcat(spath, ps)
+            head = StringConcat(host, "/.s.PGSQL.")
+            spath = StringConcat(head, ps)
             res = Socket.ConnectUnix(sock, spath)
+            Deallocate(ps, Add(StringLength(ps), 1))
+            Deallocate(head, Add(StringLength(head), 1))
+            Deallocate(spath, Add(StringLength(spath), 1))
         }
         IfCondition EqualTo(unix, 0) ThenBlock: {
             // Use the Socket library to create the address structure and connect
@@ -4196,18 +4199,23 @@ Function.PG_ConnectUnix {
         }
 
         // Build socket path: dir + "/.s.PGSQL." + port
-        path = StringConcat(dir, "/.s.PGSQL.")
-        path = StringConcat(path, NumberToString(port))
+        prefix = StringConcat(dir, "/.s.PGSQL.")
+        port_s = NumberToString(port)
+        path = StringConcat(prefix, port_s)
+        Deallocate(prefix, Add(StringLength(prefix), 1))
+        Deallocate(port_s, Add(StringLength(port_s), 1))
 
         sock = Socket.Create(1, 1)   // AF_UNIX=1, SOCK_STREAM=1
         IfCondition LessThan(sock, 0) ThenBlock: {
             Debug("postgres.trace", level=1) {
                 PrintMessage("[PG_ConnectUnix] ERROR: Socket creation failed\n")
             }
+            Deallocate(path, Add(StringLength(path), 1))
             ReturnValue(0)
         }
 
         res = Socket.ConnectUnix(sock, path)
+        Deallocate(path, Add(StringLength(path), 1))
         IfCondition LessThan(res, 0) ThenBlock: {
             Debug("postgres.trace", level=1) {
                 PrintMessage("[PG_ConnectUnix] ERROR: Socket connect failed\n")
