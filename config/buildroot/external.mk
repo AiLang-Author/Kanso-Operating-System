@@ -70,3 +70,9 @@ endif
 ifeq ($(BR2_PACKAGE_MESA3D_VULKAN_DRIVER)$(BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_RADEONSI),yy)
 MESA3D_VULKAN_DRIVERS-y += amd
 endif
+
+# hasvk: Mesa's Vulkan driver for Intel Gen7/Gen8 (Ivy Bridge, Haswell,
+# Broadwell), the chips crocus drives for OpenGL. ANV starts at Gen9.
+ifeq ($(BR2_PACKAGE_MESA3D_VULKAN_DRIVER_INTEL)$(BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_CROCUS),yy)
+MESA3D_VULKAN_DRIVERS-y += intel_hasvk
+endif

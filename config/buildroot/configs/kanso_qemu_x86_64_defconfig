@@ -78,9 +78,12 @@ BR2_PACKAGE_MESA3D_OPENGL_ES=y
 BR2_PACKAGE_MESA3D_GBM=y
 # BR2_PACKAGE_MESA3D_OPENGL_GLX is not set
 BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_SWRAST=y
-# Vulkan: lavapipe here, RADV added in external.mk (Buildroot 2024.02 has
-# no option for it). Wine, DXVK, and vkd3d-proton run on these.
+# Vulkan: lavapipe and ANV (Intel Gen9+) here; RADV (AMD) and hasvk
+# (Intel Ivy Bridge to Broadwell) are added in external.mk, since
+# Buildroot 2024.02 has no option for them. Wine, DXVK, and
+# vkd3d-proton run on these.
 BR2_PACKAGE_MESA3D_VULKAN_DRIVER_SWRAST=y
+BR2_PACKAGE_MESA3D_VULKAN_DRIVER_INTEL=y
 # BR2_PACKAGE_MESA3D_OSMESA_GALLIUM is not set
 # GPU firmware on the root filesystem, not in the kernel image.
 # linux-firmware 20240115: amdgpu 76.5 MiB, radeon 6.8 MiB, i915 26.7 MiB.
