@@ -158,7 +158,7 @@ kanso_one_decoder(rpza AV_CODEC_ID_RPZA "Apple RPZA")
 kanso_one_decoder(png AV_CODEC_ID_PNG "PNG")
 kanso_one_decoder(gif AV_CODEC_ID_GIF "GIF")
 
-add_library(demux MODULE demux/Demux.cpp)
+add_library(demux MODULE demux/Demux.cpp demux/Playlist.cpp)
 kanso_addon(demux "${plugin_dir}" "demux")
 target_link_libraries(demux PRIVATE
 	kanso_be kanso_media_plugin kanso Threads::Threads

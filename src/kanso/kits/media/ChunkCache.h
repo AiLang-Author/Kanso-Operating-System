@@ -18,8 +18,10 @@
 namespace BPrivate {
 namespace media {
 
-// Limit to 10 entries, we might want to instead limit to a length of time
-#define CACHE_MAX_ENTRIES 10
+// A 30 fps stream drains 10 packets in a third of a second. One slow
+// file fill then empties the queue and the picture skips. Hold about
+// a second and a half instead of limiting the cache to a length of time.
+#define CACHE_MAX_ENTRIES 48
 
 struct chunk_buffer {
 	void*			buffer;

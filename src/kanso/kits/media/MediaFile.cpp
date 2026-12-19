@@ -8,6 +8,7 @@
 
 #include <new>
 
+#include <atomic>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -15,6 +16,8 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#include <OS.h>
 
 #include <Entry.h>
 #include <File.h>
@@ -28,10 +31,19 @@
 #include "MediaStreamer.h"
 #include "MediaWriter.h"
 
+#include <ReaderPlugin.h>
+
 
 // Media bytes stay out of the file-tree VFS. That store rejects any read
 // whose end offset is past 1 MiB, and the player turns the error into a
 // silent buffer. The kernel mapping of the same path has the whole file.
+//
+// The mapping is not resident at open. A 32 KiB demux fill then faults
+// cold FUSE pages on the playback thread, the frame clock gets ahead of
+// the file, and the picture skips. Keep this much of the file resident
+// ahead of the read cursor.
+static const off_t kInputDepth = 16 * 1024 * 1024;
+
 class MappedFileIO : public BPositionIO {
 public:
 	explicit MappedFileIO(const entry_ref* ref)
@@ -39,7 +51,11 @@ public:
 		fData(NULL),
 		fLength(0),
 		fPosition(0),
-		fError(B_NO_INIT)
+		fError(B_NO_INIT),
+		fCursor(0),
+		fStop(false),
+		fThread(-1),
+		fSink(0)
 	{
 		if (ref == NULL) {
 			fError = B_BAD_VALUE;
@@ -79,6 +95,7 @@ public:
 		if (fLength == 0) {
 			::close(fd);
 			fError = B_OK;
+			kanso_media_note_source(this, path.Path());
 			return;
 		}
 
@@ -93,10 +110,27 @@ public:
 		madvise(mapped, static_cast<size_t>(fLength), MADV_SEQUENTIAL);
 		fData = static_cast<uint8*>(mapped);
 		fError = B_OK;
+		kanso_media_note_source(this, path.Path());
+		// The header and the first pictures have to be resident before
+		// the player starts the clock. The thread keeps the rest ahead.
+		warm(0, kInputDepth < fLength ? kInputDepth : fLength);
+		fThread = spawn_thread(&MappedFileIO::prefetch_entry, "media readahead",
+			B_NORMAL_PRIORITY, this);
+		if (fThread >= 0)
+			resume_thread(fThread);
+		else
+			fThread = -1;
 	}
 
 	~MappedFileIO()
 	{
+		kanso_media_note_source(this, NULL);
+		fStop.store(true, std::memory_order_relaxed);
+		if (fThread >= 0) {
+			status_t result = B_OK;
+			wait_for_thread(fThread, &result);
+			fThread = -1;
+		}
 		if (fData != NULL)
 			munmap(fData, static_cast<size_t>(fLength));
 	}
@@ -117,6 +151,8 @@ public:
 		size_t have = static_cast<size_t>(fLength - position);
 		if (size > have)
 			size = have;
+		fCursor.store(position + static_cast<off_t>(size),
+			std::memory_order_relaxed);
 		memcpy(buffer, fData + position, size);
 		return static_cast<ssize_t>(size);
 	}
@@ -164,10 +200,62 @@ private:
 		return B_FILE_ERROR;
 	}
 
-	uint8*		fData;
-	off_t		fLength;
-	off_t		fPosition;
-	status_t	fError;
+	static status_t prefetch_entry(void* arg)
+	{
+		static_cast<MappedFileIO*>(arg)->prefetch();
+		return B_OK;
+	}
+
+	// Fault [from, to) on this thread. A hint alone does not move pages
+	// in from the FUSE file, so the first byte of each page is touched.
+	void warm(off_t from, off_t to)
+	{
+		if (fData == NULL || from < 0 || from >= fLength)
+			return;
+		if (to > fLength)
+			to = fLength;
+		if (to <= from)
+			return;
+		madvise(fData + from, static_cast<size_t>(to - from), MADV_WILLNEED);
+		for (off_t at = from; at < to; at += 4096) {
+			if (fStop.load(std::memory_order_relaxed))
+				return;
+			fSink = *reinterpret_cast<volatile uint8*>(fData + at);
+		}
+	}
+
+	void prefetch()
+	{
+		off_t warmed = 0;
+		while (!fStop.load(std::memory_order_relaxed)) {
+			off_t cursor = fCursor.load(std::memory_order_relaxed);
+			if (cursor < 0)
+				cursor = 0;
+			if (cursor > warmed || cursor + kInputDepth < warmed)
+				warmed = cursor;
+			off_t target = cursor + kInputDepth;
+			if (target > fLength)
+				target = fLength;
+			if (warmed >= target) {
+				snooze(20 * 1000);
+				continue;
+			}
+			off_t end = warmed + (1024 * 1024);
+			if (end > target)
+				end = target;
+			warm(warmed, end);
+			warmed = end;
+		}
+	}
+
+	uint8*				fData;
+	off_t				fLength;
+	off_t				fPosition;
+	status_t			fError;
+	std::atomic<off_t>	fCursor;
+	std::atomic<bool>	fStop;
+	thread_id			fThread;
+	volatile uint8		fSink;
 };
 
 

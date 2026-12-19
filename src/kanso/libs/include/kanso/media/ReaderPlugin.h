@@ -80,4 +80,11 @@ public:
 
 using namespace BPrivate::media;
 
+class BDataIO;
+
+// MappedFileIO keeps the path. The demuxer only receives the BDataIO, and a
+// local playlist has to open the segment files that sit beside it.
+extern "C" void kanso_media_note_source(BDataIO* source, const char* path);
+extern "C" const char* kanso_media_source_path(BDataIO* source);
+
 #endif // _READER_PLUGIN_H

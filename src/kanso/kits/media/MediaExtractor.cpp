@@ -449,7 +449,7 @@ MediaExtractor::_CalculateChunkBuffer(int32 stream)
 	// is insufficient. Unfortunately there's currently no safe way to
 	// calculate it.
 
-	size_t cacheSize = 3 * 1024 * 1024;
+	size_t cacheSize = 8 * 1024 * 1024;
 
 	const media_format* format = EncodedFormat(stream);
 	if (format->IsVideo()) {

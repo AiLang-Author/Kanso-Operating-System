@@ -3,7 +3,7 @@ file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
 # AddOnManager dynamic_casts the instance, so the app and the add-on must
 # share one typeinfo. These files used to be inside the static archive.
 list(FILTER SOURCES EXCLUDE REGEX
-	".*/(MediaPlugin|DecoderPlugin|ReaderPlugin|WriterPlugin|EncoderPlugin)\\.cpp$")
+	".*/(MediaPlugin|DecoderPlugin|ReaderPlugin|WriterPlugin|EncoderPlugin|SourcePath)\\.cpp$")
 
 add_library(kanso_media_plugin SHARED
 	MediaPlugin.cpp
@@ -11,6 +11,7 @@ add_library(kanso_media_plugin SHARED
 	ReaderPlugin.cpp
 	WriterPlugin.cpp
 	EncoderPlugin.cpp
+	SourcePath.cpp
 )
 target_include_directories(kanso_media_plugin PRIVATE
 	${KANSO_SOURCE_DIR}/libs/include/flat

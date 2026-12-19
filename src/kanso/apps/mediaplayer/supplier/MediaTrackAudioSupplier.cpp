@@ -564,8 +564,10 @@ MediaTrackAudioSupplier::_ReadUncachedFrames(void* buffer, int64 position,
 //				"keyframe was far away: %lld -> %lld\n", position, currentPos);
 	}
 	// read the frames
-	// TODO: Calculate timeout, 0.25 times duration of "frames" seems good.
-	bigtime_t timeout = 10000;
+	// 10 ms is less than one contended demux fill. Timing out here writes
+	// silence without moving CurrentFrame, and the next period seeks and
+	// flushes the decoder. Wait out a slow read. One second means it is stuck.
+	bigtime_t timeout = 1000000;
 	while (error == B_OK && frames > 0) {
 		Buffer* cacheBuffer = _FindUsableBufferFor(currentPos);
 		TRACE("_ReadUncachedFrames() - usable buffer found: %p, "
@@ -582,7 +584,7 @@ MediaTrackAudioSupplier::_ReadUncachedFrames(void* buffer, int64 position,
 			}
 			currentPos += cacheBuffer->size;
 		}
-		if (system_time() - time > timeout) {
+		if (error == B_OK && frames > 0 && system_time() - time > timeout) {
 			error = B_TIMED_OUT;
 			break;
 		}
@@ -611,8 +613,15 @@ MediaTrackAudioSupplier::_ReadUncachedFrames(void* buffer, int64 position,
 #endif
 
 	// on error fill up the buffer with silence
-	if (error != B_OK && frames > 0)
+	if (error != B_OK && frames > 0) {
+		int64 resume = position + frames;
 		ReadSilence(buffer, frames);
+		// The silence stands in for the samples we did not decode. Leave
+		// the track on the next requested frame so the following read does
+		// not seek backwards and flush the bit reservoir.
+		if (error == B_TIMED_OUT)
+			fMediaTrack->SeekToFrame(&resume, 0);
+	}
 	return error;
 }
 

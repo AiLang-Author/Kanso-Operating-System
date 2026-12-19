@@ -20,6 +20,8 @@
 #include "DataExchange.h"
 #include "MediaDebug.h"
 
+#include <ReaderPlugin.h>
+
 
 PluginManager gPluginManager;
 
@@ -110,10 +112,16 @@ public:
 			fMedia->GetFlags(&fFlags);
 		else if (IsPosition())
 			fFlags = B_MEDIA_SEEKABLE;
+
+		// The reader is given this wrapper, not the mapped file. The
+		// playlist demuxer looks the path up on the object it reads.
+		if (const char* path = kanso_media_source_path(source))
+			kanso_media_note_source(this, path);
 	}
 
 	virtual	~BMediaIOWrapper()
 	{
+		kanso_media_note_source(this, NULL);
 		if (fDataIOAdapter != NULL)
 			delete fDataIOAdapter;
 	}

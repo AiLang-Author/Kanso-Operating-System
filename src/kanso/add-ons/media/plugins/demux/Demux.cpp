@@ -1,14 +1,17 @@
 #include "../common/ChunkFlag.h"
 #include "../common/CodecMap.h"
+#include "Playlist.h"
 
 extern "C" {
 #include <libavformat/avformat.h>
+#include <libavcodec/avcodec.h>
 }
 
 #include <ReaderPlugin.h>
 #include <WriterPlugin.h>
 
 #include <new>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -112,9 +115,84 @@ int64_t seek_packet(void* opaque, int64_t offset, int whence)
 	return pos;
 }
 
+// One file, one byte cursor per demuxer. Picture and audio used to share
+// a format context, so a video seek moved the next audio packet and the
+// MP3 bit reservoir no longer matched the frame.
+struct FileBytes {
+	BPositionIO* io;
+	off_t length;
+	std::mutex mu;
+};
+
+struct IoCursor {
+	FileBytes* file;
+	off_t pos;
+};
+
+int read_cursor(void* opaque, uint8_t* buf, int size)
+{
+	IoCursor* cursor = static_cast<IoCursor*>(opaque);
+	std::lock_guard<std::mutex> guard(cursor->file->mu);
+	if (cursor->pos < 0)
+		return AVERROR(EINVAL);
+	if (cursor->pos >= cursor->file->length)
+		return AVERROR_EOF;
+	size_t want = static_cast<size_t>(size);
+	off_t have = cursor->file->length - cursor->pos;
+	if (static_cast<off_t>(want) > have)
+		want = static_cast<size_t>(have);
+	ssize_t got = cursor->file->io->ReadAt(cursor->pos, buf, want);
+	if (got < 0)
+		return AVERROR(EIO);
+	if (got == 0)
+		return AVERROR_EOF;
+	cursor->pos += got;
+	return static_cast<int>(got);
+}
+
+int64_t seek_cursor(void* opaque, int64_t offset, int whence)
+{
+	IoCursor* cursor = static_cast<IoCursor*>(opaque);
+	std::lock_guard<std::mutex> guard(cursor->file->mu);
+	if ((whence & AVSEEK_SIZE) != 0)
+		return cursor->file->length;
+#ifdef AVSEEK_FORCE
+	whence &= ~AVSEEK_FORCE;
+#endif
+	off_t pos = cursor->pos;
+	if (whence == SEEK_SET)
+		pos = offset;
+	else if (whence == SEEK_CUR)
+		pos += offset;
+	else if (whence == SEEK_END)
+		pos = cursor->file->length + offset;
+	else
+		return AVERROR(EINVAL);
+	if (pos < 0)
+		return AVERROR(EINVAL);
+	cursor->pos = pos;
+	return pos;
+}
+
+AVIOContext* make_cursor_io(IoCursor* cursor)
+{
+	size_t alloc_size = 1024 * 1024;
+	uint8_t* buffer = static_cast<uint8_t*>(av_malloc(alloc_size));
+	if (buffer == NULL)
+		return NULL;
+	AVIOContext* ctx = avio_alloc_context(buffer, static_cast<int>(alloc_size),
+		0, cursor, read_cursor, NULL, seek_cursor);
+	if (ctx == NULL)
+		av_free(buffer);
+	return ctx;
+}
+
 AVIOContext* make_io(BPositionIO* io, int write_flag)
 {
-	size_t alloc_size = 32 * 1024;
+	// Playback reads. 32 KiB is one slice of a 1080p picture, so the
+	// demuxer waits on the file between slices. A 1 MiB fill stays
+	// inside the mapped readahead window. Writers stay small.
+	size_t alloc_size = write_flag ? 32 * 1024 : 1024 * 1024;
 	uint8_t* buffer = static_cast<uint8_t*>(av_malloc(alloc_size));
 	if (buffer == NULL)
 		return NULL;
@@ -134,6 +212,170 @@ void free_io(AVIOContext* ctx)
 		return;
 	av_freep(&ctx->buffer);
 	avio_context_free(&ctx);
+}
+
+// FFmpeg 4.4 does not know the 'ipcm' sample entry, so the audio stream
+// is published with codec id none and the player stays silent. The pcmC
+// child says the endianness. Bit 0 set means little-endian. Packets are
+// already raw samples; only the id the decoder is matched on has to change.
+uint32_t read_be32(const uint8_t* p)
+{
+	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8
+		| (uint32_t)p[3];
+}
+
+uint64_t read_be64(const uint8_t* p)
+{
+	return ((uint64_t)read_be32(p) << 32) | read_be32(p + 4);
+}
+
+bool tag_is(const uint8_t* p, char a, char b, char c, char d)
+{
+	return p[0] == (uint8_t)a && p[1] == (uint8_t)b && p[2] == (uint8_t)c
+		&& p[3] == (uint8_t)d;
+}
+
+struct BoxHead {
+	uint64_t size;
+	uint32_t header;
+	uint8_t type[4];
+};
+
+bool read_box(BPositionIO* io, off_t at, off_t end, BoxHead* box)
+{
+	uint8_t buf[8];
+	if (at < 0 || at + 8 > end)
+		return false;
+	if (io->ReadAt(at, buf, 8) != 8)
+		return false;
+	uint32_t size32 = read_be32(buf);
+	memcpy(box->type, buf + 4, 4);
+	if (size32 == 1) {
+		if (at + 16 > end || io->ReadAt(at + 8, buf, 8) != 8)
+			return false;
+		uint64_t large = read_be64(buf);
+		if (large < 16)
+			return false;
+		box->size = large;
+		box->header = 16;
+	} else if (size32 == 0) {
+		box->size = (uint64_t)(end - at);
+		box->header = 8;
+	} else if (size32 < 8) {
+		return false;
+	} else {
+		box->size = size32;
+		box->header = 8;
+	}
+	if (box->size > (uint64_t)(end - at))
+		return false;
+	return true;
+}
+
+bool box_is(const uint8_t* type, char a, char b, char c, char d)
+{
+	return tag_is(type, a, b, c, d);
+}
+
+bool is_mp4_container(const uint8_t* type)
+{
+	return box_is(type, 'm', 'o', 'o', 'v') || box_is(type, 't', 'r', 'a', 'k')
+		|| box_is(type, 'm', 'd', 'i', 'a') || box_is(type, 'm', 'i', 'n', 'f')
+		|| box_is(type, 's', 't', 'b', 'l');
+}
+
+bool pcmC_in_entry(BPositionIO* io, off_t entry, off_t entry_end,
+	int* flags, int* bits)
+{
+	// AudioSampleEntry fixed fields end 36 bytes after the box start.
+	off_t at = entry + 36;
+	if (at > entry_end)
+		return false;
+	while (at + 8 <= entry_end) {
+		BoxHead box;
+		if (!read_box(io, at, entry_end, &box))
+			return false;
+		if (box_is(box.type, 'p', 'c', 'm', 'C') && box.size >= 14) {
+			uint8_t body[6];
+			if (io->ReadAt(at + (off_t)box.header, body, 6) == 6
+				&& body[0] == 0 && body[1] == 0 && body[2] == 0 && body[3] == 0) {
+				*flags = body[4];
+				*bits = body[5];
+				return true;
+			}
+		}
+		at += (off_t)box.size;
+	}
+	return false;
+}
+
+bool pcmC_in_stsd(BPositionIO* io, off_t payload, off_t box_end,
+	int* flags, int* bits)
+{
+	off_t at = payload + 8;
+	if (at > box_end)
+		return false;
+	while (at + 8 <= box_end) {
+		BoxHead entry;
+		if (!read_box(io, at, box_end, &entry))
+			return false;
+		if (box_is(entry.type, 'i', 'p', 'c', 'm')) {
+			off_t entry_end = at + (off_t)entry.size;
+			if (pcmC_in_entry(io, at, entry_end, flags, bits))
+				return true;
+		}
+		at += (off_t)entry.size;
+	}
+	return false;
+}
+
+bool find_ipcm_pcmc(BPositionIO* io, off_t begin, off_t end, int depth,
+	int* flags, int* bits)
+{
+	if (depth > 8 || io == NULL)
+		return false;
+	off_t at = begin;
+	while (at + 8 <= end) {
+		BoxHead box;
+		if (!read_box(io, at, end, &box))
+			return false;
+		off_t payload = at + (off_t)box.header;
+		off_t box_end = at + (off_t)box.size;
+		if (box_is(box.type, 's', 't', 's', 'd')) {
+			if (pcmC_in_stsd(io, payload, box_end, flags, bits))
+				return true;
+		} else if (is_mp4_container(box.type)) {
+			if (find_ipcm_pcmc(io, payload, box_end, depth + 1, flags, bits))
+				return true;
+		}
+		at = box_end;
+	}
+	return false;
+}
+
+AVCodecID ipcm_codec(int format_flags, int bits, int* sample_fmt)
+{
+	bool le = (format_flags & 1) != 0;
+	AVCodecID id = AV_CODEC_ID_NONE;
+	*sample_fmt = AV_SAMPLE_FMT_NONE;
+	if (bits == 16) {
+		id = le ? AV_CODEC_ID_PCM_S16LE : AV_CODEC_ID_PCM_S16BE;
+		*sample_fmt = AV_SAMPLE_FMT_S16;
+	} else if (bits == 24 && le) {
+		id = AV_CODEC_ID_PCM_S24LE;
+		*sample_fmt = AV_SAMPLE_FMT_S32;
+	} else if (bits == 32 && le) {
+		id = AV_CODEC_ID_PCM_S32LE;
+		*sample_fmt = AV_SAMPLE_FMT_S32;
+	}
+	if (id == AV_CODEC_ID_NONE || avcodec_find_decoder(id) == NULL) {
+		fprintf(stderr, "kanso demux: ipcm %d-bit %s has no decoder\n",
+			bits, le ? "le" : "be");
+		return AV_CODEC_ID_NONE;
+	}
+	fprintf(stderr, "kanso demux: ipcm %d-bit %s as %s\n",
+		bits, le ? "le" : "be", avcodec_get_name(id));
+	return id;
 }
 
 struct Queued {
@@ -159,16 +401,20 @@ struct Stream {
 	std::vector<uint8_t> extra;
 	std::deque<Queued> queue;
 	Queued last;
+	// Own demuxer. Seeking this track must not move another track's packet.
+	AVFormatContext* fmt;
+	AVIOContext* avio;
+	IoCursor* cursor;
+	AVPacket* packet;
 };
 
 class DemuxReader : public Reader {
 public:
 	DemuxReader()
-		:
-		fmt(NULL),
-		avio(NULL),
-		packet(NULL)
 	{
+		file.io = NULL;
+		file.length = 0;
+		playlist_io = NULL;
 		short_name[0] = '\0';
 		pretty_name[0] = '\0';
 		mime[0] = '\0';
@@ -240,8 +486,8 @@ public:
 			return B_BAD_INDEX;
 		int64_t dur_us = stream->duration > 0
 			? to_us(stream->duration, stream->tb) : 0;
-		if (dur_us <= 0 && fmt != NULL && fmt->duration > 0)
-			dur_us = fmt->duration;
+		if (dur_us <= 0 && stream->fmt != NULL && stream->fmt->duration > 0)
+			dur_us = stream->fmt->duration;
 		*duration = dur_us;
 		// MP4 nb_frames counts codec packets. For AAC that is one packet
 		// per 1024 samples, so using it as CountFrames() ends the track
@@ -288,7 +534,7 @@ public:
 	{
 		std::lock_guard<std::mutex> guard(lock);
 		Stream* stream = stream_at(cookie);
-		if (stream == NULL || fmt == NULL)
+		if (stream == NULL || stream->fmt == NULL)
 			return B_BAD_INDEX;
 		int64_t ts = 0;
 		if ((flags & B_MEDIA_SEEK_TO_FRAME) != 0 && frame != NULL) {
@@ -299,12 +545,24 @@ public:
 					stream->tb);
 		} else if ((flags & B_MEDIA_SEEK_TO_TIME) != 0 && time != NULL) {
 			ts = us_to_ts(*time, stream->tb);
+			// A time seek used to leave the frame at 0. The supplier then
+			// seeks again on the next read because that is not the clock.
+			if (frame != NULL) {
+				if (!stream->video && stream->rate > 0) {
+					*frame = static_cast<int64_t>(
+						(static_cast<__int128>(*time) * stream->rate) / 1000000);
+				} else if (stream->fps.num > 0 && stream->fps.den > 0) {
+					*frame = static_cast<int64_t>(
+						(static_cast<__int128>(*time) * stream->fps.num)
+						/ (static_cast<__int128>(stream->fps.den) * 1000000));
+				}
+			}
 		} else {
 			return B_BAD_VALUE;
 		}
-		int err = av_seek_frame(fmt, stream->ffindex, ts, AVSEEK_FLAG_BACKWARD);
-		for (size_t i = 0; i < streams.size(); i++)
-			streams[i].queue.clear();
+		int err = av_seek_frame(stream->fmt, stream->ffindex, ts,
+			AVSEEK_FLAG_BACKWARD);
+		stream->queue.clear();
 		if (err < 0) {
 			log_av("seek", err);
 			return B_ERROR;
@@ -330,38 +588,32 @@ public:
 	{
 		std::lock_guard<std::mutex> guard(lock);
 		Stream* stream = stream_at(cookie);
-		if (stream == NULL || fmt == NULL || packet == NULL)
+		if (stream == NULL || stream->fmt == NULL || stream->packet == NULL)
 			return B_BAD_INDEX;
 		while (stream->queue.empty()) {
-			int err = av_read_frame(fmt, packet);
+			int err = av_read_frame(stream->fmt, stream->packet);
 			if (err == AVERROR_EOF)
 				return B_LAST_BUFFER_ERROR;
 			if (err < 0) {
 				log_av("read", err);
 				return B_ERROR;
 			}
-			int which = -1;
-			for (size_t i = 0; i < streams.size(); i++) {
-				if (streams[i].ffindex == packet->stream_index) {
-					which = static_cast<int>(i);
-					break;
-				}
-			}
-			if (which >= 0) {
-				if (streams[which].queue.size() > 4096) {
-					av_packet_unref(packet);
+			if (stream->packet->stream_index == stream->ffindex) {
+				if (stream->queue.size() > 4096) {
+					av_packet_unref(stream->packet);
 					return B_ERROR;
 				}
 				Queued item;
-				if (packet->size > 0 && packet->data != NULL) {
-					item.bytes.assign(packet->data, packet->data + packet->size);
+				if (stream->packet->size > 0 && stream->packet->data != NULL) {
+					item.bytes.assign(stream->packet->data,
+						stream->packet->data + stream->packet->size);
 				}
-				item.pts = packet->pts;
-				item.key = (packet->flags & AV_PKT_FLAG_KEY) != 0;
-				item.pos = packet->pos;
-				streams[which].queue.push_back(std::move(item));
+				item.pts = stream->packet->pts;
+				item.key = (stream->packet->flags & AV_PKT_FLAG_KEY) != 0;
+				item.pos = stream->packet->pos;
+				stream->queue.push_back(std::move(item));
 			}
-			av_packet_unref(packet);
+			av_packet_unref(stream->packet);
 		}
 		stream->last = std::move(stream->queue.front());
 		stream->queue.pop_front();
@@ -411,37 +663,150 @@ private:
 		io->Seek(0, SEEK_SET);
 		if (magic_n == 4 && memcmp(magic, ".snd", 4) == 0)
 			return B_ERROR;
-		avio = make_io(io, 0);
-		if (avio == NULL)
+		// A playlist is not a container libavformat can open. Join the
+		// local segments into one byte stream and demux that. The file
+		// cursor above stays the per-stream cursor; only its bytes change.
+		status_t playlist_error = B_OK;
+		BPositionIO* joined = kanso_open_playlist(io,
+			kanso_media_source_path(io), &playlist_error);
+		if (playlist_error != B_OK)
+			return playlist_error;
+		if (joined != NULL) {
+			playlist_io = joined;
+			io = joined;
+		}
+		file.io = io;
+		off_t length = 0;
+		if (io->GetSize(&length) != B_OK || length < 0)
+			return B_ERROR;
+		file.length = length;
+
+		AVFormatContext* probe = NULL;
+		AVIOContext* probeIo = NULL;
+		IoCursor* probeCursor = NULL;
+		status_t opened = open_context(&probe, &probeIo, &probeCursor);
+		if (opened != B_OK)
+			return opened;
+		name_container(probe);
+		collect_streams(probe);
+		if (streams.empty()) {
+			release_context(probe, probeIo, probeCursor);
+			return B_ERROR;
+		}
+		if (!attach_context(0, probe, probeIo, probeCursor))
 			return B_NO_MEMORY;
-		fmt = avformat_alloc_context();
-		if (fmt == NULL)
+		for (size_t i = 1; i < streams.size(); i++) {
+			AVFormatContext* extra = NULL;
+			AVIOContext* extraIo = NULL;
+			IoCursor* extraCursor = NULL;
+			opened = open_context(&extra, &extraIo, &extraCursor);
+			if (opened != B_OK)
+				return opened;
+			if (!attach_context(i, extra, extraIo, extraCursor))
+				return B_NO_MEMORY;
+		}
+		return B_OK;
+	}
+
+	status_t open_context(AVFormatContext** out, AVIOContext** outIo,
+		IoCursor** outCursor)
+	{
+		*out = NULL;
+		*outIo = NULL;
+		*outCursor = NULL;
+		IoCursor* cursor = new(std::nothrow) IoCursor;
+		if (cursor == NULL)
 			return B_NO_MEMORY;
-		fmt->pb = avio;
+		cursor->file = &file;
+		cursor->pos = 0;
+		AVIOContext* io = make_cursor_io(cursor);
+		if (io == NULL) {
+			delete cursor;
+			return B_NO_MEMORY;
+		}
+		AVFormatContext* fmt = avformat_alloc_context();
+		if (fmt == NULL) {
+			free_io(io);
+			delete cursor;
+			return B_NO_MEMORY;
+		}
+		fmt->pb = io;
 		fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
 		int err = avformat_open_input(&fmt, NULL, NULL, NULL);
 		if (err < 0) {
-			fmt = NULL;
 			log_av("open", err);
+			free_io(io);
+			delete cursor;
 			return B_ERROR;
 		}
 		err = avformat_find_stream_info(fmt, NULL);
 		if (err < 0) {
 			log_av("stream info", err);
+			AVIOContext* pb = fmt->pb;
+			fmt->pb = NULL;
+			avformat_close_input(&fmt);
+			free_io(pb);
+			delete cursor;
 			return B_ERROR;
 		}
 		avformat_seek_file(fmt, -1, INT64_MIN, 0, INT64_MAX, 0);
-		packet = av_packet_alloc();
-		if (packet == NULL)
-			return B_NO_MEMORY;
-		collect_streams();
-		name_container();
+		*out = fmt;
+		*outIo = io;
+		*outCursor = cursor;
 		return B_OK;
 	}
 
-	void collect_streams()
+	void release_context(AVFormatContext* fmt, AVIOContext* io, IoCursor* cursor)
+	{
+		if (fmt != NULL) {
+			AVIOContext* pb = fmt->pb;
+			fmt->pb = NULL;
+			avformat_close_input(&fmt);
+			if (pb != NULL && pb != io)
+				free_io(pb);
+		}
+		free_io(io);
+		delete cursor;
+	}
+
+	bool attach_context(size_t index, AVFormatContext* fmt, AVIOContext* io,
+		IoCursor* cursor)
+	{
+		AVPacket* packet = av_packet_alloc();
+		if (packet == NULL) {
+			release_context(fmt, io, cursor);
+			return false;
+		}
+		Stream& stream = streams[index];
+		stream.fmt = fmt;
+		stream.avio = io;
+		stream.cursor = cursor;
+		stream.packet = packet;
+		return true;
+	}
+
+	void collect_streams(AVFormatContext* fmt)
 	{
 		streams.clear();
+		int ipcm_flags = 0;
+		int ipcm_bits = 0;
+		int ipcm_fmt = AV_SAMPLE_FMT_NONE;
+		AVCodecID ipcm_id = AV_CODEC_ID_NONE;
+		bool need_ipcm = false;
+		for (unsigned i = 0; i < fmt->nb_streams; i++) {
+			AVCodecParameters* par = fmt->streams[i]->codecpar;
+			if (par->codec_type == AVMEDIA_TYPE_AUDIO
+				&& par->codec_id == AV_CODEC_ID_NONE
+				&& par->codec_tag == MKTAG('i', 'p', 'c', 'm'))
+				need_ipcm = true;
+		}
+		if (need_ipcm && file.io != NULL && file.length > 0
+			&& find_ipcm_pcmc(file.io, 0, file.length, 0, &ipcm_flags,
+				&ipcm_bits))
+			ipcm_id = ipcm_codec(ipcm_flags, ipcm_bits, &ipcm_fmt);
+		else if (need_ipcm)
+			fprintf(stderr, "kanso demux: ipcm sample entry has no pcmC box\n");
+
 		for (unsigned i = 0; i < fmt->nb_streams; i++) {
 			AVStream* st = fmt->streams[i];
 			AVCodecParameters* par = st->codecpar;
@@ -455,6 +820,14 @@ private:
 			stream.ffindex = static_cast<int>(i);
 			stream.video = par->codec_type == AVMEDIA_TYPE_VIDEO;
 			stream.codec_id = par->codec_id;
+			if (!stream.video && par->codec_id == AV_CODEC_ID_NONE
+				&& par->codec_tag == MKTAG('i', 'p', 'c', 'm')
+				&& ipcm_id != AV_CODEC_ID_NONE) {
+				// Leave the format context alone. Its packets are already
+				// the raw samples; a new id would not change the slice.
+				stream.codec_id = ipcm_id;
+				par->format = ipcm_fmt;
+			}
 			stream.rate = par->sample_rate;
 			stream.channels = channel_count(par);
 			stream.width = par->width;
@@ -470,11 +843,15 @@ private:
 				stream.extra.assign(par->extradata,
 					par->extradata + par->extradata_size);
 			}
+			stream.fmt = NULL;
+			stream.avio = NULL;
+			stream.cursor = NULL;
+			stream.packet = NULL;
 			streams.push_back(std::move(stream));
 		}
 	}
 
-	void name_container()
+	void name_container(AVFormatContext* fmt)
 	{
 		const char* name = fmt->iformat != NULL ? fmt->iformat->name : "";
 		snprintf(short_name, sizeof(short_name), "media");
@@ -506,26 +883,25 @@ private:
 
 	void close_input()
 	{
-		if (packet != NULL)
-			av_packet_free(&packet);
-		if (fmt != NULL) {
-			AVIOContext* pb = fmt->pb;
-			fmt->pb = NULL;
-			avformat_free_context(fmt);
-			fmt = NULL;
-			if (pb == avio)
-				avio = NULL;
-			free_io(pb);
+		for (size_t i = 0; i < streams.size(); i++) {
+			Stream& stream = streams[i];
+			if (stream.packet != NULL)
+				av_packet_free(&stream.packet);
+			release_context(stream.fmt, stream.avio, stream.cursor);
+			stream.fmt = NULL;
+			stream.avio = NULL;
+			stream.cursor = NULL;
 		}
-		free_io(avio);
-		avio = NULL;
 		streams.clear();
+		file.io = NULL;
+		file.length = 0;
+		delete playlist_io;
+		playlist_io = NULL;
 	}
 
 	std::mutex lock;
-	AVFormatContext* fmt;
-	AVIOContext* avio;
-	AVPacket* packet;
+	FileBytes file;
+	BPositionIO* playlist_io;
 	std::vector<Stream> streams;
 	char short_name[32];
 	char pretty_name[64];
