@@ -411,6 +411,8 @@ run_pg(const char *conninfo)
 	write_text(tab, "Applications\tStyledEdit\t/usr/bin/StyledEdit\n");
 	if (setenv("KANSO_APPLIST", tab.c_str(), 1) != 0)
 		die("setenv");
+	if (setenv("KANSO_PROG_ROOT", work.c_str(), 1) != 0)
+		die("prog root");
 
 	PGconn *conn = PQconnectdb(conninfo);
 	if (PQstatus(conn) != CONNECTION_OK) {
@@ -452,7 +454,7 @@ run_pg(const char *conninfo)
 		"binary_path");
 	check(q1(conn, "SELECT installed_by FROM packages WHERE name='stylededit'") == "system",
 		"installed_by");
-	check(q1(conn, "SELECT file_count::text FROM packages WHERE name='stylededit'") == "3",
+	check(q1(conn, "SELECT file_count::text FROM packages WHERE name='stylededit'") == "4",
 		"file_count");
 	check(q1(conn, "SELECT trust FROM packages WHERE name='stylededit'") == "unsigned",
 		"trust");
@@ -467,6 +469,19 @@ run_pg(const char *conninfo)
 		"applet");
 	check(q1(conn, "SELECT count(*)::text FROM applications WHERE section='Applications' AND name='StyledEdit'") == "0",
 		"no tab overwrite");
+	check(read_text(work + "/usr/bin/StyledEdit") == "stylededit\n", "disk bin");
+	{
+		struct stat dst;
+		check(lstat((work + "/usr/lib/kanso/apps/StyledEdit.so").c_str(), &dst) == 0
+			&& S_ISREG(dst.st_mode), "disk module");
+		check(lstat((work + "/usr/share/kanso/apps/StyledEdit").c_str(), &dst) == 0
+			&& S_ISLNK(dst.st_mode), "disk menu link");
+		check(lstat((work + "/usr/share/kanso/deskbar/menu/Applications/StyledEdit").c_str(), &dst) == 0
+			&& S_ISLNK(dst.st_mode), "disk deskbar link");
+		check((dst.st_mode & 07000) == 0, "disk not setuid");
+	}
+	check(q1(conn, "SELECT link_target FROM package_manifest WHERE package_name='stylededit' AND path='/usr/share/kanso/deskbar/menu/Applications/StyledEdit'") == "../../../apps/StyledEdit",
+		"deskbar manifest link");
 	check(q1(conn, "SELECT count(*)::text FROM package_resolvables WHERE package_name='stylededit'") == "2",
 		"resolvable count");
 	check(q1(conn, "SELECT scope || ' ' || kind || ' ' || name || ' ' || op || ' ' || version FROM package_resolvables WHERE package_name='stylededit' AND kind='provides'") == "system provides stylededit = 1.0.0",
@@ -491,6 +506,16 @@ run_pg(const char *conninfo)
 		"deactivate");
 	check(read_text(tab).find("StyledEdit") == std::string::npos,
 		"tab line gone");
+	{
+		struct stat dst;
+		check(lstat((work + "/usr/bin/StyledEdit").c_str(), &dst) != 0,
+			"disk bin gone");
+		check(lstat((work + "/usr/share/kanso/deskbar/menu/Applications/StyledEdit").c_str(), &dst) != 0,
+			"deskbar link gone");
+		check(lstat((work + "/usr/share/kanso/deskbar/menu/Applications/SideTool").c_str(), &dst) == 0
+			&& S_ISLNK(dst.st_mode), "sidetool deskbar stayed");
+		check(read_text(work + "/usr/bin/SideTool") == "side\n", "sidetool stayed");
+	}
 	check(q1(conn, "SELECT count(*)::text FROM applications WHERE name='StyledEdit'") == "0",
 		"stylededit menu");
 	check(q1(conn, "SELECT permissions::text FROM files WHERE name='bin' AND parent_id=(SELECT id FROM files WHERE name='usr' AND parent_id=1)") == "448",
@@ -541,6 +566,11 @@ run_pg(const char *conninfo)
 		"sidetool menu");
 	check(read_text(tab).find("SideTool") == std::string::npos,
 		"sidetool not in tab");
+	{
+		struct stat dst;
+		check(lstat((work + "/usr/bin/SideTool").c_str(), &dst) != 0,
+			"sidetool disk gone");
+	}
 
 	std::string cli_stage = work + "/clitool-stage";
 	mkdir1(cli_stage);
@@ -614,6 +644,119 @@ run_pg(const char *conninfo)
 	kpac_close(cli2);
 	kpac_close(other);
 	kpac_close(cli);
+
+	write_text(work + "/usr/bin/Workspaces", "spaces\n");
+	must_chmod(work + "/usr/bin/Workspaces", 0755);
+	write_text(work + "/usr/bin/Tracker", "tracker\n");
+	must_chmod(work + "/usr/bin/Tracker", 0755);
+	write_text(tab,
+		"Applications\tWorkspaces\t/usr/bin/Workspaces\n"
+		"Applications\tTracker\t/usr/bin/Tracker\n"
+		"Applications\tApp Store\t/usr/bin/Depot\n");
+	expect_st(kpac_seed_image_apps(conn), KPAC_OK, "seed");
+	check(q1(conn, "SELECT installed::text FROM packages WHERE name='workspaces'") == "t"
+		|| q1(conn, "SELECT installed::text FROM packages WHERE name='workspaces'") == "true",
+		"workspaces seeded");
+	check(q1(conn, "SELECT path FROM package_manifest WHERE package_name='workspaces' AND path='/usr/bin/Workspaces'") == "/usr/bin/Workspaces",
+		"workspaces manifest");
+	check(q1(conn, "SELECT path FROM applets WHERE package='workspaces'") == "/usr/bin/Workspaces",
+		"workspaces applet");
+	check(q1(conn, "SELECT count(*)::text FROM packages WHERE name='tracker'") == "0",
+		"tracker not seeded");
+	check(q1(conn, "SELECT count(*)::text FROM packages WHERE name='depot'") == "0",
+		"depot not seeded");
+	exec_ok(conn, "INSERT INTO packages (name, display_name, installed, installed_by) VALUES ('tracker', 'Tracker', true, 'system')");
+	expect_st(kpac_deactivate(conn, "tracker", blobs.c_str()), KPAC_ERR_META,
+		"tracker stays");
+	check(read_text(work + "/usr/bin/Tracker") == "tracker\n", "tracker file");
+	expect_st(kpac_deactivate(conn, "workspaces", blobs.c_str()), KPAC_OK,
+		"workspaces off");
+	{
+		struct stat dst;
+		check(lstat((work + "/usr/bin/Workspaces").c_str(), &dst) != 0,
+			"workspaces gone");
+	}
+	check(read_text(tab).find("Workspaces") == std::string::npos, "workspaces tab");
+	expect_st(kpac_seed_image_apps(conn), KPAC_OK, "seed again");
+	check(q1(conn, "SELECT installed::text FROM packages WHERE name='workspaces'") == "f"
+		|| q1(conn, "SELECT installed::text FROM packages WHERE name='workspaces'") == "false",
+		"removed stays removed");
+
+	std::string eng = work + "/engine-stage";
+	mkdir1(eng);
+	add_dir(eng, "usr");
+	add_dir(eng, "usr/bin");
+	add_dir(eng, "usr/lib");
+	add_dir(eng, "usr/lib/iceweasel");
+	write_text(eng + "/usr/bin/Iceweasel", "iw\n");
+	must_chmod(eng + "/usr/bin/Iceweasel", 0755);
+	write_text(eng + "/usr/lib/iceweasel/iceweasel", "engine\n");
+	must_chmod(eng + "/usr/lib/iceweasel/iceweasel", 0755);
+	std::string eng_meta;
+	eng_meta += "name iceweasel\nversion 153.5.1\narchitecture x86_64\nsummary Iceweasel\n";
+	eng_meta += "provides iceweasel = 153.5.1\nrequires kanso_base >= 2026.4\n";
+	eng_meta += "net yes\n";
+	eng_meta += "applet\tApplications\tIceweasel\t/usr/bin/Iceweasel\n";
+	kpac *iw = make_pkg(work, "engine", eng_meta);
+	expect_st(kpac_activate(conn, iw, &opt), KPAC_OK, "iceweasel");
+	check(read_text(work + "/usr/lib/iceweasel/iceweasel") == "engine\n", "engine file");
+	expect_st(kpac_deactivate(conn, "iceweasel", blobs.c_str()), KPAC_OK, "iceweasel off");
+	{
+		struct stat dst;
+		check(lstat((work + "/usr/lib/iceweasel/iceweasel").c_str(), &dst) != 0,
+			"engine file gone");
+		check(lstat((work + "/usr/lib/iceweasel").c_str(), &dst) != 0,
+			"engine dir gone");
+		check(lstat((work + "/usr/bin/Iceweasel").c_str(), &dst) != 0,
+			"launcher gone");
+	}
+
+	std::string hdr = work + "/headers-stage";
+	mkdir1(hdr);
+	add_dir(hdr, "usr");
+	add_dir(hdr, "usr/include");
+	add_dir(hdr, "usr/include/kanso");
+	write_text(hdr + "/usr/include/kanso/hello.h", "nope\n");
+	add_dir(hdr, "usr/lib");
+	write_text(hdr + "/usr/lib/libc.so", "nope\n");
+	std::string hdr_meta;
+	hdr_meta += "name headers\nversion 1.0.0\narchitecture x86_64\nsummary Headers\n";
+	hdr_meta += "provides headers = 1.0.0\nrequires kanso_base >= 2026.4\n";
+	kpac *headers = make_pkg(work, "headers", hdr_meta);
+	expect_st(kpac_activate(conn, headers, &opt), KPAC_OK, "headers");
+	{
+		struct stat dst;
+		check(lstat((work + "/usr/include/kanso/hello.h").c_str(), &dst) != 0,
+			"app cannot write headers");
+		check(lstat((work + "/usr/lib/libc.so").c_str(), &dst) != 0,
+			"app cannot write libc.so");
+	}
+	expect_st(kpac_deactivate(conn, "headers", blobs.c_str()), KPAC_OK, "headers off");
+	std::string sdk_stage = work + "/sdk-stage";
+	mkdir1(sdk_stage);
+	add_dir(sdk_stage, "usr");
+	add_dir(sdk_stage, "usr/include");
+	add_dir(sdk_stage, "usr/include/kanso");
+	write_text(sdk_stage + "/usr/include/kanso/hello.h", "yes\n");
+	add_dir(sdk_stage, "usr/lib");
+	write_text(sdk_stage + "/usr/lib/libc.so", "GROUP ( /lib64/libc.so.6 )\n");
+	std::string sdk_meta;
+	sdk_meta += "name kanso-sdk\nversion 1.0.0\narchitecture x86_64\nsummary Kanso SDK\n";
+	sdk_meta += "provides kanso-sdk = 1.0.0\nrequires kanso_base >= 2026.4\n";
+	kpac *sdk = make_pkg(work, "sdk", sdk_meta);
+	expect_st(kpac_activate(conn, sdk, &opt), KPAC_OK, "sdk");
+	check(read_text(work + "/usr/include/kanso/hello.h") == "yes\n", "sdk header");
+	check(read_text(work + "/usr/lib/libc.so") == "GROUP ( /lib64/libc.so.6 )\n",
+		"sdk libc.so");
+	expect_st(kpac_deactivate(conn, "kanso-sdk", blobs.c_str()), KPAC_OK, "sdk off");
+	{
+		struct stat dst;
+		check(lstat((work + "/usr/include/kanso/hello.h").c_str(), &dst) != 0,
+			"sdk header gone");
+	}
+	kpac_close(sdk);
+	kpac_close(headers);
+	kpac_close(iw);
 
 	kpac_close(boom);
 	kpac_close(side);

@@ -26,6 +26,13 @@ kpac_status kpac_activate(PGconn *conn, const kpac *pkg,
 kpac_status kpac_deactivate(PGconn *conn, const char *package_name,
 	const char *blob_dir);
 
+/* Record the Deskbar programs that ship on the image as installed
+   packages, so uninstall can remove the program, its menu line, and
+   its engine. Deskbar, Tracker, the App Store, DriveSetup, and the
+   Installer stay built in. A row that already has kpac_path, or that
+   was uninstalled, is left alone. */
+kpac_status kpac_seed_image_apps(PGconn *conn);
+
 #ifdef __cplusplus
 }
 #endif

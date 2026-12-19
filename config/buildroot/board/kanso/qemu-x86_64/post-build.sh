@@ -207,3 +207,11 @@ else
 		"gen_salt will fail on the guest" >&2
 	exit 1
 fi
+
+# User binutils belong to the kanso-sdk package. The dynamic linker
+# stays at /lib/ld-linux-x86-64.so.2. The lean image has no gcc, so
+# this is outside the SDK restore block above.
+for tool in addr2line ar as c++filt elfedit gprof ld ld.bfd nm \
+	objcopy objdump ranlib readelf size strings strip; do
+	rm -f "$TARGET_DIR/usr/bin/$tool"
+done

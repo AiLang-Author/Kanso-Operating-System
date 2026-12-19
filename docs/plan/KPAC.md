@@ -167,7 +167,7 @@ Measured 2026-12-14:
 
 ShowImage's dynamic module is already over the `FileTreeServe` cap of 1,048,576. The socket cannot be the install path even before any static-kit build. The ~5 MB figures in `PORTS_DESIGN.md` are a static-kit experiment. Static kits are not this project.
 
-The StyledEdit KPac has exactly 11 TOC entries: the 8 shared-prefix directories listed in the worked example, 2 regular files, and 1 symlink. Of those, 3 are package-owned nodes (the two files and the symlink). The icon is an attribute on the executable, not an extra member. The hard cap remains 4096 TOC entries. That cap is a bound on a corrupt count. It is not an estimate of a normal package.
+The StyledEdit KPac has exactly 11 TOC entries: the 8 shared-prefix directories listed in the worked example, 2 regular files, and 1 symlink. Of those, 3 are package-owned nodes (the two files and the symlink). The icon is an attribute on the executable, not an extra member. The hard cap is 32768 TOC entries. Iceweasel and Mail Hound need about 8700, directories included. That cap is a bound on a corrupt count. It is not an estimate of a normal package.
 
 Buildroot already builds zlib, zstd, and OpenSSL for the image (`config/buildroot/package/kanso/kanso.mk` lines 63–64: `icu zlib zstd openssl ...`). `libkpac` links `libzstd` and `libcrypto`. It does not use `ZstdCompressionAlgorithm` in the support kit: that file compiles its zstd calls only under `ZSTD_ENABLED`, and no CMake file in this tree defines that macro.
 
@@ -500,7 +500,7 @@ A reader rejects the file before allocating the payload when any limit is exceed
 
 | Item | Maximum |
 |---|---|
-| `toc_count` | 4096 |
+| `toc_count` | 32768 |
 | `resolvable_count` | 256 |
 | `applet_count` | 64 |
 | attributes on one member | 64 |
@@ -513,7 +513,7 @@ A reader rejects the file before allocating the payload when any limit is exceed
 | sum of `raw_size` | 1 GiB |
 | container file size | 1280 MiB |
 
-4096 is the hard cap. The StyledEdit package is 11 TOC entries, 3 of them owned. The cap is not a description of that package.
+32768 is the hard cap. The StyledEdit package is 11 TOC entries, 3 of them owned. Iceweasel and Mail Hound are about 8700. The cap is not a description of those packages.
 
 #### What a KPac does not contain
 

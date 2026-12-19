@@ -238,6 +238,9 @@ serve(int conn)
 		send_status(conn, 2);
 		return;
 	}
+	static int seeded = 0;
+	if (!seeded && kpac_seed_image_apps(db) == KPAC_OK)
+		seeded = 1;
 	if (op == KPAC_OP_LIST) {
 		int listed = send_installed(conn, db);
 		PQfinish(db);

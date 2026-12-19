@@ -108,7 +108,7 @@ Function.AppList_Insert {
         Array.Push(fmts, 0)
         Array.Push(fmts, 0)
         Array.Push(fmts, 1)
-        sql = "INSERT INTO applications (section, name, path, signature, icon, origin) VALUES ($1, $2, $3, $4, $5, 'system') ON CONFLICT (section, name) DO UPDATE SET path = $3, signature = $4, icon = $5, origin = 'system'"
+        sql = "INSERT INTO applications (section, name, path, signature, icon, origin) VALUES ($1, $2, $3, $4, $5, 'system') ON CONFLICT (section, name) DO UPDATE SET path = $3, signature = $4, icon = $5"
         r = PG_QueryParams(conn, sql, 5, vals, lens, fmts)
         Array.Destroy(vals)
         Array.Destroy(lens)

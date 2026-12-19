@@ -14,7 +14,9 @@ static const uint64_t kKpacHeaderSize = 176;
 static const uint64_t kKpacMaxFile = 1280ull * 1024ull * 1024ull;
 static const uint64_t kKpacMaxRaw = 256ull * 1024ull * 1024ull;
 static const uint64_t kKpacMaxRawSum = 1024ull * 1024ull * 1024ull;
-static const uint32_t kKpacMaxToc = 4096;
+/* Iceweasel and Mail Hound are about 8700 TOC entries, directories
+   included. 32768 is still a bound on a corrupt count. */
+static const uint32_t kKpacMaxToc = 32768;
 static const uint32_t kKpacMaxResolvable = 256;
 static const uint32_t kKpacMaxApplet = 64;
 static const uint32_t kKpacMaxAttr = 64;

@@ -2,6 +2,7 @@
 
 #include "../kpac_internal.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -12,8 +13,10 @@
 
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <new>
 #include <string>
+#include <utility>
 #include <vector>
 
 /* rename(2) replaces a blob that is already at the final name.
@@ -923,6 +926,17 @@ cli_retired_names(PGconn *conn, const char *package,
 	return KPAC_OK;
 }
 
+struct ProgFile {
+	std::string tmp;
+	std::string final_path;
+};
+static bool core_package(const std::string &name);
+static bool core_exec_path(const std::string &path);
+static kpac_status stage_one(const kpac *pkg, const KpacMember &m,
+	const std::vector<uint8_t> *raw, Attempt &attempt,
+	std::vector<ProgFile> *out);
+static kpac_status publish_programs(const std::vector<ProgFile> &files);
+
 static kpac_status
 activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 {
@@ -956,6 +970,16 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 		if (st != KPAC_OK)
 			return st;
 	}
+	if (core_package(pkg->name))
+		return KPAC_ERR_META;
+	for (size_t i = 0; i < pkg->members.size(); i++) {
+		if (core_exec_path(std::string("/") + pkg->members[i].path))
+			return KPAC_ERR_META;
+	}
+	for (size_t i = 0; i < pkg->applets.size(); i++) {
+		if (core_exec_path(pkg->applets[i].exec_path))
+			return KPAC_ERR_META;
+	}
 
 	const char *name_vals[1] = { pkg->name.c_str() };
 
@@ -974,6 +998,7 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 	Attempt attempt(conn);
 	std::vector<std::string> uuids(pkg->members.size());
 	std::vector<std::string> blob_paths(pkg->members.size());
+	std::vector<ProgFile> programs;
 	for (size_t i = 0; i < pkg->members.size(); i++) {
 		const KpacMember &m = pkg->members[i];
 		if (m.kind != 2)
@@ -992,6 +1017,59 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 			|| stbuf.st_size < 0
 			|| (uint64_t)stbuf.st_size < m.raw_size)
 			return KPAC_ERR_IO;
+		st = stage_one(pkg, m, &raw, attempt, &programs);
+		if (st != KPAC_OK)
+			return st;
+	}
+	for (size_t i = 0; i < pkg->members.size(); i++) {
+		const KpacMember &m = pkg->members[i];
+		if (m.kind != 3)
+			continue;
+		st = stage_one(pkg, m, nullptr, attempt, &programs);
+		if (st != KPAC_OK)
+			return st;
+	}
+	/* The Deskbar menu symlink is not in the older signed archives.
+	   The image seeder records it, so uninstall removes it. Write it
+	   back from the applet row, and own it, so the next uninstall
+	   removes it again. */
+	std::vector<KpacMember> menu_links;
+	for (size_t i = 0; i < pkg->applets.size(); i++) {
+		const KpacApplet &ap = pkg->applets[i];
+		if (ap.menu_name.empty() || ap.menu_name == "."
+			|| ap.menu_name == ".."
+			|| ap.menu_name.find('/') != std::string::npos)
+			continue;
+		std::string rel = std::string("usr/share/kanso/deskbar/menu/")
+			+ ap.section + "/" + ap.menu_name;
+		bool have = false;
+		for (size_t m = 0; m < pkg->members.size(); m++) {
+			if (pkg->members[m].path == rel)
+				have = true;
+		}
+		if (have)
+			continue;
+		KpacMember extra;
+		memset(extra.sha256, 0, sizeof(extra.sha256));
+		extra.kind = 3;
+		extra.entry_compression = 0;
+		extra.mode = 0777;
+		extra.raw_size = 0;
+		extra.payload_offset = 0;
+		extra.payload_size = 0;
+		extra.path = rel;
+		const char *top = "apps";
+		if (ap.section == "Preferences")
+			top = "preferences";
+		else if (ap.section == "Demos")
+			top = "demos";
+		extra.link_target = std::string("../../../") + top + "/"
+			+ ap.menu_name;
+		st = stage_one(pkg, extra, nullptr, attempt, &programs);
+		if (st != KPAC_OK)
+			return st;
+		menu_links.push_back(extra);
+		owned++;
 	}
 
 	CliStage cli;
@@ -1127,6 +1205,27 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 				return st;
 			seq++;
 		}
+	}
+	for (size_t i = 0; i < menu_links.size(); i++) {
+		const KpacMember &m = menu_links[i];
+		char seq_buf[16];
+		char mode_buf[16];
+		snprintf(seq_buf, sizeof(seq_buf), "%d", seq);
+		snprintf(mode_buf, sizeof(mode_buf), "%u",
+			(unsigned)(m.mode & 0777));
+		std::string path = std::string("/") + m.path;
+		std::string empty_bytea = bytea_text(nullptr, 0);
+		const char *vals[11] = {
+			pkg->name.c_str(), path.c_str(), "symlink", "", "0",
+			empty_bytea.c_str(), seq_buf, mode_buf,
+			m.link_target.c_str(), "0", ""
+		};
+		st = sql_exec(conn,
+			"INSERT INTO package_manifest (package_name, path, kind, attr_name, attr_type_code, attr_value, seq, mode, link_target, raw_size, blob_sha256) VALUES ($1, $2, $3, $4, $5::integer, $6::bytea, $7::integer, $8::integer, $9, $10::bigint, $11)",
+			11, vals);
+		if (st != KPAC_OK)
+			return st;
+		seq++;
 	}
 
 	for (size_t i = 0; i < pkg->resolvables.size(); i++) {
@@ -1379,6 +1478,9 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 		if (st != KPAC_OK)
 			return st;
 	}
+	st = publish_programs(programs);
+	if (st != KPAC_OK)
+		return st;
 	return unlink_unreferenced(conn, dir, replaced_blobs);
 }
 
@@ -1502,6 +1604,8 @@ program_path_ok(const std::string &path)
 		"/usr/bin/",
 		"/usr/lib/kanso/",
 		"/usr/share/kanso/",
+		"/usr/lib/iceweasel/",
+		"/usr/lib/mailhound/",
 	};
 	bool prefixed = false;
 	for (size_t i = 0; i < sizeof(kPrefix) / sizeof(kPrefix[0]); i++) {
@@ -1661,21 +1765,242 @@ commit_tab(const std::string &pending)
 	return KPAC_OK;
 }
 
+// Host tests set this to a scratch directory. The guest leaves it unset,
+// so a program path is the real /usr/bin file Deskbar starts.
+static std::string
+prog_root(void)
+{
+	const char *r = getenv("KANSO_PROG_ROOT");
+	if (r == nullptr || r[0] != '/')
+		return "";
+	std::string s = r;
+	while (s.size() > 1 && s[s.size() - 1] == '/')
+		s.erase(s.size() - 1);
+	return s;
+}
+
+static std::string
+disk_of(const std::string &abs)
+{
+	return prog_root() + abs;
+}
+
+static bool
+core_package(const std::string &name)
+{
+	return name == "deskbar" || name == "tracker" || name == "depot"
+		|| name == "drivesetup" || name == "installer";
+}
+
+static bool
+core_exec_path(const std::string &path)
+{
+	static const char *kPath[] = {
+		"/usr/bin/Deskbar",
+		"/usr/bin/Tracker",
+		"/usr/bin/Depot",
+		"/usr/bin/DriveSetup",
+		"/usr/bin/Installer",
+		"/usr/lib/kanso/apps/Deskbar.so",
+		"/usr/lib/kanso/apps/Tracker.so",
+		"/usr/lib/kanso/apps/Depot.so",
+		"/usr/lib/kanso/apps/DriveSetup.so",
+		"/usr/lib/kanso/apps/Installer.so",
+	};
+	for (size_t i = 0; i < sizeof(kPath) / sizeof(kPath[0]); i++) {
+		if (path == kPath[i])
+			return true;
+	}
+	return false;
+}
+
+// Compiler support files. Only the SDK package may write or remove them.
+// Runtime libraries that apps already need (libstdc++.so.6, libgcc_s)
+// stay in the image and are not in this list.
+static bool
+sdk_file_ok(const std::string &path)
+{
+	if (path.find('\n') != std::string::npos
+		|| path.find('\r') != std::string::npos)
+		return false;
+	static const char *kPrefix[] = {
+		"/usr/include/",
+		"/usr/libexec/",
+		"/usr/lib/gcc/",
+		"/usr/lib/cmake/",
+	};
+	for (size_t i = 0; i < sizeof(kPrefix) / sizeof(kPrefix[0]); i++) {
+		size_t n = strlen(kPrefix[i]);
+		if (path.size() > n && path.compare(0, n, kPrefix[i]) == 0)
+			return true;
+	}
+	if (path == "/etc/profile.d/kanso-sdk.sh")
+		return true;
+	/* Link-time names. The runtime copies (libc.so.6, libstdc++.so.6,
+	   libgcc_s.so.1) stay in the image and are not owned. */
+	if (path == "/usr/lib/libc.so" || path == "/usr/lib/libm.so"
+		|| path == "/usr/lib/libcrypt.so")
+		return true;
+	std::string base;
+	size_t slash = path.rfind('/');
+	if (slash != std::string::npos)
+		base = path.substr(slash + 1);
+	if (path.compare(0, 9, "/usr/lib/") != 0 || base.find('/') != std::string::npos)
+		return false;
+	static const char *kLib[] = {
+		"crt1.o", "crti.o", "crtn.o", "Scrt1.o", "grcrt1.o", "rcrt1.o",
+		"Mcrt1.o", "crtbegin.o", "crtbeginS.o", "crtbeginT.o",
+		"crtend.o", "crtendS.o", "libc_nonshared.a", "libgcc.a",
+		"libgcc_eh.a", "libsupc++.a", "libstdc++.a", "libstdc++fs.a",
+		"libstdc++exp.a", "libdl.a", "libpthread.a", "librt.a",
+		"libutil.a", "libanl.a",
+	};
+	for (size_t i = 0; i < sizeof(kLib) / sizeof(kLib[0]); i++) {
+		if (base == kLib[i])
+			return true;
+	}
+	if (base.compare(0, 9, "libgmp.so") == 0
+		|| base.compare(0, 10, "libmpfr.so") == 0
+		|| base.compare(0, 9, "libmpc.so") == 0)
+		return true;
+	return false;
+}
+
+static bool
+path_components_ok(const std::string &path)
+{
+	size_t i = 0;
+	while (i < path.size()) {
+		if (path[i] == '/')
+			i++;
+		size_t j = path.find('/', i);
+		if (j == std::string::npos)
+			j = path.size();
+		if (j == i)
+			return false;
+		std::string comp = path.substr(i, j - i);
+		if (comp == "." || comp == "..")
+			return false;
+		i = j;
+	}
+	return !path.empty() && path[0] == '/' && path[path.size() - 1] != '/';
+}
+
+static bool
+member_disk_ok(const std::string &package, const std::string &path)
+{
+	if (core_exec_path(path))
+		return false;
+	if (program_path_ok(path))
+		return true;
+	if (package == "kanso-sdk" && sdk_file_ok(path) && path_components_ok(path))
+		return true;
+	return false;
+}
+
+static std::string
+parent_dir(const std::string &path)
+{
+	size_t s = path.rfind('/');
+	if (s == std::string::npos || s == 0)
+		return "/";
+	return path.substr(0, s);
+}
+
 static kpac_status
-unlink_programs(const std::vector<std::string> &paths)
+stage_one(const kpac *pkg, const KpacMember &m, const std::vector<uint8_t> *raw,
+	Attempt &attempt, std::vector<ProgFile> *out)
+{
+	if (pkg->cli)
+		return KPAC_OK;
+	if (m.kind != 2 && m.kind != 3)
+		return KPAC_OK;
+	std::string abs = std::string("/") + m.path;
+	if (!member_disk_ok(pkg->name, abs))
+		return KPAC_OK;
+	std::string final_path = disk_of(abs);
+	std::string tmp = final_path + ".kpac-new";
+	kpac_status st = mkdir_p(parent_dir(final_path));
+	if (st != KPAC_OK)
+		return st;
+	if (m.kind == 2) {
+		if (raw == nullptr)
+			return KPAC_ERR_IO;
+		st = write_new_file(tmp, raw->empty() ? nullptr : raw->data(),
+			raw->size(), (mode_t)(m.mode & 0777));
+		if (st != KPAC_OK)
+			return st;
+	} else {
+		if (unlink(tmp.c_str()) != 0 && errno != ENOENT)
+			return KPAC_ERR_IO;
+		if (symlink(m.link_target.c_str(), tmp.c_str()) != 0)
+			return KPAC_ERR_IO;
+	}
+	attempt.blobs.push_back(tmp);
+	ProgFile one;
+	one.tmp = tmp;
+	one.final_path = final_path;
+	out->push_back(one);
+	return KPAC_OK;
+}
+
+static kpac_status
+publish_programs(const std::vector<ProgFile> &files)
+{
+	for (size_t i = 0; i < files.size(); i++) {
+		kpac_status st = rename_over(files[i].tmp, files[i].final_path);
+		if (st != KPAC_OK)
+			return st;
+	}
+	return KPAC_OK;
+}
+
+static kpac_status
+unlink_programs(const std::string &package, const std::vector<std::string> &paths)
 {
 	for (size_t i = 0; i < paths.size(); i++) {
-		if (!program_path_ok(paths[i]))
+		if (!member_disk_ok(package, paths[i]))
 			continue;
+		std::string disk = disk_of(paths[i]);
 		struct stat st;
-		if (lstat(paths[i].c_str(), &st) != 0) {
+		if (lstat(disk.c_str(), &st) != 0) {
 			if (errno == ENOENT)
 				continue;
 			return KPAC_ERR_IO;
 		}
 		if (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode))
 			continue;
-		if (unlink(paths[i].c_str()) != 0 && errno != ENOENT)
+		if (unlink(disk.c_str()) != 0 && errno != ENOENT)
+			return KPAC_ERR_IO;
+	}
+	return KPAC_OK;
+}
+
+static bool
+removable_dir(const std::string &package, const std::string &dir)
+{
+	if (dir.empty() || dir[0] != '/')
+		return false;
+	std::string rel = dir.substr(1);
+	if (shared_prefix(rel))
+		return false;
+	return member_disk_ok(package, dir + "/f");
+}
+
+static kpac_status
+rmdir_owned(const std::string &package, std::vector<std::string> dirs)
+{
+	std::sort(dirs.begin(), dirs.end(),
+		[](const std::string &a, const std::string &b) {
+			return a.size() > b.size();
+		});
+	for (size_t i = 0; i < dirs.size(); i++) {
+		if (i > 0 && dirs[i] == dirs[i - 1])
+			continue;
+		if (!removable_dir(package, dirs[i]))
+			continue;
+		std::string disk = disk_of(dirs[i]);
+		if (rmdir(disk.c_str()) != 0 && errno != ENOENT && errno != ENOTEMPTY)
 			return KPAC_ERR_IO;
 	}
 	return KPAC_OK;
@@ -1686,6 +2011,8 @@ deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
 {
 	if (conn == nullptr || package_name == nullptr || package_name[0] == '\0')
 		return KPAC_ERR_USAGE;
+	if (core_package(package_name))
+		return KPAC_ERR_META;
 	kpac_status st = require_writer(conn);
 	if (st != KPAC_OK)
 		return st;
@@ -1720,6 +2047,12 @@ deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
 	st = collect_text(conn,
 		"SELECT path FROM package_manifest WHERE package_name=$1 AND attr_name='' AND kind IN ('file','symlink')",
 		nv, &disk_paths);
+	if (st != KPAC_OK)
+		return st;
+	std::vector<std::string> dir_paths;
+	st = collect_text(conn,
+		"SELECT path FROM package_manifest WHERE package_name=$1 AND attr_name='' AND kind='dir'",
+		nv, &dir_paths);
 	if (st != KPAC_OK)
 		return st;
 
@@ -1773,7 +2106,10 @@ deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
 	st = commit_tab(pending_tab);
 	if (st != KPAC_OK)
 		return st;
-	st = unlink_programs(disk_paths);
+	st = unlink_programs(package_name, disk_paths);
+	if (st != KPAC_OK)
+		return st;
+	st = rmdir_owned(package_name, dir_paths);
 	if (st != KPAC_OK)
 		return st;
 	if (!cli_names.empty()) {
@@ -1787,6 +2123,312 @@ deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
 			return st;
 	}
 	return unlink_unreferenced(conn, dir, uuids);
+}
+
+static std::string
+package_name_for(const std::string &base)
+{
+	if (base == "2048")
+		return "kanso2048";
+	std::string n;
+	n.reserve(base.size());
+	for (size_t i = 0; i < base.size(); i++) {
+		unsigned char c = (unsigned char)base[i];
+		if (c >= 'A' && c <= 'Z')
+			c = (unsigned char)(c - 'A' + 'a');
+		n.push_back((char)c);
+	}
+	return n;
+}
+
+static const char *
+seed_version(const std::string &name)
+{
+	if (name == "iceweasel")
+		return "153.5.1";
+	if (name == "mailhound")
+		return "160.0";
+	return "1.0.0";
+}
+
+struct SeedEnt {
+	std::string path;
+	std::string kind;
+	int mode;
+	std::string link;
+};
+
+static kpac_status
+add_disk(const std::string &logical, bool recurse, std::vector<SeedEnt> *out)
+{
+	std::string disk = disk_of(logical);
+	struct stat st;
+	if (lstat(disk.c_str(), &st) != 0) {
+		if (errno == ENOENT)
+			return KPAC_OK;
+		return KPAC_ERR_IO;
+	}
+	SeedEnt e;
+	e.path = logical;
+	e.mode = (int)(st.st_mode & 0777);
+	e.link.clear();
+	if (S_ISLNK(st.st_mode)) {
+		char buf[4096];
+		ssize_t n = readlink(disk.c_str(), buf, sizeof(buf));
+		if (n < 0 || (size_t)n >= sizeof(buf))
+			return KPAC_ERR_IO;
+		e.kind = "symlink";
+		e.link.assign(buf, (size_t)n);
+		out->push_back(e);
+		return KPAC_OK;
+	}
+	if (S_ISREG(st.st_mode)) {
+		e.kind = "file";
+		out->push_back(e);
+		return KPAC_OK;
+	}
+	if (!S_ISDIR(st.st_mode) || !recurse)
+		return KPAC_OK;
+	e.kind = "dir";
+	out->push_back(e);
+	DIR *d = opendir(disk.c_str());
+	if (d == nullptr)
+		return KPAC_ERR_IO;
+	kpac_status stcode = KPAC_OK;
+	while (stcode == KPAC_OK) {
+		errno = 0;
+		dirent *de = readdir(d);
+		if (de == nullptr) {
+			if (errno != 0)
+				stcode = KPAC_ERR_IO;
+			break;
+		}
+		std::string name = de->d_name;
+		if (name == "." || name == "..")
+			continue;
+		if (name.find('/') != std::string::npos || name == "."
+			|| name.find('\n') != std::string::npos)
+			stcode = KPAC_ERR_META;
+		else
+			stcode = add_disk(logical + "/" + name, true, out);
+	}
+	closedir(d);
+	return stcode;
+}
+
+static std::string
+share_link(const std::string &section, const std::string &menu)
+{
+	const char *top = "apps";
+	if (section == "Preferences")
+		top = "preferences";
+	else if (section == "Demos")
+		top = "demos";
+	return std::string("/usr/share/kanso/") + top + "/" + menu;
+}
+
+static kpac_status
+rollback(PGconn *conn, kpac_status st = KPAC_ERR_IO)
+{
+	PGresult *r = PQexec(conn, "ROLLBACK");
+	if (r != nullptr)
+		PQclear(r);
+	return st == KPAC_OK ? KPAC_ERR_IO : st;
+}
+
+static kpac_status
+seed_app(PGconn *conn, const std::string &section, const std::string &menu,
+	const std::string &bin_path)
+{
+	if (section.empty() || menu.empty() || menu.find('/') != std::string::npos
+		|| menu.find('\t') != std::string::npos)
+		return KPAC_OK;
+	if (bin_path.compare(0, 9, "/usr/bin/") != 0)
+		return KPAC_OK;
+	std::string base = bin_path.substr(9);
+	if (base.empty() || base.find('/') != std::string::npos)
+		return KPAC_OK;
+	if (core_exec_path(bin_path))
+		return KPAC_OK;
+	std::string name = package_name_for(base);
+	if (!kpac_name_ok(name) || core_package(name))
+		return KPAC_OK;
+	struct stat st;
+	if (lstat(disk_of(bin_path).c_str(), &st) != 0 || !S_ISREG(st.st_mode))
+		return KPAC_OK;
+
+	const char *ver = seed_version(name);
+	const char *vals[3] = { name.c_str(), menu.c_str(), ver };
+	PGresult *began = PQexec(conn, "BEGIN");
+	if (began == nullptr || PQresultStatus(began) != PGRES_COMMAND_OK) {
+		if (began != nullptr)
+			PQclear(began);
+		return KPAC_ERR_IO;
+	}
+	PQclear(began);
+	kpac_status stcode = sql_exec(conn,
+		"INSERT INTO packages (name, display_name, version, architecture, summary, category, has_binary, installed, installed_by, trust, scope, activated_at) VALUES ($1, $2, $3, 'x86_64', $2, 'app', true, true, 'system', 'unsigned', 'system', 0) ON CONFLICT (name) DO UPDATE SET display_name = EXCLUDED.display_name, summary = EXCLUDED.summary, version = EXCLUDED.version WHERE packages.kpac_path IS NULL AND packages.installed = true",
+		3, vals);
+	if (stcode != KPAC_OK)
+		return rollback(conn, stcode);
+	const char *nv[1] = { name.c_str() };
+	PGresult *row = nullptr;
+	stcode = sql_rows(conn,
+		"SELECT installed::text, COALESCE(kpac_path, '') FROM packages WHERE name=$1",
+		1, nv, &row);
+	if (stcode != KPAC_OK)
+		return rollback(conn, stcode);
+	bool keep = false;
+	if (PQntuples(row) == 1 && !PQgetisnull(row, 0, 0)) {
+		std::string installed = PQgetvalue(row, 0, 0);
+		std::string kpath = PQgetisnull(row, 0, 1) ? "" : PQgetvalue(row, 0, 1);
+		keep = kpath.empty() && (installed == "t" || installed == "true");
+	}
+	PQclear(row);
+	if (!keep) {
+		PGresult *done = PQexec(conn, "COMMIT");
+		if (done == nullptr || PQresultStatus(done) != PGRES_COMMAND_OK) {
+			if (done != nullptr)
+				PQclear(done);
+			return rollback(conn);
+		}
+		PQclear(done);
+		return KPAC_OK;
+	}
+
+	std::vector<SeedEnt> ents;
+	stcode = add_disk(bin_path, false, &ents);
+	if (stcode != KPAC_OK)
+		return rollback(conn, stcode);
+	std::string so = "/usr/lib/kanso/apps/" + base + ".so";
+	stcode = add_disk(so, false, &ents);
+	if (stcode != KPAC_OK)
+		return rollback(conn, stcode);
+	stcode = add_disk(share_link(section, menu), false, &ents);
+	if (stcode != KPAC_OK)
+		return rollback(conn, stcode);
+	stcode = add_disk("/usr/share/kanso/deskbar/menu/" + section + "/" + menu,
+		false, &ents);
+	if (stcode != KPAC_OK)
+		return rollback(conn, stcode);
+	if (base == "Iceweasel")
+		stcode = add_disk("/usr/lib/iceweasel", true, &ents);
+	else if (base == "Mailhound")
+		stcode = add_disk("/usr/lib/mailhound", true, &ents);
+	if (stcode != KPAC_OK)
+		return rollback(conn, stcode);
+
+	stcode = sql_exec(conn, "DELETE FROM package_manifest WHERE package_name=$1",
+		1, nv);
+	if (stcode != KPAC_OK)
+		return rollback(conn, stcode);
+	stcode = sql_exec(conn, "DELETE FROM applets WHERE package=$1", 1, nv);
+	if (stcode != KPAC_OK)
+		return rollback(conn, stcode);
+	for (size_t i = 0; i < ents.size(); i++) {
+		char seq[32];
+		char mode[16];
+		snprintf(seq, sizeof(seq), "%u", (unsigned)i);
+		snprintf(mode, sizeof(mode), "%d", ents[i].mode);
+		const char *mv[6] = {
+			name.c_str(), ents[i].path.c_str(), ents[i].kind.c_str(),
+			seq, mode, ents[i].link.c_str()
+		};
+		stcode = sql_exec(conn,
+			"INSERT INTO package_manifest (package_name, path, kind, attr_name, seq, mode, link_target) VALUES ($1, $2, $3, '', $4::integer, $5::integer, $6)",
+			6, mv);
+		if (stcode != KPAC_OK)
+			return rollback(conn);
+	}
+	const char *av[3] = { name.c_str(), menu.c_str(), bin_path.c_str() };
+	stcode = sql_exec(conn,
+		"INSERT INTO applets (package, name, path) VALUES ($1, $2, $3)",
+		3, av);
+	if (stcode != KPAC_OK)
+		return rollback(conn, stcode);
+	PGresult *done = PQexec(conn, "COMMIT");
+	if (done == nullptr || PQresultStatus(done) != PGRES_COMMAND_OK) {
+		if (done != nullptr)
+			PQclear(done);
+		return rollback(conn);
+	}
+	PQclear(done);
+	return KPAC_OK;
+}
+
+extern "C" kpac_status
+kpac_seed_image_apps(PGconn *conn)
+{
+	try {
+		if (conn == nullptr)
+			return KPAC_ERR_USAGE;
+		kpac_status st = require_writer(conn);
+		if (st != KPAC_OK)
+			return st;
+		const char *path = tab_path();
+		FILE *f = fopen(path, "rb");
+		if (f == nullptr)
+			return errno == ENOENT ? KPAC_OK : KPAC_ERR_IO;
+		std::string data;
+		char buf[4096];
+		bool too_big = false;
+		while (true) {
+			size_t n = fread(buf, 1, sizeof(buf), f);
+			if (n > 0)
+				data.append(buf, n);
+			if (data.size() > 262144) {
+				too_big = true;
+				break;
+			}
+			if (n < sizeof(buf))
+				break;
+		}
+		int err = ferror(f);
+		fclose(f);
+		if (err != 0 || too_big)
+			return KPAC_ERR_IO;
+		std::vector<std::string> seen;
+		size_t i = 0;
+		while (i < data.size()) {
+			size_t line = i;
+			while (i < data.size() && data[i] != '\n')
+				i++;
+			size_t end = i;
+			if (i < data.size() && data[i] == '\n')
+				i++;
+			std::string one = data.substr(line, end - line);
+			if (!one.empty() && one[one.size() - 1] == '\r')
+				one.erase(one.size() - 1);
+			if (one.empty() || one[0] == '#')
+				continue;
+			size_t t1 = one.find('\t');
+			size_t t2 = t1 == std::string::npos ? t1 : one.find('\t', t1 + 1);
+			if (t1 == std::string::npos || t2 == std::string::npos)
+				continue;
+			std::string section = one.substr(0, t1);
+			std::string menu = one.substr(t1 + 1, t2 - t1 - 1);
+			std::string prog = one.substr(t2 + 1);
+			size_t t3 = prog.find('\t');
+			if (t3 != std::string::npos)
+				prog.resize(t3);
+			std::string pname = package_name_for(
+				prog.size() > 9 ? prog.substr(9) : prog);
+			bool again = false;
+			for (size_t s = 0; s < seen.size(); s++) {
+				if (seen[s] == pname)
+					again = true;
+			}
+			if (again)
+				continue;
+			seen.push_back(pname);
+			st = seed_app(conn, section, menu, prog);
+			if (st != KPAC_OK)
+				return st;
+		}
+		return KPAC_OK;
+	} catch (const std::bad_alloc &) {
+		return KPAC_ERR_IO;
+	}
 }
 
 extern "C" kpac_status
