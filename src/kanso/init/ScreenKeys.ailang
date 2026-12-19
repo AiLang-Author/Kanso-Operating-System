@@ -10,6 +10,8 @@ FixedPool.Keys {
     "caps":   Initialize=0, CanChange=True
     "q":      Initialize=0, CanChange=True
     "qn":     Initialize=0, CanChange=True
+    "slots":  Initialize=0, CanChange=True
+    "tick":   Initialize=0, CanChange=True
 }
 
 Function.Keys_Set {
@@ -249,46 +251,79 @@ Function.Keys_Path {
     }
 }
 
-Function.Keys_Open {
+// Every event node with KEY_A is a keyboard. A PC often has more than one:
+// a mouse receiver's keyboard interface, a KVM, or a vendor hotkey device
+// can sit below the real keyboard. Reading only the first one left the
+// login deaf. slots holds fd+1 per event node, 0 for none.
+Function.Keys_Scan {
     Output: Integer
     Body: {
+        IfCondition EqualTo(Keys.slots, 0) ThenBlock: {
+            Keys.slots = Allocate(160)
+            MemorySet(Keys.slots, 0, 160)
+        }
         path = Allocate(24)
         bits = Allocate(96)
         dev = 0
-        found = -1
         WhileLoop LessThan(dev, 20) {
-            Keys_Path(dev, path)
-            fd = SystemCall(2, path, 2048, 0)
-            IfCondition GreaterEqual(fd, 0) ThenBlock: {
-                MemorySet(bits, 0, 96)
-                SystemCall(16, fd, 2153792801, bits)
-                has_a = BitwiseAnd(RDMEM_8(bits, 3), 64)
-                IfCondition GreaterThan(has_a, 0) ThenBlock: {
-                    PrintMessage("[SCREEN] keyboard ")
-                    PrintString(path)
-                    PrintMessage("\n")
-                    found = fd
-                    dev = 20
-                }
-                IfCondition LessEqual(has_a, 0) ThenBlock: {
-                    SystemCall(3, fd, 0, 0)
+            held = RDMEM_64(Keys.slots, Multiply(dev, 8))
+            IfCondition EqualTo(held, 0) ThenBlock: {
+                Keys_Path(dev, path)
+                fd = SystemCall(2, path, 2048, 0)
+                IfCondition GreaterEqual(fd, 0) ThenBlock: {
+                    MemorySet(bits, 0, 96)
+                    SystemCall(16, fd, 2153792801, bits)
+                    has_a = BitwiseAnd(RDMEM_8(bits, 3), 64)
+                    IfCondition GreaterThan(has_a, 0) ThenBlock: {
+                        PrintMessage("[SCREEN] keyboard ")
+                        PrintString(path)
+                        PrintMessage("\n")
+                        WRMEM_64(Keys.slots, Multiply(dev, 8), Add(fd, 1))
+                    }
+                    IfCondition LessEqual(has_a, 0) ThenBlock: {
+                        SystemCall(3, fd, 0, 0)
+                    }
                 }
             }
             dev = Add(dev, 1)
         }
         Deallocate(bits, 96)
         Deallocate(path, 24)
+        ReturnValue(0)
+    }
+}
+
+// Opens every keyboard and returns the first one's fd, or -1.
+Function.Keys_Open {
+    Output: Integer
+    Body: {
+        Keys_Scan()
+        found = -1
+        dev = 0
+        WhileLoop LessThan(dev, 20) {
+            held = RDMEM_64(Keys.slots, Multiply(dev, 8))
+            IfCondition GreaterThan(held, 0) ThenBlock: {
+                found = Subtract(held, 1)
+                dev = 20
+            }
+            dev = Add(dev, 1)
+        }
         ReturnValue(found)
     }
 }
 
-Function.Keys_Poll {
+// Drains one keyboard. Returns 1 when the device is gone (ENODEV).
+Function.Keys_Read {
     Input: fd: Integer
+    Output: Integer
     Body: {
-        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        gone = 0
         ev = Allocate(24)
         WhileLoop EqualTo(1, 1) {
             n = SystemCall(0, fd, ev, 24)
+            IfCondition EqualTo(n, Subtract(0, 19)) ThenBlock: {
+                gone = 1
+            }
             IfCondition NotEqual(n, 24) ThenBlock: {
                 BreakLoop
             }
@@ -300,5 +335,32 @@ Function.Keys_Poll {
             }
         }
         Deallocate(ev, 24)
+        ReturnValue(gone)
+    }
+}
+
+// Reads every open keyboard. About once a second (25 polls at the
+// callers' 40 ms) it looks for keyboards plugged in since.
+Function.Keys_Poll {
+    Input: fd: Integer
+    Body: {
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        Keys.tick = Add(Keys.tick, 1)
+        IfCondition GreaterEqual(Keys.tick, 25) ThenBlock: {
+            Keys.tick = 0
+            Keys_Scan()
+        }
+        dev = 0
+        WhileLoop LessThan(dev, 20) {
+            held = RDMEM_64(Keys.slots, Multiply(dev, 8))
+            IfCondition GreaterThan(held, 0) ThenBlock: {
+                gone = Keys_Read(Subtract(held, 1))
+                IfCondition EqualTo(gone, 1) ThenBlock: {
+                    SystemCall(3, Subtract(held, 1), 0, 0)
+                    WRMEM_64(Keys.slots, Multiply(dev, 8), 0)
+                }
+            }
+            dev = Add(dev, 1)
+        }
     }
 }
