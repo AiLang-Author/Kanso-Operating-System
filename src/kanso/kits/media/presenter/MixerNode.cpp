@@ -2,10 +2,12 @@
 #include "PipeWireBackend.h"
 
 #include <Buffer.h>
+#include <MediaDefs.h>
 #include <ParameterWeb.h>
 #include <TimeSource.h>
 #include <OS.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -19,6 +21,32 @@ std::atomic<int> gMixMuted{0};
 
 namespace {
 
+// Same limits as Haiku's AudioMixer. The theme draws these as the
+// strip labels "18 dB" and "-60 dB".
+const float kDbMax = 18.0f;
+const float kDbMin = -60.0f;
+// 10^(-3/20) in Q16. The Setup checkbox scales the master by this.
+const uint32_t kMinus3DbQ16 = 46396;
+
+const int32 kParamMasterMute = 1;
+const int32 kParamMasterGain = 2;
+const int32 kParamAttenuate = 10;
+const int32 kParamInputMute = 100;
+const int32 kParamInputGain = 200;
+
+std::atomic<int> gMixAttenuate{0};
+
+struct InputSlot {
+	std::atomic<int>		connected;
+	std::atomic<int32_t>	sourceId;
+	std::atomic<uint32_t>	gainQ16;
+	std::atomic<int>		muted;
+	char					name[B_MEDIA_NAME_LENGTH];
+	media_format			format;
+};
+
+InputSlot gInputs[8];
+
 void
 ensure_audio_dir()
 {
@@ -26,7 +54,119 @@ ensure_audio_dir()
 	mkdir("/var/kanso/audio", 0755);
 }
 
+
+float
+q16_to_db(uint32_t q16)
+{
+	if (q16 == 0)
+		return kDbMin;
+	float db = 20.0f * log10f((float)q16 / 65536.0f);
+	if (db < kDbMin)
+		db = kDbMin;
+	if (db > kDbMax)
+		db = kDbMax;
+	return db;
+}
+
+
+uint32_t
+db_to_q16(float db)
+{
+	if (db < kDbMin)
+		db = kDbMin;
+	if (db > kDbMax)
+		db = kDbMax;
+	double linear = pow(10.0, (double)db / 20.0);
+	double q = linear * 65536.0;
+	if (q < 0.0)
+		q = 0.0;
+	// +18 dB is about 7.94 * 65536.
+	if (q > 530000.0)
+		q = 530000.0;
+	return (uint32_t)(q + 0.5);
+}
+
+
+void
+format_audio(const media_format& format, char* out, size_t size)
+{
+	if (format.type != B_MEDIA_RAW_AUDIO) {
+		snprintf(out, size, "not connected");
+		return;
+	}
+	const char* fmt = "unknown";
+	char bits[20];
+	switch (format.u.raw_audio.format) {
+		case media_raw_audio_format::B_AUDIO_FLOAT:
+			fmt = "float";
+			break;
+		case media_raw_audio_format::B_AUDIO_INT:
+			if (format.u.raw_audio.valid_bits != 0)
+				snprintf(bits, sizeof(bits), "%u bit",
+					(unsigned)format.u.raw_audio.valid_bits);
+			else
+				snprintf(bits, sizeof(bits), "32 bit");
+			fmt = bits;
+			break;
+		case media_raw_audio_format::B_AUDIO_SHORT:
+			fmt = "16 bit";
+			break;
+		case media_raw_audio_format::B_AUDIO_CHAR:
+			fmt = "8 bit";
+			break;
+		case media_raw_audio_format::B_AUDIO_UCHAR:
+			fmt = "8 bit unsigned";
+			break;
+		default:
+			break;
+	}
+	int rate = (int)(format.u.raw_audio.frame_rate + 0.05);
+	int kilo = rate / 1000;
+	int frac = rate % 1000;
+	if (frac != 0)
+		snprintf(out, size, "%d.%d kHz %s", kilo, frac / 100, fmt);
+	else
+		snprintf(out, size, "%d kHz %s", kilo, fmt);
+}
+
+
+uint32_t
+master_q16()
+{
+	uint32_t master = gMixMuted.load() ? 0 : gMixGainQ16.load();
+	if (master != 0 && gMixAttenuate.load())
+		master = (uint32_t)(((uint64_t)master * kMinus3DbQ16) >> 16);
+	return master;
+}
+
 }  // namespace
+
+
+uint32_t
+mixer_master_q16()
+{
+	return master_q16();
+}
+
+
+uint32_t
+mixer_gain_for_source(int32_t sourceId)
+{
+	uint32_t master = master_q16();
+	if (master == 0)
+		return 0;
+	for (int i = 0; i < 8; i++) {
+		if (!gInputs[i].connected.load())
+			continue;
+		if (gInputs[i].sourceId.load() != sourceId)
+			continue;
+		if (gInputs[i].muted.load())
+			return 0;
+		uint32_t gain = gInputs[i].gainQ16.load();
+		return (uint32_t)(((uint64_t)master * gain) >> 16);
+	}
+	return master;
+}
 
 
 MixerNode::MixerNode()
@@ -37,20 +177,16 @@ MixerNode::MixerNode()
 	BMediaEventLooper()
 {
 	memset(fConnected, 0, sizeof(fConnected));
-	AddNodeKind(B_SYSTEM_MIXER | B_PHYSICAL_OUTPUT | B_CONTROLLABLE);
-	BParameterWeb* web = new BParameterWeb();
-	BParameterGroup* group = web->MakeGroup("Mixer");
-	BDiscreteParameter* mute = group->MakeDiscreteParameter(1,
-		B_MEDIA_RAW_AUDIO, "Mute", B_MUTE);
-	if (mute != NULL) {
-		mute->AddItem(0, "Off");
-		mute->AddItem(1, "On");
+	for (int i = 0; i < 8; i++) {
+		gInputs[i].connected.store(0);
+		gInputs[i].sourceId.store(-1);
+		gInputs[i].gainQ16.store(65536);
+		gInputs[i].muted.store(0);
+		gInputs[i].name[0] = '\0';
+		memset(&gInputs[i].format, 0, sizeof(gInputs[i].format));
 	}
-	group->MakeContinuousParameter(2, B_MEDIA_RAW_AUDIO, "Master",
-		B_MASTER_GAIN, "", 0.0f, 1.0f, 0.01f);
-	group->MakeContinuousParameter(3, B_MEDIA_RAW_AUDIO, "Gain", B_GAIN, "",
-		0.0f, 1.0f, 0.01f);
-	SetParameterWeb(web);
+	AddNodeKind(B_SYSTEM_MIXER | B_PHYSICAL_OUTPUT | B_CONTROLLABLE);
+	RebuildWeb();
 }
 
 
@@ -177,14 +313,29 @@ MixerNode::Connected(const media_source& producer,
 	fConnected[where.id] = true;
 	fSource[where.id] = producer;
 	fFormat[where.id] = withFormat;
+	gInputs[where.id].format = withFormat;
+	gInputs[where.id].sourceId.store(producer.id);
+	gInputs[where.id].connected.store(1);
+	const char* title = NULL;
+	if (input != NULL && input->name[0] != '\0'
+		&& strcmp(input->name, "XXX some default name") != 0)
+		title = input->name;
+	char fallback[B_MEDIA_NAME_LENGTH];
+	if (title == NULL) {
+		snprintf(fallback, sizeof(fallback), "Input %" B_PRId32, where.id);
+		title = fallback;
+	}
+	snprintf(gInputs[where.id].name, sizeof(gInputs[where.id].name), "%s",
+		title);
 	if (input != NULL) {
 		input->node = Node();
 		input->source = producer;
 		input->destination = where;
 		input->format = withFormat;
-		snprintf(input->name, sizeof(input->name), "Input %" B_PRId32,
-			where.id);
+		snprintf(input->name, sizeof(input->name), "%s",
+			gInputs[where.id].name);
 	}
+	RebuildWeb();
 	return B_OK;
 }
 
@@ -198,6 +349,9 @@ MixerNode::Disconnected(const media_source& producer,
 		return;
 	fConnected[where.id] = false;
 	fSource[where.id] = media_source::null;
+	gInputs[where.id].connected.store(0);
+	gInputs[where.id].sourceId.store(-1);
+	RebuildWeb();
 }
 
 
@@ -211,6 +365,8 @@ MixerNode::FormatChanged(const media_source& producer,
 	if (consumer.id < 0 || consumer.id >= 8)
 		return B_MEDIA_BAD_DESTINATION;
 	fFormat[consumer.id] = format;
+	gInputs[consumer.id].format = format;
+	RebuildWeb();
 	return B_OK;
 }
 
@@ -222,24 +378,35 @@ MixerNode::GetParameterValue(int32 id, bigtime_t* lastChange, void* value,
 	if (lastChange == NULL || value == NULL || ioSize == NULL)
 		return B_BAD_VALUE;
 	*lastChange = system_time();
-	if (id == 1) {
+	if (id == kParamMasterMute || id == kParamAttenuate
+		|| (id >= kParamInputMute && id < kParamInputMute + 8)) {
 		if (*ioSize < sizeof(int32)) {
 			*ioSize = sizeof(int32);
 			return B_NO_MEMORY;
 		}
-		int32 muted = gMixMuted.load();
-		memcpy(value, &muted, sizeof(muted));
-		*ioSize = sizeof(muted);
+		int32 flag = 0;
+		if (id == kParamMasterMute)
+			flag = gMixMuted.load();
+		else if (id == kParamAttenuate)
+			flag = gMixAttenuate.load();
+		else
+			flag = gInputs[id - kParamInputMute].muted.load();
+		memcpy(value, &flag, sizeof(flag));
+		*ioSize = sizeof(flag);
 		return B_OK;
 	}
-	if (id == 2 || id == 3) {
+	if (id == kParamMasterGain
+		|| (id >= kParamInputGain && id < kParamInputGain + 8)) {
 		if (*ioSize < sizeof(float)) {
 			*ioSize = sizeof(float);
 			return B_NO_MEMORY;
 		}
-		float gain = (float)gMixGainQ16.load() / 65536.0f;
-		memcpy(value, &gain, sizeof(gain));
-		*ioSize = sizeof(gain);
+		uint32_t q16 = id == kParamMasterGain
+			? gMixGainQ16.load()
+			: gInputs[id - kParamInputGain].gainQ16.load();
+		float db = q16_to_db(q16);
+		memcpy(value, &db, sizeof(db));
+		*ioSize = sizeof(db);
 		return B_OK;
 	}
 	return B_BAD_INDEX;
@@ -247,13 +414,21 @@ MixerNode::GetParameterValue(int32 id, bigtime_t* lastChange, void* value,
 
 
 void
-MixerNode::WriteVolumeFile(int percent)
+MixerNode::WriteVolumeFile(uint32_t q16)
 {
 	ensure_audio_dir();
+	// Line 1 stays a 0..100 percent. Audio policy reads that with atoi.
+	// Line 2 is the Q16 the slider last wrote, so a value above unity
+	// (the percent caps at 100) is not pulled back to 80 by reload.
+	int percent = (int)(((uint64_t)q16 * 100u) / 65536u);
+	if (percent < 0)
+		percent = 0;
+	if (percent > 100)
+		percent = 100;
 	FILE* file = fopen("/var/kanso/audio/volume", "w");
 	if (file == NULL)
 		return;
-	fprintf(file, "%d\n", percent);
+	fprintf(file, "%d\nq16 %u\n", percent, q16);
 	fclose(file);
 }
 
@@ -265,22 +440,91 @@ MixerNode::SetParameterValue(int32 id, bigtime_t when, const void* value,
 	(void)when;
 	if (value == NULL)
 		return;
-	if (id == 1 && size >= sizeof(int32)) {
+	if (id == kParamMasterMute && size >= sizeof(int32)) {
 		int32 muted = 0;
 		memcpy(&muted, value, sizeof(muted));
 		gMixMuted.store(muted != 0 ? 1 : 0);
 		return;
 	}
-	if ((id == 2 || id == 3) && size >= sizeof(float)) {
-		float gain = 0;
-		memcpy(&gain, value, sizeof(gain));
-		if (gain < 0.0f)
-			gain = 0.0f;
-		if (gain > 1.0f)
-			gain = 1.0f;
-		gMixGainQ16.store((uint32_t)(gain * 65536.0f));
-		WriteVolumeFile((int)(gain * 100.0f + 0.5f));
+	if (id == kParamAttenuate && size >= sizeof(int32)) {
+		int32 on = 0;
+		memcpy(&on, value, sizeof(on));
+		gMixAttenuate.store(on != 0 ? 1 : 0);
+		return;
 	}
+	if (id >= kParamInputMute && id < kParamInputMute + 8
+		&& size >= sizeof(int32)) {
+		int32 muted = 0;
+		memcpy(&muted, value, sizeof(muted));
+		gInputs[id - kParamInputMute].muted.store(muted != 0 ? 1 : 0);
+		return;
+	}
+	if (id == kParamMasterGain && size >= sizeof(float)) {
+		float db = 0;
+		memcpy(&db, value, sizeof(db));
+		uint32_t q16 = db_to_q16(db);
+		gMixGainQ16.store(q16);
+		WriteVolumeFile(q16);
+		return;
+	}
+	if (id >= kParamInputGain && id < kParamInputGain + 8
+		&& size >= sizeof(float)) {
+		float db = 0;
+		memcpy(&db, value, sizeof(db));
+		gInputs[id - kParamInputGain].gainQ16.store(db_to_q16(db));
+	}
+}
+
+
+void
+MixerNode::RebuildWeb()
+{
+	// The theme turns one subgroup into one vertical strip, and a second
+	// top-level group into the Setup tab. That is the Haiku mixer window.
+	BParameterWeb* web = new BParameterWeb();
+	BParameterGroup* gain = web->MakeGroup("Gain controls");
+	BParameterGroup* master = gain->MakeGroup("");
+	media_format device;
+	memset(&device, 0, sizeof(device));
+	device.type = B_MEDIA_RAW_AUDIO;
+	device.u.raw_audio.frame_rate = 48000;
+	device.u.raw_audio.format = media_raw_audio_format::B_AUDIO_SHORT;
+	char formatText[64];
+	format_audio(device, formatText, sizeof(formatText));
+	master->MakeNullParameter(3000, B_MEDIA_RAW_AUDIO, "Master output",
+		B_WEB_BUFFER_INPUT);
+	master->MakeNullParameter(3001, B_MEDIA_RAW_AUDIO, formatText, B_GENERIC);
+	master->MakeDiscreteParameter(kParamMasterMute, B_MEDIA_RAW_AUDIO, "Mute",
+		B_MUTE);
+	master->MakeContinuousParameter(kParamMasterGain, B_MEDIA_RAW_AUDIO,
+		"Gain", B_MASTER_GAIN, "dB", kDbMin, kDbMax, 0.1f);
+	master->MakeNullParameter(3002, B_MEDIA_RAW_AUDIO, "To output",
+		B_WEB_BUFFER_OUTPUT);
+
+	for (int i = 0; i < 8; i++) {
+		if (!gInputs[i].connected.load())
+			continue;
+		BParameterGroup* column = gain->MakeGroup("");
+		const char* title = gInputs[i].name[0] != '\0'
+			? gInputs[i].name : "Input";
+		format_audio(gInputs[i].format, formatText, sizeof(formatText));
+		column->MakeNullParameter(3100 + i, B_MEDIA_RAW_AUDIO, title,
+			B_WEB_BUFFER_INPUT);
+		column->MakeNullParameter(3200 + i, B_MEDIA_RAW_AUDIO, formatText,
+			B_GENERIC);
+		column->MakeDiscreteParameter(kParamInputMute + i, B_MEDIA_RAW_AUDIO,
+			"Mute", B_MUTE);
+		column->MakeContinuousParameter(kParamInputGain + i, B_MEDIA_RAW_AUDIO,
+			"Gain", B_GAIN, "dB", kDbMin, kDbMax, 0.1f);
+		column->MakeNullParameter(3300 + i, B_MEDIA_RAW_AUDIO, "To master",
+			B_WEB_BUFFER_OUTPUT);
+	}
+
+	BParameterGroup* setup = web->MakeGroup("Setup");
+	BParameterGroup* setupRow = setup->MakeGroup("");
+	setupRow->MakeDiscreteParameter(kParamAttenuate, B_MEDIA_RAW_AUDIO,
+		"Attenuate mixer output by 3 dB", B_ENABLE);
+	SetParameterWeb(web);
 }
 
 

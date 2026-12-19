@@ -37,6 +37,7 @@ struct RingSlot {
 	ConnectionRing	ring;
 	int				conn;
 	bool			used;
+	int32_t			sourceId;
 };
 
 pthread_mutex_t gRingLock = PTHREAD_MUTEX_INITIALIZER;
@@ -90,6 +91,7 @@ reap_closed_rings()
 		if (gRings[i].conn >= 0)
 			close(gRings[i].conn);
 		gRings[i].conn = -1;
+		gRings[i].sourceId = -1;
 		ring_close(&gRings[i].ring);
 		gRings[i].used = false;
 	}
@@ -119,19 +121,18 @@ mix_fill(int16_t* frames, uint32_t frameCount, void* cookie)
 	ConnectionRing* rings[kMaxRings + 1];
 	uint32_t gains[kMaxRings + 1];
 	uint32_t count = 0;
-	uint32_t master = gMixMuted.load() ? 0 : gMixGainQ16.load();
 	pthread_mutex_lock(&gRingLock);
 	reap_closed_rings();
 	for (int i = 0; i < kMaxRings && count < kMaxRings; i++) {
 		if (!gRings[i].used)
 			continue;
 		rings[count] = &gRings[i].ring;
-		gains[count] = master;
+		gains[count] = mixer_gain_for_source(gRings[i].sourceId);
 		count++;
 	}
 	if (gBeepReady) {
 		rings[count] = &gBeepRing;
-		gains[count] = master;
+		gains[count] = mixer_master_q16();
 		count++;
 	}
 	pthread_mutex_unlock(&gRingLock);
@@ -158,15 +159,32 @@ reload_volume()
 	if (file == NULL)
 		return;
 	int percent = -1;
-	if (fscanf(file, "%d", &percent) != 1)
+	unsigned q16 = 0;
+	int gotQ16 = 0;
+	if (fscanf(file, "%d", &percent) == 1) {
+		if (fscanf(file, " q16 %u", &q16) == 1)
+			gotQ16 = 1;
+	} else
 		percent = -1;
 	fclose(file);
+	static int lastPercent = -2;
+	static int lastWasQ16 = 0;
+	static unsigned lastQ16 = 0;
+	if (gotQ16) {
+		if (lastWasQ16 && lastQ16 == q16)
+			return;
+		lastWasQ16 = 1;
+		lastQ16 = q16;
+		lastPercent = percent;
+		gMixGainQ16.store(q16);
+		return;
+	}
 	if (percent < 0 || percent > 100)
 		return;
-	static int last = -1;
-	if (percent == last)
+	if (!lastWasQ16 && percent == lastPercent)
 		return;
-	last = percent;
+	lastWasQ16 = 0;
+	lastPercent = percent;
 	gMixGainQ16.store((uint32_t)percent * 65536u / 100u);
 }
 
@@ -439,6 +457,7 @@ ring_thread(void*)
 		if (slot != NULL && ring_import(fds[0], fds[1], &slot->ring) == B_OK) {
 			slot->ring.pidfd = pidfd;
 			slot->conn = conn;
+			slot->sourceId = hello.source;
 			slot->used = true;
 			stored = true;
 			pidfd = -1;

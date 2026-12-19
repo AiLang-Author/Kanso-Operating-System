@@ -18,6 +18,12 @@ namespace media {
 extern std::atomic<uint32_t> gMixGainQ16;
 extern std::atomic<int> gMixMuted;
 
+// Master gain after mute and the 3 dB setup attenuate.
+uint32_t mixer_master_q16();
+// Master times the gain of the mixer input whose producer source id matches.
+// An unknown source gets the master gain.
+uint32_t mixer_gain_for_source(int32_t sourceId);
+
 class MixerNode : public BBufferConsumer, public BControllable,
 	public BMediaEventLooper {
 public:
@@ -64,7 +70,8 @@ protected:
 
 private:
 			void				ForceFormat(media_format* format);
-			void				WriteVolumeFile(int percent);
+			void				WriteVolumeFile(uint32_t q16);
+			void				RebuildWeb();
 
 			bool				fConnected[8];
 			media_source		fSource[8];
