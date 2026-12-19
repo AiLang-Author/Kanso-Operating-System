@@ -34,7 +34,7 @@ Function.Acg_Child {
         WRMEM_64(argv, 0, path)
         envp = Allocate(48)
         MemorySet(envp, 0, 48)
-        WRMEM_64(envp, 0, "PATH=/usr/sbin:/usr/bin:/sbin:/bin")
+        WRMEM_64(envp, 0, "PATH=/pkg/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         WRMEM_64(envp, 8, "HOME=/root")
         WRMEM_64(envp, 16, "KANSO_SESSION_FILE=/run/kanso/session-user")
         SystemCall(RkSys.SYS_EXECVE, path, argv, envp)

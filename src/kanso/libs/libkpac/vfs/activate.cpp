@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -567,6 +568,361 @@ static kpac_status drop_owned_files(PGconn *conn, const char *package_name,
 static kpac_status unlink_unreferenced(PGconn *conn, const std::string &dir,
 	const std::vector<std::string> &uuids);
 
+/* /pkg/bin/<command> points at this runner. The runner is not setuid.
+   The ELF it execs is mode 0755, so a direct exec skips the net filter.
+   The check that matters is the PATH command. */
+static const char kCliRunner[] = "/usr/lib/kanso/kanso-cli-run";
+
+struct CliCommand {
+	std::string name;
+	size_t index;
+};
+
+struct CliStage {
+	std::string bin;
+	std::string root;
+	std::string pkg_dir;
+	std::string index_dir;
+	std::vector<CliCommand> cmds;
+	std::vector<std::string> retired;
+};
+
+static std::string
+cli_env_dir(const char *key, const char *fallback)
+{
+	const char *env = getenv(key);
+	std::string s = (env == nullptr || env[0] == '\0') ? fallback : env;
+	while (s.size() > 1 && s[s.size() - 1] == '/')
+		s.erase(s.size() - 1);
+	if (s.empty() || s[0] != '/')
+		return std::string();
+	if (s.find("/../") != std::string::npos
+		|| s.find("/./") != std::string::npos)
+		return std::string();
+	if (s.size() >= 3 && s.compare(s.size() - 3, 3, "/..") == 0)
+		return std::string();
+	if (s == "/." || s == "/..")
+		return std::string();
+	return s;
+}
+
+static kpac_status
+cli_dirs(const std::string &package, CliStage *stage)
+{
+	if (!kpac_cli_pkg_ok(package))
+		return KPAC_ERR_META;
+	stage->bin = cli_env_dir("KANSO_PKG_BIN", "/pkg/bin");
+	stage->root = cli_env_dir("KANSO_CLI_DIR", "/var/lib/kanso/cli");
+	if (stage->bin.empty() || stage->root.empty())
+		return KPAC_ERR_USAGE;
+	stage->pkg_dir = stage->root + "/" + package;
+	stage->index_dir = stage->root + "/index";
+	return KPAC_OK;
+}
+
+static kpac_status
+mkdir_0755(const std::string &path)
+{
+	if (mkdir(path.c_str(), 0755) != 0 && errno != EEXIST)
+		return KPAC_ERR_IO;
+	struct stat st;
+	if (lstat(path.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
+		return KPAC_ERR_IO;
+	if (chmod(path.c_str(), 0755) != 0)
+		return KPAC_ERR_IO;
+	return KPAC_OK;
+}
+
+/* Creates missing parents. Only the final directory is forced to 0755,
+   so an existing /var is left alone. */
+static kpac_status
+mkdir_p(const std::string &path)
+{
+	if (path.empty() || path[0] != '/')
+		return KPAC_ERR_IO;
+	for (size_t i = 1; i <= path.size(); i++) {
+		if (i != path.size() && path[i] != '/')
+			continue;
+		std::string cur = path.substr(0, i);
+		if (cur.empty() || cur == "/")
+			continue;
+		struct stat st;
+		if (lstat(cur.c_str(), &st) == 0) {
+			if (!S_ISDIR(st.st_mode))
+				return KPAC_ERR_IO;
+			continue;
+		}
+		if (errno != ENOENT)
+			return KPAC_ERR_IO;
+		if (mkdir(cur.c_str(), 0755) != 0 && errno != EEXIST)
+			return KPAC_ERR_IO;
+	}
+	return mkdir_0755(path);
+}
+
+static kpac_status
+write_new_file(const std::string &path, const void *data, size_t n, mode_t mode)
+{
+	if (unlink(path.c_str()) != 0 && errno != ENOENT)
+		return KPAC_ERR_IO;
+	int fd = open(path.c_str(),
+		O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
+	if (fd < 0)
+		return KPAC_ERR_IO;
+	const char *bytes = data == nullptr ? "" : static_cast<const char *>(data);
+	size_t off = 0;
+	while (off < n) {
+		ssize_t w = write(fd, bytes + off, n - off);
+		if (w < 0) {
+			if (errno == EINTR)
+				continue;
+			close(fd);
+			unlink(path.c_str());
+			return KPAC_ERR_IO;
+		}
+		off += (size_t)w;
+	}
+	if (fchmod(fd, mode) != 0 || fsync(fd) != 0) {
+		close(fd);
+		unlink(path.c_str());
+		return KPAC_ERR_IO;
+	}
+	if (close(fd) != 0) {
+		unlink(path.c_str());
+		return KPAC_ERR_IO;
+	}
+	return KPAC_OK;
+}
+
+static kpac_status
+cli_collect(const kpac *pkg, std::vector<CliCommand> *out)
+{
+	out->clear();
+	if (!kpac_cli_pkg_ok(pkg->name))
+		return KPAC_ERR_META;
+	for (size_t i = 0; i < pkg->members.size(); i++) {
+		const KpacMember &m = pkg->members[i];
+		std::string leaf;
+		if (!kpac_cli_bindir(m.path, &leaf))
+			continue;
+		if (m.kind != 2 || (m.mode & 0111) == 0)
+			continue;
+		if (!kpac_cli_cmd_ok(leaf))
+			return KPAC_ERR_META;
+		for (size_t c = 0; c < out->size(); c++) {
+			if ((*out)[c].name == leaf)
+				return KPAC_ERR_META;
+		}
+		CliCommand cmd;
+		cmd.name = leaf;
+		cmd.index = i;
+		out->push_back(cmd);
+	}
+	if (out->empty())
+		return KPAC_ERR_META;
+	return KPAC_OK;
+}
+
+static bool
+index_names_pkg(const std::string &index_path, const std::string &pkg_dir)
+{
+	FILE *f = fopen(index_path.c_str(), "re");
+	if (f == nullptr)
+		return false;
+	char net[32];
+	char exec_path[1024];
+	bool ok = fgets(net, sizeof(net), f) != nullptr
+		&& fgets(exec_path, sizeof(exec_path), f) != nullptr;
+	fclose(f);
+	if (!ok)
+		return false;
+	size_t n = strlen(exec_path);
+	if (n > 0 && exec_path[n - 1] == '\n')
+		exec_path[n - 1] = '\0';
+	std::string path = exec_path;
+	std::string prefix = pkg_dir + "/";
+	if (path.compare(0, prefix.size(), prefix) != 0)
+		return false;
+	if (path.find("/../") != std::string::npos
+		|| path.find("/./") != std::string::npos)
+		return false;
+	return true;
+}
+
+static kpac_status
+cli_conflict(const CliStage &stage)
+{
+	for (size_t i = 0; i < stage.cmds.size(); i++) {
+		std::string link = stage.bin + "/" + stage.cmds[i].name;
+		struct stat st;
+		if (lstat(link.c_str(), &st) != 0) {
+			if (errno == ENOENT)
+				continue;
+			return KPAC_ERR_IO;
+		}
+		std::string index = stage.index_dir + "/" + stage.cmds[i].name;
+		if (!index_names_pkg(index, stage.pkg_dir))
+			return KPAC_ERR_META;
+	}
+	return KPAC_OK;
+}
+
+static kpac_status
+cli_stage(const kpac *pkg, Attempt &attempt, CliStage *stage)
+{
+	kpac_status st = cli_dirs(pkg->name, stage);
+	if (st != KPAC_OK)
+		return st;
+	st = cli_collect(pkg, &stage->cmds);
+	if (st != KPAC_OK)
+		return st;
+	st = mkdir_p(stage->bin);
+	if (st != KPAC_OK)
+		return st;
+	st = mkdir_p(stage->root);
+	if (st != KPAC_OK)
+		return st;
+	st = mkdir_p(stage->index_dir);
+	if (st != KPAC_OK)
+		return st;
+	st = mkdir_p(stage->pkg_dir);
+	if (st != KPAC_OK)
+		return st;
+	st = cli_conflict(*stage);
+	if (st != KPAC_OK)
+		return st;
+	const char *net = pkg->net == 1 ? "net no" : "net yes";
+	for (size_t i = 0; i < stage->cmds.size(); i++) {
+		const CliCommand &cmd = stage->cmds[i];
+		const KpacMember &m = pkg->members[cmd.index];
+		std::vector<uint8_t> raw;
+		st = decode_member(pkg, m, raw);
+		if (st != KPAC_OK)
+			return st;
+		std::string elf_final = stage->pkg_dir + "/" + cmd.name;
+		std::string elf_tmp = elf_final + ".kpac-new";
+		std::string idx_tmp = stage->index_dir + "/" + cmd.name + ".kpac-new";
+		std::string link_tmp = stage->bin + "/" + cmd.name + ".kpac-new";
+		st = write_new_file(elf_tmp, raw.empty() ? nullptr : raw.data(),
+			raw.size(), 0755);
+		if (st != KPAC_OK)
+			return st;
+		attempt.blobs.push_back(elf_tmp);
+		std::string idx = std::string(net) + "\n" + elf_final + "\n";
+		st = write_new_file(idx_tmp, idx.data(), idx.size(), 0644);
+		if (st != KPAC_OK)
+			return st;
+		attempt.blobs.push_back(idx_tmp);
+		if (unlink(link_tmp.c_str()) != 0 && errno != ENOENT)
+			return KPAC_ERR_IO;
+		if (symlink(kCliRunner, link_tmp.c_str()) != 0)
+			return KPAC_ERR_IO;
+		attempt.blobs.push_back(link_tmp);
+	}
+	return KPAC_OK;
+}
+
+static void
+unlink_cli_name(const CliStage &stage, const std::string &name)
+{
+	if (!kpac_cli_cmd_ok(name))
+		return;
+	std::string index = stage.index_dir + "/" + name;
+	std::string elf = stage.pkg_dir + "/" + name;
+	unlink((elf + ".kpac-new").c_str());
+	unlink((index + ".kpac-new").c_str());
+	unlink((stage.bin + "/" + name + ".kpac-new").c_str());
+	if (!index_names_pkg(index, stage.pkg_dir)) {
+		unlink(elf.c_str());
+		return;
+	}
+	unlink((stage.bin + "/" + name).c_str());
+	unlink(index.c_str());
+	unlink(elf.c_str());
+}
+
+static kpac_status
+rename_over(const std::string &tmp, const std::string &dest)
+{
+	if (rename(tmp.c_str(), dest.c_str()) != 0) {
+		unlink(tmp.c_str());
+		return KPAC_ERR_IO;
+	}
+	return KPAC_OK;
+}
+
+/* Temps were written beside the live names. Rename them only after
+   COMMIT. A name the new package dropped is removed here too. */
+static kpac_status
+cli_publish(CliStage *stage)
+{
+	for (size_t i = 0; i < stage->retired.size(); i++) {
+		bool keep = false;
+		for (size_t c = 0; c < stage->cmds.size(); c++) {
+			if (stage->cmds[c].name == stage->retired[i])
+				keep = true;
+		}
+		if (!keep)
+			unlink_cli_name(*stage, stage->retired[i]);
+	}
+	for (size_t i = 0; i < stage->cmds.size(); i++) {
+		const std::string &name = stage->cmds[i].name;
+		kpac_status st = rename_over(stage->pkg_dir + "/" + name + ".kpac-new",
+			stage->pkg_dir + "/" + name);
+		if (st != KPAC_OK)
+			return st;
+		st = rename_over(stage->index_dir + "/" + name + ".kpac-new",
+			stage->index_dir + "/" + name);
+		if (st != KPAC_OK)
+			return st;
+		st = rename_over(stage->bin + "/" + name + ".kpac-new",
+			stage->bin + "/" + name);
+		if (st != KPAC_OK)
+			return st;
+	}
+	if (stage->cmds.empty())
+		rmdir(stage->pkg_dir.c_str());
+	return KPAC_OK;
+}
+
+static kpac_status
+cli_retired_names(PGconn *conn, const char *package,
+	std::vector<std::string> *out)
+{
+	const char *nv[1] = { package };
+	PGresult *cat = nullptr;
+	kpac_status st = sql_rows(conn,
+		"SELECT COALESCE(category, 'app') FROM packages WHERE name=$1",
+		1, nv, &cat);
+	if (st != KPAC_OK)
+		return st;
+	std::string category;
+	if (PQntuples(cat) > 0 && !PQgetisnull(cat, 0, 0))
+		category = PQgetvalue(cat, 0, 0);
+	PQclear(cat);
+	if (category != "cli")
+		return KPAC_OK;
+	PGresult *rows = nullptr;
+	st = sql_rows(conn,
+		"SELECT path FROM package_manifest WHERE package_name=$1 AND attr_name='' AND kind='file'",
+		1, nv, &rows);
+	if (st != KPAC_OK)
+		return st;
+	for (int i = 0; i < PQntuples(rows); i++) {
+		if (PQgetisnull(rows, i, 0))
+			continue;
+		std::string path = PQgetvalue(rows, i, 0);
+		if (!path.empty() && path[0] == '/')
+			path.erase(0, 1);
+		std::string leaf;
+		if (!kpac_cli_bindir(path, &leaf) || !kpac_cli_cmd_ok(leaf))
+			continue;
+		out->push_back(leaf);
+	}
+	PQclear(rows);
+	return KPAC_OK;
+}
+
 static kpac_status
 activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 {
@@ -592,6 +948,14 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 		warn_signature(pkg, stored);
 	if (vst != KPAC_OK)
 		return vst;
+	if (pkg->cli) {
+		if (!pkg->applets.empty())
+			return KPAC_ERR_META;
+		std::vector<CliCommand> probe;
+		st = cli_collect(pkg, &probe);
+		if (st != KPAC_OK)
+			return st;
+	}
 
 	const char *name_vals[1] = { pkg->name.c_str() };
 
@@ -630,6 +994,13 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 			return KPAC_ERR_IO;
 	}
 
+	CliStage cli;
+	if (pkg->cli) {
+		st = cli_stage(pkg, attempt, &cli);
+		if (st != KPAC_OK)
+			return st;
+	}
+
 	PGresult *began = PQexec(conn, "BEGIN");
 	if (began == nullptr || PQresultStatus(began) != PGRES_COMMAND_OK) {
 		if (began != nullptr)
@@ -656,26 +1027,38 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 		if (st != KPAC_OK)
 			return st;
 	}
+	if (row) {
+		st = cli_retired_names(conn, pkg->name.c_str(), &cli.retired);
+		if (st != KPAC_OK)
+			return st;
+		if (!cli.retired.empty() && cli.bin.empty()) {
+			st = cli_dirs(pkg->name, &cli);
+			if (st != KPAC_OK)
+				return st;
+		}
+	}
 
 	const char *trust = kpac_signature_present(pkg) ? "present" : "unsigned";
 	const char *has_text = has_binary ? "true" : "false";
+	const char *category = pkg->cli ? "cli" : "app";
 	if (!row) {
+		const char *vals[9] = {
+			pkg->name.c_str(), pkg->summary.c_str(), pkg->version.c_str(),
+			pkg->architecture.c_str(), stored.c_str(), trust, has_text,
+			"admin", category
+		};
+		st = sql_exec(conn,
+			"INSERT INTO packages (name, display_name, version, architecture, summary, kpac_path, trust, scope, has_binary, installed_by, category) VALUES ($1, $2, $3, $4, $2, $5, $6, 'system', $7::boolean, $8, $9)",
+			9, vals);
+	} else {
 		const char *vals[8] = {
 			pkg->name.c_str(), pkg->summary.c_str(), pkg->version.c_str(),
 			pkg->architecture.c_str(), stored.c_str(), trust, has_text,
-			"admin"
+			category
 		};
 		st = sql_exec(conn,
-			"INSERT INTO packages (name, display_name, version, architecture, summary, kpac_path, trust, scope, has_binary, installed_by) VALUES ($1, $2, $3, $4, $2, $5, $6, 'system', $7::boolean, $8)",
+			"UPDATE packages SET display_name=$2, version=$3, architecture=$4, summary=$2, kpac_path=$5, trust=$6, scope='system', has_binary=$7::boolean, category=$8 WHERE name=$1",
 			8, vals);
-	} else {
-		const char *vals[7] = {
-			pkg->name.c_str(), pkg->summary.c_str(), pkg->version.c_str(),
-			pkg->architecture.c_str(), stored.c_str(), trust, has_text
-		};
-		st = sql_exec(conn,
-			"UPDATE packages SET display_name=$2, version=$3, architecture=$4, summary=$2, kpac_path=$5, trust=$6, scope='system', has_binary=$7::boolean WHERE name=$1",
-			7, vals);
 	}
 	if (st != KPAC_OK)
 		return st;
@@ -991,6 +1374,11 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 	}
 	PQclear(committed);
 	attempt.keep();
+	if (pkg->cli || !cli.retired.empty()) {
+		st = cli_publish(&cli);
+		if (st != KPAC_OK)
+			return st;
+	}
 	return unlink_unreferenced(conn, dir, replaced_blobs);
 }
 
@@ -1335,6 +1723,11 @@ deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
 	if (st != KPAC_OK)
 		return st;
 
+	std::vector<std::string> cli_names;
+	st = cli_retired_names(conn, package_name, &cli_names);
+	if (st != KPAC_OK)
+		return st;
+
 	std::vector<std::string> uuids;
 	st = drop_owned_files(conn, package_name, &uuids);
 	if (st != KPAC_OK)
@@ -1383,6 +1776,16 @@ deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
 	st = unlink_programs(disk_paths);
 	if (st != KPAC_OK)
 		return st;
+	if (!cli_names.empty()) {
+		CliStage gone;
+		st = cli_dirs(package_name, &gone);
+		if (st != KPAC_OK)
+			return st;
+		gone.retired.swap(cli_names);
+		st = cli_publish(&gone);
+		if (st != KPAC_OK)
+			return st;
+	}
 	return unlink_unreferenced(conn, dir, uuids);
 }
 

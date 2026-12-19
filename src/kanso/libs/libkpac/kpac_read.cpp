@@ -69,8 +69,22 @@ parse_identity(kpac *pkg, uint64_t off, uint64_t len)
 	pkg->version = sp.str(ver_len);
 	pkg->architecture = sp.str(arch_len);
 	pkg->summary = sp.str(sum_len);
-	if (sp.fail || sp.p != sp.end)
+	if (sp.fail)
 		return KPAC_ERR_FORMAT;
+	/* An old archive ends at the summary. A command-line archive adds
+	   a u16 length of 3 and the bytes "cli". Anything else is refused. */
+	pkg->cli = false;
+	pkg->kind_text = "app";
+	if (sp.p != sp.end) {
+		uint16_t kind_len = sp.u16();
+		if (sp.fail || kind_len != 3)
+			return KPAC_ERR_FORMAT;
+		std::string kind = sp.str(3);
+		if (sp.fail || sp.p != sp.end || kind != "cli")
+			return KPAC_ERR_FORMAT;
+		pkg->cli = true;
+		pkg->kind_text = "cli";
+	}
 	if (!kpac_name_ok(pkg->name) || !kpac_version_ok(pkg->version)
 		|| !kpac_summary_ok(pkg->summary))
 		return KPAC_ERR_FORMAT;
@@ -498,11 +512,14 @@ parse_package(kpac *pkg)
 	st = check_links_and_applets(pkg);
 	if (st != KPAC_OK)
 		return st;
+	if (pkg->cli && !pkg->applets.empty())
+		return KPAC_ERR_META;
 
 	pkg->identity.name = pkg->name.c_str();
 	pkg->identity.version = pkg->version.c_str();
 	pkg->identity.architecture = pkg->architecture.c_str();
 	pkg->identity.summary = pkg->summary.c_str();
+	pkg->identity.kind = pkg->kind_text.c_str();
 	return KPAC_OK;
 }
 
@@ -1215,6 +1232,8 @@ kpac_write_info(const kpac *pkg, FILE *out)
 		fprintf(out, "applet\t%s\t%s\t%s\n", a.section.c_str(),
 			a.menu_name.c_str(), a.exec_path.c_str());
 	}
+	if (pkg->cli)
+		fprintf(out, "kind\tcli\n");
 	fprintf(out, "signature\t%s\n",
 		(pkg->flags & kKpacFlagSignature) ? "present" : "absent");
 }
@@ -1248,7 +1267,8 @@ kpac_write_info_human(const kpac *pkg, FILE *out)
 	fprintf(out, "Name: %s\nVersion: %s\nArchitecture: %s\nSummary: %s\n",
 		pkg->name.c_str(), pkg->version.c_str(), pkg->architecture.c_str(),
 		pkg->summary.c_str());
-	fprintf(out, "Network: %s\n\n", pkg->net == 1 ? "no" : "yes");
+	fprintf(out, "Network: %s\n", pkg->net == 1 ? "no" : "yes");
+	fprintf(out, "Kind: %s\n\n", pkg->cli ? "cli" : "app");
 	fprintf(out, "Resolvables:\n");
 	for (size_t i = 0; i < pkg->resolvables.size(); i++) {
 		const KpacResolvable &r = pkg->resolvables[i];

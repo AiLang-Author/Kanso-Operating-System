@@ -18,7 +18,9 @@ struct Meta {
 	Meta()
 		:
 		net(0),
-		have_net(false)
+		have_net(false),
+		cli(false),
+		have_kind(false)
 	{
 	}
 
@@ -29,6 +31,9 @@ struct Meta {
 	// 0 uses the network (the default). 1 does not.
 	uint16_t net;
 	bool have_net;
+	// kind cli. The default, and "kind app", is a Deskbar application.
+	bool cli;
+	bool have_kind;
 	std::vector<KpacResolvable> resolvables;
 	std::vector<KpacApplet> applets;
 	struct Attr {
@@ -133,6 +138,19 @@ parse_meta(const std::vector<uint8_t> &bytes, Meta &meta)
 			meta.have_net = true;
 			continue;
 		}
+		if (line.compare(0, 5, "kind ") == 0) {
+			if (meta.have_kind)
+				return KPAC_ERR_META;
+			std::string value = line.substr(5);
+			if (value == "cli")
+				meta.cli = true;
+			else if (value == "app")
+				meta.cli = false;
+			else
+				return KPAC_ERR_META;
+			meta.have_kind = true;
+			continue;
+		}
 		if (line.compare(0, 6, "applet") == 0) {
 			std::vector<std::string> f = split_on(line, '\t');
 			if (f.size() != 4 || f[0] != "applet")
@@ -211,6 +229,9 @@ parse_meta(const std::vector<uint8_t> &bytes, Meta &meta)
 		meta.resolvables.push_back(r);
 	}
 	if (!have_name || !have_version || !have_arch || !have_summary)
+		return KPAC_ERR_META;
+	// A command-line package has no Deskbar entry.
+	if (meta.cli && !meta.applets.empty())
 		return KPAC_ERR_META;
 	bool self = false;
 	bool base = false;
@@ -407,6 +428,12 @@ encode_identity(const Meta &meta, std::vector<uint8_t> &out)
 	kpac_put_bytes(out, meta.version.data(), meta.version.size());
 	kpac_put_bytes(out, meta.architecture.data(), meta.architecture.size());
 	kpac_put_bytes(out, meta.summary.data(), meta.summary.size());
+	// Older readers stop at the summary. Only a cli package carries
+	// the extra tail, so an app package stays the old identity.
+	if (meta.cli) {
+		kpac_put_u16(out, 3);
+		kpac_put_bytes(out, "cli", 3);
+	}
 }
 
 void
@@ -653,6 +680,28 @@ kpac_create_impl(const char *stage_dir, const char *meta_path,
 	st = finish_members(members);
 	if (st != KPAC_OK)
 		return st;
+	if (meta.cli) {
+		if (!kpac_cli_pkg_ok(meta.name))
+			return KPAC_ERR_META;
+		std::vector<std::string> commands;
+		for (size_t i = 0; i < members.size(); i++) {
+			const KpacMember &m = members[i];
+			std::string leaf;
+			if (!kpac_cli_bindir(m.path, &leaf))
+				continue;
+			if (m.kind != 2 || (m.mode & 0111) == 0)
+				continue;
+			if (!kpac_cli_cmd_ok(leaf))
+				return KPAC_ERR_META;
+			for (size_t c = 0; c < commands.size(); c++) {
+				if (commands[c] == leaf)
+					return KPAC_ERR_META;
+			}
+			commands.push_back(leaf);
+		}
+		if (commands.empty())
+			return KPAC_ERR_META;
+	}
 
 	std::map<std::string, size_t> index;
 	for (size_t i = 0; i < members.size(); i++)

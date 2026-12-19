@@ -187,7 +187,7 @@ apply_schema(PGconn *conn)
 		"SET search_path TO kpac_act_test",
 		"CREATE TABLE files (id BIGSERIAL PRIMARY KEY, parent_id BIGINT, name TEXT NOT NULL, type TEXT DEFAULT 'file', blob_uuid TEXT, blob_size BIGINT DEFAULT 0, permissions INTEGER DEFAULT 420, owner_role TEXT DEFAULT 'system', link_target TEXT)",
 		"CREATE TABLE file_attributes (file_id BIGINT NOT NULL REFERENCES files(id) ON DELETE CASCADE, name TEXT NOT NULL, type_code INTEGER NOT NULL, value BYTEA NOT NULL, PRIMARY KEY (file_id, name))",
-		"CREATE TABLE packages (name TEXT PRIMARY KEY, display_name TEXT, version TEXT DEFAULT '1.0', binary_path TEXT, has_binary BOOLEAN DEFAULT false, installed BOOLEAN DEFAULT false, installed_by TEXT DEFAULT 'system', file_count INTEGER DEFAULT 0, activated_at BIGINT DEFAULT 0, kpac_path TEXT, architecture TEXT, summary TEXT, trust TEXT NOT NULL DEFAULT 'unsigned', scope TEXT NOT NULL DEFAULT 'system')",
+		"CREATE TABLE packages (name TEXT PRIMARY KEY, display_name TEXT, version TEXT DEFAULT '1.0', binary_path TEXT, has_binary BOOLEAN DEFAULT false, installed BOOLEAN DEFAULT false, installed_by TEXT DEFAULT 'system', file_count INTEGER DEFAULT 0, activated_at BIGINT DEFAULT 0, kpac_path TEXT, architecture TEXT, summary TEXT, trust TEXT NOT NULL DEFAULT 'unsigned', scope TEXT NOT NULL DEFAULT 'system', category TEXT NOT NULL DEFAULT 'app')",
 		"CREATE TABLE package_files (package_name TEXT NOT NULL REFERENCES packages(name) ON DELETE CASCADE, file_id BIGINT NOT NULL REFERENCES files(id) ON DELETE CASCADE, file_path TEXT NOT NULL, PRIMARY KEY (package_name, file_id))",
 		"CREATE TABLE package_manifest (package_name TEXT NOT NULL REFERENCES packages(name) ON DELETE CASCADE, path TEXT NOT NULL, kind TEXT NOT NULL, attr_name TEXT NOT NULL DEFAULT '', attr_type_code INTEGER NOT NULL DEFAULT 0, attr_value BYTEA NOT NULL DEFAULT ''::bytea, seq INTEGER NOT NULL DEFAULT 0, mode INTEGER NOT NULL DEFAULT 493, link_target TEXT NOT NULL DEFAULT '', raw_size BIGINT NOT NULL DEFAULT 0, blob_sha256 TEXT NOT NULL DEFAULT '', PRIMARY KEY (package_name, path, attr_name))",
 		"CREATE TABLE package_resolvables (package_name TEXT NOT NULL REFERENCES packages(name) ON DELETE CASCADE, scope TEXT NOT NULL DEFAULT 'system', kind TEXT NOT NULL, name TEXT NOT NULL, op TEXT NOT NULL, version TEXT NOT NULL, PRIMARY KEY (package_name, scope, kind, name, op, version))",
@@ -399,6 +399,14 @@ run_pg(const char *conninfo)
 	std::string work = g_dir;
 	std::string blobs = work + "/blobs";
 	mkdir1(blobs);
+	std::string pkgbin = work + "/pkgbin";
+	std::string clidir = work + "/clidir";
+	mkdir1(pkgbin);
+	mkdir1(clidir);
+	if (setenv("KANSO_PKG_BIN", pkgbin.c_str(), 1) != 0)
+		die("pkg bin");
+	if (setenv("KANSO_CLI_DIR", clidir.c_str(), 1) != 0)
+		die("cli dir");
 	std::string tab = work + "/applications.tab";
 	write_text(tab, "Applications\tStyledEdit\t/usr/bin/StyledEdit\n");
 	if (setenv("KANSO_APPLIST", tab.c_str(), 1) != 0)
@@ -448,6 +456,9 @@ run_pg(const char *conninfo)
 		"file_count");
 	check(q1(conn, "SELECT trust FROM packages WHERE name='stylededit'") == "unsigned",
 		"trust");
+	check(q1(conn, "SELECT category FROM packages WHERE name='stylededit'") == "app",
+		"stylededit category");
+	check(list_names(pkgbin).empty(), "app has no path link");
 	std::string has = q1(conn, "SELECT has_binary::text FROM packages WHERE name='stylededit'");
 	check(has == "t" || has == "true", "has_binary");
 	check(q1(conn, "SELECT activated_at::text FROM packages WHERE name='stylededit'") != "0",
@@ -474,6 +485,7 @@ run_pg(const char *conninfo)
 		"origin");
 	check(q1(conn, "SELECT path FROM applications WHERE section='Applications' AND name='SideTool'") == "/usr/bin/SideTool",
 		"app path");
+	check(list_names(pkgbin).empty(), "sidetool has no path link");
 
 	expect_st(kpac_deactivate(conn, "stylededit", blobs.c_str()), KPAC_OK,
 		"deactivate");
@@ -529,6 +541,79 @@ run_pg(const char *conninfo)
 		"sidetool menu");
 	check(read_text(tab).find("SideTool") == std::string::npos,
 		"sidetool not in tab");
+
+	std::string cli_stage = work + "/clitool-stage";
+	mkdir1(cli_stage);
+	add_dir(cli_stage, "usr");
+	add_dir(cli_stage, "usr/bin");
+	write_text(cli_stage + "/usr/bin/clitool", "#!/bin/sh\necho hi\n");
+	must_chmod(cli_stage + "/usr/bin/clitool", 0755);
+	std::string cli_meta;
+	cli_meta += "name clitool\nversion 1.0.0\narchitecture x86_64\nsummary Cli tool\n";
+	cli_meta += "provides clitool = 1.0.0\nrequires kanso_base >= 2026.4\n";
+	cli_meta += "kind cli\nnet no\n";
+	kpac *cli = make_pkg(work, "clitool", cli_meta);
+	expect_st(kpac_activate(conn, cli, &opt), KPAC_OK, "cli");
+	check(q1(conn, "SELECT category FROM packages WHERE name='clitool'") == "cli",
+		"cli category");
+	check(q1(conn, "SELECT count(*)::text FROM applets WHERE package='clitool'") == "0",
+		"cli applets");
+	check(q1(conn, "SELECT count(*)::text FROM applications WHERE origin='clitool'") == "0",
+		"cli menu");
+	check(read_text(tab).find("clitool") == std::string::npos, "cli not in tab");
+	std::string link = pkgbin + "/clitool";
+	struct stat lst;
+	if (lstat(link.c_str(), &lst) != 0)
+		die(link.c_str());
+	check(S_ISLNK(lst.st_mode), "cli symlink");
+	char lbuf[256];
+	ssize_t ln = readlink(link.c_str(), lbuf, sizeof(lbuf));
+	check(ln == (ssize_t)strlen("/usr/lib/kanso/kanso-cli-run"), "runner len");
+	check(ln > 0 && memcmp(lbuf, "/usr/lib/kanso/kanso-cli-run", (size_t)ln) == 0,
+		"runner target");
+	std::string elf = clidir + "/clitool/clitool";
+	struct stat est;
+	if (stat(elf.c_str(), &est) != 0)
+		die(elf.c_str());
+	check((est.st_mode & 07777) == 0755, "cli mode");
+	check(read_text(clidir + "/index/clitool") == "net no\n" + elf + "\n",
+		"cli index");
+	std::string other_stage = work + "/othercli-stage";
+	mkdir1(other_stage);
+	add_dir(other_stage, "usr");
+	add_dir(other_stage, "usr/bin");
+	write_text(other_stage + "/usr/bin/clitool", "other\n");
+	must_chmod(other_stage + "/usr/bin/clitool", 0755);
+	std::string other_meta;
+	other_meta += "name othercli\nversion 1.0.0\narchitecture x86_64\nsummary Other\n";
+	other_meta += "provides othercli = 1.0.0\nrequires kanso_base >= 2026.4\n";
+	other_meta += "kind cli\nnet no\n";
+	kpac *other = make_pkg(work, "othercli", other_meta);
+	expect_st(kpac_activate(conn, other, &opt), KPAC_ERR_META, "cli conflict");
+	check(q1(conn, "SELECT count(*)::text FROM packages WHERE name='othercli'") == "0",
+		"conflict wrote no row");
+	check(read_text(clidir + "/index/clitool") == "net no\n" + elf + "\n",
+		"conflict kept index");
+	write_text(cli_stage + "/usr/bin/clitool", "#!/bin/sh\necho two\n");
+	must_chmod(cli_stage + "/usr/bin/clitool", 0755);
+	cli_meta = "name clitool\nversion 1.0.1\narchitecture x86_64\nsummary Cli tool\n";
+	cli_meta += "provides clitool = 1.0.1\nrequires kanso_base >= 2026.4\n";
+	cli_meta += "kind cli\nnet no\n";
+	kpac *cli2 = make_pkg(work, "clitool", cli_meta);
+	expect_st(kpac_activate(conn, cli2, &opt), KPAC_OK, "cli replace");
+	check(q1(conn, "SELECT version FROM packages WHERE name='clitool'") == "1.0.1",
+		"cli version");
+	check(read_text(elf) == "#!/bin/sh\necho two\n", "replaced elf");
+	check(list_names(pkgbin).size() == 1, "one path link");
+	expect_st(kpac_deactivate(conn, "clitool", blobs.c_str()), KPAC_OK, "cli off");
+	check(lstat(link.c_str(), &lst) != 0 && errno == ENOENT, "link removed");
+	check(lstat(elf.c_str(), &est) != 0, "elf removed");
+	check(lstat((clidir + "/index/clitool").c_str(), &est) != 0, "index removed");
+	check(q1(conn, "SELECT count(*)::text FROM package_files WHERE package_name='clitool'") == "0",
+		"cli rows gone");
+	kpac_close(cli2);
+	kpac_close(other);
+	kpac_close(cli);
 
 	kpac_close(boom);
 	kpac_close(side);

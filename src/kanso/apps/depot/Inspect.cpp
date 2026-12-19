@@ -175,6 +175,8 @@ ReadPackageFile(const char *path, DepotPackage *pkg, int *net, int *signed_ok)
 		pkg->version = id->version;
 	if (id->summary != nullptr)
 		pkg->summary = id->summary;
+	if (id->kind != nullptr && strcmp(id->kind, "cli") == 0)
+		pkg->category = "Command-line tool";
 	kpac_close(opened);
 
 	struct stat st;

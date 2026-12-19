@@ -31,11 +31,14 @@ struct InstalledPackage {
 	std::string name;
 	std::string version;
 	std::string trust;
+	/* "cli" or "app" from the helper. Empty means the helper did not say. */
+	std::string category;
 };
 
 // Left-hand entries that are not catalog categories.
 static const char kCategoryInstalled[] = "Installed";
 static const char kCategoryUpdates[] = "Updates";
+static const char kCategoryCli[] = "Command-line tool";
 
 // Largest package the helper will read.
 static const uint64_t kDepotMaxPackage = 1280ull * 1024ull * 1024ull;

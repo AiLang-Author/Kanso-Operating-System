@@ -223,6 +223,53 @@ ascii_alnum(unsigned char c)
 }
 
 bool
+kpac_cli_bindir(const std::string &path, std::string *leaf)
+{
+	const char *rest = nullptr;
+	if (path.size() > 8 && path.compare(0, 8, "usr/bin/") == 0)
+		rest = path.c_str() + 8;
+	else if (path.size() > 4 && path.compare(0, 4, "bin/") == 0)
+		rest = path.c_str() + 4;
+	else
+		return false;
+	if (strchr(rest, '/') != nullptr)
+		return false;
+	if (leaf != nullptr)
+		*leaf = rest;
+	return true;
+}
+
+bool
+kpac_cli_cmd_ok(const std::string &name)
+{
+	if (name.size() < 1 || name.size() > 64)
+		return false;
+	if (name == "." || name == "..")
+		return false;
+	for (size_t i = 0; i < name.size(); i++) {
+		unsigned char c = (unsigned char)name[i];
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+			|| (c >= '0' && c <= '9') || c == '.' || c == '_'
+			|| c == '+' || c == '-')
+			continue;
+		return false;
+	}
+	return true;
+}
+
+bool
+kpac_cli_pkg_ok(const std::string &name)
+{
+	if (name.empty() || name == "." || name == "..")
+		return false;
+	if (name.find('/') != std::string::npos)
+		return false;
+	if (name.find("..") != std::string::npos)
+		return false;
+	return true;
+}
+
+bool
 kpac_name_ok(const std::string &s)
 {
 	if (s.empty() || s.size() > kKpacMaxName)

@@ -25,6 +25,8 @@ typedef struct kpac_identity {
 	const char *version;
 	const char *architecture;
 	const char *summary;
+	/* "app" or "cli". A missing kind line is "app". */
+	const char *kind;
 } kpac_identity;
 
 typedef struct kpac_member {

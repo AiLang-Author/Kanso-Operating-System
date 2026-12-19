@@ -87,7 +87,7 @@ send_installed(int fd, PGconn *db)
 {
 	PGresult *rows = PQexec(db,
 		"SELECT name, COALESCE(version, ''), COALESCE(trust, ''), "
-		"COALESCE(installed_by, '') FROM packages "
+		"COALESCE(installed_by, ''), COALESCE(category, 'app') FROM packages "
 		"WHERE installed = true ORDER BY name");
 	if (rows == nullptr || PQresultStatus(rows) != PGRES_TUPLES_OK) {
 		if (rows != nullptr)
@@ -100,13 +100,15 @@ send_installed(int fd, PGconn *db)
 		char version[65];
 		char trust[33];
 		char by[65];
+		char category[33];
 		copy_field(name, sizeof(name), PQgetvalue(rows, i, 0));
 		copy_field(version, sizeof(version), PQgetvalue(rows, i, 1));
 		copy_field(trust, sizeof(trust), PQgetvalue(rows, i, 2));
 		copy_field(by, sizeof(by), PQgetvalue(rows, i, 3));
-		char line[320];
-		int wrote = snprintf(line, sizeof(line), "%s\t%s\t%s\t%s\n",
-			name, version, trust, by);
+		copy_field(category, sizeof(category), PQgetvalue(rows, i, 4));
+		char line[400];
+		int wrote = snprintf(line, sizeof(line), "%s\t%s\t%s\t%s\t%s\n",
+			name, version, trust, by, category);
 		if (wrote > 0 && (size_t)wrote < sizeof(line))
 			write_all(fd, line, (size_t)wrote);
 	}

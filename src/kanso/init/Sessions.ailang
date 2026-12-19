@@ -354,7 +354,7 @@ Function.Sess_DaemonEnv {
         envp = Allocate(160)
         MemorySet(envp, 0, 160)
         idx = 0
-        idx = Sess_Push(envp, idx, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        idx = Sess_Push(envp, idx, "PATH=/pkg/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         idx = Sess_Push(envp, idx, "HOME=/root")
         host = Rk_PgHost()
         db = Rk_EnvOr("KANSO_PG_DB", "kanso")

@@ -22,6 +22,10 @@ install -d -m 0700 "$TARGET_DIR/etc/dropbear"
 # Scratch that outlives a reboot (vim swap files, git, python). /tmp is a
 # tmpfs; /var/tmp is a sticky folder on the root filesystem.
 install -d -m 1777 "$TARGET_DIR/var/tmp"
+# Command-line store packages. The directory is on PATH. The programs
+# themselves are linked here when a kind cli package is installed.
+install -d -m 0755 "$TARGET_DIR/pkg" "$TARGET_DIR/pkg/bin" \
+	"$TARGET_DIR/var/lib/kanso/cli" "$TARGET_DIR/var/lib/kanso/cli/index"
 
 if [ -n "$keys" ]; then
 	install -d -m 0700 "$TARGET_DIR/root/.ssh"

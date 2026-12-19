@@ -90,6 +90,8 @@ AddPackageRow(BColumnListView* list, const DepotPackage& pkg)
 	std::string version = update ? pkg.version
 		: (pkg.installed && !pkg.installed_version.empty()
 			? pkg.installed_version : pkg.version);
+	if (pkg.category == kCategoryCli)
+		version += "  Command-line tool";
 	std::string size = pkg.size_bytes == 0
 		? std::string() : FormatBytes(pkg.size_bytes);
 	const char* state = update ? "Update"
@@ -551,6 +553,12 @@ DepotWindow::FillCategories()
 		if (std::find(names.begin(), names.end(), category) == names.end())
 			names.push_back(category);
 	}
+	for (size_t i = 0; i < fInstalled.size(); i++) {
+		if (fInstalled[i].category != "cli")
+			continue;
+		if (std::find(names.begin(), names.end(), kCategoryCli) == names.end())
+			names.push_back(kCategoryCli);
+	}
 	std::sort(names.begin(), names.end());
 	for (size_t i = 0; i < names.size(); i++)
 		fCategories->AddItem(new BStringItem(names[i].c_str()));
@@ -590,15 +598,20 @@ DepotWindow::Refill()
 	}
 	if (fHaveOpened && QueryMatches(fOpened.name, fOpened.summary, query))
 		AddPackageRow(fPackages, fOpened);
-	if (fCategory == kCategoryInstalled) {
+	if (fCategory == kCategoryInstalled || fCategory == kCategoryCli) {
 		for (size_t i = 0; i < fInstalled.size(); i++) {
 			if (FindPackage(fInstalled[i].name) != nullptr)
 				continue;
+			if (fCategory == kCategoryCli && fInstalled[i].category != "cli")
+				continue;
 			if (!QueryMatches(fInstalled[i].name, "", query))
 				continue;
+			std::string version = fInstalled[i].version;
+			if (fInstalled[i].category == "cli")
+				version += "  Command-line tool";
 			BRow* row = new BRow();
 			row->SetField(new BStringField(fInstalled[i].name.c_str()), 0);
-			row->SetField(new BStringField(fInstalled[i].version.c_str()), 1);
+			row->SetField(new BStringField(version.c_str()), 1);
 			row->SetField(new BStringField(""), 2);
 			row->SetField(new BStringField("Installed"), 3);
 			fPackages->AddRow(row);
@@ -645,8 +658,20 @@ DepotWindow::ShowSelected()
 		: (update ? pkg->version.c_str()
 			: (installed && !pkg->installed_version.empty()
 				? pkg->installed_version.c_str() : pkg->version.c_str()));
+	bool cli = (pkg != nullptr && pkg->category == kCategoryCli)
+		|| (extra_on && extra.category == "cli");
+	if (!cli) {
+		for (size_t i = 0; i < fInstalled.size(); i++) {
+			if (fInstalled[i].name == fSelected
+				&& fInstalled[i].category == "cli")
+				cli = true;
+		}
+	}
+	std::string version_label = version == nullptr ? std::string() : version;
+	if (cli)
+		version_label += "  Command-line tool";
 	fName->SetText(fSelected.c_str());
-	fVersion->SetText(version);
+	fVersion->SetText(version_label.c_str());
 	fSummary->SetText(pkg != nullptr ? pkg->summary.c_str() : "");
 	fDescription->SetText(pkg != nullptr ? pkg->description.c_str() : "");
 	if (pkg != nullptr && pkg->size_bytes != 0)

@@ -100,6 +100,9 @@ struct kpac {
 	std::string version;
 	std::string architecture;
 	std::string summary;
+	// True when the metadata line is "kind cli". Absent means an app.
+	bool cli;
+	std::string kind_text;
 	kpac_identity identity;
 	std::vector<KpacMember> members;
 	std::vector<KpacResolvable> resolvables;
@@ -147,6 +150,13 @@ bool kpac_resolve_link(const std::string &link_path, const std::string &target,
 	std::string &resolved);
 bool kpac_is_exec_member(const std::string &exec, const std::string &path,
 	uint8_t kind, uint32_t mode);
+
+/* usr/bin/<leaf> or bin/<leaf>, one component. leaf may still be illegal. */
+bool kpac_cli_bindir(const std::string &path, std::string *leaf);
+/* 1..64 of letters, digits, '.', '_', '+', '-'. Not "." or "..". */
+bool kpac_cli_cmd_ok(const std::string &name);
+/* A directory name under the cli root. No slash and no "..". */
+bool kpac_cli_pkg_ok(const std::string &name);
 
 bool kpac_parse_hex_u32(const std::string &s, uint32_t &v);
 bool kpac_hex_decode(const std::string &s, std::vector<uint8_t> &out);

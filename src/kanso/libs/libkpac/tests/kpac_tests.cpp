@@ -456,6 +456,7 @@ test_styledit(void)
 	check(strcmp(id->version, "1.0.0") == 0, "version");
 	check(strcmp(id->architecture, "x86_64") == 0, "arch");
 	check(strcmp(id->summary, "StyledEdit") == 0, "summary");
+	check(id->kind != nullptr && strcmp(id->kind, "app") == 0, "kind app");
 	check(kpac_get_identity(nullptr) == nullptr, "null identity");
 
 	check(kpac_member_count(pkg) == 11, "toc count");
@@ -938,6 +939,64 @@ test_meta(void)
 		die("close");
 	expect_st(kpac_create(stage.c_str(), big.c_str(), out.c_str()),
 		KPAC_ERR_META, "meta above container");
+
+	std::string cli_stage = g_dir + "/cli-stage";
+	mkdir1(cli_stage);
+	mkdir1(cli_stage + "/usr");
+	mkdir1(cli_stage + "/usr/bin");
+	write_text(cli_stage + "/usr/bin/clitool", "#!/bin/sh\necho hi\n");
+	must_chmod(cli_stage + "/usr/bin/clitool", 0755);
+	std::string cli_meta = g_dir + "/cli.meta";
+	std::string cli_text;
+	cli_text += "name clitool\nversion 1.0.0\narchitecture x86_64\n";
+	cli_text += "summary A command\nprovides clitool = 1.0.0\n";
+	cli_text += "requires kanso_base >= 2026.4\nkind cli\nnet no\n";
+	write_text(cli_meta, cli_text);
+	std::string cli_out = g_dir + "/cli.kpac";
+	expect_st(kpac_create(cli_stage.c_str(), cli_meta.c_str(), cli_out.c_str()),
+		KPAC_OK, "create cli");
+	kpac *cli = nullptr;
+	expect_st(kpac_open(cli_out.c_str(), &cli), KPAC_OK, "open cli");
+	const kpac_identity *cid = kpac_get_identity(cli);
+	check(cid != nullptr && cid->kind != nullptr && strcmp(cid->kind, "cli") == 0,
+		"identity cli");
+	std::string cinfo = capture_call(kpac_write_info, cli);
+	check(cinfo.find("kind\tcli\n") != std::string::npos, "info kind");
+	check(cinfo.find("applet\t") == std::string::npos, "cli has no applet");
+	check(cinfo.find("signature\tabsent\n") != std::string::npos, "cli unsigned");
+	std::string chuman = capture_call(kpac_write_info_human, cli);
+	check(chuman.find("Kind: cli\n") != std::string::npos, "human kind");
+	check(chuman.find("Network: no\n") != std::string::npos, "human net");
+	kpac_close(cli);
+
+	write_text(cli_meta,
+		"name clitool\nversion 1.0.0\narchitecture x86_64\nsummary A command\n"
+		"provides clitool = 1.0.0\nrequires kanso_base >= 2026.4\n"
+		"kind cli\napplet\tApplications\tclitool\t/usr/bin/clitool\n");
+	expect_st(kpac_create(cli_stage.c_str(), cli_meta.c_str(), cli_out.c_str()),
+		KPAC_ERR_META, "cli applet");
+
+	write_text(cli_meta,
+		"name clitool\nversion 1.0.0\narchitecture x86_64\nsummary A command\n"
+		"provides clitool = 1.0.0\nrequires kanso_base >= 2026.4\n"
+		"kind gadget\n");
+	expect_st(kpac_create(cli_stage.c_str(), cli_meta.c_str(), cli_out.c_str()),
+		KPAC_ERR_META, "kind gadget");
+
+	std::string bare = g_dir + "/cli-bare";
+	mkdir1(bare);
+	write_text(cli_meta,
+		"name clitool\nversion 1.0.0\narchitecture x86_64\nsummary A command\n"
+		"provides clitool = 1.0.0\nrequires kanso_base >= 2026.4\n"
+		"kind cli\n");
+	expect_st(kpac_create(bare.c_str(), cli_meta.c_str(), cli_out.c_str()),
+		KPAC_ERR_META, "cli without a command");
+
+	write_text(cli_meta,
+		"name a/b\nversion 1.0.0\narchitecture x86_64\nsummary A command\n"
+		"provides a/b = 1.0.0\nrequires kanso_base >= 2026.4\nkind cli\n");
+	expect_st(kpac_create(cli_stage.c_str(), cli_meta.c_str(), cli_out.c_str()),
+		KPAC_ERR_META, "cli name slash");
 }
 
 static void
