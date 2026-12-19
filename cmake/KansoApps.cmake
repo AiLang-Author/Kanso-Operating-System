@@ -10,7 +10,16 @@
 # after kanso_be exists. Called from the directory that owns the sources.
 
 function(kanso_port_program target)
-	cmake_parse_arguments(APP "" "OUTPUT_NAME" "LIBS;RDEFS;DEFINES;EXCLUDE" ${ARGN})
+	# NO_PACKAGE skips the KPac. PACKAGE_NET is yes or no (default no).
+	# PACKAGE_SUMMARY and PACKAGE_NAME override the Deskbar menu name
+	# and the lowercased target name.
+	cmake_parse_arguments(APP "NO_PACKAGE"
+		"OUTPUT_NAME;PACKAGE_NET;PACKAGE_SUMMARY;PACKAGE_NAME"
+		"LIBS;RDEFS;DEFINES;EXCLUDE" ${ARGN})
+	if(APP_UNPARSED_ARGUMENTS)
+		message(FATAL_ERROR
+			"kanso_port_program(${target}): unknown arguments: ${APP_UNPARSED_ARGUMENTS}")
+	endif()
 
 	file(GLOB_RECURSE sources CONFIGURE_DEPENDS
 		"${CMAKE_CURRENT_SOURCE_DIR}/*.cpp"
@@ -58,6 +67,9 @@ function(kanso_port_program target)
 		"main=${skip_main}"
 		${APP_DEFINES})
 	kanso_configure_kit(${archive})
+	if(KANSO_PORTS_EXCLUDE_FROM_ALL)
+		set_target_properties(${archive} PROPERTIES EXCLUDE_FROM_ALL TRUE)
+	endif()
 
 	if(NOT KANSO_LINK_PROGRAMS)
 		return()
@@ -110,6 +122,40 @@ int main(int argc, char **argv)
 	if(APP_RDEFS)
 		kanso_add_resources("kanso_bin_${target}" ${APP_RDEFS})
 	endif()
+
+	if(KANSO_PORTS_EXCLUDE_FROM_ALL)
+		set_target_properties(${target} "kanso_bin_${target}"
+			PROPERTIES EXCLUDE_FROM_ALL TRUE)
+	endif()
+
+	# The image still ships the program. This adds the store archive.
+	# Deskbar's skip list, the store itself, and the probe stay unpackaged.
+	if(APP_NO_PACKAGE OR target STREQUAL "repl_probe")
+		return()
+	endif()
+	# A port the OS tree lists as a network client. An explicit
+	# PACKAGE_NET argument still wins.
+	if(NOT APP_PACKAGE_NET)
+		get_property(_kanso_net_yes GLOBAL PROPERTY KANSO_PACKAGE_NET_YES)
+		if(target IN_LIST _kanso_net_yes)
+			set(APP_PACKAGE_NET yes)
+		endif()
+	endif()
+	set(pack_args OUTPUT "${oname}")
+	if(APP_PACKAGE_NET)
+		list(APPEND pack_args NET "${APP_PACKAGE_NET}")
+	endif()
+	if(APP_PACKAGE_SUMMARY)
+		list(APPEND pack_args SUMMARY "${APP_PACKAGE_SUMMARY}")
+	endif()
+	if(APP_PACKAGE_NAME)
+		list(APPEND pack_args NAME "${APP_PACKAGE_NAME}")
+	endif()
+	if(APP_RDEFS)
+		list(APPEND pack_args RSRC
+			"${CMAKE_BINARY_DIR}/rsrc/kanso_bin_${target}.rsrc")
+	endif()
+	kanso_package_program("${target}" ${pack_args})
 endfunction()
 
 # An input_server add-on. The server dlopens a module whose path contains
@@ -145,6 +191,9 @@ function(kanso_port_addon target)
 	add_library(${archive} STATIC ${ADDON_SOURCES})
 	target_include_directories(${archive} PRIVATE ${includes})
 	kanso_configure_kit(${archive})
+	if(KANSO_PORTS_EXCLUDE_FROM_ALL)
+		set_target_properties(${archive} PROPERTIES EXCLUDE_FROM_ALL TRUE)
+	endif()
 	list(GET ADDON_KIND 0 primary)
 	set_target_properties(${archive} PROPERTIES KANSO_INPUT_KIND "${primary}")
 	if(NOT KANSO_LINK_PROGRAMS)
@@ -167,6 +216,9 @@ function(kanso_port_addon target)
 		OUTPUT_NAME "${oname}"
 		LIBRARY_OUTPUT_DIRECTORY "${dir}"
 		NO_SONAME ON)
+	if(KANSO_PORTS_EXCLUDE_FROM_ALL)
+		set_target_properties(${target} PROPERTIES EXCLUDE_FROM_ALL TRUE)
+	endif()
 	set_property(TARGET ${target} PROPERTY KANSO_INPUT_KINDS "${ADDON_KIND}")
 	set_property(GLOBAL APPEND PROPERTY KANSO_PORTED_ADDONS "${target}")
 	# Extra kinds are copies. add_custom_command has to be issued in the

@@ -1,4 +1,5 @@
 kanso_port_program(MediaPlayer
+	PACKAGE_NET yes
 	LIBS kanso_tracker_so kanso_translation_so)
 file(GLOB _player_dirs LIST_DIRECTORIES true "${CMAKE_CURRENT_SOURCE_DIR}/*")
 set(_player_includes "${CMAKE_CURRENT_SOURCE_DIR}")

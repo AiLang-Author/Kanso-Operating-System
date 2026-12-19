@@ -29,6 +29,9 @@ include(${CMAKE_SOURCE_DIR}/cmake/KansoApps.cmake)
 include(${CMAKE_SOURCE_DIR}/cmake/KansoPackage.cmake)
 option(KANSO_BUILD_KITS "Build Kanso kits, servers, and apps" ON)
 option(KANSO_LINK_PROGRAMS "Link app and server executables" ON)
+# Native apps under Kanso-Ports. Off for the image build: those programs
+# are store packages, and a failing port must not stop the system image.
+option(KANSO_BUILD_PORTS "Build native Kanso-Ports applications" OFF)
 option(KANSO_BUILD_RC_ONLY "Build only kanso-rc and the kits it links" OFF)
 if(KANSO_BUILD_RC_ONLY)
     # Host tool. The cross build consumes the installed binary via -DKANSO_RC
@@ -153,6 +156,29 @@ if(KANSO_BUILD_KITS)
     if(EXISTS "${KANSO_PORTS_DIR}/src/kanso/apps/mailhound/CMakeLists.txt")
         add_subdirectory("${KANSO_PORTS_DIR}/src/kanso/apps/mailhound"
             "${CMAKE_BINARY_DIR}/ports/mailhound")
+    endif()
+    # Store packages only. Targets stay off the default all target so an
+    # image build that turns this on does not copy them into /usr/bin.
+    # Mail Hound is added above and stays NO_PACKAGE.
+    if(KANSO_BUILD_PORTS AND EXISTS "${KANSO_PORTS_DIR}/src/kanso/apps")
+        set(KANSO_PORTS_EXCLUDE_FROM_ALL TRUE)
+        set_property(GLOBAL PROPERTY KANSO_PACKAGE_NET_YES
+            AliveJournal BeFAR BeNetTris BeShare BDirectConnect CDPlayer
+            friss FtpPositive GoingDown HaikuWebSearch Lingua NetPulse
+            RCClient RCServer Vision VNCViewer VWGet Weather)
+        file(GLOB _kanso_port_dirs LIST_DIRECTORIES true
+            "${KANSO_PORTS_DIR}/src/kanso/apps/*")
+        foreach(_kanso_port_dir IN LISTS _kanso_port_dirs)
+            if(NOT EXISTS "${_kanso_port_dir}/CMakeLists.txt")
+                continue()
+            endif()
+            get_filename_component(_kanso_port_name "${_kanso_port_dir}" NAME)
+            if(_kanso_port_name STREQUAL "mailhound")
+                continue()
+            endif()
+            add_subdirectory("${_kanso_port_dir}"
+                "${CMAKE_BINARY_DIR}/ports/${_kanso_port_name}")
+        endforeach()
     endif()
     set(KANSO_TIER1_PREFS
         appearance backgrounds datatranslations deskbar filetypes input keymap

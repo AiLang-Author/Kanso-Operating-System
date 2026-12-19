@@ -1,4 +1,5 @@
-kanso_port_program(Depot)
+# Ships with the image. Uninstalling it from the store would remove the store.
+kanso_port_program(Depot NO_PACKAGE)
 
 find_package(CURL REQUIRED)
 # Version compare is pool_evrcmp_str. The image ships libsolv.

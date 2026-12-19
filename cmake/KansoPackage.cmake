@@ -41,7 +41,7 @@ endfunction()
 
 function(kanso_package)
 	_kanso_kpac_parse(PKG
-		"NAME;VERSION;SUMMARY;ARCHITECTURE"
+		"NAME;VERSION;SUMMARY;ARCHITECTURE;NET"
 		"PROVIDES;REQUIRES;CONFLICTS;REPLACES;SUPPLEMENTS"
 		${ARGN})
 	if(NOT DEFINED PKG_NAME OR PKG_NAME STREQUAL ""
@@ -111,6 +111,13 @@ function(kanso_package)
 			string(APPEND body "${kind} ${item}\n")
 		endforeach()
 	endforeach()
+	if(DEFINED PKG_NET AND NOT PKG_NET STREQUAL "")
+		if(NOT PKG_NET STREQUAL "yes" AND NOT PKG_NET STREQUAL "no")
+			message(FATAL_ERROR
+				"kanso_package(${PKG_NAME}): NET must be yes or no")
+		endif()
+		string(APPEND body "net ${PKG_NET}\n")
+	endif()
 	# Configure time. file(GENERATE) would run too late for kanso_applet's APPEND.
 	file(WRITE "${meta}" "${body}")
 
@@ -137,10 +144,10 @@ function(kanso_package_file)
 	endif()
 	if(ARG_KIND STREQUAL "RUNTIME")
 		install(TARGETS ${ARG_TARGET} RUNTIME DESTINATION ${ARG_DESTINATION}
-			COMPONENT "kpac-${ARG_PACKAGE}")
+			COMPONENT "kpac-${ARG_PACKAGE}" EXCLUDE_FROM_ALL)
 	elseif(ARG_KIND STREQUAL "LIBRARY")
 		install(TARGETS ${ARG_TARGET} LIBRARY DESTINATION ${ARG_DESTINATION}
-			COMPONENT "kpac-${ARG_PACKAGE}")
+			COMPONENT "kpac-${ARG_PACKAGE}" EXCLUDE_FROM_ALL)
 	else()
 		message(FATAL_ERROR
 			"kanso_package_file(${ARG_PACKAGE}): KIND must be RUNTIME or LIBRARY")
@@ -165,19 +172,21 @@ function(kanso_package_symlink)
 	# CREATE_LINK does not make parents. The stage walk needs the directory
 	# that holds LINK, and the link has to stay under the install prefix.
 	get_filename_component(link_dir "${ARG_LINK}" DIRECTORY)
+	# A package name may contain '-'. A CMake function name may not.
+	string(MAKE_C_IDENTIFIER "_kanso_kpac_symlink_${ARG_PACKAGE}" link_fn)
 	# return() has to leave this function, not cmake_install.cmake, or a
 	# full install would skip every rule after the first symlink.
 	install(CODE
-"function(_kanso_kpac_symlink_${ARG_PACKAGE})
+"function(${link_fn})
 	if(NOT \"\${CMAKE_INSTALL_COMPONENT}\" STREQUAL \"kpac-${ARG_PACKAGE}\")
 		return()
 	endif()
 	file(MAKE_DIRECTORY \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${link_dir}\")
 	file(CREATE_LINK \"${ARG_TARGET}\" \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${ARG_LINK}\" SYMBOLIC)
 endfunction()
-_kanso_kpac_symlink_${ARG_PACKAGE}()
+${link_fn}()
 "
-		COMPONENT "kpac-${ARG_PACKAGE}")
+		COMPONENT "kpac-${ARG_PACKAGE}" EXCLUDE_FROM_ALL)
 endfunction()
 
 function(kanso_applet)
@@ -279,6 +288,7 @@ function(kanso_package_build)
 			VERBATIM
 			COMMENT "kpac ${ARG_PACKAGE} not packed (cross build, no KANSO_KPAC)")
 		set_property(TARGET "kpac-${ARG_PACKAGE}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+		_kanso_kpac_group("${ARG_PACKAGE}")
 		return()
 	else()
 		set(kpac_bin "$<TARGET_FILE:kpac>")
@@ -338,4 +348,134 @@ function(kanso_package_build)
 		VERBATIM
 		COMMENT "kpac create ${ARG_PACKAGE}")
 	set_property(TARGET "kpac-${ARG_PACKAGE}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+	_kanso_kpac_group("${ARG_PACKAGE}")
+endfunction()
+
+# One target that packs every application. Not part of the default build.
+function(_kanso_kpac_group name)
+	if(NOT TARGET kpac-apps)
+		add_custom_target(kpac-apps
+			COMMENT "Pack every Kanso application")
+	endif()
+	add_dependencies(kpac-apps "kpac-${name}")
+endfunction()
+
+# Deskbar category file: category, binary, then the menu name.
+# section is empty when the binary is not listed. skip is TRUE for skip.
+function(_kanso_deskbar_lookup binary out_section out_menu out_skip)
+	set(section "")
+	set(menu "")
+	set(skip FALSE)
+	set(path "${CMAKE_SOURCE_DIR}/src/kanso/data/deskbar/categories")
+	if(EXISTS "${path}")
+		file(STRINGS "${path}" lines)
+		foreach(line IN LISTS lines)
+			string(STRIP "${line}" line)
+			if(line STREQUAL "" OR line MATCHES "^#")
+				continue()
+			endif()
+			string(REGEX REPLACE "[ \t]+" ";" parts "${line}")
+			list(LENGTH parts nparts)
+			if(nparts LESS 2)
+				continue()
+			endif()
+			list(GET parts 0 cat)
+			list(GET parts 1 bin)
+			if(NOT bin STREQUAL "${binary}")
+				continue()
+			endif()
+			if(nparts GREATER 2)
+				list(SUBLIST parts 2 -1 menu_parts)
+				list(JOIN menu_parts " " menu)
+			else()
+				set(menu "${bin}")
+			endif()
+			if(cat STREQUAL "skip")
+				set(skip TRUE)
+			elseif(cat STREQUAL "applications")
+				set(section "Applications")
+			elseif(cat STREQUAL "applets")
+				set(section "Desktop applets")
+			elseif(cat STREQUAL "preferences")
+				set(section "Preferences")
+			elseif(cat STREQUAL "demos")
+				set(section "Demos")
+			else()
+				message(FATAL_ERROR
+					"kanso package: unknown deskbar category '${cat}' for ${binary}")
+			endif()
+			break()
+		endforeach()
+	endif()
+	set("${out_section}" "${section}" PARENT_SCOPE)
+	set("${out_menu}" "${menu}" PARENT_SCOPE)
+	set("${out_skip}" "${skip}" PARENT_SCOPE)
+endfunction()
+
+# Package one kanso_port_program. The binary, its module, the Deskbar
+# symlink, and the applet row. NET defaults to no.
+function(kanso_package_program target)
+	_kanso_kpac_parse(ARG "OUTPUT;NET;SUMMARY;NAME;VERSION;RSRC" "" ${ARGN})
+	if(NOT DEFINED ARG_OUTPUT OR ARG_OUTPUT STREQUAL "")
+		set(ARG_OUTPUT "${target}")
+	endif()
+	_kanso_deskbar_lookup("${ARG_OUTPUT}" section menu skip)
+	if(skip)
+		return()
+	endif()
+	if(section STREQUAL "")
+		set(section "Applications")
+	endif()
+	if(menu STREQUAL "")
+		set(menu "${ARG_OUTPUT}")
+	endif()
+	# The applet record is one token. A menu name with a space uses the
+	# target name. The installed binary can still contain spaces.
+	if(menu MATCHES "[ \t]")
+		set(menu "${target}")
+	endif()
+	if(NOT DEFINED ARG_NAME OR ARG_NAME STREQUAL "")
+		string(TOLOWER "${target}" ARG_NAME)
+	endif()
+	if(NOT DEFINED ARG_VERSION OR ARG_VERSION STREQUAL "")
+		set(ARG_VERSION "1.0.0")
+	endif()
+	if(NOT DEFINED ARG_SUMMARY OR ARG_SUMMARY STREQUAL "")
+		set(ARG_SUMMARY "${menu}")
+	endif()
+	if(NOT DEFINED ARG_NET OR ARG_NET STREQUAL "")
+		set(ARG_NET "no")
+	endif()
+	if(section STREQUAL "Preferences")
+		set(link_top "preferences")
+	elseif(section STREQUAL "Demos")
+		set(link_top "demos")
+	else()
+		set(link_top "apps")
+	endif()
+	kanso_package(
+		NAME "${ARG_NAME}"
+		VERSION "${ARG_VERSION}"
+		SUMMARY "${ARG_SUMMARY}"
+		NET "${ARG_NET}"
+		PROVIDES "${ARG_NAME} = ${ARG_VERSION}"
+		REQUIRES "kanso_base >= 2026.4")
+	kanso_package_file(PACKAGE "${ARG_NAME}" TARGET "kanso_bin_${target}"
+		KIND RUNTIME DESTINATION usr/bin)
+	kanso_package_file(PACKAGE "${ARG_NAME}" TARGET "${target}"
+		KIND LIBRARY DESTINATION usr/lib/kanso/apps)
+	kanso_package_symlink(PACKAGE "${ARG_NAME}"
+		LINK "usr/share/kanso/${link_top}/${menu}"
+		TARGET "../../../bin/${ARG_OUTPUT}")
+	kanso_applet(PACKAGE "${ARG_NAME}"
+		SECTION "${section}"
+		MENU_NAME "${menu}"
+		EXEC "/usr/bin/${ARG_OUTPUT}")
+	if(DEFINED ARG_RSRC AND NOT ARG_RSRC STREQUAL "")
+		kanso_package_build(PACKAGE "${ARG_NAME}"
+			RSRC "${ARG_RSRC}"
+			RSRC_MEMBER "usr/bin/${ARG_OUTPUT}")
+	else()
+		kanso_package_build(PACKAGE "${ARG_NAME}")
+	endif()
 endfunction()

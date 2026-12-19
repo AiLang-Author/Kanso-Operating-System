@@ -1,4 +1,5 @@
 kanso_port_program(PoorMan
+    PACKAGE_NET yes
     LIBS crypt kanso_tracker_so
     RDEFS PoorMan.rdef
     DEFINES
