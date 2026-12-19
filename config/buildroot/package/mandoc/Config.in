@@ -1,0 +1,12 @@
+config BR2_PACKAGE_MANDOC
+	bool "mandoc"
+	depends on BR2_PACKAGE_BUSYBOX_SHOW_OTHERS
+	select BR2_PACKAGE_LESS
+	select BR2_PACKAGE_ZLIB
+	help
+	  mandoc man(1). Buildroot 2024.02 has neither mandoc nor man-db.
+
+	  https://mandoc.bsd.lv/
+
+comment "mandoc needs a toolchain with busybox applets shown"
+	depends on !BR2_PACKAGE_BUSYBOX_SHOW_OTHERS

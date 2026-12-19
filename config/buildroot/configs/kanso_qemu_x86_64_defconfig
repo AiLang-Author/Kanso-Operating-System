@@ -295,6 +295,19 @@ BR2_PACKAGE_RSYNC=y
 BR2_PACKAGE_ZIP=y
 BR2_PACKAGE_SQLITE=y
 BR2_PACKAGE_LIBOPENSSL_BIN=y
+# Base tools scripts expect. Real less and ip replace the busybox
+# applets (busybox installs with noclobber and depends on both).
+# This Buildroot has neither mandoc nor man-db, so mandoc is an
+# external package. dig and host come from bind's tools; the name
+# server stays off.
+BR2_PACKAGE_BZIP2=y
+BR2_PACKAGE_LESS=y
+BR2_PACKAGE_IPROUTE2=y
+BR2_PACKAGE_MANDOC=y
+BR2_PACKAGE_PV=y
+BR2_PACKAGE_BIND=y
+BR2_PACKAGE_BIND_TOOLS=y
+BR2_PACKAGE_HTOP=y
 # A UTF-8 locale: tmux refuses to start without one, and CLI tools
 # print box drawing and emoji only under UTF-8.
 BR2_GENERATE_LOCALE="C.UTF-8"
