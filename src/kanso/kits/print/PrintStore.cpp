@@ -508,9 +508,19 @@ PrintStore::ListJobs(const char* printer, BMessage* out)
 				statusText, sizeof(statusText) - 1);
 			statusText[sizeof(statusText) - 1] = '\0';
 		}
+		char description[240];
+		memset(description, 0, sizeof(description));
+		off_t size = -1;
+		if (node.InitCheck() == B_OK) {
+			node.ReadAttr(PSRV_SPOOL_ATTR_DESCRIPTION, B_STRING_TYPE, 0,
+				description, sizeof(description) - 1);
+			node.GetSize(&size);
+		}
 		out->AddString("job", name);
 		out->AddString("status", statusText);
 		out->AddInt32("pages", pages);
+		out->AddString("description", description);
+		out->AddInt64("size", (int64)size);
 		listed++;
 	}
 	return B_OK;
@@ -578,9 +588,27 @@ PrintStore::AcceptJob(const char* spoolPath, const char* jobName)
 		return status;
 	if (fActive[0] == '\0')
 		return B_NO_INIT;
+	return DeliverUnlocked(fActive, spoolPath, jobName);
+}
 
+
+int32
+PrintStore::FindPrinter(const char* name) const
+{
+	for (int32 i = 0; i < fCount; i++) {
+		if (strcmp(fName[i], name) == 0)
+			return i;
+	}
+	return -1;
+}
+
+
+status_t
+PrintStore::DeliverUnlocked(const char* printer, const char* spoolPath,
+	const char* jobName)
+{
 	char printerDir[1200];
-	snprintf(printerDir, sizeof(printerDir), "%s/%s", fDir, fActive);
+	snprintf(printerDir, sizeof(printerDir), "%s/%s", fDir, printer);
 	char base[256];
 	if (!InsideDir(printerDir, spoolPath, base, sizeof(base)))
 		return B_BAD_VALUE;
@@ -590,7 +618,7 @@ PrintStore::AcceptJob(const char* spoolPath, const char* jobName)
 	const char* transport = NULL;
 	const char* address = NULL;
 	for (int32 i = 0; i < fCount; i++) {
-		if (strcmp(fName[i], fActive) != 0)
+		if (strcmp(fName[i], printer) != 0)
 			continue;
 		transport = fTransport[i];
 		address = fAddress[i];
@@ -603,7 +631,7 @@ PrintStore::AcceptJob(const char* spoolPath, const char* jobName)
 		SetStatus(spoolPath, PSRV_JOB_STATUS_FAILED);
 		return B_UNSUPPORTED;
 	}
-	status = MakeDir(address);
+	status_t status = MakeDir(address);
 	if (status != B_OK) {
 		SetStatus(spoolPath, PSRV_JOB_STATUS_FAILED);
 		return status;
@@ -629,11 +657,139 @@ PrintStore::AcceptJob(const char* spoolPath, const char* jobName)
 	if (file != NULL) {
 		const char* label = jobName != NULL ? jobName : base;
 		fprintf(file, "job=%s\nprinter=%s\npages=%d\nstatus=%s\nspool=%s\n",
-			label, fActive, (int)pages, PSRV_JOB_STATUS_COMPLETED, dest);
+			label, printer, (int)pages, PSRV_JOB_STATUS_COMPLETED, dest);
 		fclose(file);
 	}
 	SetStatus(spoolPath, PSRV_JOB_STATUS_COMPLETED);
 	fprintf(stderr, "print_server: %s pages %d -> %s\n",
 		jobName != NULL ? jobName : base, (int)pages, dest);
 	return B_OK;
+}
+
+
+status_t
+PrintStore::PrintTestPage(const char* printer)
+{
+	if (!NameOk(printer))
+		return B_BAD_VALUE;
+	BAutolock lock(fLock);
+	status_t status = ReloadUnlocked();
+	if (status != B_OK)
+		return status;
+	if (FindPrinter(printer) < 0)
+		return B_NAME_NOT_FOUND;
+
+	char base[64];
+	char path[1400];
+	bool slot = false;
+	for (int n = 1; n < 1000; n++) {
+		if (n == 1)
+			snprintf(base, sizeof(base), "TestPage");
+		else
+			snprintf(base, sizeof(base), "TestPage-%d", n);
+		snprintf(path, sizeof(path), "%s/%s/%s", fDir, printer, base);
+		if (access(path, F_OK) != 0) {
+			slot = true;
+			break;
+		}
+	}
+	if (!slot)
+		return B_FILE_EXISTS;
+
+	FILE* file = fopen(path, "w");
+	if (file == NULL)
+		return B_IO_ERROR;
+	fprintf(file, "Test page\nPrinter: %s\n", printer);
+	if (fclose(file) != 0) {
+		unlink(path);
+		return B_IO_ERROR;
+	}
+
+	int32 pages = 1;
+	const char* description = "Test page";
+	BNode node(path);
+	if (node.InitCheck() == B_OK) {
+		node.WriteAttr(PSRV_SPOOL_ATTR_PAGECOUNT, B_INT32_TYPE, 0,
+			&pages, sizeof(pages));
+		node.WriteAttr(PSRV_SPOOL_ATTR_DESCRIPTION, B_STRING_TYPE, 0,
+			description, strlen(description) + 1);
+		node.WriteAttr(PSRV_SPOOL_ATTR_PRINTER, B_STRING_TYPE, 0,
+			printer, strlen(printer) + 1);
+		node.WriteAttr(PSRV_SPOOL_ATTR_STATUS, B_STRING_TYPE, 0,
+			PSRV_JOB_STATUS_WAITING, strlen(PSRV_JOB_STATUS_WAITING) + 1);
+	}
+	return DeliverUnlocked(printer, path, description);
+}
+
+
+status_t
+PrintStore::CancelJob(const char* printer, const char* job)
+{
+	if (!NameOk(printer) || job == NULL || job[0] == '\0' || job[0] == '.'
+		|| job[0] == '_' || strcmp(job, "active") == 0
+		|| strchr(job, '/') != NULL)
+		return B_BAD_VALUE;
+	BAutolock lock(fLock);
+	status_t status = ReloadUnlocked();
+	if (status != B_OK)
+		return status;
+	if (FindPrinter(printer) < 0)
+		return B_NAME_NOT_FOUND;
+
+	char path[1400];
+	snprintf(path, sizeof(path), "%s/%s/%s", fDir, printer, job);
+	BEntry entry(path);
+	if (entry.InitCheck() != B_OK || !entry.IsFile())
+		return B_ENTRY_NOT_FOUND;
+
+	char statusText[32];
+	memset(statusText, 0, sizeof(statusText));
+	BNode node(path);
+	if (node.InitCheck() == B_OK) {
+		node.ReadAttr(PSRV_SPOOL_ATTR_STATUS, B_STRING_TYPE, 0,
+			statusText, sizeof(statusText) - 1);
+	}
+	if (strcmp(statusText, PSRV_JOB_STATUS_PROCESSING) == 0)
+		return B_BUSY;
+	if (unlink(path) != 0)
+		return B_IO_ERROR;
+	return B_OK;
+}
+
+
+status_t
+PrintStore::RestartJob(const char* printer, const char* job)
+{
+	if (!NameOk(printer) || job == NULL || job[0] == '\0' || job[0] == '.'
+		|| job[0] == '_' || strcmp(job, "active") == 0
+		|| strchr(job, '/') != NULL)
+		return B_BAD_VALUE;
+	BAutolock lock(fLock);
+	status_t status = ReloadUnlocked();
+	if (status != B_OK)
+		return status;
+	if (FindPrinter(printer) < 0)
+		return B_NAME_NOT_FOUND;
+
+	char path[1400];
+	snprintf(path, sizeof(path), "%s/%s/%s", fDir, printer, job);
+	BEntry entry(path);
+	if (entry.InitCheck() != B_OK || !entry.IsFile())
+		return B_ENTRY_NOT_FOUND;
+
+	char statusText[32];
+	memset(statusText, 0, sizeof(statusText));
+	char description[240];
+	memset(description, 0, sizeof(description));
+	BNode node(path);
+	if (node.InitCheck() == B_OK) {
+		node.ReadAttr(PSRV_SPOOL_ATTR_STATUS, B_STRING_TYPE, 0,
+			statusText, sizeof(statusText) - 1);
+		node.ReadAttr(PSRV_SPOOL_ATTR_DESCRIPTION, B_STRING_TYPE, 0,
+			description, sizeof(description) - 1);
+	}
+	if (strcmp(statusText, PSRV_JOB_STATUS_FAILED) != 0)
+		return B_BAD_VALUE;
+	const char* label = description[0] != '\0' ? description : job;
+	return DeliverUnlocked(printer, path, label);
 }

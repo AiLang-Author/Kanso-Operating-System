@@ -32,11 +32,20 @@ public:
 			status_t			DefaultSettings(BMessage* out);
 			status_t			AcceptJob(const char* spoolPath,
 									const char* jobName);
+			status_t			PrintTestPage(const char* printer);
+			status_t			CancelJob(const char* printer, const char* job);
+			status_t			RestartJob(const char* printer, const char* job);
 			status_t			DefaultAddress(char* path, size_t size);
 
 private:
 			status_t			PrintersDir(char* path, size_t size);
 			status_t			ReloadUnlocked();
+			// Caller holds fLock after ReloadUnlocked. AcceptJob passes
+			// the active printer. The file copy and the .job receipt stay
+			// the same for that path.
+			status_t			DeliverUnlocked(const char* printer,
+									const char* spoolPath, const char* jobName);
+			int32				FindPrinter(const char* name) const;
 			status_t			ReadRecord(const char* dir, char* transport,
 									size_t transportSize, char* address,
 									size_t addressSize, char* driver,
