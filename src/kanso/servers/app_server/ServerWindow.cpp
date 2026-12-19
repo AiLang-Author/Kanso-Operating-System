@@ -31,6 +31,11 @@
 #include <syslog.h>
 #include <new>
 
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
 #include <AppDefs.h>
 #include <Autolock.h>
 #include <Debug.h>
@@ -1202,6 +1207,77 @@ ServerWindow::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 }
 
 
+// Temporary leftover-paint trace. Logs resize/move of the Vision dock,
+// its lists, their scroll views, and the scrollbars under those views.
+// A line is written only for those names, to /tmp/app-server-paint.log.
+// mismatch=1 means the message ran off this ServerWindow's thread.
+// inUpdate=1 means the resize arrived while a client update was open.
+static bool
+paint_fault_wanted(View* view, const char** hit)
+{
+	static const char* kNames[] = {
+		"NotifyList", "windowList", "agentDock", "status",
+		"fNotifyListScroll", "fWinListScroll", NULL
+	};
+	for (int depth = 0; view != NULL && depth < 8; view = view->Parent(), depth++) {
+		const char* name = view->Name();
+		if (name == NULL || name[0] == '\0')
+			continue;
+		for (int i = 0; kNames[i] != NULL; i++) {
+			if (strcmp(name, kNames[i]) == 0) {
+				if (hit != NULL)
+					*hit = name;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+
+static void
+paint_fault_log(ServerWindow* server, View* view, const char* op, float a,
+	float b, const BRegion& dirty, const BRegion& expose)
+{
+	if (server == NULL || server->Window() == NULL)
+		return;
+	const char* hit = NULL;
+	if (view == NULL || !paint_fault_wanted(view, &hit))
+		return;
+
+	const char* name = view->Name() != NULL ? view->Name() : "";
+	const char* parent = "";
+	if (view->Parent() != NULL && view->Parent()->Name() != NULL)
+		parent = view->Parent()->Name();
+	thread_id self = find_thread(NULL);
+	thread_id owner = server->Thread();
+	bool inUpdate = server->Window()->InUpdate();
+	int32 dirtyCount = dirty.CountRects();
+	int32 exposeCount = expose.CountRects();
+	BRect dirtyFrame = dirtyCount > 0 ? dirty.Frame() : BRect();
+	BRect exposeFrame = exposeCount > 0 ? expose.Frame() : BRect();
+	const char* title = server->Title() != NULL ? server->Title() : "";
+
+	char line[640];
+	int n = snprintf(line, sizeof(line),
+		"app_server op=%s title=%s view=%s parent=%s hit=%s a=%.1f b=%.1f "
+		"dirty=%d(%.0f,%.0f,%.0f,%.0f) expose=%d(%.0f,%.0f,%.0f,%.0f) "
+		"inUpdate=%d serverThread=%d self=%d mismatch=%d\n",
+		op, title, name, parent, hit != NULL ? hit : "", a, b,
+		(int)dirtyCount, dirtyFrame.left, dirtyFrame.top, dirtyFrame.right,
+		dirtyFrame.bottom, (int)exposeCount, exposeFrame.left, exposeFrame.top,
+		exposeFrame.right, exposeFrame.bottom, inUpdate ? 1 : 0,
+		(int)owner, (int)self, self != owner ? 1 : 0);
+	if (n <= 0)
+		return;
+
+	static int fd = open("/tmp/app-server-paint.log",
+		O_CREAT | O_WRONLY | O_APPEND | O_CLOEXEC, 0666);
+	if (fd >= 0)
+		write(fd, line, (size_t)n);
+}
+
+
 /*!
 	Dispatches all view messages that need a valid fCurrentView.
 */
@@ -1394,6 +1470,7 @@ fDesktop->LockSingleWindow();
 				parent->RebuildClipping(false);
 
 			fWindow->MarkContentDirty(dirty, expose);
+			paint_fault_log(this, fCurrentView, "move", x, y, dirty, expose);
 			break;
 		}
 		case AS_VIEW_RESIZE_TO:
@@ -1418,6 +1495,8 @@ fDesktop->LockSingleWindow();
 				parent->RebuildClipping(false);
 
 			fWindow->MarkContentDirty(dirty, expose);
+			paint_fault_log(this, fCurrentView, "resize", newWidth, newHeight,
+				dirty, expose);
 			break;
 		}
 		case AS_VIEW_GET_COORD:
