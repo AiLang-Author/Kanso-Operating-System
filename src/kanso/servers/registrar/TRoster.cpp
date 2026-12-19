@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 
 #include <Application.h>
 #include <AutoDeleter.h>
@@ -173,6 +174,7 @@ TRoster::HandleAddApplication(BMessage* request)
 	BAutolock _(fLock);
 
 	status_t error = B_OK;
+	bool claimed = false;
 	// get the parameters
 	const char* signature;
 	entry_ref ref;
@@ -225,14 +227,21 @@ TRoster::HandleAddApplication(BMessage* request)
 			 || launchFlags ==  B_EXCLUSIVE_LAUNCH)
 			&& ((info = fRegisteredApps.InfoFor(&ref)) != NULL
 				|| (info = fEarlyPreRegisteredApps.InfoFor(&ref)) != NULL)) {
-			SET_ERROR(error, B_ALREADY_RUNNING);
-			otherTeam = info->team;
-			token = info->token;
+			// load_image of a catalog program registers the stand-in,
+			// then the jailed program registers itself. That first
+			// program takes the entry. A second instance still loses.
+			if (_ClaimJailStandIn(info, team, thread, port, &ref, fullReg))
+				claimed = true;
+			else {
+				SET_ERROR(error, B_ALREADY_RUNNING);
+				otherTeam = info->team;
+				token = info->token;
+			}
 		}
 	}
 
 	// signature
-	if (error == B_OK && signature) {
+	if (error == B_OK && !claimed && signature) {
 		// check exclusive launchers
 		RosterAppInfo* info = NULL;
 		if (launchFlags == B_EXCLUSIVE_LAUNCH
@@ -249,12 +258,13 @@ TRoster::HandleAddApplication(BMessage* request)
 		if (team < 0) {
 			if (fullReg)
 				SET_ERROR(error, B_BAD_VALUE);
-		} else if (fRegisteredApps.InfoFor(team))
+		} else if (!claimed && fRegisteredApps.InfoFor(team))
 			SET_ERROR(error, B_REG_ALREADY_REGISTERED);
 	}
 
-	// Add the application info.
-	if (error == B_OK) {
+	// Add the application info. A claimed jail launch already retargeted
+	// the pre-registration onto this team.
+	if (error == B_OK && !claimed) {
 		// alloc and init the info
 		RosterAppInfo* info = new(nothrow) RosterAppInfo;
 		if (info) {
@@ -2066,6 +2076,91 @@ TRoster::_HandleGetRecentEntries(BMessage* request)
 	request->SendReply(&reply);
 
 	FUNCTION_END();
+}
+
+
+/*!
+	The registered team is still the load_image stand-in: it has not
+	exec'd this ref. \a team is the jailed program, and it has.
+*/
+bool
+TRoster::_TeamImageMatches(team_id team, const entry_ref* ref) const
+{
+	if (team <= 0 || ref == NULL)
+		return false;
+
+	char procPath[64];
+	snprintf(procPath, sizeof(procPath), "/proc/%ld/exe", (long)team);
+	struct stat exeStat;
+	if (stat(procPath, &exeStat) != 0)
+		return false;
+
+	BPath path;
+	if (path.SetTo(ref) != B_OK)
+		return false;
+	struct stat refStat;
+	if (stat(path.Path(), &refStat) != 0)
+		return false;
+	return exeStat.st_dev == refStat.st_dev
+		&& exeStat.st_ino == refStat.st_ino;
+}
+
+
+bool
+TRoster::_ClaimJailStandIn(RosterAppInfo* info, team_id team,
+	thread_id thread, port_id port, const entry_ref* ref, bool fullReg)
+{
+	if (!fullReg || info == NULL || team < 0
+		|| info->state != APP_STATE_PRE_REGISTERED || info->team < 0
+		|| info->team == team)
+		return false;
+	// A real second instance already exec'd this binary. Leave it
+	// registered and let the caller return B_ALREADY_RUNNING.
+	if (_TeamImageMatches(info->team, ref) || !_TeamImageMatches(team, ref))
+		return false;
+
+	team_id previous = info->team;
+	map<team_id, BMessageQueue*>::iterator pending
+		= fPendingLaunchMessages.find(previous);
+	BMessageQueue* queued = NULL;
+	if (pending != fPendingLaunchMessages.end()) {
+		queued = pending->second;
+		fPendingLaunchMessages.erase(pending);
+	}
+	if (fTeamWatch != NULL)
+		fTeamWatch->Unwatch(previous);
+
+	info->team = team;
+	if (thread >= 0)
+		info->thread = thread;
+	if (port >= 0)
+		info->port = port;
+
+	if (fTeamWatch != NULL) {
+		status_t watchError = fTeamWatch->Watch(team);
+		if (watchError != B_OK && watchError != B_NO_INIT) {
+			info->team = previous;
+			if (queued != NULL)
+				fPendingLaunchMessages[previous] = queued;
+			fTeamWatch->Watch(previous);
+			return false;
+		}
+	}
+	if (queued != NULL)
+		fPendingLaunchMessages[team] = queued;
+
+	info->state = APP_STATE_REGISTERED;
+	_AppAdded(info);
+	_FlushLaunchMessages(info);
+
+	IARRequestMap::iterator waiting = fIARRequestsByID.find(previous);
+	if (waiting != fIARRequestsByID.end()) {
+		BMessageQueue* requests = waiting->second;
+		fIARRequestsByID.erase(waiting);
+		_ReplyToIARRequests(requests, info);
+		delete requests;
+	}
+	return true;
 }
 
 

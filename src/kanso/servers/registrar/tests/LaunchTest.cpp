@@ -288,6 +288,55 @@ TEST_F(RosterLaunch, ExitBeforeRegisterClearsEntry)
 }
 
 
+TEST_F(RosterLaunch, JailStandInYieldsToTheRealTeam)
+{
+	std::string app = copy_app(fDir, ROSTER_LAUNCH_SINGLE, "Single");
+	entry_ref ref = ref_for(app);
+
+	pid_t standIn = fork();
+	ASSERT_GE(standIn, 0);
+	if (standIn == 0) {
+		for (;;)
+			pause();
+	}
+	gTeams.push_back(standIn);
+
+	uint32 token = 0;
+	team_id other = -1;
+	ASSERT_EQ(BRoster::Private().AddApplication(
+		"application/x-vnd.kanso-roster-single", &ref, B_SINGLE_LAUNCH,
+		-1, -1, -1, false, &token, &other), B_OK);
+	ASSERT_GT(token, 0u);
+
+	BMessage request(BPrivate::B_REG_SET_THREAD_AND_TEAM);
+	ASSERT_EQ(request.AddInt32("token", (int32)token), B_OK);
+	ASSERT_EQ(request.AddInt32("team", standIn), B_OK);
+	ASSERT_EQ(request.AddInt32("thread", standIn), B_OK);
+	BMessage reply;
+	ASSERT_EQ(BRoster::Private().SendTo(&request, &reply, false), B_OK);
+	ASSERT_EQ(reply.what, (uint32)BPrivate::B_REG_SUCCESS);
+
+	pid_t child = fork();
+	ASSERT_GE(child, 0);
+	if (child == 0) {
+		execl(app.c_str(), "Single", (char*)NULL);
+		_exit(127);
+	}
+	gTeams.push_back(child);
+
+	ASSERT_TRUE(wait_for(fDir + "/log", "ready ")) << Log();
+	app_info info;
+	ASSERT_EQ(be_roster->GetAppInfo(&ref, &info), B_OK);
+	EXPECT_EQ(info.team, child);
+
+	team_id ignored = -1;
+	EXPECT_EQ(be_roster->Launch(&ref, (const BMessage*)NULL, &ignored),
+		B_ALREADY_RUNNING);
+	std::string log = Log();
+	EXPECT_EQ(log.find("ready "), log.rfind("ready ")) << log;
+}
+
+
 TEST_F(RosterLaunch, SingleLaunchSecondSendReachesRunningApp)
 {
 	std::string app = copy_app(fDir, ROSTER_LAUNCH_SINGLE, "Single");

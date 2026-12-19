@@ -115,6 +115,11 @@ private:
 
 			void			_ValidateRunning(const entry_ref& ref,
 								const char* signature);
+			bool			_TeamImageMatches(team_id team,
+								const entry_ref* ref) const;
+			bool			_ClaimJailStandIn(RosterAppInfo* info,
+								team_id team, thread_id thread, port_id port,
+								const entry_ref* ref, bool fullReg);
 			bool			_IsSystemApp(RosterAppInfo* info) const;
 
 			status_t		_LoadRosterSettings(const char* path = NULL);
