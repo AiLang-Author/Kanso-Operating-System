@@ -45,6 +45,15 @@ QuitMenu::QuitMenu(const char* title, info_pack* infos, int infosCount)
 }
 
 
+BPoint
+QuitMenu::ScreenLocation()
+{
+	BPoint where = BMenu::ScreenLocation();
+	return pin_menu_on_screen(where, Bounds().Width(), Bounds().Height(),
+		Window(), false);
+}
+
+
 void
 QuitMenu::AttachedToWindow()
 {

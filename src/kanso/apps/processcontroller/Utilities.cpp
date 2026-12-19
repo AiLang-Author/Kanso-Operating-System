@@ -24,6 +24,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <InterfaceDefs.h>
+
 
 bool
 get_team_name_and_icon(info_pack& infoPack, bool icon)
@@ -81,6 +83,155 @@ get_team_name_and_icon(info_pack& infoPack, bool icon)
 		infoPack.team_icon = NULL;
 
 	return true;
+}
+
+
+static bool
+suffix_is(const char* name, const char* suffix)
+{
+	size_t nameLen = strlen(name);
+	size_t suffixLen = strlen(suffix);
+	return nameLen >= suffixLen
+		&& strcmp(name + nameLen - suffixLen, suffix) == 0;
+}
+
+
+static void
+team_base_name(const char* path, char* out, size_t outSize)
+{
+	if (path == NULL)
+		path = "";
+	const char* slash = strrchr(path, '/');
+	const char* base = slash != NULL ? slash + 1 : path;
+	size_t i = 0;
+	while (base[i] != '\0' && base[i] != ' ' && i + 1 < outSize) {
+		out[i] = base[i];
+		i++;
+	}
+	out[i] = '\0';
+}
+
+
+static bool
+name_is_system(const char* name)
+{
+	if (name == NULL || name[0] == '\0')
+		return false;
+	if (strcmp(name, "registrar") == 0 || strcmp(name, "init") == 0
+		|| strcmp(name, "sshd") == 0 || strcmp(name, "login") == 0
+		|| strcmp(name, "dropbear") == 0 || strcmp(name, "getty") == 0
+		|| strcmp(name, "kanso-svc") == 0 || strcmp(name, "kanso-jaild") == 0
+		|| strcmp(name, "kanso-boot.sh") == 0
+		|| strcmp(name, "kpac-activate") == 0
+		|| strcmp(name, "media_presenter") == 0)
+		return true;
+	if (strncmp(name, "postgres", 8) == 0)
+		return true;
+	if (suffix_is(name, "_server") || suffix_is(name, "_daemon"))
+		return true;
+	return false;
+}
+
+
+bool
+team_is_system(const team_info& info)
+{
+	if (info.team == B_SYSTEM_TEAM)
+		return true;
+	// Installer --helper and the same pattern stay off the quit list.
+	if (strstr(info.args, "--helper") != NULL)
+		return true;
+	char base[B_OS_NAME_LENGTH];
+	team_base_name(info.args[0] != '\0' ? info.args : info.name, base,
+		sizeof(base));
+	if (name_is_system(base) || name_is_system(info.name))
+		return true;
+	return false;
+}
+
+
+static BRect sDeskbarFrame;
+static bool sHaveDeskbar = false;
+
+
+void
+remember_deskbar_frame()
+{
+	sHaveDeskbar = false;
+	BRect frame;
+	if (get_deskbar_frame(&frame) != B_OK)
+		return;
+	if (frame.Width() < 1 || frame.Height() < 1)
+		return;
+	sDeskbarFrame = frame;
+	sHaveDeskbar = true;
+}
+
+
+static void
+inset_work_area(BRect& work, BRect bar)
+{
+	if (bar.Width() < 1 || bar.Height() < 1)
+		return;
+
+	const float wide = work.Width() * 0.5f;
+	const float tall = work.Height() * 0.5f;
+	if (bar.Width() >= wide && bar.bottom >= work.bottom - 2)
+		work.bottom = bar.top - 1;
+	else if (bar.Width() >= wide && bar.top <= work.top + 2)
+		work.top = bar.bottom + 1;
+	else if (bar.Height() >= tall && bar.right >= work.right - 2)
+		work.right = bar.left - 1;
+	else if (bar.Height() >= tall && bar.left <= work.left + 2)
+		work.left = bar.right + 1;
+}
+
+
+BRect
+deskbar_work_area()
+{
+	BScreen screen;
+	BRect work = screen.Frame();
+	if (work.Width() < 1 || work.Height() < 1)
+		work.Set(0, 0, 1279, 799);
+
+	// The replicant lives in the deskbar window. Frame() does not lock.
+	// A scripting GetProperty from this team deadlocks or comes back empty,
+	// which is why the old popup pin never cleared the bottom bar.
+	if (gPCView != NULL && gPCView->Window() != NULL)
+		inset_work_area(work, gPCView->Window()->Frame());
+	else if (sHaveDeskbar)
+		inset_work_area(work, sDeskbarFrame);
+	return work;
+}
+
+
+static BRect
+menu_work_area(BWindow* window)
+{
+	(void)window;
+	return deskbar_work_area();
+}
+
+
+BPoint
+pin_menu_on_screen(BPoint where, float width, float height, BWindow* window,
+	bool pinX)
+{
+	BRect work = menu_work_area(window);
+	if (work.Width() < 1 || work.Height() < 1)
+		return where;
+	if (where.y + height > work.bottom)
+		where.y = work.bottom - height;
+	if (where.y < work.top)
+		where.y = work.top;
+	if (pinX) {
+		if (where.x + width > work.right)
+			where.x = work.right - width;
+		if (where.x < work.left)
+			where.x = work.left;
+	}
+	return where;
 }
 
 

@@ -20,20 +20,25 @@
 #define EXTRA 10
 
 
-TeamBarMenu::TeamBarMenu(const char* title, info_pack* infos, int32 teamCount)
+TeamBarMenu::TeamBarMenu(const char* title, info_pack* infos, int32 teamCount,
+	bool systemTeams)
 	: BMenu(title),
 	fTeamCount(teamCount+EXTRA),
-	fFirstShow(true)
+	fFirstShow(true),
+	fSystemTeams(systemTeams)
 {
 	SetFlags(Flags() | B_PULSE_NEEDED);
 	fTeamList = (team_id*)malloc(sizeof(team_id) * fTeamCount);
-	int	k;
-	for (k = 0; k < teamCount; k++) {
-		fTeamList[k] = infos[k].team_info.team;
+	int stored = 0;
+	for (int k = 0; k < teamCount; k++) {
+		if (infos[k].team_info.team < 0)
+			continue;
+		if (team_is_system(infos[k].team_info) != fSystemTeams)
+			continue;
+		fTeamList[stored++] = infos[k].team_info.team;
 	}
-	while (k < fTeamCount) {
-		fTeamList[k++] = -1;
-	}
+	while (stored < fTeamCount)
+		fTeamList[stored++] = -1;
 	fRecycleCount = EXTRA;
 	fRecycleList = (TRecycleItem*)malloc(sizeof(TRecycleItem) * fRecycleCount);
 	SetFont(be_plain_font);
@@ -48,6 +53,15 @@ TeamBarMenu::~TeamBarMenu()
 	gCurrentThreadBarMenu = NULL;
 	free(fTeamList);
 	free(fRecycleList);
+}
+
+
+BPoint
+TeamBarMenu::ScreenLocation()
+{
+	BPoint where = BMenu::ScreenLocation();
+	return pin_menu_on_screen(where, Bounds().Width(), Bounds().Height(),
+		Window(), false);
 }
 
 
@@ -101,7 +115,12 @@ TeamBarMenu::Pulse()
 		int	j = 0;
 		while (j < fTeamCount && infos.team_info.team != fTeamList[j])
 			j++;
-		if (infos.team_info.team != fTeamList[j]) {
+		// j == fTeamCount means the team is not in this menu. Do not read
+		// fTeamList[j] there. A team that belongs on the other menu is ignored
+		// so Pulse does not add it here on the next tick.
+		if (j == fTeamCount) {
+			if (team_is_system(infos.team_info) != fSystemTeams)
+				continue;
 			// new team
 			team_info info;
 			j = 0;

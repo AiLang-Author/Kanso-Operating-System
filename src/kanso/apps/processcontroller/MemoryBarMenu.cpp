@@ -10,6 +10,7 @@
 #include "ProcessController.h"
 
 #include <Bitmap.h>
+#include <Message.h>
 #include <Roster.h>
 #include <StringForSize.h>
 #include <Window.h>
@@ -58,15 +59,36 @@ MemoryBarMenu::~MemoryBarMenu()
 }
 
 
+BPoint
+MemoryBarMenu::ScreenLocation()
+{
+	BPoint where = BMenu::ScreenLocation();
+	return pin_menu_on_screen(where, Bounds().Width(), Bounds().Height(),
+		Window(), false);
+}
+
+
 void
 MemoryBarMenu::Draw(BRect updateRect)
 {
-	if (fFirstShow) {
-		Pulse();
-		fFirstShow = false;
-	}
-
+	// Names paint first. Area walks run on the following message so the
+	// menu is on screen before get_next_area_info runs for every team.
 	BMenu::Draw(updateRect);
+	if (fFirstShow) {
+		fFirstShow = false;
+		Window()->PostMessage('mMem', this);
+	}
+}
+
+
+void
+MemoryBarMenu::MessageReceived(BMessage* message)
+{
+	if (message->what == 'mMem') {
+		Pulse();
+		return;
+	}
+	BMenu::MessageReceived(message);
 }
 
 

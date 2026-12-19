@@ -40,6 +40,7 @@
 #include "QuitMenu.h"
 #include "TeamBarMenu.h"
 #include "TeamBarMenuItem.h"
+#include "TeamWindow.h"
 #include "ThreadBarMenu.h"
 #include "Utilities.h"
 
@@ -78,6 +79,23 @@ ThreadBarMenu* gCurrentThreadBarMenu;
 bool gInDeskbar = false;
 
 #define addtopbottom(x) if (top) popup->AddItem(x); else popup->AddItem(x, 0)
+
+
+class WorkAreaPopUpMenu : public BPopUpMenu {
+	public:
+		WorkAreaPopUpMenu()
+			:
+			BPopUpMenu("Global Popup", false, false)
+		{
+		}
+
+		virtual BPoint ScreenLocation()
+		{
+			BPoint where = BPopUpMenu::ScreenLocation();
+			return pin_menu_on_screen(where, Bounds().Width(), Bounds().Height(),
+				Window(), true);
+		}
+};
 
 status_t thread_popup(void *arg);
 
@@ -225,11 +243,16 @@ ProcessController::ProcessController(BSize size)
 ProcessController::~ProcessController()
 {
 	if (!fTemp) {
-		if (gPopupThreadID) {
+		// Let an in-flight open finish before unloading this add-on.
+		thread_id opener = gPopupThreadID;
+		if (opener != 0) {
 			status_t return_value;
-			wait_for_thread (gPopupThreadID, &return_value);
+			wait_for_thread(opener, &return_value);
 		}
 	}
+
+	// The process window's code lives in this add-on.
+	TeamWindow::Close();
 
 	_SaveSettings();
 
@@ -612,23 +635,37 @@ ProcessController::AttachedToWindow()
 
 
 
+static status_t
+open_processes(void*)
+{
+	// MouseDown still holds the deskbar window. Give that lock back before
+	// creating a window, or app_server can call into the bar and stall.
+	snooze(20000);
+	TeamWindow::ShowOrActivate();
+	gPopupThreadID = 0;
+	atomic_add(&gPopupFlag, -1);
+	return B_OK;
+}
+
+
 void
 ProcessController::MouseDown(BPoint where)
 {
+	(void)where;
 	if (atomic_add(&gPopupFlag, 1) > 0) {
 		atomic_add(&gPopupFlag, -1);
 		return;
 	}
 
-	Tpopup_param* param = new Tpopup_param;
-	ConvertToScreen(&where);
-	param->where = where;
-	param->clickToOpenRect = Frame ();
-	ConvertToScreen (&param->clickToOpenRect);
-	param->top = where.y < BScreen(this->Window()).Frame().bottom-50;
-
-	gPopupThreadID = spawn_thread(thread_popup, "Popup holder thread",
-		B_URGENT_DISPLAY_PRIORITY, param);
+	// Popups are placed by BMenu against the full screen, so a bottom
+	// deskbar covers the thread rows. The window uses this window's frame.
+	gPopupThreadID = spawn_thread(open_processes, "Process window",
+		B_NORMAL_PRIORITY, NULL);
+	if (gPopupThreadID < 0) {
+		gPopupThreadID = 0;
+		atomic_add(&gPopupFlag, -1);
+		return;
+	}
 	resume_thread(gPopupThreadID);
 }
 
@@ -795,35 +832,33 @@ status_t
 thread_popup(void *arg)
 {
 	Tpopup_param* param = (Tpopup_param*) arg;
-	int32 mcookie, hcookie;
+	int32 mcookie;
 	unsigned long m;
-	long h;
 	BMenuItem* item;
 	bool top = param->top;
+
+	// Not BDeskbar::Location(): that call deadlocks inside this replicant.
+	remember_deskbar_frame();
 
 	system_info systemInfo;
 	get_system_info(&systemInfo);
 	info_pack* infos = new info_pack[systemInfo.used_teams];
 	// TODO: this doesn't necessarily get all teams
+	// thread_info used to be filled here and was never read. Walking every
+	// thread (and every area, below) is what made the popup slow to appear.
 	for (m = 0, mcookie = 0; m < systemInfo.used_teams; m++) {
 		infos[m].team_icon = NULL;
 		infos[m].team_name[0] = 0;
 		infos[m].thread_info = NULL;
-		if (get_next_team_info(&mcookie, &infos[m].team_info) == B_OK) {
-			infos[m].thread_info = new thread_info[infos[m].team_info.thread_count];
-			for (h = 0, hcookie = 0; h < infos[m].team_info.thread_count; h++) {
-				if (get_next_thread_info(infos[m].team_info.team, &hcookie,
-						&infos[m].thread_info[h]) != B_OK)
-					infos[m].thread_info[h].thread = -1;
-			}
+		if (get_next_team_info(&mcookie, &infos[m].team_info) == B_OK)
 			get_team_name_and_icon(infos[m], true);
-		} else {
+		else {
 			systemInfo.used_teams = m;
 			infos[m].team_info.team = -1;
 		}
 	}
 
-	BPopUpMenu* popup = new BPopUpMenu("Global Popup", false, false);
+	BPopUpMenu* popup = new WorkAreaPopUpMenu();
 	popup->SetFont(be_plain_font);
 
 	// Quit section
@@ -835,36 +870,45 @@ thread_popup(void *arg)
 	// Memory Usage section
 	MemoryBarMenu* MemoryPopup = new MemoryBarMenu(B_TRANSLATE("Memory usage"),
 	infos, systemInfo);
-	int64 committedMemory = (int64)systemInfo.used_pages * B_PAGE_SIZE / 1024;
 	for (m = 0; m < systemInfo.used_teams; m++) {
 		if (infos[m].team_info.team >= 0) {
 			MemoryBarMenuItem* memoryItem =
 				new MemoryBarMenuItem(infos[m].team_name,
 					infos[m].team_info.team, infos[m].team_icon, false, NULL);
 			MemoryPopup->AddItem(memoryItem);
-			memoryItem->UpdateSituation(committedMemory);
+			// Bars fill on first draw. Walking every area here blocked the
+			// root menu, and MemoryBarMenu::Draw pulses again anyway.
 		}
 	}
 
 	addtopbottom(MemoryPopup);
 
-	// CPU Load section
-	TeamBarMenu* CPUPopup = new TeamBarMenu(B_TRANSLATE("Threads and CPU "
-	"usage"), infos, systemInfo.used_teams);
+	// CPU Load section. Two menus so TeamBarMenu::Pulse can keep casting
+	// every row to TeamBarMenuItem. Application teams are the ones a user
+	// kills; servers and daemons are the other menu.
+	TeamBarMenu* appPopup = new TeamBarMenu(
+		B_TRANSLATE("Application threads and CPU usage"), infos,
+		systemInfo.used_teams, false);
+	TeamBarMenu* systemPopup = new TeamBarMenu(
+		B_TRANSLATE("System threads and CPU usage"), infos,
+		systemInfo.used_teams, true);
 	for (m = 0; m < systemInfo.used_teams; m++) {
-		if (infos[m].team_info.team >= 0) {
-			ThreadBarMenu* TeamPopup = new ThreadBarMenu(infos[m].team_name,
-				infos[m].team_info.team, infos[m].team_info.thread_count);
-			BMessage* kill_team = new BMessage('KlTm');
-			kill_team->AddInt32("team", infos[m].team_info.team);
-			TeamBarMenuItem* item = new TeamBarMenuItem(TeamPopup, kill_team,
-				infos[m].team_info.team, infos[m].team_icon, false);
-			item->SetTarget(gPCView);
-			CPUPopup->AddItem(item);
-		}
+		if (infos[m].team_info.team < 0)
+			continue;
+		TeamBarMenu* dest = team_is_system(infos[m].team_info)
+			? systemPopup : appPopup;
+		ThreadBarMenu* teamPopup = new ThreadBarMenu(infos[m].team_name,
+			infos[m].team_info.team, infos[m].team_info.thread_count);
+		BMessage* kill_team = new BMessage('KlTm');
+		kill_team->AddInt32("team", infos[m].team_info.team);
+		TeamBarMenuItem* teamItem = new TeamBarMenuItem(teamPopup, kill_team,
+			infos[m].team_info.team, infos[m].team_icon, false);
+		teamItem->SetTarget(gPCView);
+		dest->AddItem(teamItem);
 	}
 
-	addtopbottom(CPUPopup);
+	addtopbottom(appPopup);
+	addtopbottom(systemPopup);
 	addtopbottom(new BSeparatorItem());
 
 	// CPU on/off section

@@ -51,9 +51,9 @@ MemoryBarMenuItem::DrawContent()
 {
 	DrawIcon();
 
-	if (fWriteMemory < 0)
-		BarUpdate();
-	else
+	// fWriteMemory < 0 means "not measured yet". Measuring here walks every
+	// area on the first paint. Pulse fills the bar after the menu is up.
+	if (fWriteMemory >= 0)
 		DrawBar(true);
 
 	BPoint loc = ContentLocation();

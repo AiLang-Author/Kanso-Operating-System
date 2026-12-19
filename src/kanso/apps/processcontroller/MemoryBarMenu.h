@@ -26,7 +26,9 @@ class MemoryBarMenu : public BMenu {
 		virtual	~MemoryBarMenu();
 
 		virtual	void	Draw(BRect updateRect);
+		virtual	void	MessageReceived(BMessage* message);
 		virtual	void	Pulse();
+		virtual	BPoint	ScreenLocation();
 
 	private:
 		team_id*		fTeamList;

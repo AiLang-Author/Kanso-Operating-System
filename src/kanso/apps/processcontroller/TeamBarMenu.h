@@ -21,11 +21,13 @@ typedef struct {
 
 class TeamBarMenu : public BMenu {
 	public:
-						TeamBarMenu(const char* title, info_pack* infos, int32 teamCount);
+						TeamBarMenu(const char* title, info_pack* infos, int32 teamCount,
+							bool systemTeams);
 		virtual			~TeamBarMenu();
 
 		virtual	void	Draw(BRect updateRect);
 		virtual	void	Pulse();
+		virtual	BPoint	ScreenLocation();
 
 		team_id*		fTeamList;
 		int				fTeamCount;
@@ -33,6 +35,7 @@ class TeamBarMenu : public BMenu {
 		int				fRecycleCount;
 		bigtime_t		fLastTotalTime;
 		bool			fFirstShow;
+		bool			fSystemTeams;
 };
 
 #endif // _TEAM_BAR_MENU_H_
