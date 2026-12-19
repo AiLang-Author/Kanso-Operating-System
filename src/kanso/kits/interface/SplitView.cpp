@@ -300,10 +300,21 @@ BSplitView::MouseMoved(BPoint where, uint32 transit, const BMessage* message)
 	}
 
 	if (splitterIndex >= 0) {
-		BRect oldFrame = fSplitLayout->SplitterItemFrame(splitterIndex);
+		// The panes on either side move with the bar. Invalidating only the
+		// bar leaves whatever those panes uncovered: scrollbar tracks, and
+		// bits copied in from the view below.
+		BRect oldSplitter = fSplitLayout->SplitterItemFrame(splitterIndex);
+		BLayoutItem* previous = fSplitLayout->ItemAt(splitterIndex);
+		BLayoutItem* next = fSplitLayout->ItemAt(splitterIndex + 1);
+		BRect oldPrevious = previous != NULL ? previous->Frame() : BRect();
+		BRect oldNext = next != NULL ? next->Frame() : BRect();
 		if (fSplitLayout->DragSplitter(where)) {
-			Invalidate(oldFrame);
-			Invalidate(fSplitLayout->SplitterItemFrame(splitterIndex));
+			BRect dirty = oldSplitter | fSplitLayout->SplitterItemFrame(splitterIndex);
+			if (previous != NULL)
+				dirty = dirty | oldPrevious | previous->Frame();
+			if (next != NULL)
+				dirty = dirty | oldNext | next->Frame();
+			Invalidate(dirty);
 		}
 	}
 
