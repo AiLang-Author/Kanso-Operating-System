@@ -2640,6 +2640,7 @@ BWindow::Show()
 		if (fLink->SenderPort() < B_OK) {
 			// We don't have valid app_server connection; there is no point
 			// in starting our looper
+			fprintf(stderr, "kanso window: show skipped, no server port\n");
 			fThread = B_ERROR;
 			return;
 		} else
@@ -2932,8 +2933,9 @@ BWindow::_InitData(BRect frame, const char* title, window_look look,
 		fLink->AttachString(title);
 
 		port_id sendPort;
-		int32 code;
-		if (fLink->FlushWithReply(code) == B_OK
+		int32 code = B_ERROR;
+		status_t flushStatus = fLink->FlushWithReply(code);
+		if (flushStatus == B_OK
 			&& code == B_OK
 			&& fLink->Read<port_id>(&sendPort) == B_OK) {
 			// read the frame size and its limits that were really
@@ -2947,8 +2949,20 @@ BWindow::_InitData(BRect frame, const char* title, window_look look,
 
 			fMaxZoomWidth = fMaxWidth;
 			fMaxZoomHeight = fMaxHeight;
-		} else
+			fprintf(stderr,
+				"kanso window: create ok send %ld frame %.0f,%.0f-%.0f,%.0f "
+				"look %u feel %u\n",
+				sendPort, fFrame.left, fFrame.top, fFrame.right, fFrame.bottom,
+				(unsigned)look, (unsigned)feel);
+		} else {
+			fprintf(stderr,
+				"kanso window: create failed flush %s code %ld "
+				"frame %.0f,%.0f-%.0f,%.0f look %u feel %u\n",
+				strerror(flushStatus), code,
+				frame.left, frame.top, frame.right, frame.bottom,
+				(unsigned)look, (unsigned)feel);
 			sendPort = -1;
+		}
 
 		// Redirect our link to the new window connection
 		fLink->SetSenderPort(sendPort);
