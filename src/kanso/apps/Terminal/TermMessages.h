@@ -2,8 +2,7 @@
 #define TERM_MESSAGES_H
 
 enum {
-	kMsgPtyData		= 'pdat',
-	kMsgPtyExit		= 'pext',
+	kMsgDrain		= 'pdat',
 	kMsgTitle		= 'titl',
 	kMsgNewTab		= 'ntab',
 	kMsgCloseTab	= 'ctab',

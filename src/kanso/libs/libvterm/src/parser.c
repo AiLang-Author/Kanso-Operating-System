@@ -227,17 +227,27 @@ size_t vterm_input_write(VTerm *vt, const char *bytes, size_t len)
         break;
       }
       if(c == ':') {
-        vt->parser.v.csi.args[vt->parser.v.csi.argi] |= CSI_ARG_FLAG_MORE;
+        /* MORE means the next slot continues this parameter. Setting it with
+         * no room for that slot makes setpen walk off the end of args[]. */
+        if(vt->parser.v.csi.argi < CSI_ARGS_MAX - 1)
+          vt->parser.v.csi.args[vt->parser.v.csi.argi] |= CSI_ARG_FLAG_MORE;
         c = ';';
       }
       if(c == ';') {
-        vt->parser.v.csi.argi++;
-        vt->parser.v.csi.args[vt->parser.v.csi.argi] = CSI_ARG_MISSING;
+        /* args[] is CSI_ARGS_MAX long and is followed by the callback
+         * pointer. One more parameter than that smashes the pointer. Grok's
+         * styled output does this, and the window thread then faults at
+         * callbacks->csi. Extra parameters are dropped. */
+        if(vt->parser.v.csi.argi < CSI_ARGS_MAX - 1) {
+          vt->parser.v.csi.argi++;
+          vt->parser.v.csi.args[vt->parser.v.csi.argi] = CSI_ARG_MISSING;
+        }
         break;
       }
 
       /* else fallthrough */
-      vt->parser.v.csi.argi++;
+      if(vt->parser.v.csi.argi < CSI_ARGS_MAX)
+        vt->parser.v.csi.argi++;
       vt->parser.intermedlen = 0;
       vt->parser.state = CSI_INTERMED;
     case CSI_INTERMED:

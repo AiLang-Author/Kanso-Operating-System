@@ -159,10 +159,40 @@ BTab::SetLabel(const char* label)
 	if (__gABIVersion < B_KANSO_ABI_GCC_2_KANSO)
 		fView->SetName(label);
 #endif
+	if (fLabel == label)
+		return;
 	fLabel = label;
 
-	if (fTabView != NULL)
-		fTabView->Invalidate();
+	if (fTabView == NULL)
+		return;
+
+	// The views under the tabs are not part of the label. Invalidating them
+	// makes app_server clear that area to the panel colour before the next
+	// paint, and a mouse move in the gap copies the clear onto the screen.
+	BRect dirty = fTabView->Bounds();
+	if (fTabView->TabWidth() == B_WIDTH_AS_USUAL) {
+		int32 index = fTabView->IndexOf(this);
+		if (index >= 0)
+			dirty = fTabView->TabFrame(index);
+	} else {
+		float height = fTabView->TabHeight();
+		switch (fTabView->TabSide()) {
+			case BTabView::kBottomSide:
+				dirty.top = dirty.bottom - height;
+				break;
+			case BTabView::kLeftSide:
+				dirty.right = height;
+				break;
+			case BTabView::kRightSide:
+				dirty.left = dirty.right - height;
+				break;
+			case BTabView::kTopSide:
+			default:
+				dirty.bottom = height;
+				break;
+		}
+	}
+	fTabView->Invalidate(dirty);
 }
 
 

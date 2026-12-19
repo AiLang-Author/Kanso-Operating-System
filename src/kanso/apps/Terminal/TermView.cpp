@@ -19,7 +19,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -129,8 +128,9 @@ TermView::TermView()
 	fCellHeight(16),
 	fAscent(12),
 	fFontSize(kDefaultFont),
-	fFg(MakeRgb(0, 0, 0)),
-	fBg(MakeRgb(255, 255, 255)),
+	// Fixed. Appearance's light and dark document colours stay out of this view.
+	fFg(MakeRgb(244, 244, 242)),
+	fBg(MakeRgb(11, 16, 25)),
 	fAltScreen(false),
 	fMouseMode(VTERM_PROP_MOUSE_NONE),
 	fCursorShape(VTERM_PROP_CURSORSHAPE_BLOCK),
@@ -144,8 +144,6 @@ TermView::TermView()
 	fBlink(NULL),
 	fFd(-1),
 	fPid(-1),
-	fReaderRunning(false),
-	fStop(false),
 	fSelecting(false),
 	fSelActive(false),
 	fSelAbs1(0),
@@ -206,16 +204,26 @@ void
 TermView::AttachedToWindow()
 {
 	BView::AttachedToWindow();
+	// BTabView removes this page while another tab is selected, then adds it
+	// again on the way back. The shell belongs to the view. The window thread
+	// reads it. A second attach must not open another pty.
 	MakeFocus(true);
 	_ApplySize();
-	_Spawn();
-	if (fFd >= 0) {
-		fStop.store(false);
-		if (pthread_create(&fReader, NULL, &_Reader, this) == 0)
-			fReaderRunning = true;
-	}
-	fBlink = new BMessageRunner(BMessenger(this), new BMessage(kMsgBlink), 500000);
+	if (fFd < 0)
+		_Spawn();
+	if (fBlink == NULL)
+		fBlink = new BMessageRunner(BMessenger(this), new BMessage(kMsgBlink), 500000);
 	_SyncScroll();
+	Invalidate();
+}
+
+
+void
+TermView::DetachedFromWindow()
+{
+	delete fBlink;
+	fBlink = NULL;
+	BView::DetachedFromWindow();
 }
 
 
@@ -320,6 +328,9 @@ PosixHome(BString* path)
 void
 TermView::_Spawn()
 {
+	if (fFd >= 0 || fPid > 0)
+		return;
+
 	BString shell;
 	const char* envShell = getenv("SHELL");
 	if (envShell != NULL && envShell[0] != '\0')
@@ -380,6 +391,10 @@ TermView::_Spawn()
 		dup2(slave, 2);
 		if (slave > 2)
 			close(slave);
+		// The child inherits every open descriptor, including the other
+		// tab's pty master and the app_server socket. posix_openpt's
+		// O_CLOEXEC is not reliable, so close them before the shell runs.
+		close_range(3, ~0U, 0);
 		if (haveHome) {
 			setenv("HOME", home.String(), 1);
 			// Opened from a folder: start there. Opened from the Deskbar
@@ -412,14 +427,9 @@ TermView::_Spawn()
 void
 TermView::_Stop()
 {
-	fStop.store(true);
 	if (fFd >= 0) {
 		close(fFd);
 		fFd = -1;
-	}
-	if (fReaderRunning) {
-		pthread_join(fReader, NULL);
-		fReaderRunning = false;
 	}
 	if (fPid > 0) {
 		kill(-fPid, SIGHUP);
@@ -434,44 +444,28 @@ TermView::_Stop()
 }
 
 
-void*
-TermView::_Reader(void* user)
+bool
+TermView::Drain()
 {
-	TermView* view = static_cast<TermView*>(user);
-	int fd = view->fFd;
-	BMessenger target(view->Window());
-	while (!view->fStop.load()) {
-		struct pollfd pollFd;
-		pollFd.fd = fd;
-		pollFd.events = POLLIN;
-		pollFd.revents = 0;
-		int result = poll(&pollFd, 1, 200);
-		if (view->fStop.load())
-			break;
-		if (result < 0) {
-			if (errno == EINTR)
-				continue;
-			break;
-		}
-		if (result == 0)
-			continue;
-		char buffer[4096];
-		ssize_t got = read(fd, buffer, sizeof(buffer));
+	if (fFd < 0)
+		return false;
+	char buffer[8192];
+	for (;;) {
+		ssize_t got = read(fFd, buffer, sizeof(buffer));
 		if (got > 0) {
-			BMessage message(kMsgPtyData);
-			message.AddPointer("view", view);
-			message.AddData("data", B_RAW_TYPE, buffer, (ssize_t)got);
-			// A short timeout so closing the view can join this thread.
-			// An infinite send would wait on the window that is joining us.
-			target.SendMessage(&message, (BHandler*)NULL, 20000);
-		} else if (got == 0 || (errno != EAGAIN && errno != EINTR)) {
-			BMessage message(kMsgPtyExit);
-			message.AddPointer("view", view);
-			target.SendMessage(&message, (BHandler*)NULL, 20000);
-			break;
+			PushBytes(buffer, (size_t)got);
+			continue;
 		}
+		if (got == 0) {
+			close(fFd);
+			fFd = -1;
+			ShellExited();
+			return true;
+		}
+		if (errno == EINTR)
+			continue;
+		return false;
 	}
-	return NULL;
 }
 
 
@@ -730,11 +724,12 @@ CellRgb(VTermScreen* screen, VTermColor color, rgb_color fallback)
 void
 TermView::Draw(BRect updateRect)
 {
-	if (fTerm == NULL) {
-		SetLowColor(fBg);
-		FillRect(updateRect, B_SOLID_LOW);
+	// The view is transparent, so anything not painted here stays on screen.
+	// That includes the previous tab after BTabView swaps pages.
+	SetLowColor(fBg);
+	FillRect(updateRect, B_SOLID_LOW);
+	if (fTerm == NULL)
 		return;
-	}
 	_DrawMargins(updateRect);
 
 	int row0 = Clamp((int)(updateRect.top / fCellHeight), 0, fRows - 1);

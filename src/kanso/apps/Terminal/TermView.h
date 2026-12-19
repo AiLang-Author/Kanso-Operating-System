@@ -5,8 +5,6 @@
 #include <View.h>
 #include <deque>
 #include <vector>
-#include <pthread.h>
-#include <atomic>
 
 #include <vterm.h>
 
@@ -22,6 +20,7 @@ public:
 	virtual						~TermView();
 
 	virtual	void				AttachedToWindow();
+	virtual	void				DetachedFromWindow();
 	virtual	void				Draw(BRect updateRect);
 	virtual	void				FrameResized(float newWidth, float newHeight);
 	virtual	void				KeyDown(const char* bytes, int32 numBytes);
@@ -33,6 +32,8 @@ public:
 	virtual	void				WindowActivated(bool active);
 
 			void				SetScrollBar(BScrollBar* bar);
+			// Read whatever the shell has written. Called on the window thread.
+			bool				Drain();
 			void				PushBytes(const void* data, size_t length);
 			void				ShellExited();
 
@@ -102,7 +103,6 @@ private:
 			void				_Bell();
 
 	static	void				_Output(const char* bytes, size_t length, void* user);
-	static	void*				_Reader(void* user);
 	static	int					_DamageThunk(VTermRect rect, void* user);
 	static	int					_MoveCursorThunk(VTermPos pos, VTermPos oldPos,
 									int visible, void* user);
@@ -142,9 +142,6 @@ private:
 
 			int					fFd;
 			pid_t				fPid;
-			pthread_t			fReader;
-			bool				fReaderRunning;
-			std::atomic<bool>	fStop;
 			BString				fError;
 			BString				fTitle;
 

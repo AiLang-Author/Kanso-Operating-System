@@ -6,8 +6,10 @@
 
 #include <Button.h>
 #include <Menu.h>
+#include <string.h>
 #include <MenuBar.h>
 #include <MenuItem.h>
+#include <MessageRunner.h>
 #include <ScrollBar.h>
 #include <TabView.h>
 #include <TextControl.h>
@@ -22,7 +24,9 @@ public:
 		fTerm(term),
 		fBar(bar)
 	{
-		SetViewColor(ui_color(B_PANEL_BACKGROUND_COLOR));
+		// Same reason as the tab strip: a title change must not clear this
+		// page to the panel colour before the shell is painted again.
+		SetViewColor(B_TRANSPARENT_COLOR);
 		AddChild(bar);
 		AddChild(term);
 	}
@@ -66,17 +70,52 @@ private:
 };
 
 
+// The view stays transparent so app_server does not clear it before Draw.
+// That clear is what the pointer copies while the mouse moves. The tab chrome
+// paints only an inset, and it does not paint the band between the tabs and
+// the page. That band kept the desktop colour and the bottoms of old titles.
+// Fill every pixel this view owns. The page is a child, so the fill stops at
+// its frame and the shell is not painted over.
+class TermTabs : public BTabView {
+public:
+	TermTabs(BRect frame, const char* name)
+		:
+		BTabView(frame, name)
+	{
+	}
+
+	void Draw(BRect updateRect)
+	{
+		PushState();
+		SetDrawingMode(B_OP_COPY);
+		rgb_color base = ui_color(B_PANEL_BACKGROUND_COLOR);
+		base.alpha = 255;
+		SetHighColor(base);
+		FillRect(Bounds());
+		PopState();
+
+		BTabView::Draw(updateRect);
+	}
+};
+
+
 TermWindow::TermWindow()
 	:
 	BWindow(BRect(80, 60, 980, 680), "Terminal", B_TITLED_WINDOW, 0),
 	fMenu(NULL),
 	fTabs(NULL),
+	fDrain(NULL),
 	fFindBar(NULL),
 	fFindQuery(NULL),
 	fFindVisible(false)
 {
 	_BuildMenu();
-	fTabs = new BTabView(BRect(0, 0, 100, 100), "tabs");
+	fTabs = new TermTabs(BRect(0, 0, 100, 100), "tabs");
+	// TermTabs::Draw fills the chrome. An opaque view colour would be cleared
+	// onto it before that draw, and the pointer copies the clear while it moves.
+	fTabs->SetViewColor(B_TRANSPARENT_COLOR);
+	if (BView* container = fTabs->ContainerView())
+		container->SetViewColor(B_TRANSPARENT_COLOR);
 	AddChild(fTabs);
 
 	fFindBar = new BView(BRect(0, 0, 100, 28), "find", B_FOLLOW_NONE, B_WILL_DRAW);
@@ -94,11 +133,17 @@ TermWindow::TermWindow()
 
 	_Layout();
 	NewTab();
+	// One painter, this window's thread. It also empties every tab's pty.
+	// A reader thread that waits on this thread fills the pty and the shell
+	// blocks in write.
+	fDrain = new BMessageRunner(BMessenger(this), new BMessage(kMsgDrain), 20000);
 }
 
 
 TermWindow::~TermWindow()
 {
+	delete fDrain;
+	fDrain = NULL;
 }
 
 
@@ -293,25 +338,18 @@ TermWindow::MessageReceived(BMessage* message)
 		from = static_cast<TermView*>(pointer);
 
 	switch (message->what) {
-		case kMsgPtyData:
+		case kMsgDrain:
 		{
-			if (!_Knows(from))
-				break;
-			const void* data = NULL;
-			ssize_t size = 0;
-			if (message->FindData("data", B_RAW_TYPE, &data, &size) == B_OK)
-				from->PushBytes(data, (size_t)size);
-			break;
-		}
-		case kMsgPtyExit:
-			if (_Knows(from)) {
-				from->ShellExited();
-				int32 index = _IndexOf(from);
-				BTab* tab = fTabs->TabAt(index);
-				if (tab != NULL)
-					tab->SetLabel("Finished");
+			for (int32 i = 0; i < fTabs->CountTabs(); i++) {
+				TermView* term = _Term(i);
+				if (term != NULL && term->Drain()) {
+					BTab* tab = fTabs->TabAt(i);
+					if (tab != NULL)
+						tab->SetLabel("Finished");
+				}
 			}
 			break;
+		}
 		case kMsgTitle:
 		{
 			if (!_Knows(from))
@@ -320,9 +358,10 @@ TermWindow::MessageReceived(BMessage* message)
 			if (message->FindString("title", &title) == B_OK && title != NULL
 				&& title[0] != '\0') {
 				BTab* tab = fTabs->TabAt(_IndexOf(from));
-				if (tab != NULL)
+				if (tab != NULL && (tab->Label() == NULL
+					|| strcmp(tab->Label(), title) != 0))
 					tab->SetLabel(title);
-				if (from == _ActiveTerm())
+				if (from == _ActiveTerm() && strcmp(Title(), title) != 0)
 					SetTitle(title);
 			}
 			break;
