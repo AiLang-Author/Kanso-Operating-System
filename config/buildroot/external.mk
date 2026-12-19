@@ -61,3 +61,12 @@ include $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/pc-x86_64/extra-firmware.mk
 ifeq ($(BR2_PACKAGE_PIPEWIRE),y)
 PIPEWIRE_CONF_OPTS := $(filter-out -Dalsa=disabled,$(PIPEWIRE_CONF_OPTS)) -Dalsa=enabled
 endif
+
+# RADV, Mesa's AMD Vulkan driver. Buildroot 2024.02 lists broadcom, intel,
+# and swrast only. MESA3D_CONF_OPTS expands this list when meson runs, so
+# adding to it here reaches the configure line. The swrast option turns on
+# Mesa's Vulkan build; radeonsi already pulls in libdrm's amdgpu and LLVM's
+# AMDGPU target that RADV needs.
+ifeq ($(BR2_PACKAGE_MESA3D_VULKAN_DRIVER)$(BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_RADEONSI),yy)
+MESA3D_VULKAN_DRIVERS-y += amd
+endif
