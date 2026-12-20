@@ -148,24 +148,67 @@ one archive. LibreOffice then adds its own archive plus `libxext-6`
 (32000 bytes). Qt is not downloaded again. Iceweasel and Mail Hound
 are unchanged. `libxul` stays inside each of them.
 
-The dev VM sequence is not run. The helper refuses an unsigned archive,
-and these files are unsigned. Nothing was signed, and nothing was
-published. `scripts/kpac-publish.sh` publishes to channel 2026.4. Do
-not point it at this set. The packages go to 2026.4 only after this
-report has been read.
+## Part 5 in the dev VM (2026-12-20)
 
-Sign the 41 new archives (7 apps and 34 libraries) with one prompt:
+The owner signed the 41 archives. All 41 verify against the release key.
+They are on the `test` channel with their 2026.4 categories; the 34
+libraries are in System Libraries. Nothing went to 2026.4. The dev VM was
+built from origin/main plus the fixes below, with
+`/etc/kanso/depot-channel` set to `test` and removed afterwards.
 
-```
-/home/bob/kanso-wt/main/build/src/kanso/tools/kpac/kpac sign \
-  --key ~/kanso-keys/kanso-packages-2026.key \
-  /home/bob/kanso-kpac-out/repack-2026.4/*.kpac \
-  /home/bob/kanso-kpac-out/repack-2026.4/lib/*.kpac
-```
+| Check | Result |
+| --- | --- |
+| 4. 7.1.3 to 7.1.3-1 update | Passes after fix 1. The plan adds six libraries and reuses the Qt LibreOffice brought: "Updating telegram-desktop 7.1.3 to 7.1.3-1 also installs: openh264-7, opus, qt6-svg, libwebp, ffmpeg6, qt6-imageformats. Total 82 MB." |
+| 2. LibreOffice | Installs with 22 library packages in one transaction. |
+| 1, 2. Telegram and LibreOffice run | **Fail.** Both launchers exit: "No such file or directory". Repack item A. |
+| 3. Remove order | Passes. Removing Telegram keeps qt6-base for LibreOffice and removes qt6-svg, qt6-imageformats, libwebp. Removing LibreOffice removes qt6-base and 11 more. Removing the last five apps leaves `/usr/lib/kanso/lib` empty. |
+| Five apps in one command | `kpac install ardour kasen drumku namku namp` passes after fix 2. |
+| 9. Smoke | Kasen OK. Ardour, DRUMku, NAMku exit. Repack items B and C. |
+| 5. Jailed app | Not run live. The jail starts only apps launched from the desktop session; a launch over SSH is refused, as designed. `kanso-jaild.cpp` binds `/usr/lib/kanso/lib` read-only into every jail. Run it with Telegram after item A. |
+| 8. Account-owned files | None outside `/users`, `/data`, `/home`, `/tmp`. |
+| 6, 7 | Above. |
 
-After they are signed and on the `test` channel, the remaining checks
-are the App Store install of Telegram, LibreOffice without a second
-Qt download, remove Telegram then LibreOffice, the 7.1.3 to 7.1.3-1
-update, one jailed Qt app that cannot write `/usr/lib/kanso/lib`,
-`find / -xdev -uid 1000` outside `/users`, `/data`, `/home`, and
-`/tmp`, and `scripts/kanso-app-smoke.sh` for the repackaged GUI apps.
+### Fixed in kpac
+
+1. `kpac update` said "Nothing to change" for Telegram. kpac passed the
+   planner only installed packages whose exact version the catalog
+   carries; with 7.1.3-1 alone on the channel, the installed 7.1.3 was
+   left out. Every installed package now goes to the planner, by name and
+   version when the catalog no longer has it. Test:
+   `test_update_dropped_version`.
+2. Two plug-in packages could not be installed together. Each declares
+   `usr/lib/kanso/add-ons/media` and `.../VST3`, and activation refuses a
+   directory another package owns. The same held for Iceweasel and Mail
+   Hound (`usr/share/kanso/deskbar/menu/Applications`) and mtr and ncdu
+   (`usr/share/man`). These are shared directories now.
+
+### The catalog keeps one row per name
+
+`depot_packages` holds one row per name and channel; the file scanned
+last wins. With `telegram-desktop-7.1.3` and `7.1.3-1` both in `test`,
+the catalog listed 7.1.3. Publish one file per package name to a
+channel: when the revisions go to 2026.4, remove the old file first.
+
+### Repack items for Grok
+
+A. **Telegram and LibreOffice install no program.** Their payload is in
+   `usr/lib/telegram/` and `usr/lib/libreoffice/`. Activation writes
+   programs only under `/usr/bin`, `/usr/lib/kanso`, `/usr/share/kanso`,
+   `/usr/lib/iceweasel` and `/usr/lib/mailhound`, and skips the rest
+   without an error. The 2026.4 packages have the same layout, so a
+   store install of either has never worked. Move them to
+   `usr/lib/kanso/telegram/` and `usr/lib/kanso/libreoffice/`, like
+   Ardour, and change the launchers in Kanso-Ports. Separately, activation
+   should refuse a package with a file it will not place, not report OK.
+B. **DRUMku and NAMku.** The repack set RUNPATH to
+   `/usr/lib/kanso/lib/libsamplerate/lib` only. The bundled
+   `libstdc++.so.6` in `/usr/lib/kanso/drumku` (`namku`) is no longer
+   found: "GLIBCXX_3.4.32 not found". RUNPATH needs the private
+   directory first, then the library package.
+C. **Ardour.** The bundled cairo now gets libX11 from `libx11-6` but
+   still loads the bundled libXrender: "libcairo.so.2: undefined symbol:
+   XRenderCompositeText32". Unbundle the X11 family together, or keep it
+   together.
+
+After A, B and C: the owner signs the changed archives, Claude publishes
+them to `test`, and checks 1, 2, 5 and 9 run again.
