@@ -60,4 +60,8 @@ KansoTrashLayout KansoTrashForPath(const char* path);
 // Home trash files/ plus any per-mount files/ directories that already exist.
 void KansoListTrashFilesDirs(std::vector<std::string>* dirs);
 
+// Remove info/<name>.trashinfo for every <name> no longer in filesDir, the
+// files/ folder of one trash. Empty Trash calls it after deleting.
+void KansoPruneTrashInfo(const std::string& filesDir);
+
 #endif

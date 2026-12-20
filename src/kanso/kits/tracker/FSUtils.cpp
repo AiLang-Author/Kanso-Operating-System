@@ -3027,6 +3027,7 @@ empty_trash(void*)
 			if (entry.InitCheck() != B_OK)
 				continue;
 			status = FSDeleteFolder(&entry, &loopControl, true, false);
+			KansoPruneTrashInfo(trashDirs[index]);
 		}
 	}
 

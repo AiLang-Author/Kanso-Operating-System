@@ -1,5 +1,6 @@
 #include "KansoTrash.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -397,4 +398,33 @@ KansoListTrashFilesDirs(std::vector<std::string>* dirs)
 			dirs->push_back(plain.files);
 	}
 	fclose(file);
+}
+
+
+void
+KansoPruneTrashInfo(const std::string& filesDir)
+{
+	size_t slash = filesDir.find_last_of('/');
+	if (slash == std::string::npos || slash == 0)
+		return;
+	std::string infoDir = filesDir.substr(0, slash) + "/info";
+	DIR* dir = opendir(infoDir.c_str());
+	if (dir == NULL)
+		return;
+	static const char kSuffix[] = ".trashinfo";
+	const size_t suffixLength = sizeof(kSuffix) - 1;
+	std::vector<std::string> stale;
+	while (struct dirent* entry = readdir(dir)) {
+		std::string name = entry->d_name;
+		if (name.size() <= suffixLength
+			|| name.compare(name.size() - suffixLength, suffixLength, kSuffix) != 0)
+			continue;
+		std::string trashed = filesDir + "/" + name.substr(0, name.size() - suffixLength);
+		struct stat st;
+		if (lstat(trashed.c_str(), &st) != 0 && errno == ENOENT)
+			stale.push_back(infoDir + "/" + name);
+	}
+	closedir(dir);
+	for (const std::string& path : stale)
+		unlink(path.c_str());
 }
