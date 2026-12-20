@@ -80,6 +80,32 @@ ABS_PREFIX = {
     "libreoffice": (b"/usr/lib/libreoffice", b"/usr/lib/kanso/libreoffice"),
 }
 
+# Ardour's libX11.so.6 exports XRender symbols and needs libbe. The
+# libx11-6 package is X.Org libX11 1.8.7 and does not. Put Ardour's own
+# copies back and drop the library-package requirements. libxcb, libXau
+# and libXdmcp were never in the archive.
+RESTORE = {
+    "ardour": (
+        "usr/lib/kanso/ardour/lib/libX11.so",
+        "usr/lib/kanso/ardour/lib/libX11.so.6",
+        "usr/lib/kanso/ardour/lib/libXext.so",
+        "usr/lib/kanso/ardour/lib/libXext.so.6",
+    ),
+}
+
+DROP_REQUIRES = {
+    "ardour": frozenset((
+        "so:libX11.so.6",
+        "so:libXext.so.6",
+    )),
+}
+
+# These SONAMEs stay in the package on purpose. check_archive otherwise
+# treats every library-package SONAME as a file that should have been dropped.
+KEEP_SONAMES = {
+    "ardour": frozenset(("libX11.so.6", "libXext.so.6")),
+}
+
 # Plug-in packages and the preload stub are not DT_NEEDED, so the
 # dependency tool does not record them. The app still needs them.
 EXTRA_REQUIRES = {
@@ -364,8 +390,15 @@ def rpath_for(path, needed, runpath, rpath, sonames, base, index):
             continue
         add(private_entry(elf_dir, chosen))
     for name in needed:
-        if name in sonames:
-            add(sonames[name])
+        if name not in sonames:
+            continue
+        # This package already has the SONAME. Do not also search the
+        # library package: Ardour's libX11 is a different library from
+        # libx11-6, and the one in the package has to be the one that loads.
+        paths = [item for item in (index.get(name) or []) if os.path.lexists(item)]
+        if paths:
+            continue
+        add(sonames[name])
     return ":".join(parts)
 
 
@@ -703,7 +736,26 @@ def resolvable_text(line):
     return "%s %s %s %s\n" % (fields[0], fields[1], fields[2], fields[3])
 
 
-def write_bumped_meta(archive, meta_path, revised):
+def restore_members(name, stage):
+    members = RESTORE.get(name)
+    if not members:
+        return []
+    source = find_phase1(name)
+    restored = []
+    for rel in members:
+        dest = os.path.join(stage, rel)
+        if os.path.lexists(dest):
+            continue
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        run([KPAC, "extract", "--member", rel, "--output", dest, source])
+        restored.append(rel)
+    if members and not restored and not os.path.lexists(
+            os.path.join(stage, members[-1])):
+        die("%s did not restore %s" % (name, members[-1]))
+    return restored
+
+
+def write_bumped_meta(archive, meta_path, revised, drop_requires=()):
     """Copy the source resolvables. Only the package version changes."""
     lines = kpac_info(archive)
     name, _version, arch, summary = header_of(lines)
@@ -729,6 +781,9 @@ def write_bumped_meta(archive, meta_path, revised):
             die("no self provide on %s" % archive)
         for line in lines:
             if line.startswith("requires\t"):
+                fields = line.split("\t")
+                if len(fields) > 1 and fields[1] in drop_requires:
+                    continue
                 fh.write(resolvable_text(line))
         for line in applets:
             fh.write(line + "\n")
@@ -925,22 +980,26 @@ def bump_one(name, sonames, base):
     rewritten = rewrite_abs(name, STAGE, launcher_rel)
     launcher = install_launcher(name, STAGE)
     assert_no_abs(name, STAGE)
+    restored = restore_members(name, STAGE)
     patched = retarget_tree(STAGE, sonames, base)
     remove_empty_dirs(STAGE)
     meta_path = os.path.join(OUT, ".meta")
-    pkg, applets, attr_n = write_bumped_meta(archive, meta_path, revised)
+    pkg, applets, attr_n = write_bumped_meta(
+        archive, meta_path, revised, DROP_REQUIRES.get(name, ()))
     out = os.path.join(OUT, "%s-%s-x86_64.kpac" % (pkg, revised))
     refuse_signed(out)
     run([KPAC, "create", "--stage", STAGE, "--meta", meta_path, "--output", out])
-    check_archive(out, pkg, revised, sonames, applets, attr_n)
+    check_archive(
+        out, pkg, revised, sonames, applets, attr_n,
+        KEEP_SONAMES.get(name, ()))
     check_members(out)
     shutil.rmtree(STAGE)
     if os.path.exists(meta_path):
         os.remove(meta_path)
     print(
-        "bumped %s paths %s launcher %s patchelf %d"
+        "bumped %s paths %s launcher %s patchelf %d restored %s"
         % (os.path.basename(out), ",".join(rewritten) or "-",
-           launcher or "-", patched),
+           launcher or "-", patched, ",".join(restored) or "-"),
         flush=True)
     info = kpac_info(out)
     for line in info:
@@ -949,7 +1008,8 @@ def bump_one(name, sonames, base):
     return out
 
 
-def check_archive(out, name, version, sonames, applets, attr_n):
+def check_archive(out, name, version, sonames, applets, attr_n,
+                  keep_sonames=()):
     lines = kpac_info(out)
     got_name, got_version, _arch, _summary = header_of(lines)
     if got_name != name or got_version != version:
@@ -970,6 +1030,8 @@ def check_archive(out, name, version, sonames, applets, attr_n):
         if len(fields) < 6:
             continue
         base = os.path.basename(fields[5])
+        if base in keep_sonames or versioned_of(base, keep_sonames):
+            continue
         if drop_name(base, sonames):
             bad.append(fields[5])
     if bad:
