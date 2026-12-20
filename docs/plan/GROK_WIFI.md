@@ -122,6 +122,26 @@ point.
 Never pass the development host's own Wi-Fi card through to a guest. It
 would take it away from the host.
 
+## Hardware check
+
+Run this on the Wi-Fi PC when it arrives. Boot the USB stick on that
+machine. Do not hand its Wi-Fi card to a virtual machine. The image
+already includes the Intel firmware for the AX210 family, so this boot
+needs no extra VM setup.
+
+- Network preferences shows the card, and the "Network:" menu lists the
+  access point.
+- Joining asks for the password. The right password gives the interface
+  an address from that network, and the Deskbar network icon shows it
+  connected.
+- A wrong password fails with a message, and the preferences window
+  stays responsive.
+- After a reboot, the network comes back with no password prompt.
+- Leaving the network removes it from `/etc/wpa_supplicant/<if>.conf`.
+- `ls -la /var/run/wpa_supplicant` is `root:admin` and mode `0770`.
+- Iceweasel, in its jail, cannot see that directory.
+- The wired network on the same boot still works.
+
 ## Rules
 
 - Work on main only. Stage named files only.

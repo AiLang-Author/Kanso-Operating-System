@@ -21,6 +21,7 @@
 #include <NetworkRoster.h>
 
 #include "AutoconfigLooper.h"
+#include "Supplicant.h"
 #include "linux/Netlink.h"
 #include "linux/ServiceAddress.h"
 
@@ -97,6 +98,7 @@ NetServer::~NetServer()
 		kanso::SetNetworkEventSink(NULL);
 		fMonitoring = false;
 	}
+	StopAllWirelessSupplicants();
 	StopAllDhcp();
 }
 
@@ -242,6 +244,7 @@ NetServer::Deliver(const BMessage& event)
 
 	if (opcode == B_NETWORK_INTERFACE_REMOVED) {
 		StopDhcp(leaf);
+		StopWirelessSupplicant(leaf);
 		return;
 	}
 	if (opcode == B_NETWORK_INTERFACE_ADDED
@@ -594,6 +597,7 @@ NetServer::Consider(const char* name)
 
 	bool start = false;
 	std::string stop;
+	bool present = false;
 	{
 		std::lock_guard<std::recursive_mutex> guard(fLock);
 		BMessage settings;
@@ -619,32 +623,44 @@ NetServer::Consider(const char* name)
 
 		BNetworkInterface interface(name);
 		if (!interface.Exists())
-			return;
-
-		if (found == B_OK) {
-			bool ignoredStart = false;
-			ConfigureInterface(settings, ignoredStart, stop);
-			bool wantDhcp = false;
-			BMessage addressMessage;
-			for (int32 index = 0; settings.FindMessage("address", index,
-					&addressMessage) == B_OK; index++) {
-				BNetworkInterfaceAddressSettings address(addressMessage);
-				if (address.IsAutoConfigure() && address.Family() == AF_INET)
-					wantDhcp = true;
-			}
-			bool disabled = false;
-			settings.FindBool("disabled", &disabled);
-			if (!disabled && wantDhcp && interface.HasLink())
+			present = false;
+		else {
+			present = true;
+			if (found == B_OK) {
+				bool ignoredStart = false;
+				ConfigureInterface(settings, ignoredStart, stop);
+				bool wantDhcp = false;
+				BMessage addressMessage;
+				for (int32 index = 0; settings.FindMessage("address", index,
+						&addressMessage) == B_OK; index++) {
+					BNetworkInterfaceAddressSettings address(addressMessage);
+					if (address.IsAutoConfigure()
+						&& address.Family() == AF_INET) {
+						wantDhcp = true;
+					}
+				}
+				bool disabled = false;
+				settings.FindBool("disabled", &disabled);
+				if (!disabled && wantDhcp && interface.HasLink())
+					start = true;
+				else
+					stop = name;
+				if (start)
+					stop.clear();
+			} else if (interface.FindFirstAddress(AF_INET) < 0
+				&& interface.HasLink()) {
 				start = true;
-			else
-				stop = name;
-			if (start)
-				stop.clear();
-		} else if (interface.FindFirstAddress(AF_INET) < 0
-			&& interface.HasLink()) {
-			start = true;
+			}
 		}
 	}
+
+	if (!present) {
+		StopWirelessSupplicant(name);
+		return;
+	}
+	/* A wireless interface gets a supplicant before it has a link.
+	   DHCP still waits for HasLink(), which association sets. */
+	EnsureWirelessSupplicant(name);
 
 	if (!stop.empty())
 		StopDhcp(stop.c_str());

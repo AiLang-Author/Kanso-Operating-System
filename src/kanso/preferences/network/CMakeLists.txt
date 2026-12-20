@@ -9,7 +9,8 @@ foreach(_target kanso_port_Network Network)
 			${KANSO_SOURCE_DIR}/apps/networkstatus)
 		target_sources(${_target} PRIVATE
 			${KANSO_SOURCE_DIR}/apps/networkstatus/WirelessNetworkMenuItem.cpp
-			${KANSO_SOURCE_DIR}/apps/networkstatus/RadioView.cpp)
+			${KANSO_SOURCE_DIR}/apps/networkstatus/RadioView.cpp
+			${KANSO_SOURCE_DIR}/apps/networkstatus/WifiJoin.cpp)
 	endif()
 endforeach()
 unset(_target)

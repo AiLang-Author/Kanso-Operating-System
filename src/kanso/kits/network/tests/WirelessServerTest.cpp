@@ -154,12 +154,18 @@ TEST(NET_Server, SavedNetworkJoinsThroughWpa)
 	EXPECT_EQ(status, B_OK);
 	EXPECT_TRUE(SawCommand("ssid \"testnet\""));
 	EXPECT_TRUE(SawCommand("psk \"secret\""));
+	EXPECT_TRUE(SawCommand("ENABLE_NETWORK"));
+	EXPECT_TRUE(SawCommand("SAVE_CONFIG"));
 
 	BMessage leave(kMsgLeaveNetwork);
 	leave.AddString("device", "kanso-fake0");
 	leave.AddString("name", "testnet");
 	reply.MakeEmpty();
 	EXPECT_EQ(kanso::SendToNetServer(leave, &reply), B_OK);
+	ASSERT_EQ(reply.FindInt32("status", &status), B_OK);
+	EXPECT_EQ(status, B_OK);
+	EXPECT_TRUE(SawCommand("REMOVE_NETWORK"));
+	EXPECT_TRUE(SawCommand("SAVE_CONFIG"));
 
 	BMessage running(kMsgIsServiceRunning);
 	running.AddString("name", "telnet");

@@ -2,6 +2,11 @@
 # scripts/kanso-buildroot-dev.sh does that into ~/kanso-br-dev.
 # The normal image does not include this fragment.
 BR2_PACKAGE_KANSO_DEV=y
+# The QEMU Wi-Fi test (scripts/kanso-wifi-sim.sh). Not in the release image.
+BR2_PACKAGE_HOSTAPD=y
+BR2_PACKAGE_HOSTAPD_DRIVER_NL80211=y
+BR2_PACKAGE_DNSMASQ=y
+BR2_PACKAGE_DNSMASQ_DHCP=y
 BR2_TARGET_ROOTFS_EXT2_SIZE="8G"
 # One package-internal job slot per link. libLLVM is several GB; two
 # links fit in the host's RAM, four do not.

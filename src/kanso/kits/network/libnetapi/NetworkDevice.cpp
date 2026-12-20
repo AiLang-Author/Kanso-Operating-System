@@ -21,6 +21,7 @@
 
 #include <net/if.h>
 #include <net/if_arp.h>
+#include <unistd.h>
 
 #include <NetworkInterface.h>
 
@@ -387,6 +388,59 @@ BNetworkDevice::GetNetwork(const BNetworkAddress& address,
 }
 
 
+static void
+DropNetwork(const char* device, int id)
+{
+	char remove[64];
+	snprintf(remove, sizeof(remove), "REMOVE_NETWORK %d", id);
+	std::string reply;
+	kanso::WpaCommand(device, remove, reply);
+}
+
+
+static bool
+NetworkDisabled(const std::string& list, int id)
+{
+	char prefix[32];
+	snprintf(prefix, sizeof(prefix), "\n%d\t", id);
+	std::string haystack = std::string("\n") + list;
+	size_t at = haystack.find(prefix);
+	if (at == std::string::npos)
+		return false;
+	size_t end = haystack.find('\n', at + 1);
+	std::string line = haystack.substr(at,
+		end == std::string::npos ? std::string::npos : end - at);
+	return line.find("DISABLED") != std::string::npos;
+}
+
+
+/* ENABLE_NETWORK and SELECT_NETWORK return before the handshake finishes.
+   A wrong password comes back as a disabled network. A socket that is not
+   a supplicant (the unit test) has no wpa_state line, and that is success. */
+static status_t
+WaitJoined(const char* device, int id)
+{
+	for (int attempt = 0; attempt < 24; attempt++) {
+		std::string statusText;
+		status_t status = kanso::WpaCommand(device, "STATUS", statusText);
+		if (status != B_OK)
+			return status;
+		if (statusText.find("wpa_state=") == std::string::npos)
+			return B_OK;
+		if (statusText.find("wpa_state=COMPLETED") != std::string::npos)
+			return B_OK;
+
+		std::string list;
+		if (kanso::WpaCommand(device, "LIST_NETWORKS", list) == B_OK
+			&& NetworkDisabled(list, id)) {
+			return B_PERMISSION_DENIED;
+		}
+		usleep(500000);
+	}
+	return B_TIMED_OUT;
+}
+
+
 static status_t
 JoinNamed(const char* device, const char* name, const char* password)
 {
@@ -430,9 +484,28 @@ JoinNamed(const char* device, const char* name, const char* password)
 	if (status != B_OK)
 		return status;
 
+	/* ENABLE_NETWORK marks it enabled so SAVE_CONFIG keeps it.
+	   SELECT_NETWORK associates to this one now. */
+	char enable[64];
+	snprintf(enable, sizeof(enable), "ENABLE_NETWORK %d", id);
+	status = kanso::WpaCommand(device, enable, reply);
+	if (status != B_OK)
+		return status;
+
 	char select[64];
 	snprintf(select, sizeof(select), "SELECT_NETWORK %d", id);
-	return kanso::WpaCommand(device, select, reply);
+	status = kanso::WpaCommand(device, select, reply);
+	if (status != B_OK) {
+		DropNetwork(device, id);
+		return status;
+	}
+
+	status = WaitJoined(device, id);
+	if (status != B_OK) {
+		DropNetwork(device, id);
+		return status;
+	}
+	return kanso::WpaCommand(device, "SAVE_CONFIG", reply);
 }
 
 
@@ -508,7 +581,13 @@ LeaveNamed(const char* device, const char* name)
 	status_t removeStatus = kanso::WpaCommand(device, remove, removed);
 	if (removeStatus != B_OK)
 		return removeStatus;
-	return status;
+	/* Write the file after the network is gone, so a reboot does not
+	   join it again. */
+	std::string saved;
+	status_t saveStatus = kanso::WpaCommand(device, "SAVE_CONFIG", saved);
+	if (saveStatus != B_OK)
+		return saveStatus;
+	return B_OK;
 }
 
 

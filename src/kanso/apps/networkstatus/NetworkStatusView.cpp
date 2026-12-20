@@ -38,6 +38,8 @@
 #include <MenuItem.h>
 #include <MessageRunner.h>
 #include <NetworkInterface.h>
+
+#include "WifiJoin.h"
 #include <NetworkRoster.h>
 #include <PopUpMenu.h>
 #include <Resources.h>
@@ -260,18 +262,7 @@ NetworkStatusView::MessageReceived(BMessage* message)
 			if (message->FindString("device", &deviceName) == B_OK
 				&& message->FindString("name", &name) == B_OK
 				&& message->FindFlat("address", &address) == B_OK) {
-				BNetworkDevice device(deviceName);
-				status_t status = device.JoinNetwork(address);
-				if (status != B_OK) {
-					BString text
-						= B_TRANSLATE("Could not join wireless network:\n");
-					text << strerror(status);
-					BAlert* alert = new BAlert(name, text.String(),
-						B_TRANSLATE("OK"), NULL, NULL, B_WIDTH_AS_USUAL,
-						B_STOP_ALERT);
-					alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
-					alert->Go(NULL);
-				}
+				JoinWirelessFromMenu(deviceName, name, address);
 			}
 			break;
 		}

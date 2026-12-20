@@ -125,3 +125,7 @@ CONFIG_BT_HCIBTUSB_MTK=y
 CONFIG_BT_HCIBTUSB_RTL=y
 CONFIG_BT_HCIBTSDIO=m
 CONFIG_BT_ATH3K=m
+
+# Virtual radios for the QEMU Wi-Fi test. A module, so it stays unloaded
+# until scripts/kanso-wifi-sim.sh asks for it.
+CONFIG_MAC80211_HWSIM=m

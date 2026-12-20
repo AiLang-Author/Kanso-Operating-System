@@ -250,6 +250,14 @@ BR2_PACKAGE_LINUX_FIRMWARE_RALINK_RT61=y
 BR2_PACKAGE_LINUX_FIRMWARE_RALINK_RT73=y
 BR2_PACKAGE_LINUX_FIRMWARE_RALINK_RT2XX=y
 BR2_PACKAGE_WIRELESS_REGDB=y
+# Wi-Fi join from Network preferences. The control socket is Unix.
+# D-Bus stays off: Kanso has no D-Bus.
+BR2_PACKAGE_WPA_SUPPLICANT=y
+BR2_PACKAGE_WPA_SUPPLICANT_NL80211=y
+BR2_PACKAGE_WPA_SUPPLICANT_AUTOSCAN=y
+BR2_PACKAGE_WPA_SUPPLICANT_WPA3=y
+BR2_PACKAGE_WPA_SUPPLICANT_CLI=y
+BR2_PACKAGE_IW=y
 
 # Guest tools for the installer, grow, and the hardware report.
 # usbutils is not enabled: it depends on udev. BusyBox provides lsusb.

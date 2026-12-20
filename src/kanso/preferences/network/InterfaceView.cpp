@@ -27,6 +27,7 @@
 #include <TextControl.h>
 
 #include "WirelessNetworkMenuItem.h"
+#include "WifiJoin.h"
 
 
 static const uint32 kMsgInterfaceToggle = 'onof';
@@ -141,13 +142,7 @@ InterfaceView::MessageReceived(BMessage* message)
 			BNetworkAddress address;
 			if (message->FindString("name", &name) == B_OK
 				&& message->FindFlat("address", &address) == B_OK) {
-				BNetworkDevice device(fInterface.Name());
-				status_t status = device.JoinNetwork(address);
-				if (status != B_OK) {
-					// This does not really matter, as it's stored this way,
-					// anyway.
-				}
-				// TODO: store value
+				JoinWirelessFromMenu(fInterface.Name(), name, address);
 			}
 			break;
 		}

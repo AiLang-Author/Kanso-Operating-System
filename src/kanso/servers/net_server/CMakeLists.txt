@@ -3,6 +3,7 @@ add_library(kanso_net_server STATIC
 	AutoconfigLooper.cpp
 	DHCPClient.cpp
 	NetServer.cpp
+	Supplicant.cpp
 )
 target_include_directories(kanso_net_server PUBLIC
 	${CMAKE_CURRENT_SOURCE_DIR}
