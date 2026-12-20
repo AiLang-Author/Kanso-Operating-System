@@ -212,3 +212,134 @@ C. **Ardour.** The bundled cairo now gets libX11 from `libx11-6` but
 
 After A, B and C: the owner signs the changed archives, Claude publishes
 them to `test`, and checks 1, 2, 5 and 9 run again.
+
+## Repack fixes
+
+A to D are done. The new archives are unsigned in
+`/home/bob/kanso-kpac-out/repack-2026.4/`. Nothing was signed or
+published, and 2026.4 was not touched. No guest test was run.
+
+### A. Telegram and LibreOffice
+
+The payload is now under `/usr/lib/kanso/telegram/` and
+`/usr/lib/kanso/libreoffice/`. Kanso-Ports launchers exec those paths
+(`f0d1ced27`). The repack is `bbf0b57f`. Revisions are
+`telegram-desktop 7.1.3-2` and `libreoffice 24.8.7.2-2`. The signed
+`-1` files were left as they were. No member of either `-2` archive
+still names `/usr/lib/telegram` or `/usr/lib/libreoffice`.
+
+`/usr/lib/kanso/telegram/Telegram` RUNPATH is
+`$ORIGIN/lib:/usr/lib/kanso/lib/ffmpeg6/lib:/usr/lib/kanso/lib/opus/lib:/usr/lib/kanso/lib/openh264-7/lib:/usr/lib/kanso/lib/qt6-base/lib:/usr/lib/kanso/lib/qt6-svg/lib`.
+The `/usr/bin/Telegram` launcher has no RUNPATH; it only needs libc.
+
+`soffice.bin` RUNPATH is `$ORIGIN`. `libvclplug_qt6lo.so` is
+`$ORIGIN/../extra:/usr/lib/kanso/lib/qt6-base/lib:$ORIGIN`. The
+`/usr/bin/LibreOffice` launcher has no RUNPATH.
+
+### B. Own libraries first
+
+`23eae47d`. When the repack rewrites RUNPATH it keeps every entry that
+points inside the package, then appends library-package directories.
+RKTuner already searched its own directory and was not rebuilt.
+
+| Package | What loads first |
+| --- | --- |
+| DRUMku 1.0.0-2 | `/usr/bin/DRUMku`: `/usr/lib/kanso/drumku:/usr/lib/kanso/lib/libsamplerate/lib`. VST3 `DRUMku.so`: `/usr/lib/kanso/drumku`. Bundled `libstdc++.so.6`: `$ORIGIN`. |
+| NAMku 1.0.0-2 | Same shape, with `/usr/lib/kanso/namku`. |
+| Kasen 1.0.1-2 | `/usr/bin/Kasen` stays `$ORIGIN/../lib/kanso/apps`. `Kasen.so`: `$ORIGIN/../kasen:/usr/lib/kanso/lib/libsamplerate/lib`. `libsndfile.so.1`: `$ORIGIN:/usr/lib/kanso/lib/opus/lib`. `libstdc++.so.6`: `$ORIGIN`. |
+| NAMP 1.0.0-2 | VST3 stays `$ORIGIN/../../../../../../namp`. `libcairo.so.2`: `$ORIGIN` then libx11-6, libxext-6, and libxcb-1. Not rebuilt again for C. |
+| RKTuner 1.0.0 | Unchanged phase-1 archive. |
+
+### C. Ardour keeps its own X11 libraries
+
+Choice: keep the family bundled inside Ardour. That is the Alpha1
+option. New X.Org library packages were not built.
+
+Ardour's `libX11.so.6` exports `XRenderCompositeText32` and needs
+libbe and libkanso. The `libx11-6` package is X.Org libX11 1.8.7 and
+does not export that symbol. The other bundled X libraries are SONAME
+`.so.6`. The host copies are `.so.1`, `.so.2`, and `.so.3`. libxml2,
+avdevice, and postproc stay inside the package. The library-package
+count stays 34.
+
+`9.11.0-2` (`9251365c`) puts phase-1 `libX11.so`, `libX11.so.6`,
+`libXext.so`, and `libXext.so.6` back, and drops requires
+`so:libX11.so.6` and `so:libXext.so.6`. A SONAME the package already
+carries is not also searched in the library package, so cairo does
+not fall through to `libx11-6`.
+
+`libcairo.so.2.11802.2` RUNPATH is `$ORIGIN`. `libXrender.so.6` is
+`$ORIGIN`. `libX11.so.6` is `$ORIGIN:$ORIGIN/ardour9`.
+`ardour-9.11.0` is
+`$ORIGIN:$ORIGIN/..:/usr/lib/kanso/lib/harfbuzz/lib:/usr/lib/kanso/lib/libsamplerate/lib`.
+Requires are kanso_base plus libavcodec, libavfilter, libavformat,
+libavutil, libharfbuzz, libopus, libsamplerate, libswresample, and
+libswscale.
+
+### D. A skipped file is not a successful install
+
+An app file or symlink that `member_disk_ok()` refuses fails
+activation with `KPAC_ERR_META` before any blob or package row is
+written. The helper log line is `kpac-activate: refused <path>`.
+Directories are unchanged. `cli` packages keep their own path.
+`kanso-sdk` still uses `sdk_file_ok()`. The allowed folders were not
+widened.
+
+`kpac_activate_tests.cpp` covers an app package with
+`usr/lib/elsewhere/prog`: activation returns `KPAC_ERR_META`, the log
+names `/usr/lib/elsewhere/prog`, and no file, directory, blob, or
+package row is left behind. An ordinary app that ships headers is
+refused the same way. `kanso-sdk` still installs those files. The case
+runs as `kpac-vfs-activate-tests` against a local Postgres.
+`kpac-solv-tests`, `kpac-install-tests`, `kpac-transaction-tests`, and
+`kpac-activate-tests` pass.
+
+Scan of 190 archives under `deps-phase1/` and `repack-2026.4/` (one
+real file each; `set/` links point at those files). The only failures
+are the old Telegram and LibreOffice layouts:
+
+| Archive | Result |
+| --- | --- |
+| `telegram-desktop-7.1.3` (phase 1) | fail, `usr/lib/telegram/` |
+| `telegram-desktop-7.1.3-1` | fail, same layout |
+| `telegram-desktop-7.1.3-2` | pass |
+| `libreoffice-24.8.7.2` (phase 1) | fail, `usr/lib/libreoffice/` |
+| `libreoffice-24.8.7.2-1` | fail, same layout |
+| `libreoffice-24.8.7.2-2` | pass |
+
+Nothing else failed.
+
+### Host checks
+
+`kpac-deps-check.sh` on 176 packages, with the `-2` file in place of
+the `-1` for the seven revisions, exits 0. Nothing required is
+missing. No SONAME is provided by two library packages.
+
+`scripts/kpac-needed-check.sh` on that same set read 904 ELFs. Every
+NEEDED in the seven revisions resolves through that object's RUNPATH
+to the same archive, a library package it requires, or
+`base-provides`. 125 other packages do not: the thin `/usr/bin/<App>`
+launcher NEEDs `<App>.so` and the kpac has no RUNPATH. The system-image
+copy of that launcher has RUNPATH `/usr/lib/kanso/apps` (StyledEdit and
+Clock were compared). The module is in the package at
+`usr/lib/kanso/apps/<App>.so`. Those archives were not part of A to D
+and were not rebuilt.
+
+### Archives to sign
+
+Unsigned. The signed `-1` next to each one was not replaced.
+
+| File | Bytes | sha256 |
+| --- | --- | --- |
+| `telegram-desktop-7.1.3-2-x86_64.kpac` | 70427047 | `9bcce64804c6abd858de85440cf8683f19fcc0b663c251f3353bc6ad24f335e4` |
+| `libreoffice-24.8.7.2-2-x86_64.kpac` | 243725458 | `0a4feb653427fbb203958a8051d92cd814c63cfa9aa70a339f0e7b790451b6e5` |
+| `drumku-1.0.0-2-x86_64.kpac` | 6277078 | `a32e20789b1c904d82f7ac5c083edff02a872fc55d2bb35e2a88405f8536b073` |
+| `namku-1.0.0-2-x86_64.kpac` | 3621611 | `22fa97e8f993b300e663135123c44cb02e49b64403356744aa4e0080334f1ac4` |
+| `kasen-1.0.1-2-x86_64.kpac` | 11007577 | `fac0b90057cf211de60910d6e34545436a8c9ac8983a9fdf628d57af6a7180e5` |
+| `namp-1.0.0-2-x86_64.kpac` | 8965901 | `240b997ed056009fad6d65310787c895080220bbc98cafa97315715e64f9d769` |
+| `ardour-9.11.0-2-x86_64.kpac` | 54037499 | `85d3fe7237375435e0cc47dc43ffd33dbbf9b850d16eef7109766aa8d5762fd3` |
+
+All seven are in `/home/bob/kanso-kpac-out/repack-2026.4/`. After they
+are signed, publish them to `test` only. Do not put these revisions on
+2026.4. Then rerun Telegram and LibreOffice starting, the jailed app,
+and the smoke tests.

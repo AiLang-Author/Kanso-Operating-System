@@ -57,6 +57,24 @@ if(KANSO_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
 	endif()
 	add_test(NAME kpac_activate_helper COMMAND kpac-activate-tests)
 
+	add_executable(kpac-vfs-activate-tests
+		../../libs/libkpac/tests/kpac_activate_tests.cpp)
+	target_compile_features(kpac-vfs-activate-tests PRIVATE cxx_std_17)
+	target_compile_options(kpac-vfs-activate-tests PRIVATE -Wall -Wextra)
+	if(LIBSOLV_INCLUDE_DIR)
+		target_include_directories(kpac-vfs-activate-tests PRIVATE
+			${LIBSOLV_INCLUDE_DIR})
+	endif()
+	target_link_libraries(kpac-vfs-activate-tests PRIVATE
+		libkpac libkpac_vfs pq crypto)
+	if(_kpac_pq_dir)
+		target_link_directories(kpac-vfs-activate-tests BEFORE PRIVATE
+			${_kpac_pq_dir})
+		target_link_options(kpac-vfs-activate-tests PRIVATE
+			"-Wl,-rpath-link,/usr/lib/x86_64-linux-gnu")
+	endif()
+	add_test(NAME kpac_vfs_activate COMMAND kpac-vfs-activate-tests)
+
 	if(TARGET libkpac_solv)
 		add_executable(kpac-apply-tests
 			kpac_apply_tests.cpp request.cpp apply.cpp)

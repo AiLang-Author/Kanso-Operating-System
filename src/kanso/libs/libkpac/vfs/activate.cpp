@@ -946,10 +946,35 @@ struct ProgFile {
 };
 static bool core_package(const std::string &name);
 static bool core_exec_path(const std::string &path);
+static bool member_disk_ok(const std::string &package, const std::string &path,
+	bool lib);
 static kpac_status stage_one(const kpac *pkg, const KpacMember &m,
 	const std::vector<uint8_t> *raw, Attempt &attempt,
 	std::vector<ProgFile> *out);
 static kpac_status publish_programs(const std::vector<ProgFile> &files);
+
+/* An app file that member_disk_ok will not place used to be skipped,
+   and activation still returned OK. Refuse it before any blob or row
+   is written. cli keeps its own path. A library package is checked
+   above. kanso-sdk still passes through sdk_file_ok inside
+   member_disk_ok. Directories are not files. */
+static kpac_status
+refuse_outside_files(const kpac *pkg)
+{
+	if (pkg->cli || pkg->lib)
+		return KPAC_OK;
+	for (size_t i = 0; i < pkg->members.size(); i++) {
+		const KpacMember &m = pkg->members[i];
+		if (m.kind != 2 && m.kind != 3)
+			continue;
+		std::string abs = std::string("/") + m.path;
+		if (member_disk_ok(pkg->name, abs, false))
+			continue;
+		fprintf(stderr, "kpac-activate: refused %s\n", abs.c_str());
+		return KPAC_ERR_META;
+	}
+	return KPAC_OK;
+}
 
 static kpac_status
 activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
@@ -1009,6 +1034,9 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 		if (core_exec_path(pkg->applets[i].exec_path))
 			return KPAC_ERR_META;
 	}
+	st = refuse_outside_files(pkg);
+	if (st != KPAC_OK)
+		return st;
 
 	const char *name_vals[1] = { pkg->name.c_str() };
 
@@ -1957,8 +1985,14 @@ stage_one(const kpac *pkg, const KpacMember &m, const std::vector<uint8_t> *raw,
 	if (m.kind != 2 && m.kind != 3)
 		return KPAC_OK;
 	std::string abs = std::string("/") + m.path;
-	if (!member_disk_ok(pkg->name, abs, pkg->lib))
-		return KPAC_OK;
+	if (!member_disk_ok(pkg->name, abs, pkg->lib)) {
+		/* Library members were refused before anything was written.
+		   An app file must not be skipped and reported as success. */
+		if (pkg->lib)
+			return KPAC_OK;
+		fprintf(stderr, "kpac-activate: refused %s\n", abs.c_str());
+		return KPAC_ERR_META;
+	}
 	std::string final_path = disk_of(abs);
 	std::string tmp = final_path + ".kpac-new";
 	kpac_status st = mkdir_p(parent_dir(final_path));

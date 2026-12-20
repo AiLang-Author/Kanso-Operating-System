@@ -4,6 +4,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -723,7 +724,8 @@ run_pg(const char *conninfo)
 	hdr_meta += "name headers\nversion 1.0.0\narchitecture x86_64\nsummary Headers\n";
 	hdr_meta += "provides headers = 1.0.0\nrequires kanso_base >= 2026.4\n";
 	kpac *headers = make_pkg(work, "headers", hdr_meta);
-	expect_st(kpac_activate(conn, headers, &opt), KPAC_OK, "headers");
+	size_t blobs_before = list_names(blobs).size();
+	expect_st(kpac_activate(conn, headers, &opt), KPAC_ERR_META, "headers");
 	{
 		struct stat dst;
 		check(lstat((work + "/usr/include/kanso/hello.h").c_str(), &dst) != 0,
@@ -731,7 +733,47 @@ run_pg(const char *conninfo)
 		check(lstat((work + "/usr/lib/libc.so").c_str(), &dst) != 0,
 			"app cannot write libc.so");
 	}
-	expect_st(kpac_deactivate(conn, "headers", blobs.c_str()), KPAC_OK, "headers off");
+	check(q1(conn, "SELECT count(*)::text FROM packages WHERE name='headers'") == "0",
+		"headers not recorded");
+	check(list_names(blobs).size() == blobs_before, "headers blobs");
+
+	std::string bad = work + "/elsewhere-stage";
+	mkdir1(bad);
+	add_dir(bad, "usr");
+	add_dir(bad, "usr/lib");
+	add_dir(bad, "usr/lib/elsewhere");
+	write_text(bad + "/usr/lib/elsewhere/prog", "nope\n");
+	must_chmod(bad + "/usr/lib/elsewhere/prog", 0755);
+	std::string bad_meta;
+	bad_meta += "name elsewhere\nversion 1.0.0\narchitecture x86_64\nsummary Elsewhere\n";
+	bad_meta += "provides elsewhere = 1.0.0\nrequires kanso_base >= 2026.4\n";
+	kpac *elsewhere = make_pkg(work, "elsewhere", bad_meta);
+	std::string errfile = work + "/elsewhere.err";
+	int saved_err = dup(STDERR_FILENO);
+	int errfd = open(errfile.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	check(saved_err >= 0 && errfd >= 0, "elsewhere stderr");
+	check(dup2(errfd, STDERR_FILENO) == STDERR_FILENO, "elsewhere dup");
+	close(errfd);
+	blobs_before = list_names(blobs).size();
+	kpac_status bad_st = kpac_activate(conn, elsewhere, &opt);
+	fflush(stderr);
+	check(dup2(saved_err, STDERR_FILENO) == STDERR_FILENO, "elsewhere restore");
+	close(saved_err);
+	expect_st(bad_st, KPAC_ERR_META, "elsewhere");
+	check(read_text(errfile).find(
+		"kpac-activate: refused /usr/lib/elsewhere/prog\n") != std::string::npos,
+		"elsewhere log");
+	{
+		struct stat dst;
+		check(lstat((work + "/usr/lib/elsewhere/prog").c_str(), &dst) != 0,
+			"elsewhere file");
+		check(lstat((work + "/usr/lib/elsewhere").c_str(), &dst) != 0,
+			"elsewhere dir");
+	}
+	check(q1(conn, "SELECT count(*)::text FROM packages WHERE name='elsewhere'") == "0",
+		"elsewhere not recorded");
+	check(list_names(blobs).size() == blobs_before, "elsewhere blobs");
+	kpac_close(elsewhere);
 	std::string sdk_stage = work + "/sdk-stage";
 	mkdir1(sdk_stage);
 	add_dir(sdk_stage, "usr");
