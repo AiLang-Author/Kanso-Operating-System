@@ -169,6 +169,9 @@ BR2_PACKAGE_HOST_DOSFSTOOLS=y
 BR2_PACKAGE_HOST_GENIMAGE=y
 BR2_PACKAGE_HOST_MTOOLS=y
 BR2_PACKAGE_HOST_XORRISO=y
+# DriveSetup creates and resizes partitions with parted. Without it the
+# Resize command stays dead on a live disc and on the USB image.
+BR2_PACKAGE_PARTED=y
 BR2_TARGET_GRUB2=y
 BR2_TARGET_GRUB2_I386_PC=y
 # BR2_TARGET_GRUB2_X86_64_EFI is not set

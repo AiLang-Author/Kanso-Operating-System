@@ -5,6 +5,7 @@
 #   no args               configure (first time) and build everything
 #   usb                   merge the defconfig into the existing out .config,
 #                         rebuild GRUB, and build images/kanso-usb.img
+#                         and images/kanso-live.iso. One config, both files.
 #   kanso-rebuild all     rebuild Kanso from the checkout and refresh the image
 #   menuconfig            change options (then savedefconfig to write them back)
 #   savedefconfig         write the config back to config/buildroot/configs/

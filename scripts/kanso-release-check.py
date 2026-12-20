@@ -614,10 +614,19 @@ def xorriso_bin():
         path = shutil.which(cand)
         if path:
             return path
+    homes = []
     host = os.environ.get("HOST_DIR", "")
     if host:
+        homes.append(host)
+    out = os.environ.get("KANSO_BR_OUT", "")
+    if out:
+        homes.append(os.path.join(out, "host"))
+    home = os.environ.get("HOME", "")
+    if home:
+        homes.append(os.path.join(home, "kanso-br", "host"))
+    for host in homes:
         cand = os.path.join(host, "bin", "xorriso")
-        if os.path.isfile(cand):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
             return cand
     return None
 
