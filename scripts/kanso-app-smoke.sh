@@ -72,8 +72,17 @@ for app in $APPS; do
 	# Launch detached; record the pid, the kernel log position, and the output.
 	res=$($SSH "
 		mark=\$(dmesg | wc -l)
-		( exec /usr/bin/$app >/tmp/smoke-$app.log 2>&1 ) &
-		pid=\$!
+		if [ "$app" = Depot ]; then
+			# Depot refuses root, and the store is started in the session
+			# cgroup. The window thread belongs to /usr/bin/Depot, not jailrun.
+			rm -f /tmp/smoke-Depot.log
+			setsid sh -c 'echo \$\$ > /sys/fs/cgroup/kanso/session-1000/apps/cgroup.procs; exec su -s /bin/sh admin -c \"kanso-jailrun /usr/bin/Depot\"' </dev/null >/tmp/smoke-Depot.log 2>&1 &
+			sleep 1
+			pid=\$(ps -o pid=,args= | awk '\$2 == \"/usr/bin/Depot\" { print \$1; exit }')
+		else
+			( exec /usr/bin/$app >/tmp/smoke-$app.log 2>&1 ) &
+			pid=\$!
+		fi
 		sleep $WAIT
 		if kill -0 \$pid 2>/dev/null; then
 			if cat /proc/\$pid/task/*/comm 2>/dev/null | grep -q '^w>'; then

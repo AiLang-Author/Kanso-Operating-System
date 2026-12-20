@@ -7,6 +7,7 @@
 #include "Password.h"
 
 #include <Application.h>
+#include <Bitmap.h>
 #include <Button.h>
 #include <ColumnListView.h>
 #include <ColumnTypes.h>
@@ -14,12 +15,18 @@
 #include <LayoutBuilder.h>
 #include <ListItem.h>
 #include <ListView.h>
+#include <MenuField.h>
+#include <MenuItem.h>
+#include <MessageFilter.h>
 #include <Messenger.h>
 #include <Path.h>
+#include <PopUpMenu.h>
 #include <ScrollView.h>
+#include <StringItem.h>
 #include <StringView.h>
 #include <TextControl.h>
 #include <TextView.h>
+#include <View.h>
 
 #include <OS.h>
 
@@ -75,6 +82,25 @@ struct ActionJob {
 	}
 };
 
+// The name column shows the display name. The field also keeps the package id.
+class NameField : public BStringField {
+public:
+	NameField(const char* label, const char* package)
+		:
+		BStringField(label),
+		fPackage(package == nullptr ? "" : package)
+	{
+	}
+
+	const char* Package() const
+	{
+		return fPackage.c_str();
+	}
+
+private:
+	std::string fPackage;
+};
+
 bool
 IsUpdate(const DepotPackage& pkg)
 {
@@ -82,25 +108,196 @@ IsUpdate(const DepotPackage& pkg)
 		pkg.version.c_str());
 }
 
+class IconView : public BView {
+public:
+	IconView()
+		:
+		BView("package-icon", B_WILL_DRAW),
+		fBitmap(nullptr)
+	{
+		SetExplicitMinSize(BSize(32, 32));
+		SetExplicitMaxSize(BSize(32, 32));
+	}
+
+	void SetBitmap(BBitmap* bitmap)
+	{
+		fBitmap = bitmap;
+		Invalidate();
+	}
+
+	void Draw(BRect updateRect)
+	{
+		SetLowColor(ViewColor());
+		FillRect(updateRect, B_SOLID_LOW);
+		if (fBitmap != nullptr)
+			DrawBitmap(fBitmap, BPoint(8, 8));
+	}
+
+private:
+	BBitmap* fBitmap;
+};
+
+class CategoryItem : public BStringItem {
+public:
+	CategoryItem(const char* key, const char* label)
+		:
+		BStringItem(label),
+		fKey(key == nullptr ? "" : key)
+	{
+	}
+
+	const char* Key() const
+	{
+		return fKey.c_str();
+	}
+
+private:
+	std::string fKey;
+};
+
+BBitmap*
+MakeGenericIcon()
+{
+	BBitmap* bitmap = new BBitmap(BRect(0, 0, 15, 15), B_RGBA32);
+	if (bitmap->InitCheck() != B_OK) {
+		delete bitmap;
+		return nullptr;
+	}
+	uint8_t* bits = (uint8_t*)bitmap->Bits();
+	int32 stride = bitmap->BytesPerRow();
+	for (int y = 0; y < 16; y++) {
+		uint8_t* row = bits + y * stride;
+		for (int x = 0; x < 16; x++) {
+			bool edge = x == 0 || y == 0 || x == 15 || y == 15;
+			uint8_t* pixel = row + x * 4;
+			if (edge) {
+				pixel[0] = 70;
+				pixel[1] = 90;
+				pixel[2] = 120;
+			} else {
+				pixel[0] = 170;
+				pixel[1] = 190;
+				pixel[2] = 210;
+			}
+			pixel[3] = 255;
+		}
+	}
+	return bitmap;
+}
+
 void
-AddPackageRow(BColumnListView* list, const DepotPackage& pkg)
+SetLine(BStringView* view, const std::string& text)
+{
+	view->SetText(text.c_str());
+	if (text.empty()) {
+		if (!view->IsHidden())
+			view->Hide();
+	} else if (view->IsHidden()) {
+		view->Show();
+	}
+}
+
+std::string
+ShownVersion(const DepotPackage& pkg)
+{
+	if (IsUpdate(pkg))
+		return pkg.version;
+	if (pkg.installed && !pkg.installed_version.empty())
+		return pkg.installed_version;
+	return pkg.version;
+}
+
+void
+AddPackageRow(BColumnListView* list, const DepotPackage& pkg, BBitmap* icon)
 {
 	BRow* row = new BRow();
-	bool update = IsUpdate(pkg);
-	std::string version = update ? pkg.version
-		: (pkg.installed && !pkg.installed_version.empty()
-			? pkg.installed_version : pkg.version);
-	if (pkg.category == kCategoryCli)
-		version += "  Command-line tool";
+	std::string name = PackageDisplayName(pkg);
+	std::string version = ShownVersion(pkg);
 	std::string size = pkg.size_bytes == 0
 		? std::string() : FormatBytes(pkg.size_bytes);
-	const char* state = update ? "Update"
-		: (pkg.installed ? "Installed" : "Install");
-	row->SetField(new BStringField(pkg.name.c_str()), 0);
-	row->SetField(new BStringField(version.c_str()), 1);
-	row->SetField(new BStringField(size.c_str()), 2);
-	row->SetField(new BStringField(state), 3);
+	row->SetField(new BBitmapField(icon), 0);
+	row->SetField(new NameField(name.c_str(), pkg.name.c_str()), 1);
+	row->SetField(new BStringField(pkg.summary.c_str()), 2);
+	row->SetField(new BStringField(pkg.category.c_str()), 3);
+	row->SetField(new BStringField(version.c_str()), 4);
+	row->SetField(new BStringField(size.c_str()), 5);
+	row->SetField(new BStringField(PackageState(pkg)), 6);
 	list->AddRow(row);
+}
+
+void
+AddExtraRow(BColumnListView* list, const InstalledPackage& row, BBitmap* icon)
+{
+	BRow* item = new BRow();
+	const char* category = row.category == "cli" ? "Command-line Tools" : "";
+	item->SetField(new BBitmapField(icon), 0);
+	item->SetField(new NameField(row.name.c_str(), row.name.c_str()), 1);
+	item->SetField(new BStringField(""), 2);
+	item->SetField(new BStringField(category), 3);
+	item->SetField(new BStringField(row.version.c_str()), 4);
+	item->SetField(new BStringField(""), 5);
+	item->SetField(new BStringField("Installed"), 6);
+	list->AddRow(item);
+}
+
+bool
+TierFocused(BWindow* window)
+{
+	if (window == nullptr)
+		return false;
+	for (BView* view = window->CurrentFocus(); view != nullptr;
+			view = view->Parent()) {
+		if (view->Name() != nullptr && strcmp(view->Name(), "tier") == 0)
+			return true;
+	}
+	return false;
+}
+
+class TierKeyFilter : public BMessageFilter {
+public:
+	TierKeyFilter(BWindow* window)
+		:
+		BMessageFilter(B_KEY_DOWN),
+		fWindow(window)
+	{
+	}
+
+	filter_result Filter(BMessage* message, BHandler** target)
+	{
+		(void)target;
+		// "key" is the hardware code. Arrow characters arrive in "raw_char",
+		// which is what BMenuField::KeyDown compares with B_RIGHT_ARROW.
+		int32 key = 0;
+		if (message->FindInt32("raw_char", &key) != B_OK)
+			return B_DISPATCH_MESSAGE;
+		int32 step = 0;
+		if (key == B_RIGHT_ARROW)
+			step = 1;
+		else if (key == B_LEFT_ARROW)
+			step = -1;
+		else
+			return B_DISPATCH_MESSAGE;
+		if (!TierFocused(fWindow))
+			return B_DISPATCH_MESSAGE;
+		BMessage cycle(kMsgCycle);
+		cycle.AddInt32("step", step);
+		fWindow->PostMessage(&cycle);
+		return B_SKIP_MESSAGE;
+	}
+
+private:
+	BWindow* fWindow;
+};
+
+std::string
+RowPackageName(BRow* row)
+{
+	if (row == nullptr)
+		return std::string();
+	NameField* field = dynamic_cast<NameField*>(row->GetField(1));
+	if (field == nullptr || field->Package() == nullptr)
+		return std::string();
+	return std::string(field->Package());
 }
 
 bool
@@ -312,7 +509,7 @@ ActionThread(void* arg)
 
 DepotWindow::DepotWindow()
 	:
-	BWindow(BRect(80, 60, 1080, 720), kDepotName, B_TITLED_WINDOW,
+	BWindow(BRect(16, 28, 1264, 730), kDepotName, B_TITLED_WINDOW,
 		B_AUTO_UPDATE_SIZE_LIMITS),
 	fCategories(nullptr),
 	fSearch(nullptr),
@@ -327,54 +524,95 @@ DepotWindow::DepotWindow()
 	fStatus(nullptr),
 	fUpdated(nullptr),
 	fAction(nullptr),
+	fTierMenu(nullptr),
+	fTierLabel(nullptr),
+	fCommand(nullptr),
+	fSummaryScroll(nullptr),
+	fDescriptionScroll(nullptr),
+	fIconView(nullptr),
+	fIcon(nullptr),
 	fFactNet(-1),
 	fFactSigned(0),
 	fBusy(false),
 	fFilling(false),
 	fReady(false),
 	fHaveOpened(false),
+	fPicked(false),
 	fPkgFd(-1)
 {
+	fIcon = MakeGenericIcon();
 	fCategories = new BListView("categories");
 	fCategories->SetSelectionMessage(new BMessage(kMsgCategory));
 	BScrollView* categories = new BScrollView("category-scroll", fCategories,
 		0, false, true);
-	categories->SetExplicitMinSize(BSize(150, 200));
+	float categoryWidth = be_plain_font->StringWidth(
+		"Development & Engineering (64)") + 28;
+	categories->SetExplicitMinSize(BSize(categoryWidth, 200));
 
 	fSearch = new BTextControl("search", "Search:", "",
 		new BMessage(kMsgSearch));
 	fSearch->SetModificationMessage(new BMessage(kMsgSearch));
 
-	fPackages = new BColumnListView("packages", 0, B_FANCY_BORDER, false);
+	BPopUpMenu* tiers = new BPopUpMenu("All");
+	tiers->SetRadioMode(true);
+	struct TierItem {
+		const char* label;
+		const char* tier;
+	};
+	const TierItem tierItems[] = {
+		{ "All", "" },
+		{ "Kanso Native", "native" },
+		{ "Integrated Ports", "port" },
+		{ "CLI Tools", "cli" }
+	};
+	for (size_t i = 0; i < sizeof(tierItems) / sizeof(tierItems[0]); i++) {
+		BMessage* message = new BMessage(kMsgTier);
+		message->AddString("tier", tierItems[i].tier);
+		BMenuItem* item = new BMenuItem(tierItems[i].label, message);
+		tiers->AddItem(item);
+		if (i == 0)
+			item->SetMarked(true);
+	}
+	fTierMenu = new BMenuField("tier", "Show:", tiers);
+
+	fPackages = new BColumnListView("packages", B_NAVIGABLE, B_FANCY_BORDER,
+		false);
 	fPackages->SetSelectionMode(B_SINGLE_SELECTION_LIST);
 	fPackages->SetSelectionMessage(new BMessage(kMsgSelect));
 	fPackages->SetSortingEnabled(false);
-	fPackages->SetExplicitMinSize(BSize(360, 200));
-	float pad = be_plain_font->StringWidth("Version") + 24;
-	fPackages->AddColumn(new BStringColumn("Name", pad * 2, pad, pad * 4,
-		B_TRUNCATE_END), 0);
-	fPackages->AddColumn(new BStringColumn("Version", pad, pad * 0.6f,
-		pad * 2, B_TRUNCATE_END), 1);
-	fPackages->AddColumn(new BStringColumn("Size", pad, pad * 0.6f, pad * 2,
+	fPackages->SetExplicitMinSize(BSize(560, 220));
+	fPackages->AddColumn(new BBitmapColumn("", 22, 20, 28, B_ALIGN_CENTER), 0);
+	fPackages->AddColumn(new BStringColumn("Name", 108, 72, 200,
+		B_TRUNCATE_END), 1);
+	fPackages->AddColumn(new BStringColumn("Summary", 150, 72, 360,
 		B_TRUNCATE_END), 2);
-	fPackages->AddColumn(new BStringColumn("State", pad, pad * 0.6f, pad * 2,
+	fPackages->AddColumn(new BStringColumn("Category", 108, 72, 180,
 		B_TRUNCATE_END), 3);
+	fPackages->AddColumn(new BStringColumn("Version", 64, 52, 120,
+		B_TRUNCATE_END), 4);
+	fPackages->AddColumn(new BStringColumn("Size", 64, 52, 100,
+		B_TRUNCATE_END), 5);
+	fPackages->AddColumn(new BStringColumn("State", 72, 64, 100,
+		B_TRUNCATE_END), 6);
 
+	fIconView = new IconView();
 	fName = new BStringView("pkg-name", "");
 	fVersion = new BStringView("pkg-version", "");
+	fTierLabel = new BStringView("pkg-tier", "");
 	fSummary = new BTextView("summary");
 	fDescription = new BTextView("description");
 	fSummary->MakeEditable(false);
 	fDescription->MakeEditable(false);
 	fSummary->SetWordWrap(true);
 	fDescription->SetWordWrap(true);
-	BScrollView* summary = new BScrollView("summary-scroll", fSummary,
+	fSummaryScroll = new BScrollView("summary-scroll", fSummary,
 		0, false, true);
-	BScrollView* description = new BScrollView("description-scroll",
+	fDescriptionScroll = new BScrollView("description-scroll",
 		fDescription, 0, false, true);
-	summary->SetExplicitMinSize(BSize(220, 48));
-	description->SetExplicitMinSize(BSize(220, 72));
+	fSummaryScroll->SetExplicitMinSize(BSize(168, 48));
+	fDescriptionScroll->SetExplicitMinSize(BSize(168, 72));
 	fSize = new BStringView("pkg-size", "");
+	fCommand = new BStringView("pkg-command", "");
 	fNetwork = new BStringView("pkg-net", "");
 	fSigned = new BStringView("pkg-signed", "");
 	fStatus = new BStringView("status", "");
@@ -388,15 +626,25 @@ DepotWindow::DepotWindow()
 		.AddGroup(B_HORIZONTAL, B_USE_DEFAULT_SPACING)
 			.Add(categories, 0)
 			.AddGroup(B_VERTICAL, B_USE_SMALL_SPACING)
-				.Add(fSearch)
+				.AddGroup(B_HORIZONTAL, B_USE_DEFAULT_SPACING)
+					.Add(fSearch)
+					.Add(fTierMenu)
+				.End()
 				.Add(fPackages)
 			.End()
 			.AddGroup(B_VERTICAL, B_USE_SMALL_SPACING)
-				.Add(fName)
-				.Add(fVersion)
-				.Add(summary)
-				.Add(description)
+				.AddGroup(B_HORIZONTAL, B_USE_SMALL_SPACING)
+					.Add(fIconView)
+					.AddGroup(B_VERTICAL, 0)
+						.Add(fName)
+						.Add(fVersion)
+						.Add(fTierLabel)
+					.End()
+				.End()
+				.Add(fSummaryScroll)
+				.Add(fDescriptionScroll)
 				.Add(fSize)
+				.Add(fCommand)
 				.Add(fNetwork)
 				.Add(fSigned)
 				.Add(fStatus)
@@ -406,7 +654,17 @@ DepotWindow::DepotWindow()
 			.End()
 		.End();
 
+	SetDetailVisible(false);
+	AddCommonFilter(new TierKeyFilter(this));
 	PostMessage(kMsgReady);
+}
+
+DepotWindow::~DepotWindow()
+{
+	if (fPackages != nullptr)
+		fPackages->Clear();
+	delete fIcon;
+	fIcon = nullptr;
 }
 
 bool
@@ -457,11 +715,13 @@ DepotWindow::RefreshInstalled()
 		return;
 	fOpened.installed = false;
 	fOpened.installed_version.clear();
+	fOpened.installed_by.clear();
 	for (size_t i = 0; i < fInstalled.size(); i++) {
 		if (fInstalled[i].name != fOpened.name)
 			continue;
 		fOpened.installed = true;
 		fOpened.installed_version = fInstalled[i].version;
+		fOpened.installed_by = fInstalled[i].installed_by;
 		break;
 	}
 }
@@ -475,11 +735,19 @@ DepotWindow::Remember(const std::string& name, bool on,
 			continue;
 		fCatalog.packages[i].installed = on;
 		fCatalog.packages[i].installed_version = on ? version : std::string();
+		if (!on)
+			fCatalog.packages[i].installed_by.clear();
+		else if (fCatalog.packages[i].installed_by.empty())
+			fCatalog.packages[i].installed_by = "admin";
 		break;
 	}
 	if (fHaveOpened && fOpened.name == name) {
 		fOpened.installed = on;
 		fOpened.installed_version = on ? version : std::string();
+		if (!on)
+			fOpened.installed_by.clear();
+		else if (fOpened.installed_by.empty())
+			fOpened.installed_by = "admin";
 	}
 	for (size_t i = 0; i < fInstalled.size(); i++) {
 		if (fInstalled[i].name != name)
@@ -494,6 +762,7 @@ DepotWindow::Remember(const std::string& name, bool on,
 		InstalledPackage row;
 		row.name = name;
 		row.version = version;
+		row.installed_by = "admin";
 		fInstalled.push_back(row);
 	}
 }
@@ -528,13 +797,97 @@ DepotWindow::FindExtra(const std::string& name, InstalledPackage* out) const
 std::string
 DepotWindow::SelectedName() const
 {
-	BRow* row = fPackages->CurrentSelection();
-	if (row == nullptr)
-		return std::string();
-	BStringField* field = (BStringField*)row->GetField(0);
-	if (field == nullptr || field->String() == nullptr)
-		return std::string();
-	return std::string(field->String());
+	return RowPackageName(fPackages->CurrentSelection());
+}
+
+void
+DepotWindow::MarkTier()
+{
+	if (fTierMenu == nullptr || fTierMenu->Menu() == nullptr)
+		return;
+	BMenu* menu = fTierMenu->Menu();
+	for (int32 i = 0; i < menu->CountItems(); i++) {
+		BMenuItem* item = menu->ItemAt(i);
+		if (item == nullptr || item->Message() == nullptr)
+			continue;
+		const char* value = nullptr;
+		item->Message()->FindString("tier", &value);
+		bool mark = fTier == (value == nullptr ? "" : value);
+		if (item->IsMarked() != mark)
+			item->SetMarked(mark);
+	}
+}
+
+void
+DepotWindow::SetDetailVisible(bool on)
+{
+	BView* views[] = {
+		fIconView, fTierLabel, fSummaryScroll, fDescriptionScroll,
+		fSize, fCommand, fNetwork, fSigned, fAction
+	};
+	for (size_t i = 0; i < sizeof(views) / sizeof(views[0]); i++) {
+		if (views[i] == nullptr)
+			continue;
+		if (on) {
+			if (views[i]->IsHidden())
+				views[i]->Show();
+		} else if (!views[i]->IsHidden()) {
+			views[i]->Hide();
+		}
+	}
+}
+
+bool
+DepotWindow::CategoryHoldsCli(const std::string& category) const
+{
+	if (category == "Command-line Tools")
+		return true;
+	for (size_t i = 0; i < fCatalog.packages.size(); i++) {
+		const DepotPackage& pkg = fCatalog.packages[i];
+		if (pkg.category == category && pkg.ui_tier == "cli")
+			return true;
+	}
+	return false;
+}
+
+int
+DepotWindow::CategoryCount(const std::string& category) const
+{
+	int count = CountShown(fCatalog, category, "");
+	bool installed = category == kCategoryInstalled;
+	bool cli = !installed && CategoryHoldsCli(category);
+	if (!installed && !cli)
+		return count;
+	for (size_t i = 0; i < fInstalled.size(); i++) {
+		const InstalledPackage& row = fInstalled[i];
+		if (!UserAdded(row))
+			continue;
+		if (FindPackage(row.name) != nullptr)
+			continue;
+		if (installed || row.category == "cli")
+			count++;
+	}
+	return count;
+}
+
+void
+DepotWindow::ShowHeading()
+{
+	const char* title = fCategory.empty() ? kCategoryAll : fCategory.c_str();
+	fName->SetText(title);
+	std::string counted = fCategory.empty() ? std::string(kCategoryAll) : fCategory;
+	int count = CategoryCount(counted);
+	char line[64];
+	snprintf(line, sizeof(line), "%d %s", count,
+		count == 1 ? "package" : "packages");
+	fVersion->SetText(line);
+	fSummary->SetText("");
+	fDescription->SetText("");
+	fAction->SetLabel("Install");
+	fAction->SetEnabled(false);
+	SetDetailVisible(false);
+	if (fIconView != nullptr)
+		((IconView*)fIconView)->SetBitmap(nullptr);
 }
 
 void
@@ -543,8 +896,18 @@ DepotWindow::FillCategories()
 	fFilling = true;
 	while (fCategories->CountItems() > 0)
 		delete fCategories->RemoveItem((int32)0);
-	fCategories->AddItem(new BStringItem(kCategoryInstalled));
-	fCategories->AddItem(new BStringItem(kCategoryUpdates));
+
+	int featured = CountShown(fCatalog, kCategoryFeatured, "");
+	if (featured > 0) {
+		char label[64];
+		snprintf(label, sizeof(label), "%s (%d)", kCategoryFeatured, featured);
+		fCategories->AddItem(new CategoryItem(kCategoryFeatured, label));
+	}
+	char allLabel[64];
+	snprintf(allLabel, sizeof(allLabel), "%s (%d)", kCategoryAll,
+		CountShown(fCatalog, kCategoryAll, ""));
+	fCategories->AddItem(new CategoryItem(kCategoryAll, allLabel));
+
 	std::vector<std::string> names;
 	for (size_t i = 0; i < fCatalog.packages.size(); i++) {
 		const std::string& category = fCatalog.packages[i].category;
@@ -553,31 +916,36 @@ DepotWindow::FillCategories()
 		if (std::find(names.begin(), names.end(), category) == names.end())
 			names.push_back(category);
 	}
-	for (size_t i = 0; i < fInstalled.size(); i++) {
-		if (fInstalled[i].category != "cli")
-			continue;
-		if (std::find(names.begin(), names.end(), kCategoryCli) == names.end())
-			names.push_back(kCategoryCli);
-	}
 	std::sort(names.begin(), names.end());
-	for (size_t i = 0; i < names.size(); i++)
-		fCategories->AddItem(new BStringItem(names[i].c_str()));
+	for (size_t i = 0; i < names.size(); i++) {
+		int count = CategoryCount(names[i]);
+		std::string label = names[i] + " (" + std::to_string(count) + ")";
+		fCategories->AddItem(new CategoryItem(names[i].c_str(), label.c_str()));
+	}
+
+	char installedLabel[64];
+	char updatesLabel[64];
+	snprintf(installedLabel, sizeof(installedLabel), "%s (%d)",
+		kCategoryInstalled, CategoryCount(kCategoryInstalled));
+	snprintf(updatesLabel, sizeof(updatesLabel), "%s (%d)",
+		kCategoryUpdates, CountShown(fCatalog, kCategoryUpdates, ""));
+	fCategories->AddItem(new CategoryItem(kCategoryInstalled, installedLabel));
+	fCategories->AddItem(new CategoryItem(kCategoryUpdates, updatesLabel));
 
 	int32 select = 0;
-	if (!fCategory.empty()) {
+	if (fPicked && !fCategory.empty()) {
 		for (int32 i = 0; i < fCategories->CountItems(); i++) {
-			BStringItem* item = (BStringItem*)fCategories->ItemAt(i);
-			if (item != nullptr && fCategory == item->Text()) {
+			CategoryItem* item = (CategoryItem*)fCategories->ItemAt(i);
+			if (item != nullptr && fCategory == item->Key()) {
 				select = i;
 				break;
 			}
 		}
-	} else if (fCategories->CountItems() > 2)
-		select = 2;
+	}
 	fCategories->Select(select);
-	BStringItem* item = (BStringItem*)fCategories->ItemAt(select);
-	if (item != nullptr && item->Text() != nullptr)
-		fCategory = item->Text();
+	CategoryItem* chosen = (CategoryItem*)fCategories->ItemAt(select);
+	if (chosen != nullptr)
+		fCategory = chosen->Key();
 	fFilling = false;
 }
 
@@ -592,37 +960,36 @@ DepotWindow::Refill()
 		const DepotPackage& pkg = fCatalog.packages[i];
 		if (fHaveOpened && pkg.name == fOpened.name)
 			continue;
-		if (!PackageShown(pkg, fCategory, query))
+		if (!PackageShown(pkg, fCategory, query, fTier))
 			continue;
-		AddPackageRow(fPackages, pkg);
+		AddPackageRow(fPackages, pkg, fIcon);
 	}
-	if (fHaveOpened && QueryMatches(fOpened.name, fOpened.summary, query))
-		AddPackageRow(fPackages, fOpened);
-	if (fCategory == kCategoryInstalled || fCategory == kCategoryCli) {
+	if (fHaveOpened && PackageShown(fOpened, fCategory, query, fTier))
+		AddPackageRow(fPackages, fOpened, fIcon);
+	bool wantInstalled = fCategory == kCategoryInstalled;
+	bool wantCli = CategoryHoldsCli(fCategory);
+	if (wantInstalled || wantCli) {
 		for (size_t i = 0; i < fInstalled.size(); i++) {
-			if (FindPackage(fInstalled[i].name) != nullptr)
+			const InstalledPackage& row = fInstalled[i];
+			if (FindPackage(row.name) != nullptr)
 				continue;
-			if (fCategory == kCategoryCli && fInstalled[i].category != "cli")
+			if (!UserAdded(row))
 				continue;
-			if (!QueryMatches(fInstalled[i].name, "", query))
+			if (!wantInstalled && row.category != "cli")
 				continue;
-			std::string version = fInstalled[i].version;
-			if (fInstalled[i].category == "cli")
-				version += "  Command-line tool";
-			BRow* row = new BRow();
-			row->SetField(new BStringField(fInstalled[i].name.c_str()), 0);
-			row->SetField(new BStringField(version.c_str()), 1);
-			row->SetField(new BStringField(""), 2);
-			row->SetField(new BStringField("Installed"), 3);
-			fPackages->AddRow(row);
+			bool tierOk = fTier.empty()
+				|| (fTier == "cli" && row.category == "cli");
+			if (!tierOk)
+				continue;
+			if (!QueryMatches(row.name, "", query))
+				continue;
+			AddExtraRow(fPackages, row, fIcon);
 		}
 	}
 	if (!keep.empty()) {
 		for (int32 i = 0; i < fPackages->CountRows(); i++) {
 			BRow* row = fPackages->RowAt(i);
-			BStringField* field = (BStringField*)row->GetField(0);
-			if (field != nullptr && field->String() != nullptr
-				&& keep == field->String()) {
+			if (keep == RowPackageName(row)) {
 				fPackages->AddToSelection(row);
 				fSelected = keep;
 				break;
@@ -641,59 +1008,51 @@ DepotWindow::ShowSelected()
 	InstalledPackage extra;
 	bool extra_on = pkg == nullptr && FindExtra(fSelected, &extra);
 	if (pkg == nullptr && !extra_on) {
-		fName->SetText("");
-		fVersion->SetText("");
-		fSummary->SetText("");
-		fDescription->SetText("");
-		fSize->SetText("");
-		fNetwork->SetText("");
-		fSigned->SetText("");
-		fAction->SetLabel("Install");
-		fAction->SetEnabled(false);
+		ShowHeading();
 		return;
 	}
+	SetDetailVisible(true);
+	if (fIconView != nullptr)
+		((IconView*)fIconView)->SetBitmap(fIcon);
 	bool installed = extra_on || (pkg != nullptr && pkg->installed);
 	bool update = pkg != nullptr && IsUpdate(*pkg);
-	const char* version = extra_on ? extra.version.c_str()
-		: (update ? pkg->version.c_str()
-			: (installed && !pkg->installed_version.empty()
-				? pkg->installed_version.c_str() : pkg->version.c_str()));
-	bool cli = (pkg != nullptr && pkg->category == kCategoryCli)
-		|| (extra_on && extra.category == "cli");
-	if (!cli) {
-		for (size_t i = 0; i < fInstalled.size(); i++) {
-			if (fInstalled[i].name == fSelected
-				&& fInstalled[i].category == "cli")
-				cli = true;
-		}
-	}
-	std::string version_label = version == nullptr ? std::string() : version;
-	if (cli)
-		version_label += "  Command-line tool";
-	fName->SetText(fSelected.c_str());
-	fVersion->SetText(version_label.c_str());
+	bool builtin = pkg != nullptr && PackageBuiltIn(*pkg);
+	std::string version = extra_on ? extra.version : ShownVersion(*pkg);
+	std::string title = extra_on ? extra.name : PackageDisplayName(*pkg);
+	fName->SetText(title.c_str());
+	fVersion->SetText(version.c_str());
+	SetLine(fTierLabel, pkg != nullptr ? PackageTierLabel(*pkg) : std::string());
 	fSummary->SetText(pkg != nullptr ? pkg->summary.c_str() : "");
 	fDescription->SetText(pkg != nullptr ? pkg->description.c_str() : "");
 	if (pkg != nullptr && pkg->size_bytes != 0)
-		fSize->SetText(FormatBytes(pkg->size_bytes).c_str());
+		SetLine(fSize, FormatBytes(pkg->size_bytes));
 	else
-		fSize->SetText("");
+		SetLine(fSize, "");
+	SetLine(fCommand, std::string("kpac install ") + fSelected);
 	if (fFactName == fSelected && fFactNet == 0)
-		fNetwork->SetText("Uses the network");
+		SetLine(fNetwork, "Uses the network");
 	else if (fFactName == fSelected && fFactNet == 1)
-		fNetwork->SetText("Does not use the network");
+		SetLine(fNetwork, "Does not use the network");
 	else
-		fNetwork->SetText("");
+		SetLine(fNetwork, "");
 	if (fFactName == fSelected && fFactSigned == 1)
-		fSigned->SetText("Signed by Kanso");
+		SetLine(fSigned, "Signed by Kanso");
 	else if (fFactName == fSelected && fFactSigned == 0)
-		fSigned->SetText("Not signed by the Kanso key");
+		SetLine(fSigned, "Not signed by the Kanso key");
 	else if (fFactName == fSelected && fFactSigned < 0)
-		fSigned->SetText("The Kanso signing key is not on this system");
-	else if (installed)
-		fSigned->SetText("Open is not available yet.");
+		SetLine(fSigned, "The Kanso signing key is not on this system");
 	else
-		fSigned->SetText("");
+		SetLine(fSigned, "");
+	// Image programs show Built in and have no Remove. A newer catalog
+	// version still offers Update.
+	if (builtin && !update) {
+		fAction->SetEnabled(false);
+		if (!fAction->IsHidden())
+			fAction->Hide();
+		return;
+	}
+	if (fAction->IsHidden())
+		fAction->Show();
 	if (update)
 		fAction->SetLabel("Update");
 	else
@@ -801,6 +1160,10 @@ DepotWindow::StartAction()
 	if (pkg == nullptr && !extra_on)
 		return;
 	bool update = pkg != nullptr && IsUpdate(*pkg);
+	if (pkg != nullptr && PackageBuiltIn(*pkg) && !update)
+		return;
+	if (extra_on && !UserAdded(extra))
+		return;
 	bool remove = !update && (extra_on || (pkg != nullptr && pkg->installed));
 	if (remove) {
 		fBusy = true;
@@ -859,6 +1222,8 @@ DepotWindow::StartAction()
 void
 DepotWindow::Ready()
 {
+	if (fTierMenu != nullptr && fTierMenu->Menu() != nullptr)
+		fTierMenu->Menu()->SetTargetForItems(this);
 	if (!MakeDepotDir(&fDir)) {
 		SetStatus("could not open the settings directory");
 		fReady = true;
@@ -903,6 +1268,13 @@ DepotWindow::OpenPackage(const std::string& path)
 			pkg.summary = fCatalog.packages[i].summary;
 		if (pkg.category.empty())
 			pkg.category = fCatalog.packages[i].category;
+		if (pkg.display_name.empty())
+			pkg.display_name = fCatalog.packages[i].display_name;
+		if (pkg.ui_tier.empty())
+			pkg.ui_tier = fCatalog.packages[i].ui_tier;
+		if (pkg.ui_tier_label.empty())
+			pkg.ui_tier_label = fCatalog.packages[i].ui_tier_label;
+		pkg.featured = fCatalog.packages[i].featured;
 		break;
 	}
 	for (size_t i = 0; i < fInstalled.size(); i++) {
@@ -910,6 +1282,7 @@ DepotWindow::OpenPackage(const std::string& path)
 			continue;
 		pkg.installed = true;
 		pkg.installed_version = fInstalled[i].version;
+		pkg.installed_by = fInstalled[i].installed_by;
 		break;
 	}
 	fOpened = pkg;
@@ -934,9 +1307,47 @@ DepotWindow::MessageReceived(BMessage* message)
 		if (fFilling)
 			return;
 		int32 index = fCategories->CurrentSelection();
-		BStringItem* item = (BStringItem*)fCategories->ItemAt(index);
-		if (item != nullptr && item->Text() != nullptr)
-			fCategory = item->Text();
+		CategoryItem* item = (CategoryItem*)fCategories->ItemAt(index);
+		if (item == nullptr)
+			return;
+		std::string key = item->Key();
+		if (key != fCategory)
+			fPicked = true;
+		fCategory = key;
+		Refill();
+		return;
+	}
+	case kMsgTier:
+	{
+		const char* tier = nullptr;
+		if (message->FindString("tier", &tier) == B_OK && tier != nullptr)
+			fTier = tier;
+		else
+			fTier.clear();
+		MarkTier();
+		if (!fFilling)
+			Refill();
+		return;
+	}
+	case kMsgCycle:
+	{
+		if (!TierFocused(this))
+			return;
+		int32 step = 1;
+		message->FindInt32("step", &step);
+		const char* values[] = { "", "native", "port", "cli" };
+		int index = 0;
+		for (int i = 0; i < 4; i++) {
+			if (fTier == values[i])
+				index = i;
+		}
+		index += step < 0 ? -1 : 1;
+		if (index < 0)
+			index = 3;
+		if (index > 3)
+			index = 0;
+		fTier = values[index];
+		MarkTier();
 		Refill();
 		return;
 	}

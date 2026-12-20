@@ -258,6 +258,24 @@ SkipValue(Cur *c, int depth)
 }
 
 bool
+ParseBool(Cur *c, bool *out)
+{
+	SkipWs(c);
+	if (c->i + 4 <= c->n && memcmp(c->s + c->i, "true", 4) == 0) {
+		c->i += 4;
+		*out = true;
+		return true;
+	}
+	if (c->i + 5 <= c->n && memcmp(c->s + c->i, "false", 5) == 0) {
+		c->i += 5;
+		*out = false;
+		return true;
+	}
+	Fail(c, "catalog flag is not true or false");
+	return false;
+}
+
+bool
 ParseUint(Cur *c, uint64_t *out)
 {
 	SkipWs(c);
@@ -336,6 +354,18 @@ ParsePackage(Cur *c, DepotPackage *pkg)
 				return false;
 		} else if (key == "size_bytes") {
 			if (!ParseUint(c, &pkg->size_bytes))
+				return false;
+		} else if (key == "display_name") {
+			if (!ParseString(c, &pkg->display_name))
+				return false;
+		} else if (key == "ui_tier") {
+			if (!ParseString(c, &pkg->ui_tier))
+				return false;
+		} else if (key == "ui_tier_label") {
+			if (!ParseString(c, &pkg->ui_tier_label))
+				return false;
+		} else if (key == "featured") {
+			if (!ParseBool(c, &pkg->featured))
 				return false;
 		} else if (!SkipValue(c, 1))
 			return false;
@@ -638,10 +668,12 @@ ApplyInstalled(DepotCatalog *catalog,
 		DepotPackage &pkg = catalog->packages[i];
 		pkg.installed = false;
 		pkg.installed_version.clear();
+		pkg.installed_by.clear();
 		for (size_t j = 0; j < installed.size(); j++) {
 			if (installed[j].name == pkg.name) {
 				pkg.installed = true;
 				pkg.installed_version = installed[j].version;
+				pkg.installed_by = installed[j].installed_by;
 				break;
 			}
 		}
@@ -674,17 +706,105 @@ QueryMatches(const std::string &name, const std::string &summary,
 }
 
 bool
-PackageShown(const DepotPackage &pkg, const std::string &category,
-	const std::string &query)
+TierShown(const DepotPackage &pkg, const std::string &tier)
 {
-	if (!QueryMatches(pkg.name, pkg.summary, query))
+	if (tier.empty())
+		return true;
+	return pkg.ui_tier == tier;
+}
+
+bool
+CoreImagePackage(const std::string &name)
+{
+	std::string low = name;
+	for (size_t i = 0; i < low.size(); i++)
+		low[i] = Fold(low[i]);
+	return low == "deskbar" || low == "tracker" || low == "depot"
+		|| low == "drivesetup" || low == "installer";
+}
+
+bool
+PackageBuiltIn(const DepotPackage &pkg)
+{
+	if (CoreImagePackage(pkg.name))
+		return true;
+	return pkg.installed && pkg.installed_by == "system";
+}
+
+bool
+UserAdded(const InstalledPackage &row)
+{
+	if (row.installed_by == "system" || CoreImagePackage(row.name))
 		return false;
+	return !row.name.empty();
+}
+
+const char *
+PackageState(const DepotPackage &pkg)
+{
+	if (PackageBuiltIn(pkg))
+		return "Built in";
+	if (pkg.installed && CatalogNewer(pkg.installed_version.c_str(),
+			pkg.version.c_str()))
+		return "Update";
+	if (pkg.installed)
+		return "Installed";
+	return "Install";
+}
+
+std::string
+PackageDisplayName(const DepotPackage &pkg)
+{
+	if (!pkg.display_name.empty())
+		return pkg.display_name;
+	return pkg.name;
+}
+
+std::string
+PackageTierLabel(const DepotPackage &pkg)
+{
+	if (!pkg.ui_tier_label.empty())
+		return pkg.ui_tier_label;
+	if (pkg.ui_tier == "native")
+		return "Kanso Native";
+	if (pkg.ui_tier == "port")
+		return "Integrated Port";
+	if (pkg.ui_tier == "cli")
+		return "CLI / Terminal";
+	return std::string();
+}
+
+bool
+PackageShown(const DepotPackage &pkg, const std::string &category,
+	const std::string &query, const std::string &tier)
+{
+	if (!QueryMatches(pkg.name, pkg.summary, query)
+		&& !QueryMatches(pkg.display_name, "", query))
+		return false;
+	if (!TierShown(pkg, tier))
+		return false;
+	if (category == kCategoryAll || category.empty())
+		return true;
+	if (category == kCategoryFeatured)
+		return pkg.featured;
 	if (category == kCategoryInstalled)
-		return pkg.installed;
+		return pkg.installed && !PackageBuiltIn(pkg);
 	if (category == kCategoryUpdates)
-		return pkg.installed && CatalogNewer(pkg.installed_version.c_str(),
-			pkg.version.c_str());
+		return pkg.installed && !PackageBuiltIn(pkg)
+			&& CatalogNewer(pkg.installed_version.c_str(), pkg.version.c_str());
 	return pkg.category == category;
+}
+
+int
+CountShown(const DepotCatalog &catalog, const std::string &category,
+	const std::string &tier)
+{
+	int count = 0;
+	for (size_t i = 0; i < catalog.packages.size(); i++) {
+		if (PackageShown(catalog.packages[i], category, "", tier))
+			count++;
+	}
+	return count;
 }
 
 std::string

@@ -10,17 +10,23 @@
 #include <string>
 #include <vector>
 
+class BBitmap;
 class BButton;
 class BColumnListView;
 class BListView;
+class BMenuField;
+class BScrollView;
 class BStringView;
 class BTextControl;
 class BTextView;
+class BView;
 
 enum {
 	kMsgReady = 'Drdy',
 	kMsgCategory = 'Dcat',
 	kMsgSearch = 'Dsrh',
+	kMsgTier = 'Dtir',
+	kMsgCycle = 'Dcyc',
 	kMsgSelect = 'Dsel',
 	kMsgAction = 'Dact',
 	kMsgCatalog = 'Dctl',
@@ -34,6 +40,7 @@ enum {
 class DepotWindow : public BWindow {
 public:
 								DepotWindow();
+								~DepotWindow();
 
 	virtual	void				MessageReceived(BMessage* message);
 	virtual	bool				QuitRequested();
@@ -45,6 +52,11 @@ private:
 			void				FillCategories();
 			void				Refill();
 			void				ShowSelected();
+			void				ShowHeading();
+			void				MarkTier();
+			void				SetDetailVisible(bool on);
+			int					CategoryCount(const std::string& category) const;
+			bool				CategoryHoldsCli(const std::string& category) const;
 			void				StartFetch();
 			void				StartAction();
 			void				OpenPackage(const std::string& path);
@@ -71,6 +83,13 @@ private:
 			BStringView*		fStatus;
 			BStringView*		fUpdated;
 			BButton*			fAction;
+			BMenuField*			fTierMenu;
+			BStringView*		fTierLabel;
+			BStringView*		fCommand;
+			BScrollView*		fSummaryScroll;
+			BScrollView*		fDescriptionScroll;
+			BView*				fIconView;
+			BBitmap*			fIcon;
 
 			DepotCatalog		fCatalog;
 			std::vector<InstalledPackage> fInstalled;
@@ -78,6 +97,7 @@ private:
 			std::string			fVersionId;
 			std::string			fEtag;
 			std::string			fCategory;
+			std::string			fTier;
 			std::string			fSelected;
 			std::string			fFactName;
 			int					fFactNet;
@@ -86,6 +106,7 @@ private:
 			bool				fFilling;
 			bool				fReady;
 			bool				fHaveOpened;
+			bool				fPicked;
 			int					fPkgFd;
 			DepotPackage		fOpened;
 			std::string			fOpenedPath;

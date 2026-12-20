@@ -19,6 +19,128 @@ Expect(bool ok, const char* what)
 	g_fails++;
 }
 
+static DepotPackage
+Sample(const char* name, const char* category, const char* tier, bool featured)
+{
+	DepotPackage pkg;
+	pkg.name = name;
+	pkg.version = "1.0";
+	pkg.category = category;
+	pkg.summary = std::string(name) + " summary";
+	pkg.filename = "sample.kpac";
+	pkg.sha256.assign(64, 'a');
+	pkg.download_url = "/depot/files/sample.kpac";
+	pkg.ui_tier = tier;
+	pkg.featured = featured;
+	pkg.size_bytes = 10;
+	return pkg;
+}
+
+static void
+TestLayout()
+{
+	const char* json =
+		"{\"count\":1,\"catalog_etag\":\"e\",\"packages\":[{"
+		"\"name\":\"iceweasel\",\"display_name\":\"Iceweasel\","
+		"\"version\":\"153\",\"category\":\"Internet & Networking\","
+		"\"summary\":\"Web browser\",\"description\":\"d\","
+		"\"filename\":\"iceweasel.kpac\",\"size_bytes\":12,"
+		"\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
+		"\"download_url\":\"/depot/files/iceweasel.kpac\","
+		"\"ui_tier\":\"port\",\"ui_tier_label\":\"Integrated Port\","
+		"\"featured\":true}]}";
+	std::string error;
+	DepotCatalog parsed;
+	Expect(CatalogFromJson(json, strlen(json), &parsed, &error), "layout json");
+	if (!parsed.packages.empty()) {
+		const DepotPackage& pkg = parsed.packages[0];
+		Expect(pkg.featured, "featured flag");
+		Expect(pkg.display_name == "Iceweasel", "display name");
+		Expect(pkg.ui_tier == "port", "ui tier");
+		Expect(pkg.ui_tier_label == "Integrated Port", "tier label");
+		Expect(PackageDisplayName(pkg) == "Iceweasel", "shown name");
+		Expect(PackageTierLabel(pkg) == "Integrated Port", "shown tier");
+	}
+
+	DepotCatalog catalog;
+	catalog.packages.push_back(
+		Sample("aboutsystem", "System & Utilities", "native", false));
+	catalog.packages.push_back(
+		Sample("ardour", "Multimedia & Audio", "native", false));
+	catalog.packages.push_back(
+		Sample("iceweasel", "Internet & Networking", "port", true));
+	catalog.packages.push_back(
+		Sample("stylededit", "System & Utilities", "native", true));
+	catalog.packages.push_back(
+		Sample("btop", "Command-line Tools", "cli", false));
+	catalog.packages.push_back(
+		Sample("deskbar", "System & Utilities", "native", false));
+	catalog.packages[3].display_name = "StyledEdit";
+
+	InstalledPackage system;
+	system.name = "aboutsystem";
+	system.version = "1.0";
+	system.installed_by = "system";
+	InstalledPackage core;
+	core.name = "deskbar";
+	core.version = "1.0";
+	core.installed_by = "admin";
+	InstalledPackage added;
+	added.name = "ardour";
+	added.version = "0.9";
+	added.installed_by = "admin";
+	std::vector<InstalledPackage> rows;
+	rows.push_back(system);
+	rows.push_back(core);
+	rows.push_back(added);
+	ApplyInstalled(&catalog, rows);
+
+	Expect(CountShown(catalog, kCategoryAll, "") == 6, "all count");
+	Expect(CountShown(catalog, kCategoryFeatured, "") == 2, "featured count");
+	Expect(CountShown(catalog, "System & Utilities", "") == 3, "system count");
+	Expect(CountShown(catalog, kCategoryAll, "native") == 4, "native tier");
+	Expect(CountShown(catalog, kCategoryAll, "port") == 1, "port tier");
+	Expect(CountShown(catalog, kCategoryAll, "cli") == 1, "cli tier");
+	Expect(CountShown(catalog, "Multimedia & Audio", "port") == 0,
+		"tier inside category");
+	Expect(PackageShown(catalog.packages[1], "Multimedia & Audio", "ardour",
+		"native"), "search inside tier");
+	Expect(!PackageShown(catalog.packages[1], "Multimedia & Audio", "ardour",
+		"cli"), "search misses other tier");
+	Expect(PackageShown(catalog.packages[3], kCategoryAll, "styled", ""),
+		"display name search");
+	Expect(PackageShown(catalog.packages[2], kCategoryFeatured, "", ""),
+		"featured package");
+	Expect(!PackageShown(catalog.packages[0], kCategoryFeatured, "", ""),
+		"plain package is not featured");
+
+	Expect(PackageBuiltIn(catalog.packages[0]), "aboutsystem built in");
+	Expect(strcmp(PackageState(catalog.packages[0]), "Built in") == 0,
+		"aboutsystem state");
+	Expect(!PackageShown(catalog.packages[0], kCategoryInstalled, "", ""),
+		"built in stays out of installed");
+	Expect(PackageBuiltIn(catalog.packages[5]), "deskbar built in");
+	Expect(!PackageShown(catalog.packages[5], kCategoryInstalled, "", ""),
+		"core stays out of installed");
+	Expect(PackageShown(catalog.packages[1], kCategoryInstalled, "", ""),
+		"user package is installed");
+	Expect(strcmp(PackageState(catalog.packages[1]), "Update") == 0,
+		"user package update");
+	Expect(PackageShown(catalog.packages[1], kCategoryUpdates, "", ""),
+		"user update listed");
+	Expect(!PackageShown(catalog.packages[0], kCategoryUpdates, "", ""),
+		"built in stays out of updates");
+	Expect(CountShown(catalog, kCategoryInstalled, "") == 1, "installed count");
+	Expect(!UserAdded(system), "system row is not user added");
+	Expect(UserAdded(added), "admin row is user added");
+	Expect(CoreImagePackage("Depot"), "depot is core");
+	Expect(!CoreImagePackage("aboutsystem"), "aboutsystem is not core");
+	Expect(PackageDisplayName(catalog.packages[1]) == "ardour",
+		"package id when there is no display name");
+	Expect(PackageTierLabel(catalog.packages[4]) == "CLI / Terminal",
+		"cli tier label");
+}
+
 static const char kCatalog[] =
 	"{\n"
 	"  \"os_version\": \"2026.4\",\n"
@@ -71,6 +193,14 @@ main()
 		Expect(pkg.size_bytes == 542100, "size");
 		Expect(pkg.sha256.size() == 64, "sha length");
 		Expect(pkg.download_url[0] == '/', "download path");
+		Expect(!pkg.featured, "featured defaults off");
+		Expect(pkg.display_name.empty(), "display name defaults empty");
+		Expect(pkg.ui_tier.empty(), "tier defaults empty");
+		Expect(CountShown(catalog, kCategoryAll, "") == 1, "all count");
+		Expect(CountShown(catalog, "Network", "") == 1, "category count");
+		Expect(CountShown(catalog, kCategoryFeatured, "") == 0, "no featured");
+		Expect(CountShown(catalog, kCategoryAll, "native") == 0,
+			"empty tier is not native");
 	}
 	Expect(catalog.etag == "\"etag\"", "etag");
 
@@ -213,6 +343,8 @@ main()
 	unlink(json.c_str());
 	unlink(etag_path.c_str());
 	rmdir(dir);
+
+	TestLayout();
 
 	if (g_fails != 0) {
 		fprintf(stderr, "%d failed\n", g_fails);

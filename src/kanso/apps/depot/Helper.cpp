@@ -146,8 +146,13 @@ ParseInstalled(const std::string &text, size_t mark,
 		row.version = line.substr(t1 + 1, t2 - t1 - 1);
 		row.trust = line.substr(t2 + 1, t3 - t2 - 1);
 		size_t t4 = line.find('\t', t3 + 1);
-		if (t4 != std::string::npos && t4 + 1 < line.size())
-			row.category = line.substr(t4 + 1);
+		if (t4 == std::string::npos) {
+			row.installed_by = line.substr(t3 + 1);
+		} else {
+			row.installed_by = line.substr(t3 + 1, t4 - t3 - 1);
+			if (t4 + 1 < line.size())
+				row.category = line.substr(t4 + 1);
+		}
 		if (!row.name.empty())
 			rows->push_back(row);
 	}

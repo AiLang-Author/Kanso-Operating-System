@@ -3289,6 +3289,12 @@ OutlineView::Clear()
 {
 	DeselectAll();
 		// Make sure selection list doesn't point to deleted rows!
+	// These point into fRows. Drop them before the rows are deleted.
+	fFocusRow = NULL;
+	fTargetRow = NULL;
+	fLastSelectedItem = NULL;
+	fFirstSelectedItem = NULL;
+	fFocusRowRect.Set(0, 0, 0, 0);
 	RecursiveDeleteRows(&fRows, false);
 	fItemsHeight = 0.0;
 	FixScrollBar(true);
