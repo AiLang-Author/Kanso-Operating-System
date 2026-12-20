@@ -541,6 +541,32 @@ old_version(const kpac_install_installed *installed, size_t n,
 	return nullptr;
 }
 
+/* Empty when every named package is installed, or the jobs are not a
+   remove. Otherwise one line per name that is not installed. A mixed
+   list is refused whole: the installed names are not removed. */
+std::string
+absent_removes(const kpac_solv_job *jobs, size_t njobs,
+	const kpac_install_installed *installed, size_t ninstalled)
+{
+	if (njobs < 1 || jobs == nullptr || jobs[0].op != KPAC_SOLV_JOB_REMOVE)
+		return std::string();
+	for (size_t i = 0; i < njobs; i++) {
+		if (jobs[i].op != KPAC_SOLV_JOB_REMOVE || jobs[i].name == nullptr
+			|| jobs[i].name[0] == '\0')
+			return std::string();
+	}
+	std::string missing;
+	for (size_t i = 0; i < njobs; i++) {
+		if (old_version(installed, ninstalled, jobs[i].name) != nullptr)
+			continue;
+		if (!missing.empty())
+			missing.push_back('\n');
+		missing.append(jobs[i].name);
+		missing.append(" is not installed");
+	}
+	return missing;
+}
+
 int
 job_named(const kpac_solv_job *jobs, size_t njobs, const char *name)
 {
@@ -629,8 +655,13 @@ sentence_for(const kpac_install_view *view, const kpac_solv_job *jobs,
 {
 	if (view->plan.problems != nullptr && view->plan.problems[0] != '\0')
 		return std::string(view->plan.problems);
-	if (view->plan.nsteps == 0)
+	if (view->plan.nsteps == 0) {
+		std::string missing = absent_removes(jobs, njobs, installed,
+			ninstalled);
+		if (!missing.empty())
+			return missing;
 		return std::string("Nothing to change.");
+	}
 
 	const kpac_solv_job *job = &jobs[0];
 	std::string out;
@@ -819,6 +850,15 @@ kpac_install_plan_catalog_jobs(const char *base_path, const char *json,
 			kpac_solv_pool_free(pool);
 			return -1;
 		}
+	}
+
+	std::string missing = absent_removes(jobs, njobs, installed, ninstalled);
+	if (!missing.empty()) {
+		kpac_solv_pool_free(pool);
+		view->sentence = dup_str(missing);
+		if (view->sentence == nullptr)
+			return -1;
+		return 0;
 	}
 
 	if (kpac_solv_plan_jobs(pool, jobs, njobs, &view->plan) != 0) {

@@ -128,7 +128,8 @@ static void
 warn_signature(const kpac *pkg, const std::string &path)
 {
 	if (kpac_signature_present(pkg)) {
-		fprintf(stderr, "kpac: %s: signature present, not enforced\n",
+		fprintf(stderr,
+			"kpac: %s: signature present; activation does not check it\n",
 			path.c_str());
 	} else {
 		fprintf(stderr, "kpac: %s: no signature; installing anyway\n",

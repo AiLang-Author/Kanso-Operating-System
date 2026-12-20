@@ -122,6 +122,48 @@ test_several(const char *base)
 }
 
 static void
+test_absent(const char *base)
+{
+	char sentence[1024];
+	int rc = kpac_cli_plan_sentence(base, kCatalog, strlen(kCatalog), nullptr, 0,
+		KPAC_SOLV_JOB_REMOVE, "btop", sentence, sizeof(sentence));
+	check(rc == 1, "absent remove");
+	check(strcmp(sentence, "btop is not installed") == 0, sentence);
+
+	kpac_solv_job jobs[2];
+	jobs[0].op = KPAC_SOLV_JOB_REMOVE;
+	jobs[0].name = "btop";
+	jobs[1].op = KPAC_SOLV_JOB_REMOVE;
+	jobs[1].name = "hello";
+	kpac_install_view view;
+	memset(&view, 0, sizeof(view));
+	rc = kpac_install_plan_catalog_jobs(base, kCatalog, strlen(kCatalog),
+		nullptr, 0, jobs, 2, &view);
+	check(rc == 0 && view.sentence != nullptr, "absent two");
+	check(strcmp(view.sentence,
+		"btop is not installed\nhello is not installed") == 0, view.sentence);
+	check(view.plan.nsteps == 0, "absent removes nothing");
+	kpac_install_view_free(&view);
+
+	kpac_install_installed installed;
+	installed.name = "btop";
+	installed.version = "1.4.8";
+	installed.install_reason = "user";
+	memset(&view, 0, sizeof(view));
+	rc = kpac_install_plan_catalog_jobs(base, kCatalog, strlen(kCatalog),
+		&installed, 1, jobs, 2, &view);
+	check(rc == 0 && view.sentence != nullptr, "mixed absent");
+	check(strcmp(view.sentence, "hello is not installed") == 0, view.sentence);
+	check(view.plan.nsteps == 0, "mixed removes nothing");
+	kpac_install_view_free(&view);
+
+	rc = kpac_cli_plan_sentence(base, kCatalog, strlen(kCatalog), &installed, 1,
+		KPAC_SOLV_JOB_UPDATE, "btop", sentence, sizeof(sentence));
+	check(rc == 0, "update same");
+	check(strcmp(sentence, "Nothing to change.") == 0, sentence);
+}
+
+static void
 test_replace(const char *base)
 {
 	char *out = nullptr;
@@ -178,6 +220,7 @@ main(void)
 	char *base = write_base();
 	test_sentence(base);
 	test_several(base);
+	test_absent(base);
 	test_replace(base);
 	test_live_catalog(base);
 	unlink(base);

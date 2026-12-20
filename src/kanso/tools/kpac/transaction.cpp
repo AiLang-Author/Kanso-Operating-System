@@ -1417,6 +1417,31 @@ run_job(int dry, int op, int ntargets, char **targets)
 		installed[i].install_reason = nullptr;
 	}
 
+	/* A name that is not installed is said so, and nothing is removed.
+	   listed is the installed set. kept is only the part the catalog
+	   still carries, so a package the catalog dropped still counts. */
+	if (op == KPAC_SOLV_JOB_REMOVE) {
+		int missing = 0;
+		for (size_t i = 0; i < name_store.size(); i++) {
+			int found = 0;
+			for (size_t j = 0; j < listed.size(); j++) {
+				if (listed[j].name == name_store[i]) {
+					found = 1;
+					break;
+				}
+			}
+			if (found)
+				continue;
+			fprintf(stdout, "%s is not installed\n",
+				name_store[i].c_str());
+			missing = 1;
+		}
+		if (missing) {
+			fflush(stdout);
+			return 1;
+		}
+	}
+
 	kpac_install_view view;
 	memset(&view, 0, sizeof(view));
 	int planned = kpac_install_plan_catalog_jobs(nullptr, catalog.data(),
@@ -1434,9 +1459,12 @@ run_job(int dry, int op, int ntargets, char **targets)
 	fprintf(stdout, "%s\n", view.sentence);
 	fflush(stdout);
 	int problem = view.plan.problems != nullptr && view.plan.problems[0] != '\0';
+	int not_installed = !problem && view.plan.nsteps == 0
+		&& op == KPAC_SOLV_JOB_REMOVE
+		&& strstr(view.sentence, " is not installed") != nullptr;
 	if (dry || problem || view.plan.nsteps == 0) {
 		kpac_install_view_free(&view);
-		return problem ? 1 : 0;
+		return (problem || not_installed) ? 1 : 0;
 	}
 	if (view.ndownloads > 64) {
 		kpac_install_view_free(&view);
@@ -1612,13 +1640,16 @@ kpac_cli_plan_sentence(const char *base_path, const char *json, size_t njson,
 	}
 	size_t n = strlen(view.sentence);
 	int problem = view.plan.problems != nullptr && view.plan.problems[0] != '\0';
+	int not_installed = !problem && view.plan.nsteps == 0
+		&& op == KPAC_SOLV_JOB_REMOVE
+		&& strstr(view.sentence, " is not installed") != nullptr;
 	if (n + 1 > cap) {
 		kpac_install_view_free(&view);
 		return -1;
 	}
 	memcpy(sentence, view.sentence, n + 1);
 	kpac_install_view_free(&view);
-	return problem ? 1 : 0;
+	return (problem || not_installed) ? 1 : 0;
 }
 
 int
