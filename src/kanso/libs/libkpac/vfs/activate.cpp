@@ -1927,7 +1927,7 @@ stage_one(const kpac *pkg, const KpacMember &m, const std::vector<uint8_t> *raw,
 		if (raw == nullptr)
 			return KPAC_ERR_IO;
 		st = write_new_file(tmp, raw->empty() ? nullptr : raw->data(),
-			raw->size(), (mode_t)(m.mode & 0777));
+			raw->size(), (mode_t)(m.mode & 0755));
 		if (st != KPAC_OK)
 			return st;
 	} else {
