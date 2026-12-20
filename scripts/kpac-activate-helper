@@ -1,0 +1,5 @@
+#!/bin/sh
+# kanso-svc starts a service with no arguments. This is the package
+# helper's row: it listens on the abstract socket \0kanso/kpac and does
+# not return. A restart is the service's restart policy, not this script.
+exec /usr/bin/kpac-activate --helper

@@ -91,6 +91,7 @@ put "$BUILD/src/kanso/tools/kanso-jailrun" /usr/bin/kanso-jailrun
 put "$BUILD/src/kanso/tools/kanso-dev" /usr/bin/kanso-dev
 put "$BUILD/src/kanso/tools/kpac/kpac" /usr/bin/kpac
 put "$BUILD/src/kanso/tools/kpac-activate/kpac-activate" /usr/bin/kpac-activate
+put "$(dirname "$0")/kpac-activate-helper" /usr/lib/kanso/kpac-activate-helper
 put "$BUILD/src/kanso/tools/kanso-cli-run" /usr/lib/kanso/kanso-cli-run
 put "$BUILD/src/kanso/kits/media/media_tone" /usr/bin/media_tone
 

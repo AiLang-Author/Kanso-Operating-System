@@ -70,6 +70,11 @@ Function.Schema_Bootstrap {
         // The jail launcher (JAIL-001). Root, machine scope; it builds
         // every jail and does nothing else.
         Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('kanso_jaild', 'Jail launcher', '/usr/lib/kanso/kanso-jaild', true, 'always', '', 'root', 5, true, '') ON CONFLICT (name) DO NOTHING")
+        // The package helper listens on \0kanso/kpac. kanso-svc starts the
+        // wrapper, which execs kpac-activate --helper. always brings it
+        // back when it exits. It connects to PostgreSQL per request, so it
+        // does not wait on the database row.
+        Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('kpac_activate', 'Package installer', '/usr/lib/kanso/kpac-activate-helper', true, 'always', '', 'root', 12, true, '') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, restart_policy = EXCLUDED.restart_policy, autostart = EXCLUDED.autostart, run_as = EXCLUDED.run_as, priority = EXCLUDED.priority, enabled = EXCLUDED.enabled, env_vars = EXCLUDED.env_vars, depends_on = EXCLUDED.depends_on")
         Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('net_server', 'Network server', '/usr/bin/net_server', true, 'always', '', 'root', 15, true, 'KANSO_NET_SERVER_CONFIGURE=1') ON CONFLICT (name) DO NOTHING")
         // PipeWire owns the playback device. The policy reads jack sense and
         // ELD, writes the output list, and restarts PipeWire when the sink
