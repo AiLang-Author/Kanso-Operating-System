@@ -1401,25 +1401,16 @@ run_job(int dry, int op, int ntargets, char **targets)
 	int listed_rc = list_installed(&listed);
 	if (listed_rc != 0)
 		return listed_rc;
-	std::vector<Installed> kept;
+	/* Every installed package goes to the planner. A version the
+	   catalog no longer carries is the one an update replaces. */
+	std::vector<kpac_install_installed> installed(listed.size());
 	for (size_t i = 0; i < listed.size(); i++) {
-		int has = kpac_cli_catalog_has(catalog.data(), catalog.size(),
-			listed[i].name.c_str(), listed[i].version.c_str());
-		if (has < 0)
-			return say("could not read the catalog");
-		if (has == 1)
-			kept.push_back(listed[i]);
-	}
-	std::vector<kpac_install_installed> installed(kept.size());
-	for (size_t i = 0; i < kept.size(); i++) {
-		installed[i].name = kept[i].name.c_str();
-		installed[i].version = kept[i].version.c_str();
+		installed[i].name = listed[i].name.c_str();
+		installed[i].version = listed[i].version.c_str();
 		installed[i].install_reason = nullptr;
 	}
 
-	/* A name that is not installed is said so, and nothing is removed.
-	   listed is the installed set. kept is only the part the catalog
-	   still carries, so a package the catalog dropped still counts. */
+	/* A name that is not installed is said so, and nothing is removed. */
 	if (op == KPAC_SOLV_JOB_REMOVE) {
 		int missing = 0;
 		for (size_t i = 0; i < name_store.size(); i++) {

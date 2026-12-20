@@ -818,8 +818,21 @@ kpac_install_plan_catalog_jobs(const char *base_path, const char *json,
 	for (size_t i = 0; i < ninstalled; i++) {
 		const Pkg *pkg = find_pkg(pkgs, installed[i].name, installed[i].version);
 		if (pkg == nullptr) {
-			kpac_solv_pool_free(pool);
-			return -1;
+			/* The catalog no longer carries this version: an update
+			   replaced it, or the package left the channel. It enters
+			   the pool by name and version so the solver can upgrade
+			   it. The helper solves again from its own records. */
+			kpac_solv_pkg bare;
+			bare.name = installed[i].name;
+			bare.version = installed[i].version;
+			bare.install_reason = installed[i].install_reason;
+			bare.deps = nullptr;
+			bare.ndeps = 0;
+			if (kpac_solv_pool_add_installed(pool, &bare, 1) != 0) {
+				kpac_solv_pool_free(pool);
+				return -1;
+			}
+			continue;
 		}
 		size_t begin = 0;
 		fill_deps(*pkg, &store, &begin);

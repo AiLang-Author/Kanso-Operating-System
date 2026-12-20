@@ -247,6 +247,43 @@ test_update(const char *base)
 	(void)kShaFoo1;
 }
 
+/* The channel carries only the revision. The installed bare version is
+   not in the catalog and is still upgraded, with the new library. */
+static const char kRevision[] =
+	"{\"packages\":["
+	"{\"name\":\"foo\",\"version\":\"7.1.3-1\","
+	"\"filename\":\"foo-7.1.3-1-x86_64.kpac\","
+	"\"sha256\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\","
+	"\"size_bytes\":2000000,"
+	"\"provides\":[{\"name\":\"foo\",\"op\":\"=\",\"version\":\"7.1.3-1\"}],"
+	"\"requires\":[{\"name\":\"kanso_base\",\"op\":\">=\",\"version\":\"2026.4\"},"
+	"{\"name\":\"libhello\",\"op\":\">=\",\"version\":\"1.0.0\"}]},"
+	"{\"name\":\"libhello\",\"version\":\"1.0.0\","
+	"\"filename\":\"libhello-1.0.0-x86_64.kpac\","
+	"\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
+	"\"size_bytes\":1000000,"
+	"\"provides\":[{\"name\":\"libhello\",\"op\":\"=\",\"version\":\"1.0.0\"}],"
+	"\"requires\":[{\"name\":\"kanso_base\",\"op\":\">=\",\"version\":\"2026.4\"}]}"
+	"]}";
+
+static void
+test_update_dropped_version(const char *base)
+{
+	kpac_install_installed installed;
+	installed.name = "foo";
+	installed.version = "7.1.3";
+	installed.install_reason = "user";
+	kpac_install_view view;
+	plan_at(base, kRevision, &installed, 1, KPAC_SOLV_JOB_UPDATE, "*",
+		&view, "update dropped version");
+	check(view.plan.nsteps == 2, "dropped version steps");
+	expect_step(&view, 0, KPAC_SOLV_ACT_INSTALL, "libhello", "1.0.0",
+		"dependency");
+	expect_step(&view, 1, KPAC_SOLV_ACT_UPGRADE, "foo", "7.1.3-1", "user");
+	check(view.ndownloads == 2, "dropped version downloads");
+	kpac_install_view_free(&view);
+}
+
 static const char kConflict[] =
 	"{\"packages\":["
 	"{\"name\":\"beta\",\"version\":\"1.0.0\","
@@ -339,6 +376,7 @@ main(void)
 	test_install_two_deps(base);
 	test_remove_orphan(base);
 	test_update(base);
+	test_update_dropped_version(base);
 	test_conflict(base);
 	test_missing(base);
 	test_bad_catalog(base);
