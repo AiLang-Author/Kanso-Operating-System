@@ -110,6 +110,11 @@ Function.Schema_Bootstrap {
         Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('Deskbar', 'Deskbar', '/usr/bin/Deskbar', true, 'always', 'app_server', 'root', 50, true, '') ON CONFLICT (name) DO UPDATE SET depends_on = EXCLUDED.depends_on")
         // Kanso has no built-in mail. Older databases lose the daemon row.
         Schema_Exec(conn, "DELETE FROM services WHERE name = 'mail_daemon'")
+        // BApplication needs be_roster. A server that starts before the
+        // registrar listens fails InitData and exits. The desktop servers
+        // wait for app_server and the registrar. Older rows that name
+        // only app_server get the registrar added.
+        Schema_Exec(conn, "UPDATE services SET depends_on = 'app_server,registrar' WHERE depends_on = 'app_server' AND name IN ('input_server', 'media_server', 'mount_server', 'print_server', 'bluetooth_server', 'Tracker', 'Deskbar', 'first_login')")
         // Kanso's first_login: Deskbar replicants (ProcessController,
         // NetworkStatus, PowerStatus, volume) once per user. The script waits
         // for Deskbar and records that it ran.

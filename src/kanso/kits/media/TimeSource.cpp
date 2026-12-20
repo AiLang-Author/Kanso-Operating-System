@@ -459,6 +459,12 @@ BTimeSource::BTimeSource(media_node_id id)
 
 	// This constructor is only called by the derived
 	// BPrivate::media::TimeSourceObject objects
+	// The system clock (id 1) is realtime. TimeSourceObject sets
+	// fIsRealtime, and every realtime path reads the system time.
+	// No process publishes a page for it.
+	if (id == NODE_SYSTEM_TIMESOURCE_ID)
+		return;
+
 	// We create a clone of the communication area.
 	char name[32];
 	sprintf(name, "__timesource_buf_%" B_PRId32, id);
@@ -544,6 +550,9 @@ status_t
 BTimeSource::RemoveMe(BMediaNode* node)
 {
 	CALLED();
+	// The system clock has no owner process and keeps no slave list.
+	if (fIsRealtime)
+		return B_OK;
 	if (fKinds & NODE_KIND_SHADOW_TIMESOURCE) {
 		timesource_remove_slave_node_command cmd;
 		cmd.node = node->Node();
@@ -560,6 +569,9 @@ status_t
 BTimeSource::AddMe(BMediaNode* node)
 {
 	CALLED();
+	// The system clock has no owner process and keeps no slave list.
+	if (fIsRealtime)
+		return B_OK;
 	if (fKinds & NODE_KIND_SHADOW_TIMESOURCE) {
 		timesource_add_slave_node_command cmd;
 		cmd.node = node->Node();

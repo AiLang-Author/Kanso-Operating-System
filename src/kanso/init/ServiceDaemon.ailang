@@ -711,6 +711,43 @@ Function.Svc_Unsettled {
     }
 }
 
+// A service whose dependencies are not up when the start pass ends goes
+// into the table with no process. Svc_RetryDue starts it once they are
+// up. The wait does not count as a restart.
+Function.Svc_Defer {
+    Input: row: Address
+    Body: {
+        name = Svc_RowStr(row, "name")
+        deps = Svc_RowStr(row, "depends_on")
+        path = Svc_RowStr(row, "binary_path")
+        runas = Svc_RowStr(row, "run_as")
+        envv = Svc_RowStr(row, "env_vars")
+        pol = Svc_RowStr(row, "restart_policy")
+        rec = Svc_RunAsRecord(runas)
+        IfCondition EqualTo(rec, 0) ThenBlock: {
+            msg = StringConcat("run_as failed ", name)
+            Svc_Note(msg)
+        }
+        IfCondition NotEqual(rec, 0) ThenBlock: {
+            uid = RDMEM_64(rec, 0)
+            gid = RDMEM_64(rec, 8)
+            Deallocate(rec, 16)
+            Svc_Insert(name, path, uid, gid, 0, pol)
+            last = Subtract(SvcState.count, 1)
+            e = Svc_Entry(last)
+            kept_env = Svc_Copy(envv)
+            WRMEM_64(e, 56, kept_env)
+            kept_deps = Svc_Copy(deps)
+            WRMEM_64(e, 80, kept_deps)
+            now = Rk_NowMs()
+            retry_at = Add(now, 500)
+            WRMEM_64(e, 72, retry_at)
+            msg = StringConcat("waiting for dependencies ", name)
+            Svc_Note(msg)
+        }
+    }
+}
+
 Function.Svc_LaunchAll {
     Output: Integer
     Body: {
@@ -749,9 +786,7 @@ Function.Svc_LaunchAll {
             flag = RDMEM_8(settled, i)
             IfCondition EqualTo(flag, 0) ThenBlock: {
                 row = Array.Get(result, i)
-                name = Svc_RowStr(row, "name")
-                msg = StringConcat("deps not ready ", name)
-                Svc_Note(msg)
+                Svc_Defer(row)
             }
             i = Add(i, 1)
         }
