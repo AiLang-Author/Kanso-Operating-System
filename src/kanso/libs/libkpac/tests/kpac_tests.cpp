@@ -1000,6 +1000,80 @@ test_meta(void)
 }
 
 static void
+test_lib(void)
+{
+	std::string stage = g_dir + "/lib-stage";
+	mkdir1(stage);
+	mkdir1(stage + "/usr");
+	mkdir1(stage + "/usr/lib");
+	mkdir1(stage + "/usr/lib/kanso");
+	mkdir1(stage + "/usr/lib/kanso/lib");
+	mkdir1(stage + "/usr/lib/kanso/lib/qt6-base");
+	mkdir1(stage + "/usr/lib/kanso/lib/qt6-base/lib");
+	write_text(stage + "/usr/lib/kanso/lib/qt6-base/lib/libQt6Core.so.6", "qt\n");
+	must_chmod(stage + "/usr/lib/kanso/lib/qt6-base/lib/libQt6Core.so.6", 0755);
+	std::string meta = g_dir + "/lib.meta";
+	std::string text;
+	text += "name qt6-base\nversion 6.8.0\narchitecture x86_64\n";
+	text += "summary Qt 6 base\nprovides qt6-base = 6.8.0\n";
+	text += "requires kanso_base >= 2026.4\nkind lib\n";
+	write_text(meta, text);
+	std::string out = g_dir + "/lib.kpac";
+	expect_st(kpac_create(stage.c_str(), meta.c_str(), out.c_str()), KPAC_OK,
+		"create lib");
+	kpac *pkg = nullptr;
+	expect_st(kpac_open(out.c_str(), &pkg), KPAC_OK, "open lib");
+	const kpac_identity *id = kpac_get_identity(pkg);
+	check(id != nullptr && id->kind != nullptr && strcmp(id->kind, "lib") == 0,
+		"identity lib");
+	std::string info = capture_call(kpac_write_info, pkg);
+	check(info.find("kind\tlib\n") != std::string::npos, "info kind lib");
+	std::string human = capture_call(kpac_write_info_human, pkg);
+	check(human.find("Kind: lib\n") != std::string::npos, "human kind lib");
+	kpac_close(pkg);
+
+	write_text(meta,
+		"name qt6-base\nversion 6.8.0\narchitecture x86_64\nsummary Qt 6 base\n"
+		"provides qt6-base = 6.8.0\nrequires kanso_base >= 2026.4\n"
+		"kind lib\napplet\tApplications\tQt\t/usr/bin/qt\n");
+	expect_st(kpac_create(stage.c_str(), meta.c_str(), out.c_str()),
+		KPAC_ERR_META, "lib applet");
+
+	std::string stray = g_dir + "/lib-stray";
+	mkdir1(stray);
+	mkdir1(stray + "/usr");
+	mkdir1(stray + "/usr/bin");
+	write_text(stray + "/usr/bin/qt6-base", "no\n");
+	must_chmod(stray + "/usr/bin/qt6-base", 0755);
+	write_text(meta,
+		"name qt6-base\nversion 6.8.0\narchitecture x86_64\nsummary Qt 6 base\n"
+		"provides qt6-base = 6.8.0\nrequires kanso_base >= 2026.4\nkind lib\n");
+	expect_st(kpac_create(stray.c_str(), meta.c_str(), out.c_str()),
+		KPAC_ERR_META, "lib outside its folder");
+
+	std::string app = g_dir + "/lib-app";
+	mkdir1(app);
+	mkdir1(app + "/usr");
+	mkdir1(app + "/usr/lib");
+	mkdir1(app + "/usr/lib/kanso");
+	mkdir1(app + "/usr/lib/kanso/lib");
+	mkdir1(app + "/usr/lib/kanso/lib/qt6-base");
+	write_text(app + "/usr/lib/kanso/lib/qt6-base/stolen.so", "no\n");
+	must_chmod(app + "/usr/lib/kanso/lib/qt6-base/stolen.so", 0644);
+	write_text(meta,
+		"name stolen\nversion 1.0.0\narchitecture x86_64\nsummary Stolen\n"
+		"provides stolen = 1.0.0\nrequires kanso_base >= 2026.4\n");
+	expect_st(kpac_create(app.c_str(), meta.c_str(), out.c_str()),
+		KPAC_ERR_META, "app in the lib folder");
+
+	write_text(meta,
+		"name a/b\nversion 6.8.0\narchitecture x86_64\nsummary Qt 6 base\n"
+		"provides a/b = 6.8.0\nrequires kanso_base >= 2026.4\nkind lib\n");
+	expect_st(kpac_create(stage.c_str(), meta.c_str(), out.c_str()),
+		KPAC_ERR_META, "lib name slash");
+}
+
+static void
 append_u16(std::vector<uint8_t> &o, uint16_t v)
 {
 	o.push_back((uint8_t)(v & 0xff));
@@ -1184,6 +1258,7 @@ main(void)
 	test_symlink_attr();
 	test_create_rejects();
 	test_meta();
+	test_lib();
 	test_rsrc();
 
 	std::string cmd = "rm -rf " + g_dir;

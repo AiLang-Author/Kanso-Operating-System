@@ -718,6 +718,18 @@ BuildRoot(const Plan& plan, std::string* failed)
 		if (!MakeDirs(root + "/usr", 0755) || !BindLibrary(root, dir))
 			return false;
 	}
+	// Library packages live here. One read-only mount for every jail.
+	// The dynamic linker uses the program's RUNPATH, not ld.so.conf.
+	*failed = "package libraries";
+	{
+		struct stat libst;
+		if (stat("/usr/lib/kanso/lib", &libst) == 0) {
+			if (!S_ISDIR(libst.st_mode)
+				|| !BindDir("/usr/lib/kanso/lib",
+					root + "/usr/lib/kanso/lib", true, false))
+				return false;
+		}
+	}
 	*failed = "program";
 	if (!BindProgram(root, plan.row.binary))
 		return false;

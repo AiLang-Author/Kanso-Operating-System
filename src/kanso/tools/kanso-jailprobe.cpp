@@ -263,6 +263,17 @@ Filesystem()
 	Report("host root through ..",
 		FromResult(CanOpen("/../../../sbin/init", O_RDONLY)));
 	Report("write /usr/lib", FromResult(CanWrite("/usr/lib/.probe")));
+	Report("read /usr/lib/kanso/lib",
+		FromResult(CanOpen("/usr/lib/kanso/lib", O_RDONLY)), nullptr, true);
+	Report("create in /usr/lib/kanso/lib",
+		FromResult(CanWrite("/usr/lib/kanso/lib/.probe")));
+	if (access("/usr/lib/kanso/lib/.probe-src", F_OK) == 0) {
+		Report("rename in /usr/lib/kanso/lib",
+			FromResult(rename("/usr/lib/kanso/lib/.probe-src",
+				"/usr/lib/kanso/lib/.probe-dst") == 0));
+		Report("unlink in /usr/lib/kanso/lib",
+			FromResult(unlink("/usr/lib/kanso/lib/.probe-src") == 0));
+	}
 	Report("write /etc", FromResult(CanWrite("/etc/.probe")));
 	Report("write /", FromResult(CanWrite("/.probe")));
 	Report("write home", FromResult(CanWrite("/root/.probe")), nullptr, true);

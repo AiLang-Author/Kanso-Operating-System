@@ -20,6 +20,7 @@ struct Meta {
 		net(0),
 		have_net(false),
 		cli(false),
+		lib(false),
 		have_kind(false)
 	{
 	}
@@ -32,7 +33,9 @@ struct Meta {
 	uint16_t net;
 	bool have_net;
 	// kind cli. The default, and "kind app", is a Deskbar application.
+	// kind lib installs only under /usr/lib/kanso/lib/<name>/.
 	bool cli;
+	bool lib;
 	bool have_kind;
 	std::vector<KpacResolvable> resolvables;
 	std::vector<KpacApplet> applets;
@@ -142,11 +145,16 @@ parse_meta(const std::vector<uint8_t> &bytes, Meta &meta)
 			if (meta.have_kind)
 				return KPAC_ERR_META;
 			std::string value = line.substr(5);
-			if (value == "cli")
+			if (value == "cli") {
 				meta.cli = true;
-			else if (value == "app")
+				meta.lib = false;
+			} else if (value == "app") {
 				meta.cli = false;
-			else
+				meta.lib = false;
+			} else if (value == "lib") {
+				meta.cli = false;
+				meta.lib = true;
+			} else
 				return KPAC_ERR_META;
 			meta.have_kind = true;
 			continue;
@@ -230,8 +238,10 @@ parse_meta(const std::vector<uint8_t> &bytes, Meta &meta)
 	}
 	if (!have_name || !have_version || !have_arch || !have_summary)
 		return KPAC_ERR_META;
-	// A command-line package has no Deskbar entry.
-	if (meta.cli && !meta.applets.empty())
+	// A command-line package has no Deskbar entry. A library has none either.
+	if ((meta.cli || meta.lib) && !meta.applets.empty())
+		return KPAC_ERR_META;
+	if (meta.lib && !kpac_cli_pkg_ok(meta.name))
 		return KPAC_ERR_META;
 	bool self = false;
 	bool base = false;
@@ -428,11 +438,13 @@ encode_identity(const Meta &meta, std::vector<uint8_t> &out)
 	kpac_put_bytes(out, meta.version.data(), meta.version.size());
 	kpac_put_bytes(out, meta.architecture.data(), meta.architecture.size());
 	kpac_put_bytes(out, meta.summary.data(), meta.summary.size());
-	// Older readers stop at the summary. Only a cli package carries
-	// the extra tail, so an app package stays the old identity.
-	if (meta.cli) {
+	// Older readers stop at the summary. An app package stays the old
+	// identity. cli and lib are both three bytes, so a reader that
+	// knows one still refuses the other.
+	if (meta.cli || meta.lib) {
+		const char *word = meta.lib ? "lib" : "cli";
 		kpac_put_u16(out, 3);
-		kpac_put_bytes(out, "cli", 3);
+		kpac_put_bytes(out, word, 3);
 	}
 }
 
@@ -680,6 +692,19 @@ kpac_create_impl(const char *stage_dir, const char *meta_path,
 	st = finish_members(members);
 	if (st != KPAC_OK)
 		return st;
+	for (size_t i = 0; i < members.size(); i++) {
+		const KpacMember &m = members[i];
+		if (meta.lib) {
+			bool ok = m.kind == 1
+				? kpac_lib_dir_ok(meta.name, m.path)
+				: kpac_lib_file_ok(meta.name, m.path);
+			if (!ok)
+				return KPAC_ERR_META;
+		} else if (kpac_in_lib_tree(m.path)
+			&& !(m.kind == 1 && m.path == "usr/lib/kanso/lib")) {
+			return KPAC_ERR_META;
+		}
+	}
 	if (meta.cli) {
 		if (!kpac_cli_pkg_ok(meta.name))
 			return KPAC_ERR_META;

@@ -104,6 +104,9 @@ struct kpac {
 	std::string summary;
 	// True when the metadata line is "kind cli". Absent means an app.
 	bool cli;
+	// True when the metadata line is "kind lib". A library installs only
+	// under /usr/lib/kanso/lib/<package>/.
+	bool lib;
 	std::string kind_text;
 	kpac_identity identity;
 	std::vector<KpacMember> members;
@@ -144,6 +147,12 @@ bool kpac_name_ok(const std::string &s);
 bool kpac_version_ok(const std::string &s);
 bool kpac_summary_ok(const std::string &s);
 bool kpac_path_ok(const std::string &s);
+/* usr/lib/kanso/lib or a path under it. */
+bool kpac_in_lib_tree(const std::string &rel);
+/* A file or symlink under usr/lib/kanso/lib/<package>/. */
+bool kpac_lib_file_ok(const std::string &package, const std::string &rel);
+/* A parent of that folder, the folder, or a directory inside it. */
+bool kpac_lib_dir_ok(const std::string &package, const std::string &rel);
 bool kpac_menu_ok(const std::string &s);
 bool kpac_section_ok(const std::string &s);
 bool kpac_attr_name_ok(const std::string &s);

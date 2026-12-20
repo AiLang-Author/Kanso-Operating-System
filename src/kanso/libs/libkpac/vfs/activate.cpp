@@ -216,6 +216,7 @@ shared_prefix(const std::string &rel)
 		"usr/bin",
 		"usr/lib",
 		"usr/lib/kanso",
+		"usr/lib/kanso/lib",
 		"usr/lib/kanso/add-ons",
 		"usr/lib/kanso/apps",
 		"usr/lib/kanso/bin",
@@ -637,8 +638,8 @@ mkdir_0755(const std::string &path)
 	return KPAC_OK;
 }
 
-/* Creates missing parents. Only the final directory is forced to 0755,
-   so an existing /var is left alone. */
+/* Creates missing parents at 0755, whatever the umask is. An existing
+   directory is left alone, except the final one, which is forced to 0755. */
 static kpac_status
 mkdir_p(const std::string &path)
 {
@@ -658,7 +659,10 @@ mkdir_p(const std::string &path)
 		}
 		if (errno != ENOENT)
 			return KPAC_ERR_IO;
-		if (mkdir(cur.c_str(), 0755) != 0 && errno != EEXIST)
+		if (mkdir(cur.c_str(), 0755) == 0) {
+			if (chmod(cur.c_str(), 0755) != 0)
+				return KPAC_ERR_IO;
+		} else if (errno != EEXIST)
 			return KPAC_ERR_IO;
 	}
 	return mkdir_0755(path);
@@ -973,6 +977,21 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 	}
 	if (core_package(pkg->name))
 		return KPAC_ERR_META;
+	if (pkg->lib && (!pkg->applets.empty() || !kpac_cli_pkg_ok(pkg->name)))
+		return KPAC_ERR_META;
+	for (size_t i = 0; i < pkg->members.size(); i++) {
+		const KpacMember &m = pkg->members[i];
+		if (pkg->lib) {
+			bool ok = m.kind == 1
+				? kpac_lib_dir_ok(pkg->name, m.path)
+				: kpac_lib_file_ok(pkg->name, m.path);
+			if (!ok)
+				return KPAC_ERR_META;
+		} else if (kpac_in_lib_tree(m.path)
+			&& !(m.kind == 1 && m.path == "usr/lib/kanso/lib")) {
+			return KPAC_ERR_META;
+		}
+	}
 	for (size_t i = 0; i < pkg->members.size(); i++) {
 		if (core_exec_path(std::string("/") + pkg->members[i].path))
 			return KPAC_ERR_META;
@@ -1119,12 +1138,15 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 
 	const char *trust = kpac_signature_present(pkg) ? "present" : "unsigned";
 	const char *has_text = has_binary ? "true" : "false";
-	const char *category = pkg->cli ? "cli" : "app";
+	const char *category = pkg->lib ? "lib" : (pkg->cli ? "cli" : "app");
+	/* A library is the machine's, not one account's. It stays while any
+	   account's package needs it. */
+	const char *owner = pkg->lib ? "system" : "admin";
 	if (!row) {
 		const char *vals[9] = {
 			pkg->name.c_str(), pkg->summary.c_str(), pkg->version.c_str(),
 			pkg->architecture.c_str(), stored.c_str(), trust, has_text,
-			"admin", category
+			owner, category
 		};
 		st = sql_exec(conn,
 			"INSERT INTO packages (name, display_name, version, architecture, summary, kpac_path, trust, scope, has_binary, installed_by, category) VALUES ($1, $2, $3, $4, $2, $5, $6, 'system', $7::boolean, $8, $9)",
@@ -1136,7 +1158,7 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 			category
 		};
 		st = sql_exec(conn,
-			"UPDATE packages SET display_name=$2, version=$3, architecture=$4, summary=$2, kpac_path=$5, trust=$6, scope='system', has_binary=$7::boolean, category=$8 WHERE name=$1",
+			"UPDATE packages SET display_name=$2, version=$3, architecture=$4, summary=$2, kpac_path=$5, trust=$6, scope='system', has_binary=$7::boolean, category=$8, installed_by = CASE WHEN $8 = 'lib' THEN 'system' ELSE installed_by END WHERE name=$1",
 			8, vals);
 	}
 	if (st != KPAC_OK)
@@ -1601,6 +1623,10 @@ program_path_ok(const std::string &path)
 	if (path.find('\n') != std::string::npos
 		|| path.find('\r') != std::string::npos)
 		return false;
+	/* /usr/lib/kanso/lib belongs to kind lib, not to every package that
+	   may write under /usr/lib/kanso/. */
+	if (kpac_in_lib_tree(path.substr(1)))
+		return false;
 	static const char *kPrefix[] = {
 		"/usr/bin/",
 		"/usr/lib/kanso/",
@@ -1888,9 +1914,14 @@ path_components_ok(const std::string &path)
 }
 
 static bool
-member_disk_ok(const std::string &package, const std::string &path)
+member_disk_ok(const std::string &package, const std::string &path, bool lib)
 {
 	if (core_exec_path(path))
+		return false;
+	std::string rel = !path.empty() && path[0] == '/' ? path.substr(1) : path;
+	if (lib)
+		return kpac_lib_file_ok(package, rel);
+	if (kpac_in_lib_tree(rel))
 		return false;
 	if (program_path_ok(path))
 		return true;
@@ -1917,7 +1948,7 @@ stage_one(const kpac *pkg, const KpacMember &m, const std::vector<uint8_t> *raw,
 	if (m.kind != 2 && m.kind != 3)
 		return KPAC_OK;
 	std::string abs = std::string("/") + m.path;
-	if (!member_disk_ok(pkg->name, abs))
+	if (!member_disk_ok(pkg->name, abs, pkg->lib))
 		return KPAC_OK;
 	std::string final_path = disk_of(abs);
 	std::string tmp = final_path + ".kpac-new";
@@ -1957,10 +1988,11 @@ publish_programs(const std::vector<ProgFile> &files)
 }
 
 static kpac_status
-unlink_programs(const std::string &package, const std::vector<std::string> &paths)
+unlink_programs(const std::string &package, const std::vector<std::string> &paths,
+	bool lib)
 {
 	for (size_t i = 0; i < paths.size(); i++) {
-		if (!member_disk_ok(package, paths[i]))
+		if (!member_disk_ok(package, paths[i], lib))
 			continue;
 		std::string disk = disk_of(paths[i]);
 		struct stat st;
@@ -1978,18 +2010,18 @@ unlink_programs(const std::string &package, const std::vector<std::string> &path
 }
 
 static bool
-removable_dir(const std::string &package, const std::string &dir)
+removable_dir(const std::string &package, const std::string &dir, bool lib)
 {
 	if (dir.empty() || dir[0] != '/')
 		return false;
 	std::string rel = dir.substr(1);
 	if (shared_prefix(rel))
 		return false;
-	return member_disk_ok(package, dir + "/f");
+	return member_disk_ok(package, dir + "/f", lib);
 }
 
 static kpac_status
-rmdir_owned(const std::string &package, std::vector<std::string> dirs)
+rmdir_owned(const std::string &package, std::vector<std::string> dirs, bool lib)
 {
 	std::sort(dirs.begin(), dirs.end(),
 		[](const std::string &a, const std::string &b) {
@@ -1998,7 +2030,7 @@ rmdir_owned(const std::string &package, std::vector<std::string> dirs)
 	for (size_t i = 0; i < dirs.size(); i++) {
 		if (i > 0 && dirs[i] == dirs[i - 1])
 			continue;
-		if (!removable_dir(package, dirs[i]))
+		if (!removable_dir(package, dirs[i], lib))
 			continue;
 		std::string disk = disk_of(dirs[i]);
 		if (rmdir(disk.c_str()) != 0 && errno != ENOENT && errno != ENOTEMPTY)
@@ -2030,11 +2062,14 @@ deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
 
 	const char *nv[1] = { package_name };
 	PGresult *prow = nullptr;
-	st = sql_rows(conn, "SELECT name FROM packages WHERE name=$1 FOR UPDATE",
+	st = sql_rows(conn,
+		"SELECT COALESCE(category, '') FROM packages WHERE name=$1 FOR UPDATE",
 		1, nv, &prow);
 	if (st != KPAC_OK)
 		return st;
 	bool found = PQntuples(prow) > 0;
+	bool lib_pkg = found && PQgetvalue(prow, 0, 0) != nullptr
+		&& strcmp(PQgetvalue(prow, 0, 0), "lib") == 0;
 	PQclear(prow);
 	if (!found)
 		return KPAC_ERR_NOT_FOUND;
@@ -2107,10 +2142,10 @@ deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
 	st = commit_tab(pending_tab);
 	if (st != KPAC_OK)
 		return st;
-	st = unlink_programs(package_name, disk_paths);
+	st = unlink_programs(package_name, disk_paths, lib_pkg);
 	if (st != KPAC_OK)
 		return st;
-	st = rmdir_owned(package_name, dir_paths);
+	st = rmdir_owned(package_name, dir_paths, lib_pkg);
 	if (st != KPAC_OK)
 		return st;
 	if (!cli_names.empty()) {

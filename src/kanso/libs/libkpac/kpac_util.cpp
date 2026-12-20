@@ -356,6 +356,52 @@ kpac_path_ok(const std::string &s)
 }
 
 bool
+kpac_in_lib_tree(const std::string &rel)
+{
+	static const char kRoot[] = "usr/lib/kanso/lib";
+	if (!kpac_path_ok(rel))
+		return false;
+	if (rel == kRoot)
+		return true;
+	return rel.size() > sizeof(kRoot)
+		&& rel.compare(0, sizeof(kRoot) - 1, kRoot) == 0
+		&& rel[sizeof(kRoot) - 1] == '/';
+}
+
+bool
+kpac_lib_file_ok(const std::string &package, const std::string &rel)
+{
+	if (!kpac_cli_pkg_ok(package) || !kpac_path_ok(rel))
+		return false;
+	std::string prefix = std::string("usr/lib/kanso/lib/") + package + "/";
+	return rel.size() > prefix.size()
+		&& rel.compare(0, prefix.size(), prefix) == 0;
+}
+
+bool
+kpac_lib_dir_ok(const std::string &package, const std::string &rel)
+{
+	if (!kpac_cli_pkg_ok(package) || !kpac_path_ok(rel))
+		return false;
+	static const char *kParent[] = {
+		"usr",
+		"usr/lib",
+		"usr/lib/kanso",
+		"usr/lib/kanso/lib",
+	};
+	for (size_t i = 0; i < sizeof(kParent) / sizeof(kParent[0]); i++) {
+		if (rel == kParent[i])
+			return true;
+	}
+	std::string dir = std::string("usr/lib/kanso/lib/") + package;
+	if (rel == dir)
+		return true;
+	std::string under = dir + "/";
+	return rel.size() > under.size()
+		&& rel.compare(0, under.size(), under) == 0;
+}
+
+bool
 kpac_menu_ok(const std::string &s)
 {
 	if (s.empty() || s.size() > kKpacMaxMenu)
