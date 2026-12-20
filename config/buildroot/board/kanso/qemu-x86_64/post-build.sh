@@ -19,6 +19,20 @@ if [ -L "$TARGET_DIR/etc/dropbear" ]; then
 fi
 install -d -m 0700 "$TARGET_DIR/etc/dropbear"
 
+# The OS release is Kanso's, not Buildroot's. The App Store sends VERSION_ID
+# to kansoos.com, and packages require kanso_base >= this version, so
+# Buildroot's own 2024.02 gets an empty catalog. kpac-publish.sh holds the
+# same number.
+cat > "$TARGET_DIR/usr/lib/os-release" <<'EOF'
+NAME="Kanso OS"
+VERSION="2026.4"
+ID=kanso
+VERSION_ID=2026.4
+PRETTY_NAME="Kanso OS 2026.4"
+HOME_URL="https://kansoos.com"
+EOF
+ln -sf ../usr/lib/os-release "$TARGET_DIR/etc/os-release"
+
 # Scratch that outlives a reboot (vim swap files, git, python). /tmp is a
 # tmpfs; /var/tmp is a sticky folder on the root filesystem.
 install -d -m 1777 "$TARGET_DIR/var/tmp"
