@@ -7,8 +7,10 @@ It keeps the Kanso application kits and stays out of the way. The kernel is
 unmodified Linux. The libc is glibc. Binaries are standard ELF x86-64.
 
 User-visible strings name the system Kanso. The Deskbar menu button is the "Start" oval.
-Do not put the Kanso wordmark, the leaf, Walter, or "this system is Kanso"
-back into the UI. Copyright lines that name Haiku, Inc. stay. App signatures
+The Kanso wordmark is allowed: the About box art
+(`src/kanso/apps/aboutsystem/kanso_logo*.png`) and the sign-in screen use it.
+Do not put the leaf, Walter, or "this system is Kanso" back into the UI.
+Copyright lines that name Haiku, Inc. stay. App signatures
 (`application/x-vnd.Kanso-*`), `__KANSO__`, `libbe`, and the `user.kanso.`
 attribute prefix stay. Kanso is based on Haiku and is not the official Haiku
 distribution. https://haiku-os.org
