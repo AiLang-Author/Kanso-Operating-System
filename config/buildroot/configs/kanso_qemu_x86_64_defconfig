@@ -20,7 +20,7 @@ BR2_CCACHE=y
 
 # System
 BR2_TARGET_GENERIC_HOSTNAME="kanso"
-BR2_TARGET_GENERIC_ISSUE="Kanso OS (dev)"
+BR2_TARGET_GENERIC_ISSUE="Kanso OS"
 # AOS Init is /sbin/init (BUILD-005). BusyBox stays so /bin/sh and the
 # ip/udhcpc/getty applets exist; it is not PID 1. init=/bin/sh on the
 # kernel command line still drops to a shell (see run-qemu.sh). Do not
