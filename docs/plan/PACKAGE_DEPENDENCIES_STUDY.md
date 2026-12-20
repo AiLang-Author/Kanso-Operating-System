@@ -7,7 +7,12 @@ Status: design study, 2026-12-20.
 - Libraries install side by side by ABI major.
 - Qt is split along its own module lines.
 - Orphaned libraries are removed automatically.
-- Decision 4 (whether existing ports keep their bundled libraries) is still open.
+- Existing ports keep their bundled libraries until they are rebuilt.
+  They are still to be migrated, to make maintenance easier: once a
+  library ships as a `lib` package, each port that bundles it is rebuilt
+  against it, the biggest duplicates first (the phase 1 size table gives
+  the order). The goal is that no published package carries a library a
+  `lib` package provides.
 
 Brief 1 is `GROK_DEPS_1_BUILD.md`.
 
