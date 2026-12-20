@@ -37,14 +37,18 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <vector>
+
 
 static const char* kSignature = "application/x-vnd.Kanso-Installer";
 static const char kSockName[] = "kanso/install";
 static const uint32 kMsgScan = 'scan';
 static const uint32 kMsgSelect = 'selc';
 static const uint32 kMsgInstall = 'inst';
+static const uint32 kMsgSetup = 'setp';
 static const uint32 kMsgLine = 'line';
 static const uint32 kMsgDone = 'done';
+static const char kDriveSetup[] = "/usr/bin/DriveSetup";
 
 
 static const char kGrowBin[] = "/usr/lib/kanso/kanso-growroot.sh";
@@ -174,18 +178,26 @@ ApplyDirect(const BMessenger& messenger, const std::string& device)
 
 class DiskItem : public BStringItem {
 public:
-								DiskItem(const char* label, const char* device);
+								DiskItem(const char* label, const char* device,
+									int parts, long long bytes);
 			const char*			Device() const;
+			int					Parts() const;
+			long long			Bytes() const;
 
 private:
 			BString				fDevice;
+			int					fParts;
+			long long			fBytes;
 };
 
 
-DiskItem::DiskItem(const char* label, const char* device)
+DiskItem::DiskItem(const char* label, const char* device, int parts,
+	long long bytes)
 	:
 	BStringItem(label),
-	fDevice(device)
+	fDevice(device),
+	fParts(parts),
+	fBytes(bytes)
 {
 }
 
@@ -194,6 +206,49 @@ const char*
 DiskItem::Device() const
 {
 	return fDevice.String();
+}
+
+
+int
+DiskItem::Parts() const
+{
+	return fParts;
+}
+
+
+long long
+DiskItem::Bytes() const
+{
+	return fBytes;
+}
+
+
+// DriveSetup is a separate program. A double fork leaves no zombie
+// and does not disturb waitpid of the install helper.
+static void
+OpenDriveSetup()
+{
+	if (access(kDriveSetup, X_OK) != 0)
+		return;
+	pid_t pid = fork();
+	if (pid < 0)
+		return;
+	if (pid == 0) {
+		if (fork() > 0)
+			_exit(0);
+		setsid();
+		int fd = open("/dev/null", O_RDWR);
+		if (fd >= 0) {
+			dup2(fd, 0);
+			dup2(fd, 1);
+			dup2(fd, 2);
+			if (fd > 2)
+				close(fd);
+		}
+		execl(kDriveSetup, "DriveSetup", static_cast<char*>(nullptr));
+		_exit(127);
+	}
+	waitpid(pid, nullptr, 0);
 }
 
 
@@ -209,12 +264,15 @@ private:
 			void				Append(const char* text);
 			void				Finish(int status);
 			void				SetBusy(bool busy);
+			bool				SelectionFits() const;
 
 			BListView*			fList;
 			BTextView*			fLog;
 			BButton*			fInstall;
 			BButton*			fScan;
+			BButton*			fSetup;
 			BString				fKind;
+			long long			fNeed;
 			bool				fBusy;
 			pthread_t			fThread;
 };
@@ -301,6 +359,8 @@ InstallerWindow::InstallerWindow()
 	fLog(new BTextView("log")),
 	fInstall(new BButton("install", "Install", new BMessage(kMsgInstall))),
 	fScan(new BButton("scan", "Rescan", new BMessage(kMsgScan))),
+	fSetup(new BButton("setup", "Drive setup", new BMessage(kMsgSetup))),
+	fNeed(0),
 	fBusy(false),
 	fThread(0)
 {
@@ -336,6 +396,7 @@ InstallerWindow::InstallerWindow()
 		.Add(disks)
 		.AddGroup(B_HORIZONTAL)
 			.Add(fScan)
+			.Add(fSetup)
 			.AddGlue()
 			.Add(fInstall)
 		.End()
@@ -346,6 +407,7 @@ InstallerWindow::InstallerWindow()
 	fInstall->SetEnabled(false);
 	if (fKind != "usb" && fKind != "live" && fKind != "installed") {
 		fScan->SetEnabled(false);
+		fSetup->SetEnabled(false);
 		return;
 	}
 	Scan();
@@ -362,12 +424,26 @@ InstallerWindow::QuitRequested()
 }
 
 
+bool
+InstallerWindow::SelectionFits() const
+{
+	DiskItem* item = dynamic_cast<DiskItem*>(
+		fList->ItemAt(fList->CurrentSelection()));
+	if (item == nullptr || !DeviceNameOk(item->Device()))
+		return false;
+	if (fNeed > 0 && item->Bytes() > 0 && item->Bytes() < fNeed)
+		return false;
+	return true;
+}
+
+
 void
 InstallerWindow::SetBusy(bool busy)
 {
 	fBusy = busy;
 	fScan->SetEnabled(!busy);
-	fInstall->SetEnabled(!busy && fList->CurrentSelection() >= 0);
+	fSetup->SetEnabled(!busy);
+	fInstall->SetEnabled(!busy && SelectionFits());
 }
 
 
@@ -390,6 +466,7 @@ InstallerWindow::Scan()
 		return;
 	while (fList->CountItems() > 0)
 		delete fList->RemoveItem(int32(0));
+	fLog->SetText("");
 	fInstall->SetEnabled(false);
 
 	int fds[2];
@@ -431,27 +508,62 @@ InstallerWindow::Scan()
 	int rc = 0;
 	waitpid(pid, &rc, 0);
 
+	fNeed = 0;
+	bool blank = false;
 	size_t at = 0;
 	while (at < text.size()) {
 		size_t nl = text.find('\n', at);
 		std::string line = text.substr(at,
 			nl == std::string::npos ? std::string::npos : nl - at);
 		at = nl == std::string::npos ? text.size() : nl + 1;
-		size_t t1 = line.find('\t');
-		size_t t2 = t1 == std::string::npos ? t1 : line.find('\t', t1 + 1);
-		if (t1 == std::string::npos || t2 == std::string::npos)
+		std::vector<std::string> field;
+		size_t pos = 0;
+		while (pos <= line.size()) {
+			size_t tab = line.find('\t', pos);
+			if (tab == std::string::npos) {
+				field.push_back(line.substr(pos));
+				break;
+			}
+			field.push_back(line.substr(pos, tab - pos));
+			pos = tab + 1;
+		}
+		if (field.size() >= 3 && field[0] == "#" && field[1] == "need") {
+			fNeed = std::atoll(field[2].c_str());
 			continue;
-		std::string device = line.substr(0, t1);
-		std::string model = line.substr(t1 + 1, t2 - t1 - 1);
-		std::string size = line.substr(t2 + 1);
+		}
+		if (field.size() < 3)
+			continue;
+		std::string device = field[0];
+		std::string model = field[1];
+		std::string size = field[2];
+		int parts = field.size() >= 4 ? std::atoi(field[3].c_str()) : -1;
+		long long bytes = field.size() >= 5 ? std::atoll(field[4].c_str()) : 0;
 		if (!DeviceNameOk(device.c_str()))
 			continue;
+		if (parts == 0)
+			blank = true;
 		BString label(model.c_str());
 		label << "  " << size.c_str() << "  " << device.c_str();
-		fList->AddItem(new DiskItem(label.String(), device.c_str()));
+		if (fNeed > 0 && bytes > 0 && bytes < fNeed)
+			label << "  too small";
+		fList->AddItem(new DiskItem(label.String(), device.c_str(),
+			parts, bytes));
+		if (parts > 0) {
+			BString found("Found ");
+			found << size.c_str() << " on " << device.c_str();
+			found << ". Choose Install. Everything on that disk is erased.";
+			Append(found.String());
+		}
 	}
-	if (fList->CountItems() == 0)
+	if (fList->CountItems() == 0) {
 		Append("No other disk was found.");
+	} else if (blank) {
+		Append("No partition was found. Opening Drive setup.");
+		OpenDriveSetup();
+	} else if (fList->CountItems() > 0) {
+		fList->Select(0);
+		fInstall->SetEnabled(SelectionFits());
+	}
 }
 
 
@@ -509,8 +621,17 @@ InstallerWindow::MessageReceived(BMessage* message)
 			Scan();
 			break;
 		case kMsgSelect:
-			if (!fBusy)
-				fInstall->SetEnabled(fList->CurrentSelection() >= 0);
+			if (!fBusy) {
+				bool fits = SelectionFits();
+				fInstall->SetEnabled(fits);
+				if (!fits && fList->CurrentSelection() >= 0) {
+					Append("This disk is too small for Kanso. "
+						"Nothing was written.");
+				}
+			}
+			break;
+		case kMsgSetup:
+			OpenDriveSetup();
 			break;
 		case kMsgInstall:
 			Confirm();

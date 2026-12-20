@@ -498,7 +498,7 @@ private:
 		watches->dev = inotify_add_watch(watches->notify, "/dev",
 			IN_CREATE | IN_MOVED_TO);
 		watches->account = inotify_add_watch(watches->notify, "/run/kanso",
-			IN_CLOSE_WRITE | IN_MOVED_TO);
+			IN_CLOSE_WRITE | IN_MOVED_TO | IN_DELETE | IN_CREATE);
 		if (watches->account < 0) {
 			watches->accountParent = inotify_add_watch(watches->notify, "/run",
 				IN_CREATE | IN_MOVED_TO);
@@ -549,7 +549,7 @@ private:
 		if ((mask & (IN_CREATE | IN_MOVED_TO)) == 0 || (mask & IN_ISDIR) == 0)
 			return;
 		int wd = inotify_add_watch(watches->notify, "/run/kanso",
-			IN_CLOSE_WRITE | IN_MOVED_TO);
+			IN_CLOSE_WRITE | IN_MOVED_TO | IN_DELETE | IN_CREATE);
 		if (wd >= 0)
 			watches->account = wd;
 		PostMessage(kSessionHere);
@@ -573,6 +573,14 @@ private:
 	// account that just left; its volumes are unmounted.
 	void AccountFileChanged(const char* name, uint32_t mask)
 	{
+		// kanso-install creates this while it partitions and copies.
+		// A rescan while it exists does nothing. Removing it mounts
+		// whatever is still wanted.
+		if (strcmp(name, "installer") == 0) {
+			if ((mask & (IN_CLOSE_WRITE | IN_MOVED_TO | IN_DELETE | IN_CREATE)) != 0)
+				PostMessage(kRescan);
+			return;
+		}
 		if ((mask & (IN_CLOSE_WRITE | IN_MOVED_TO)) == 0)
 			return;
 		if (strcmp(name, "active-uid") == 0) {
@@ -695,6 +703,10 @@ private:
 
 	std::string MountEligible(bool restoreOnly)
 	{
+		// The installer owns the disks it is formatting. Mounting them
+		// here races mkfs and shows "device busy" for a normal install.
+		if (access("/run/kanso/installer", F_OK) == 0)
+			return std::string();
 		std::string allow = ReadText("/proc/filesystems");
 		std::string swaps = ReadText("/proc/swaps");
 		std::vector<BlockPart> parts = ReadBlockSysfs("/sys/class/block");
@@ -730,6 +742,8 @@ private:
 
 	std::string MountRequested(BMessage* message)
 	{
+		if (access("/run/kanso/installer", F_OK) == 0)
+			return "The installer is using the disks. Try again when it finishes.";
 		const char* device = nullptr;
 		if (message->FindString("device", &device) != B_OK || device == nullptr)
 			return "The mount request did not name a device.";

@@ -22,6 +22,7 @@
 #   5  confirmation does not match the device
 #   6  apply refused (not a Kanso image, or table mode)
 #   7  usage
+#   8  the disk is too small to hold the system
 set -u
 
 ROOT=${KANSO_INSTALL_ROOT:-}
@@ -59,33 +60,35 @@ assert_silent() {
 }
 
 # Whole-disk name for a /dev node or a findmnt source (sda, nvme0n1, sr0).
+# Names here must not be `base`. The disk list keeps that name, and this
+# shell has no locals, so a shared name prints the boot disc instead.
 disk_of() {
-	base=$(basename "$1")
-	[ -n "$base" ] || return 0
-	if [ -f "/sys/class/block/$base/partition" ]; then
-		base=$(basename "$(dirname "$(readlink -f "/sys/class/block/$base")")")
+	dname=$(basename "$1")
+	[ -n "$dname" ] || return 0
+	if [ -f "/sys/class/block/$dname/partition" ]; then
+		dname=$(basename "$(dirname "$(readlink -f "/sys/class/block/$dname")")")
 	fi
-	printf '%s\n' "$base"
+	printf '%s\n' "$dname"
 }
 
 # The running root, and the live disc when this session booted from the ISO.
 # Cached. A pipe would hide the result in a subshell.
 SKIP_DISKS=""
 load_skip_disks() {
-	src=""
-	base=""
+	skip_src=""
+	skip_name=""
 	[ -n "$SKIP_DISKS" ] && return 0
 	SKIP_DISKS=" "
-	src=$(findmnt -n -o SOURCE / 2>/dev/null || awk '$2=="/"{print $1; exit}' /proc/mounts)
-	if [ -n "$src" ]; then
-		base=$(disk_of "$src")
-		[ -n "$base" ] && SKIP_DISKS="$SKIP_DISKS$base "
+	skip_src=$(findmnt -n -o SOURCE / 2>/dev/null || awk '$2=="/"{print $1; exit}' /proc/mounts)
+	if [ -n "$skip_src" ]; then
+		skip_name=$(disk_of "$skip_src")
+		[ -n "$skip_name" ] && SKIP_DISKS="$SKIP_DISKS$skip_name "
 	fi
 	if [ -d /run/live/medium ]; then
-		src=$(findmnt -n -o SOURCE /run/live/medium 2>/dev/null || awk '$2=="/run/live/medium"{print $1; exit}' /proc/mounts)
-		if [ -n "$src" ]; then
-			base=$(disk_of "$src")
-			[ -n "$base" ] && SKIP_DISKS="$SKIP_DISKS$base "
+		skip_src=$(findmnt -n -o SOURCE /run/live/medium 2>/dev/null || awk '$2=="/run/live/medium"{print $1; exit}' /proc/mounts)
+		if [ -n "$skip_src" ]; then
+			skip_name=$(disk_of "$skip_src")
+			[ -n "$skip_name" ] && SKIP_DISKS="$SKIP_DISKS$skip_name "
 		fi
 	fi
 }
@@ -96,6 +99,61 @@ disk_skipped() {
 		*" $1 "*) return 0 ;;
 	esac
 	return 1
+}
+
+# Bytes the copy needs, plus the BIOS and EFI partitions in front of
+# the root and a little room for the filesystem. 0 means unknown.
+install_need() {
+	src=""
+	used=0
+	if [ -d /run/live/lower/bin ]; then
+		src=/run/live/lower
+	elif [ -f /etc/kanso/image-kind ]; then
+		src=/
+	else
+		echo 0
+		return
+	fi
+	used=$(du -sb "$src" | awk '{print $1}')
+	[ -n "$used" ] || used=0
+	# Root starts at sector 266240. 64 MiB covers ext4 metadata.
+	echo $((266240 * 512 + used + 64 * 1024 * 1024))
+}
+
+partition_count() {
+	base=$1
+	sys=/sys/class/block/$base
+	n=0
+	node=""
+	for node in "$sys"/"$base"*; do
+		[ -f "$node/partition" ] && n=$((n + 1))
+	done
+	echo "$n"
+}
+
+# What a person looks for after formatting: "Kanso, ext4". Empty when
+# the disk has no filesystem the list can name.
+volume_note() {
+	note_disk=$1
+	note_sys=/sys/class/block/$note_disk
+	note_text=""
+	note_node=""
+	for note_node in "$note_sys"/"$note_disk"*; do
+		[ -f "$note_node/partition" ] || continue
+		note_part=$(basename "$note_node")
+		note_blk=$(blkid -o export "/dev/$note_part" 2>/dev/null || true)
+		note_type=$(printf '%s\n' "$note_blk" | awk -F= '/^TYPE=/{print $2; exit}')
+		note_label=$(printf '%s\n' "$note_blk" | awk -F= '/^LABEL=/{print $2; exit}')
+		if [ -n "$note_label" ] && [ -n "$note_type" ]; then
+			note_text="$note_label, $note_type"
+		elif [ -n "$note_type" ]; then
+			note_text="$note_type"
+		elif [ -n "$note_label" ]; then
+			note_text="$note_label"
+		fi
+		[ -n "$note_text" ] && break
+	done
+	printf '%s\n' "$note_text"
 }
 
 mode=check
@@ -135,12 +193,18 @@ if [ "$mode" = bios-config ]; then
 	exit 0
 fi
 
-# One disk per line: path, model, size. The boot disk is left out.
-# The OS Installer window reads this. Nothing is written.
+# One disk per line: path, model, size, partition count, byte size.
+# A leading "# need BYTES" line is the space an install requires.
+# The boot disk is left out. The OS Installer window reads this.
+# Nothing is written.
 if [ "$mode" = list ]; then
 	if [ -n "$dev" ]; then
 		echo "kanso-install: --list takes no device" >&2
 		exit 7
+	fi
+	need=$(install_need)
+	if [ "$need" -gt 0 ]; then
+		printf '#\tneed\t%s\n' "$need"
 	fi
 	if [ -n "$TABLE" ]; then
 		while IFS= read -r line || [ -n "$line" ]; do
@@ -151,7 +215,8 @@ if [ "$mode" = list ]; then
 			tpath=$(printf '%s' "$line" | cut -d'|' -f1)
 			tmodel=$(printf '%s' "$line" | cut -d'|' -f2)
 			tsize=$(printf '%s' "$line" | cut -d'|' -f3)
-			printf '%s\t%s\t%s\n' "$tpath" "$tmodel" "$tsize"
+			tparts=$(printf '%s' "$line" | cut -d'|' -f4)
+			printf '%s\t%s\t%s\t%s\t0\n' "$tpath" "$tmodel" "$tsize" "$tparts"
 		done <"$TABLE"
 		exit 0
 	fi
@@ -159,16 +224,22 @@ if [ "$mode" = list ]; then
 		[ -d "$sys" ] || continue
 		[ -f "$sys/partition" ] && continue
 		[ -e "$sys/device" ] || continue
-		base=$(basename "$sys")
-		case $base in
+		name=$(basename "$sys")
+		case $name in
 			*[!A-Za-z0-9_-]*) continue ;;
 			loop*) continue ;;
 		esac
-		disk_skipped "$base" && continue
+		disk_skipped "$name" && continue
 		model=$(cat "$sys/device/model" 2>/dev/null || echo unknown)
 		model=$(printf '%s' "$model" | tr '\n\t' '  ')
 		sectors=$(cat "$sys/size" 2>/dev/null || echo 0)
-		printf '%s\t%s\t%s\n' "/dev/$base" "$model" "${sectors} sectors"
+		parts=$(partition_count "$name")
+		note=$(volume_note "$name")
+		if [ -z "$note" ]; then
+			note="${sectors} sectors"
+		fi
+		printf '%s\t%s\t%s\t%s\t%s\n' "/dev/$name" "$model" \
+			"$note" "$parts" "$((sectors * 512))"
 	done
 	exit 0
 fi
@@ -197,6 +268,7 @@ fi
 model=""
 size=""
 parts=""
+sectors=0
 boot=0
 found=0
 
@@ -212,6 +284,10 @@ if [ -n "$TABLE" ]; then
 			size=$(printf '%s' "$line" | cut -d'|' -f3)
 			parts=$(printf '%s' "$line" | cut -d'|' -f4)
 			boot=$(printf '%s' "$line" | cut -d'|' -f5)
+			sectors=$(printf '%s' "$size" | awk '{print $1}')
+			case $sectors in
+				''|*[!0-9]*) sectors=0 ;;
+			esac
 			break
 		fi
 	done <"$TABLE"
@@ -251,6 +327,16 @@ fi
 if [ "$boot" = "1" ]; then
 	echo "kanso-install: refusing the boot disk $dev" >&2
 	exit 3
+fi
+
+# Refuse before the confirmation prompt, and before sfdisk. A short
+# disk must not be partitioned.
+need=$(install_need)
+disk_bytes=$((sectors * 512))
+if [ "$need" -gt 0 ] && [ "$disk_bytes" -lt "$need" ]; then
+	echo "kanso-install: $dev is too small for Kanso" >&2
+	echo "kanso-install: the disk has $disk_bytes bytes and the install needs $need" >&2
+	exit 8
 fi
 
 echo "device $dev"
@@ -302,6 +388,24 @@ bios_uuid=$(cat /proc/sys/kernel/random/uuid)
 esp_uuid=$(cat /proc/sys/kernel/random/uuid)
 root_uuid=$(cat /proc/sys/kernel/random/uuid)
 
+# The mount server watches this file. While it exists, new partitions
+# are not auto-mounted, so the desktop does not race mkfs.
+mkdir -p /run/kanso
+printf '%s\n' "$$" > /run/kanso/installer
+release_installer_hold() {
+	rm -f /run/kanso/installer
+}
+installer_cleanup() {
+	if [ -n "${work:-}" ]; then
+		umount "$work/src-esp" 2>/dev/null || true
+		umount "$work/esp" 2>/dev/null || true
+		umount "$work/root" 2>/dev/null || true
+		rmdir "$work/src-esp" "$work/esp" "$work/root" "$work" 2>/dev/null || true
+	fi
+	release_installer_hold
+}
+trap installer_cleanup EXIT
+
 echo "kanso-install: writing GPT on $dev"
 sfdisk --wipe always --wipe-partitions always "$dev" <<EOF
 label: gpt
@@ -336,6 +440,7 @@ cleanup() {
 	umount "$work/esp" 2>/dev/null || true
 	umount "$work/root" 2>/dev/null || true
 	rmdir "$work/src-esp" "$work/esp" "$work/root" "$work" 2>/dev/null || true
+	release_installer_hold
 }
 trap cleanup EXIT
 
@@ -481,7 +586,6 @@ embed=/usr/lib/kanso/kanso-grub-embed.sh
 umount "$work/src-esp" 2>/dev/null || true
 umount "$work/esp"
 umount "$work/root"
-trap - EXIT
 rmdir "$work/src-esp" "$work/esp" "$work/root" 2>/dev/null || true
 # First 440 bytes only. Bytes 440-511 are the protective MBR sfdisk wrote.
 dd if="$work/boot.img" of="$dev" bs=440 count=1 conv=notrunc status=none
