@@ -218,6 +218,10 @@ shared_prefix(const std::string &rel)
 		"usr/lib/kanso",
 		"usr/lib/kanso/lib",
 		"usr/lib/kanso/add-ons",
+		/* Plug-in packages (NAMP, NAMku, DRUMku, RKTuner) each put a
+		   bundle in these. */
+		"usr/lib/kanso/add-ons/media",
+		"usr/lib/kanso/add-ons/media/VST3",
 		"usr/lib/kanso/apps",
 		"usr/lib/kanso/bin",
 		"usr/lib/kanso/boot",
@@ -238,6 +242,7 @@ shared_prefix(const std::string &rel)
 		"usr/share/kanso/demos",
 		"usr/share/kanso/deskbar",
 		"usr/share/kanso/deskbar/menu",
+		"usr/share/kanso/deskbar/menu/Applications",
 		"usr/share/kanso/develop",
 		"usr/share/kanso/develop/headers",
 		"usr/share/kanso/documentation",
@@ -250,7 +255,11 @@ shared_prefix(const std::string &rel)
 		"usr/share/kanso/non-packaged/sounds",
 		"usr/share/kanso/packages",
 		"usr/share/kanso/preferences",
-		"usr/share/kanso/sounds"
+		"usr/share/kanso/sounds",
+		/* Command-line packages (mtr, ncdu) ship manual pages. */
+		"usr/share/man",
+		"usr/share/man/man1",
+		"usr/share/man/man8"
 	};
 	for (size_t i = 0; i < sizeof(kShared) / sizeof(kShared[0]); i++) {
 		if (rel == kShared[i])
