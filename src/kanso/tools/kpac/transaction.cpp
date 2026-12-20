@@ -1314,26 +1314,46 @@ same_pkg(const kpac_install_download *row, const char *name,
 }
 
 int
-run_job(int dry, int op, const char *target)
+run_job(int dry, int op, int ntargets, char **targets)
 {
 	const char *word = job_word(op);
 	if (word == nullptr)
 		return usage();
+	if (ntargets < 0 || ntargets > 64
+		|| (ntargets > 0 && targets == nullptr))
+		return usage();
 	std::string local_name;
 	std::string local_version;
 	std::string local_path;
-	int file_arg = is_file_arg(target);
+	int file_arg = 0;
 	if (op == KPAC_SOLV_JOB_UPDATE) {
-		if (file_arg)
+		if (ntargets > 1)
 			return usage();
-		if (target != nullptr && strcmp(target, "*") != 0
-			&& !pkg_name_ok(target))
+		if (ntargets == 1) {
+			if (is_file_arg(targets[0]))
+				return usage();
+			if (strcmp(targets[0], "*") != 0 && !pkg_name_ok(targets[0]))
+				return usage();
+		}
+	} else {
+		if (ntargets < 1)
 			return usage();
-	} else if (op == KPAC_SOLV_JOB_REMOVE) {
-		if (target == nullptr || file_arg || !pkg_name_ok(target))
-			return usage();
-	} else if (target == nullptr || (!file_arg && !pkg_name_ok(target)))
-		return usage();
+		for (int i = 0; i < ntargets; i++) {
+			int file = is_file_arg(targets[i]);
+			if (file) {
+				if (op != KPAC_SOLV_JOB_INSTALL || ntargets != 1)
+					return usage();
+				file_arg = 1;
+				continue;
+			}
+			if (!pkg_name_ok(targets[i]))
+				return usage();
+			for (int j = 0; j < i; j++) {
+				if (strcmp(targets[j], targets[i]) == 0)
+					return usage();
+			}
+		}
+	}
 
 	char channel[40];
 	if (channel_of(channel, sizeof(channel)) != 0)
@@ -1344,7 +1364,7 @@ run_job(int dry, int op, const char *target)
 
 	if (file_arg) {
 		std::string object;
-		if (local_object(target, &object, &local_name, &local_version) != 0)
+		if (local_object(targets[0], &object, &local_name, &local_version) != 0)
 			return say("the package file could not be read");
 		char *replaced = nullptr;
 		size_t replaced_n = 0;
@@ -1354,14 +1374,28 @@ run_job(int dry, int op, const char *target)
 			return say("could not read the catalog");
 		catalog.assign(replaced, replaced_n);
 		free(replaced);
-		local_path = target;
-		target = local_name.c_str();
+		local_path = targets[0];
 	}
 
-	const char *job_name = target;
-	if (op == KPAC_SOLV_JOB_UPDATE
-		&& (target == nullptr || strcmp(target, "*") == 0))
-		job_name = "*";
+	std::vector<std::string> name_store;
+	if (file_arg) {
+		name_store.push_back(local_name);
+	} else if (op == KPAC_SOLV_JOB_UPDATE
+		&& (ntargets == 0 || strcmp(targets[0], "*") == 0)) {
+		name_store.push_back("*");
+	} else {
+		for (int i = 0; i < ntargets; i++)
+			name_store.push_back(targets[i]);
+	}
+	std::vector<kpac_solv_job> jobs(name_store.size());
+	std::string job_names;
+	for (size_t i = 0; i < name_store.size(); i++) {
+		jobs[i].op = op;
+		jobs[i].name = name_store[i].c_str();
+		if (i > 0)
+			job_names.push_back(' ');
+		job_names += name_store[i];
+	}
 
 	std::vector<Installed> listed;
 	int listed_rc = list_installed(&listed);
@@ -1383,15 +1417,12 @@ run_job(int dry, int op, const char *target)
 		installed[i].install_reason = nullptr;
 	}
 
-	kpac_solv_job job;
-	job.op = op;
-	job.name = job_name;
 	kpac_install_view view;
 	memset(&view, 0, sizeof(view));
-	int planned = kpac_install_plan_catalog(nullptr, catalog.data(),
+	int planned = kpac_install_plan_catalog_jobs(nullptr, catalog.data(),
 		catalog.size(),
 		installed.empty() ? nullptr : installed.data(), installed.size(),
-		&job, &view);
+		jobs.data(), jobs.size(), &view);
 	if (planned != 0) {
 		kpac_install_view_free(&view);
 		return say("could not make a plan");
@@ -1447,14 +1478,13 @@ run_job(int dry, int op, const char *target)
 		return say("the name or password is not valid");
 	}
 
-	char req[640];
-	int nreq = snprintf(req, sizeof(req),
-		"APPLY %s\nPASS %s\nJOB %s %s\nFILES %d\n",
-		user, pass, word, job_name, nfds);
+	std::string req_text = std::string("APPLY ") + user + "\nPASS " + pass
+		+ "\nJOB " + word + " " + job_names + "\nFILES "
+		+ std::to_string(nfds) + "\n";
 	explicit_bzero(pass, sizeof(pass));
 	explicit_bzero(user, sizeof(user));
-	if (nreq < 0 || (size_t)nreq >= sizeof(req)) {
-		explicit_bzero(req, sizeof(req));
+	if (req_text.size() > 8192) {
+		explicit_bzero(&req_text[0], req_text.size());
 		close_fds(fds, nfds);
 		kpac_install_view_free(&view);
 		return say("the request is too long");
@@ -1462,13 +1492,13 @@ run_job(int dry, int op, const char *target)
 	signal(SIGPIPE, SIG_IGN);
 	int fd = connect_helper();
 	if (fd < 0) {
-		explicit_bzero(req, sizeof(req));
+		explicit_bzero(&req_text[0], req_text.size());
 		close_fds(fds, nfds);
 		kpac_install_view_free(&view);
 		return say("the install helper is not running");
 	}
-	int sent = send_apply(fd, req, (size_t)nreq, fds, nfds);
-	explicit_bzero(req, sizeof(req));
+	int sent = send_apply(fd, req_text.data(), req_text.size(), fds, nfds);
+	explicit_bzero(&req_text[0], req_text.size());
 	close_fds(fds, nfds);
 	kpac_install_view_free(&view);
 	std::string reply;
@@ -1594,31 +1624,36 @@ kpac_cli_plan_sentence(const char *base_path, const char *json, size_t njson,
 int
 cmd_plan(int argc, char **argv)
 {
-	if (argc < 3 || argc > 4)
+	if (argc < 3)
 		return usage();
 	int op = verb_op(argv[2]);
 	if (op == 0)
 		return usage();
-	const char *target = argc == 4 ? argv[3] : nullptr;
-	if (op != KPAC_SOLV_JOB_UPDATE && target == nullptr)
+	if (op == KPAC_SOLV_JOB_UPDATE) {
+		if (argc > 4)
+			return usage();
+		return run_job(1, op, argc == 4 ? 1 : 0,
+			argc == 4 ? argv + 3 : nullptr);
+	}
+	if (argc < 4)
 		return usage();
-	return run_job(1, op, target);
+	return run_job(1, op, argc - 3, argv + 3);
 }
 
 int
 cmd_install(int argc, char **argv)
 {
-	if (argc != 3)
+	if (argc < 3)
 		return usage();
-	return run_job(0, KPAC_SOLV_JOB_INSTALL, argv[2]);
+	return run_job(0, KPAC_SOLV_JOB_INSTALL, argc - 2, argv + 2);
 }
 
 int
 cmd_remove(int argc, char **argv)
 {
-	if (argc != 3)
+	if (argc < 3)
 		return usage();
-	return run_job(0, KPAC_SOLV_JOB_REMOVE, argv[2]);
+	return run_job(0, KPAC_SOLV_JOB_REMOVE, argc - 2, argv + 2);
 }
 
 int
@@ -1626,6 +1661,6 @@ cmd_update(int argc, char **argv)
 {
 	if (argc != 2 && argc != 3)
 		return usage();
-	const char *target = argc == 3 ? argv[2] : nullptr;
-	return run_job(0, KPAC_SOLV_JOB_UPDATE, target);
+	return run_job(0, KPAC_SOLV_JOB_UPDATE, argc == 3 ? 1 : 0,
+		argc == 3 ? argv + 2 : nullptr);
 }

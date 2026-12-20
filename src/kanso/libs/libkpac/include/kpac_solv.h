@@ -104,6 +104,12 @@ int kpac_solv_pool_load_installed(kpac_solv_pool *pool, PGconn *conn);
    Does not set a disttype. Does not read solv/repo_haiku.h. */
 int kpac_solv_plan(kpac_solv_pool *pool, const kpac_solv_job *job,
 	kpac_solv_result *result);
+
+/* The same solve as kpac_solv_plan, with one job per name. Every job
+   has the same op. Update is one job. Install and remove may name
+   several packages, and those names are the user's, not dependencies. */
+int kpac_solv_plan_jobs(kpac_solv_pool *pool, const kpac_solv_job *jobs,
+	size_t njobs, kpac_solv_result *result);
 void kpac_solv_plan_free(kpac_solv_result *result);
 
 #ifdef __cplusplus

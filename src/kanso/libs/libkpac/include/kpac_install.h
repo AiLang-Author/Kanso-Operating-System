@@ -46,6 +46,13 @@ int kpac_install_plan_catalog(const char *base_path, const char *json,
 	size_t njson, const kpac_install_installed *installed,
 	size_t ninstalled, const kpac_solv_job *job, kpac_install_view *view);
 
+/* One solve for every job. The jobs share an op. The sentence names
+   each of them, and a package they pull in is "also installs". */
+int kpac_install_plan_catalog_jobs(const char *base_path, const char *json,
+	size_t njson, const kpac_install_installed *installed,
+	size_t ninstalled, const kpac_solv_job *jobs, size_t njobs,
+	kpac_install_view *view);
+
 void kpac_install_view_free(kpac_install_view *view);
 
 #ifdef __cplusplus

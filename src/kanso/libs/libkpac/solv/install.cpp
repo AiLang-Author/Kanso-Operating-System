@@ -542,16 +542,31 @@ old_version(const kpac_install_installed *installed, size_t n,
 }
 
 int
-job_named(const kpac_solv_job *job, const char *name)
+job_named(const kpac_solv_job *jobs, size_t njobs, const char *name)
 {
-	if (job->name == nullptr || strcmp(job->name, "*") == 0)
-		return 0;
-	return strcmp(job->name, name) == 0;
+	for (size_t i = 0; i < njobs; i++) {
+		if (jobs[i].name == nullptr || strcmp(jobs[i].name, "*") == 0)
+			continue;
+		if (strcmp(jobs[i].name, name) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+void
+append_job_names(std::string *out, const kpac_solv_job *jobs, size_t njobs)
+{
+	for (size_t i = 0; i < njobs; i++) {
+		if (i > 0)
+			out->append(", ");
+		if (jobs[i].name != nullptr)
+			out->append(jobs[i].name);
+	}
 }
 
 void
 append_installs(std::string *out, const kpac_install_view *view,
-	const kpac_solv_job *job)
+	const kpac_solv_job *jobs, size_t njobs)
 {
 	int any = 0;
 	for (size_t i = 0; i < view->plan.nsteps; i++) {
@@ -560,10 +575,10 @@ append_installs(std::string *out, const kpac_install_view *view,
 			&& step->action != KPAC_SOLV_ACT_UPGRADE)
 			continue;
 		/* An update already names its upgrades in the lead. */
-		if (job->op == KPAC_SOLV_JOB_UPDATE
+		if (njobs > 0 && jobs[0].op == KPAC_SOLV_JOB_UPDATE
 			&& step->action == KPAC_SOLV_ACT_UPGRADE)
 			continue;
-		if (job_named(job, step->name))
+		if (job_named(jobs, njobs, step->name))
 			continue;
 		if (!any)
 			out->append(" also installs: ");
@@ -585,14 +600,14 @@ append_installs(std::string *out, const kpac_install_view *view,
 
 void
 append_removes(std::string *out, const kpac_install_view *view,
-	const kpac_solv_job *job)
+	const kpac_solv_job *jobs, size_t njobs)
 {
 	int any = 0;
 	for (size_t i = 0; i < view->plan.nsteps; i++) {
 		const kpac_solv_step *step = &view->plan.steps[i];
 		if (step->action != KPAC_SOLV_ACT_REMOVE)
 			continue;
-		if (job_named(job, step->name))
+		if (job_named(jobs, njobs, step->name))
 			continue;
 		if (!any)
 			out->append(" Also removes: ");
@@ -609,24 +624,25 @@ append_removes(std::string *out, const kpac_install_view *view,
 }
 
 std::string
-sentence_for(const kpac_install_view *view, const kpac_solv_job *job,
-	const kpac_install_installed *installed, size_t ninstalled)
+sentence_for(const kpac_install_view *view, const kpac_solv_job *jobs,
+	size_t njobs, const kpac_install_installed *installed, size_t ninstalled)
 {
 	if (view->plan.problems != nullptr && view->plan.problems[0] != '\0')
 		return std::string(view->plan.problems);
 	if (view->plan.nsteps == 0)
 		return std::string("Nothing to change.");
 
+	const kpac_solv_job *job = &jobs[0];
 	std::string out;
 	if (job->op == KPAC_SOLV_JOB_INSTALL) {
 		out = "Installing ";
-		out.append(job->name);
-		append_installs(&out, view, job);
+		append_job_names(&out, jobs, njobs);
+		append_installs(&out, view, jobs, njobs);
 	} else if (job->op == KPAC_SOLV_JOB_REMOVE) {
 		out = "Removing ";
-		out.append(job->name);
+		append_job_names(&out, jobs, njobs);
 		out.append(".");
-		append_removes(&out, view, job);
+		append_removes(&out, view, jobs, njobs);
 	} else {
 		out = "Updating ";
 		if (job->name != nullptr && strcmp(job->name, "*") != 0) {
@@ -668,8 +684,8 @@ sentence_for(const kpac_install_view *view, const kpac_solv_job *job,
 			if (!any)
 				out.append("packages");
 		}
-		append_installs(&out, view, job);
-		append_removes(&out, view, job);
+		append_installs(&out, view, jobs, njobs);
+		append_removes(&out, view, jobs, njobs);
 	}
 	if (view->ndownloads > 0) {
 		out.append(" Total ");
@@ -725,14 +741,16 @@ fill_downloads(kpac_install_view *view, const std::vector<Pkg> &pkgs)
 } // namespace
 
 extern "C" int
-kpac_install_plan_catalog(const char *base_path, const char *json,
+kpac_install_plan_catalog_jobs(const char *base_path, const char *json,
 	size_t njson, const kpac_install_installed *installed,
-	size_t ninstalled, const kpac_solv_job *job, kpac_install_view *view)
+	size_t ninstalled, const kpac_solv_job *jobs, size_t njobs,
+	kpac_install_view *view)
 {
 	if (view == nullptr)
 		return -1;
 	memset(view, 0, sizeof(*view));
-	if (job == nullptr || (ninstalled > 0 && installed == nullptr))
+	if (jobs == nullptr || njobs < 1
+		|| (ninstalled > 0 && installed == nullptr))
 		return -1;
 
 	std::vector<Pkg> pkgs;
@@ -803,7 +821,7 @@ kpac_install_plan_catalog(const char *base_path, const char *json,
 		}
 	}
 
-	if (kpac_solv_plan(pool, job, &view->plan) != 0) {
+	if (kpac_solv_plan_jobs(pool, jobs, njobs, &view->plan) != 0) {
 		kpac_solv_pool_free(pool);
 		return -1;
 	}
@@ -822,13 +840,26 @@ kpac_install_plan_catalog(const char *base_path, const char *json,
 		kpac_install_view_free(view);
 		return -1;
 	}
-	std::string sentence = sentence_for(view, job, installed, ninstalled);
+	std::string sentence = sentence_for(view, jobs, njobs, installed,
+		ninstalled);
 	view->sentence = dup_str(sentence);
 	if (view->sentence == nullptr) {
 		kpac_install_view_free(view);
 		return -1;
 	}
 	return 0;
+}
+
+extern "C" int
+kpac_install_plan_catalog(const char *base_path, const char *json,
+	size_t njson, const kpac_install_installed *installed,
+	size_t ninstalled, const kpac_solv_job *job, kpac_install_view *view)
+{
+	if (job == nullptr)
+		return kpac_install_plan_catalog_jobs(base_path, json, njson,
+			installed, ninstalled, nullptr, 0, view);
+	return kpac_install_plan_catalog_jobs(base_path, json, njson, installed,
+		ninstalled, job, 1, view);
 }
 
 extern "C" void

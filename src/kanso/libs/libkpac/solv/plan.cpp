@@ -393,18 +393,29 @@ action_for(Id type)
 	return 0;
 }
 
+int
+job_names(const kpac_solv_job *jobs, size_t njobs, int op, const char *name)
+{
+	for (size_t i = 0; i < njobs; i++) {
+		if (jobs[i].op != op || jobs[i].name == nullptr)
+			continue;
+		if (strcmp(jobs[i].name, name) == 0)
+			return 1;
+	}
+	return 0;
+}
+
 const char *
-step_reason(const kpac_solv_pool *kp, const kpac_solv_job *job,
+step_reason(const kpac_solv_pool *kp, const kpac_solv_job *jobs, size_t njobs,
 	int action, const char *name)
 {
 	if (action == KPAC_SOLV_ACT_REMOVE) {
-		if (job->op == KPAC_SOLV_JOB_REMOVE && strcmp(job->name, name) == 0)
+		if (job_names(jobs, njobs, KPAC_SOLV_JOB_REMOVE, name))
 			return kReasonUser;
 		return kReasonOrphan;
 	}
 	if (action == KPAC_SOLV_ACT_INSTALL
-		&& job->op == KPAC_SOLV_JOB_INSTALL
-		&& strcmp(job->name, name) == 0)
+		&& job_names(jobs, njobs, KPAC_SOLV_JOB_INSTALL, name))
 		return kReasonUser;
 	const char *prior = reason_for_name(kp, name);
 	if (prior != nullptr)
@@ -611,20 +622,35 @@ kpac_solv_pool_load_installed(kpac_solv_pool *pool, PGconn *conn)
 }
 
 extern "C" int
-kpac_solv_plan(kpac_solv_pool *pool, const kpac_solv_job *job,
-	kpac_solv_result *plan)
+kpac_solv_plan_jobs(kpac_solv_pool *pool, const kpac_solv_job *jobs,
+	size_t njobs, kpac_solv_result *plan)
 {
 	if (plan == nullptr)
 		return -1;
 	memset(plan, 0, sizeof(*plan));
-	if (pool == nullptr || pool->pool == nullptr || job == nullptr)
+	if (pool == nullptr || pool->pool == nullptr || jobs == nullptr
+		|| njobs < 1)
 		return -1;
 	if (pool->base == 0 && add_fallback_base(pool) != 0)
 		return -1;
 
 	int how = 0;
 	int all = 0;
-	if (job_how(job, &how, &all) != 0)
+	int op = jobs[0].op;
+	for (size_t i = 0; i < njobs; i++) {
+		if (jobs[i].op != op)
+			return -1;
+		int one_how = 0;
+		int one_all = 0;
+		if (job_how(&jobs[i], &one_how, &one_all) != 0)
+			return -1;
+		if (i == 0) {
+			how = one_how;
+			all = one_all;
+		} else if (one_how != how || one_all != 0 || all != 0)
+			return -1;
+	}
+	if (op == KPAC_SOLV_JOB_UPDATE && njobs != 1)
 		return -1;
 
 	prepare_pool(pool);
@@ -636,24 +662,28 @@ kpac_solv_plan(kpac_solv_pool *pool, const kpac_solv_job *job,
 	solver_set_flag(solv, SOLVER_FLAG_KEEP_ORPHANS, 1);
 	solver_set_flag(solv, SOLVER_FLAG_ALLOW_UNINSTALL, 0);
 
-	Queue jobs;
-	queue_init(&jobs);
-	queue_push2(&jobs, SOLVER_LOCK | SOLVER_SOLVABLE, pool->base);
+	Queue work;
+	queue_init(&work);
+	queue_push2(&work, SOLVER_LOCK | SOLVER_SOLVABLE, pool->base);
 	for (size_t i = 0; i < pool->reasons.size(); i++) {
 		if (pool->reasons[i].second == kReasonUser) {
-			queue_push2(&jobs, SOLVER_USERINSTALLED | SOLVER_SOLVABLE,
+			queue_push2(&work, SOLVER_USERINSTALLED | SOLVER_SOLVABLE,
 				pool->reasons[i].first);
 		}
 	}
 	if (all)
-		queue_push2(&jobs, how, 0);
-	else
-		queue_push2(&jobs, how, pool_str2id(pool->pool, job->name, 1));
+		queue_push2(&work, how, 0);
+	else {
+		for (size_t i = 0; i < njobs; i++) {
+			queue_push2(&work, how,
+				pool_str2id(pool->pool, jobs[i].name, 1));
+		}
+	}
 
-	int solved = solver_solve(solv, &jobs);
+	int solved = solver_solve(solv, &work);
 	if (solved != 0) {
 		std::string text = problem_text(solv);
-		queue_free(&jobs);
+		queue_free(&work);
 		solver_free(solv);
 		if (text.empty())
 			text = "the packages cannot be installed together";
@@ -662,7 +692,7 @@ kpac_solv_plan(kpac_solv_pool *pool, const kpac_solv_job *job,
 
 	Transaction *trans = solver_create_transaction(solv);
 	if (trans == nullptr) {
-		queue_free(&jobs);
+		queue_free(&work);
 		solver_free(solv);
 		return -1;
 	}
@@ -688,7 +718,7 @@ kpac_solv_plan(kpac_solv_pool *pool, const kpac_solv_job *job,
 		step.action = action;
 		step.name = dup_text(name);
 		step.version = dup_text(version != nullptr ? version : "");
-		step.reason = dup_text(step_reason(pool, job, action, name));
+		step.reason = dup_text(step_reason(pool, jobs, njobs, action, name));
 		if (step.name == nullptr || step.version == nullptr
 			|| step.reason == nullptr) {
 			free(step.name);
@@ -700,14 +730,14 @@ kpac_solv_plan(kpac_solv_pool *pool, const kpac_solv_job *job,
 				free(steps[k].reason);
 			}
 			transaction_free(trans);
-			queue_free(&jobs);
+			queue_free(&work);
 			solver_free(solv);
 			return -1;
 		}
 		steps.push_back(step);
 	}
 	transaction_free(trans);
-	queue_free(&jobs);
+	queue_free(&work);
 	solver_free(solv);
 	int rc = fill_plan(plan, steps, "");
 	for (size_t i = 0; i < steps.size(); i++) {
@@ -716,6 +746,15 @@ kpac_solv_plan(kpac_solv_pool *pool, const kpac_solv_job *job,
 		free(steps[i].reason);
 	}
 	return rc;
+}
+
+extern "C" int
+kpac_solv_plan(kpac_solv_pool *pool, const kpac_solv_job *job,
+	kpac_solv_result *plan)
+{
+	if (job == nullptr)
+		return kpac_solv_plan_jobs(pool, nullptr, 0, plan);
+	return kpac_solv_plan_jobs(pool, job, 1, plan);
 }
 
 extern "C" void

@@ -197,6 +197,38 @@ copy_user(const char *s, size_t n, char *user, size_t user_cap)
 	return 0;
 }
 
+/* One name, or several separated by a single space. "*" is update only. */
+static int
+job_names_ok(int op, const char *nm, size_t nn)
+{
+	if (nn == 1 && nm[0] == '*')
+		return op == KPAC_REQ_JOB_UPDATE;
+	size_t i = 0;
+	int count = 0;
+	while (i < nn) {
+		if (nm[i] == ' ')
+			return 0;
+		size_t start = i;
+		while (i < nn && nm[i] != ' ')
+			i++;
+		if (!package_name_ok(nm + start, i - start))
+			return 0;
+		count++;
+		if (count > 64)
+			return 0;
+		if (i == nn)
+			break;
+		i++;
+		if (i == nn)
+			return 0;
+	}
+	if (count < 1)
+		return 0;
+	if (op == KPAC_REQ_JOB_UPDATE && count != 1)
+		return 0;
+	return 1;
+}
+
 static int
 parse_job_line(const char *s, size_t n, int *job, char *name, size_t name_cap)
 {
@@ -221,10 +253,7 @@ parse_job_line(const char *s, size_t n, int *job, char *name, size_t name_cap)
 		nn = rn - 7;
 	} else
 		return 8;
-	if (nn == 1 && nm[0] == '*') {
-		if (op != KPAC_REQ_JOB_UPDATE)
-			return 8;
-	} else if (!package_name_ok(nm, nn))
+	if (!job_names_ok(op, nm, nn))
 		return 8;
 	if (nn >= name_cap)
 		return 8;

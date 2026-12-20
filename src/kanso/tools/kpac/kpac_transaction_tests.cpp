@@ -87,6 +87,41 @@ test_sentence(const char *base)
 }
 
 static void
+test_several(const char *base)
+{
+	kpac_solv_job jobs[2];
+	jobs[0].op = KPAC_SOLV_JOB_INSTALL;
+	jobs[0].name = "btop";
+	jobs[1].op = KPAC_SOLV_JOB_INSTALL;
+	jobs[1].name = "hello";
+	kpac_install_view view;
+	memset(&view, 0, sizeof(view));
+	int rc = kpac_install_plan_catalog_jobs(base, kCatalog, strlen(kCatalog),
+		nullptr, 0, jobs, 2, &view);
+	check(rc == 0 && view.sentence != nullptr, "plan two");
+	check(strcmp(view.sentence, "Installing btop, hello. Total 738 KB.") == 0,
+		view.sentence);
+	check(view.ndownloads == 2, "two downloads");
+	kpac_install_view_free(&view);
+
+	kpac_install_installed installed[2];
+	installed[0].name = "btop";
+	installed[0].version = "1.4.8";
+	installed[0].install_reason = "user";
+	installed[1].name = "hello";
+	installed[1].version = "1.0.0";
+	installed[1].install_reason = "user";
+	jobs[0].op = KPAC_SOLV_JOB_REMOVE;
+	jobs[1].op = KPAC_SOLV_JOB_REMOVE;
+	memset(&view, 0, sizeof(view));
+	rc = kpac_install_plan_catalog_jobs(base, kCatalog, strlen(kCatalog),
+		installed, 2, jobs, 2, &view);
+	check(rc == 0 && view.sentence != nullptr, "remove two");
+	check(strcmp(view.sentence, "Removing btop, hello.") == 0, view.sentence);
+	kpac_install_view_free(&view);
+}
+
+static void
 test_replace(const char *base)
 {
 	char *out = nullptr;
@@ -142,6 +177,7 @@ main(void)
 	test_catalog();
 	char *base = write_base();
 	test_sentence(base);
+	test_several(base);
 	test_replace(base);
 	test_live_catalog(base);
 	unlink(base);

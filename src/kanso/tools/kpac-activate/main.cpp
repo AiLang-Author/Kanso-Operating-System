@@ -206,7 +206,7 @@ serve(int conn)
 	int job = 0;
 	int file_count = -1;
 	char user[33];
-	char name[129];
+	char name[4096];
 	const char *pass = nullptr;
 	size_t pass_len = 0;
 	if (kpac_req_parse(req, req_n, &op, user, sizeof(user), name,

@@ -439,6 +439,38 @@ test_plan(void)
 	kpac_solv_plan_free(&plan);
 	kpac_solv_pool_free(pool);
 
+	/* Two names are one solve. Each is the user's package. */
+	kpac_solv_pkg other = { "other", "1.0.0", nullptr, &need_base, 1 };
+	pool = open_pool();
+	check(kpac_solv_pool_add_available(pool, &libhello, 1) == 0, "pair lib");
+	check(kpac_solv_pool_add_available(pool, &hello, 1) == 0, "pair hello");
+	check(kpac_solv_pool_add_available(pool, &other, 1) == 0, "pair other");
+	kpac_solv_job pair[2];
+	pair[0].op = KPAC_SOLV_JOB_INSTALL;
+	pair[0].name = "hello";
+	pair[1].op = KPAC_SOLV_JOB_INSTALL;
+	pair[1].name = "other";
+	check(kpac_solv_plan_jobs(pool, pair, 2, &plan) == 0, "pair solve");
+	check(plan.problems == nullptr || plan.problems[0] == '\0', "pair clean");
+	check(plan.nsteps == 3, "pair steps");
+	int saw_hello = 0;
+	int saw_other = 0;
+	int saw_lib = 0;
+	for (size_t i = 0; i < plan.nsteps; i++) {
+		if (strcmp(plan.steps[i].name, "hello") == 0
+			&& strcmp(plan.steps[i].reason, "user") == 0)
+			saw_hello = 1;
+		if (strcmp(plan.steps[i].name, "other") == 0
+			&& strcmp(plan.steps[i].reason, "user") == 0)
+			saw_other = 1;
+		if (strcmp(plan.steps[i].name, "libhello") == 0
+			&& strcmp(plan.steps[i].reason, "dependency") == 0)
+			saw_lib = 1;
+	}
+	check(saw_hello && saw_other && saw_lib, "pair reasons");
+	kpac_solv_plan_free(&plan);
+	kpac_solv_pool_free(pool);
+
 	/* Two versions: the newer one is chosen. */
 	kpac_solv_pkg foo1 = { "foo", "1.0.0", nullptr, &need_base, 1 };
 	kpac_solv_pkg foo2 = { "foo", "2.0.0", nullptr, &need_base, 1 };

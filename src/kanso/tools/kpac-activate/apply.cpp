@@ -405,15 +405,30 @@ write_need(PGconn *conn, int job, const char *job_name, kpac **pkgs,
 		}
 	}
 	if ((job == KPAC_REQ_JOB_INSTALL || job == KPAC_REQ_JOB_REMOVE)
-		&& job_name != nullptr && strcmp(job_name, "*") != 0
-		&& !name_in_files(pkgs, npkgs, job_name)) {
-		int installed = 0;
-		if (name_installed(conn, job_name, &installed) != 0)
-			return -1;
-		if (!installed) {
-			std::string line = std::string("NEED ") + job_name + " = 0";
-			if (!have_line(lines, line))
-				lines.push_back(line);
+		&& job_name != nullptr && strcmp(job_name, "*") != 0) {
+		const char *p = job_name;
+		while (*p != '\0') {
+			if (*p == ' ')
+				return -1;
+			const char *start = p;
+			while (*p != '\0' && *p != ' ')
+				p++;
+			std::string one(start, p);
+			if (!name_in_files(pkgs, npkgs, one.c_str())) {
+				int installed = 0;
+				if (name_installed(conn, one.c_str(), &installed) != 0)
+					return -1;
+				if (!installed) {
+					std::string line = std::string("NEED ") + one + " = 0";
+					if (!have_line(lines, line))
+						lines.push_back(line);
+				}
+			}
+			if (*p == '\0')
+				break;
+			p++;
+			if (*p == '\0')
+				return -1;
 		}
 	}
 	if (lines.empty())
@@ -734,16 +749,48 @@ kpac_helper_apply(PGconn *conn, int dry_run, int job, const char *job_name,
 		}
 	}
 
-	kpac_solv_job j;
-	j.op = job;
-	j.name = job_name;
+	std::vector<std::string> job_names;
+	std::vector<kpac_solv_job> job_rows;
+	if (strcmp(job_name, "*") == 0) {
+		job_names.push_back("*");
+	} else {
+		const char *p = job_name;
+		while (*p != '\0') {
+			if (*p == ' ') {
+				set_error(reply, reply_cap, "the request was refused");
+				return 0;
+			}
+			const char *start = p;
+			while (*p != '\0' && *p != ' ')
+				p++;
+			job_names.push_back(std::string(start, p));
+			if (*p == '\0')
+				break;
+			p++;
+			if (*p == '\0') {
+				set_error(reply, reply_cap, "the request was refused");
+				return 0;
+			}
+		}
+	}
+	if (job_names.empty() || job_names.size() > (size_t)KPAC_HELPER_MAX_FILES) {
+		set_error(reply, reply_cap, "the request was refused");
+		return 0;
+	}
+	for (size_t i = 0; i < job_names.size(); i++) {
+		kpac_solv_job row;
+		row.op = job;
+		row.name = job_names[i].c_str();
+		job_rows.push_back(row);
+	}
 	kpac_solv_result plan;
 	memset(&plan, 0, sizeof(plan));
 	struct PlanClose {
 		kpac_solv_result *plan;
 		~PlanClose() { kpac_solv_plan_free(plan); }
 	} plan_close = { &plan };
-	if (kpac_solv_plan(pool, &j, &plan) != 0) {
+	if (kpac_solv_plan_jobs(pool, job_rows.data(), job_rows.size(),
+			&plan) != 0) {
 		set_error(reply, reply_cap, "the package set could not be solved");
 		return 0;
 	}

@@ -231,6 +231,15 @@ test_parse_and_peer(void)
 		"apply remove");
 	check(job == KPAC_REQ_JOB_REMOVE && files == 0 && strcmp(name, "hello") == 0,
 		"remove job");
+	const char *two = "PLAN admin\nJOB install btop hello\nFILES 0\n";
+	check(parse_of(two, &op, user, name, &pass, &pass_len, &job, &files) == 0,
+		"two names");
+	check(strcmp(name, "btop hello") == 0 && job == KPAC_REQ_JOB_INSTALL,
+		"two name text");
+	expect_parse("PLAN admin\nJOB install btop  hello\nFILES 0\n", 8,
+		"double space");
+	expect_parse("APPLY admin\nPASS secret\nJOB update a b\nFILES 0\n", 8,
+		"update two names");
 	expect_parse("APPLY admin\nPASS secret\nJOB install *\nFILES 0\n", 8,
 		"install star");
 	expect_parse("APPLY admin\nPASS secret\nJOB install hello\nFILES 65\n", 8,
