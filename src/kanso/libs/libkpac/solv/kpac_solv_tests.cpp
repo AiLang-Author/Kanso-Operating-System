@@ -545,6 +545,30 @@ test_plan(void)
 	kpac_solv_plan_free(&plan);
 	kpac_solv_pool_free(pool);
 
+	/* A package revision sorts after the bare version: 7.1.3-1 after 7.1.3. */
+	kpac_solv_pkg tel_old = { "telegram-desktop", "7.1.3", "user", &need_base, 1 };
+	kpac_solv_pkg tel_rev = { "telegram-desktop", "7.1.3-1", nullptr, &need_base, 1 };
+	pool = open_pool();
+	check(kpac_solv_pool_add_installed(pool, &tel_old, 1) == 0, "telegram installed");
+	check(kpac_solv_pool_add_available(pool, &tel_rev, 1) == 0, "telegram revision");
+	plan_ok(pool, KPAC_SOLV_JOB_UPDATE, "telegram-desktop", &plan,
+		"update telegram revision");
+	expect_steps(&plan, 1, "telegram revision");
+	check(step_at(&plan, 0, KPAC_SOLV_ACT_UPGRADE, "telegram-desktop",
+		"7.1.3-1", "user"), "7.1.3-1 is newer");
+	kpac_solv_plan_free(&plan);
+	kpac_solv_pool_free(pool);
+	pool = open_pool();
+	check(kpac_solv_pool_add_available(pool, &tel_old, 1) == 0, "both bare");
+	check(kpac_solv_pool_add_available(pool, &tel_rev, 1) == 0, "both revision");
+	plan_ok(pool, KPAC_SOLV_JOB_INSTALL, "telegram-desktop", &plan,
+		"install newer telegram");
+	expect_steps(&plan, 1, "install revision");
+	check(step_at(&plan, 0, KPAC_SOLV_ACT_INSTALL, "telegram-desktop",
+		"7.1.3-1", "user"), "install picks 7.1.3-1");
+	kpac_solv_plan_free(&plan);
+	kpac_solv_pool_free(pool);
+
 	/* The new foo needs a library the old one did not. */
 	kpac_solv_dep foo3_deps[2];
 	foo3_deps[0] = need_base;

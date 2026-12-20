@@ -1,8 +1,8 @@
 # Repackage report
 
-Part 3 only. The packages are unsigned, in
-`/home/bob/kanso-kpac-out/repack-2026.4/lib/`. Nothing was signed, published,
-or installed on the dev VM. Part 4 and Part 5 are not done.
+Parts 3 and 4. The packages are unsigned, under
+`/home/bob/kanso-kpac-out/repack-2026.4/`. Nothing was signed, published,
+or installed on the dev VM. Part 5 is not done.
 
 `scripts/kpac-pack-lib.py` built 34 library packages.
 `scripts/kpac-deps-check.sh` on that directory and
@@ -70,10 +70,52 @@ libraries that only those two ship stay bundled for the same reason:
 `libz.so.1`, `libwebp.so.7`, `libsharpyuv.so.0`, and `libtranslation.so`
 are not new packages. `libtranslation.so` is the Kanso translation kit.
 Drumku and rktuner each bundle a larger unstripped copy of that same
-SONAME. Part 4 drops the bundles. The base copy stays.
+SONAME. No library package provides it, so those copies stay. The base
+copy stays too.
 
-## Not done
+## Part 4
 
-The apps still bundle these libraries. Part 4 repacks the apps against
-this set. Part 5 is the signed test-channel run and the rest of this
-report. These packages have not been installed on the dev VM.
+`kpac-solv-tests` orders `7.1.3-1` after `7.1.3` for an update of an
+installed package and for a fresh install when both are available. The
+seven repacked apps use that revision: the old version plus `-1`.
+
+`scripts/kpac-repack-app.py` extracts the phase-1 package, drops every
+bundled file whose name or DT_SONAME a library package provides, and
+drops the Qt plug-ins and `libbglstub.so` by filename. Each remaining
+ELF gets a RUNPATH. A private library that stays in the package is
+`$ORIGIN`. A DT_NEEDED a library package provides is
+`/usr/lib/kanso/lib/<package>/lib`. Shell scripts no longer export
+`LD_LIBRARY_PATH`.
+
+The other 135 phase-1 apps are unchanged, including rktuner.
+
+| Package | Revision | What changed |
+| --- | --- | --- |
+| telegram-desktop | 7.1.3-1 | 58 bundled libraries and plug-ins removed (108M to 68M). Requires Qt 6 base and svg, ffmpeg6, opus, openh264, bglstub, and qt6-imageformats. Private copies kept: ada, fmt, minizip, openal, rnnoise, libudev, libwebp.so.7, libsharpyuv. |
+| libreoffice | 24.8.7.2-1 | 44 bundled libraries and plug-ins removed (261M to 233M). Requires Qt 6 base, X11, brotli, ICU 74, and bglstub. `libswlo.so` and the other `libsw*lo.so` files stay. They are not libswscale. |
+| ardour | 9.11.0-1 | 20 bundled libraries removed, and an unused libmp3lame. Requires X11, ffmpeg6, harfbuzz, opus, and libsamplerate. libavdevice and libpostproc stay in the package and take RUNPATH to ffmpeg6. |
+| namp | 1.0.0-1 | 9 X11 and brotli libraries removed. |
+| kasen | 1.0.1-1 | Bundled opus and libsamplerate removed. |
+| drumku | 1.0.0-1 | Bundled libsamplerate removed. |
+| namku | 1.0.0-1 | Bundled libsamplerate removed. |
+
+Telegram and LibreOffice launchers are still small C programs. BusyBox
+sh drops `LD_LIBRARY_PATH`. Each sets `QT_PLUGIN_PATH` to the library
+packages and `LD_PRELOAD` to
+`/usr/lib/kanso/lib/bglstub/lib/libbglstub.so`. The Haiku platform
+plug-in references BGLView, and only that file defines it. It has no
+SONAME, so the dependency tool does not see it. The same is true of the
+WebP plug-in, which is why Telegram requires `qt6-imageformats` by
+package name. Ardour's `usr/bin/Ardour` script, and its ffmpeg wrappers,
+no longer export `LD_LIBRARY_PATH`. The ports sources for those
+launchers match.
+
+`kpac-deps-check.sh` on the flat set of 176 packages (135 unchanged
+apps, these 7, and the 34 libraries) exited 0. Nothing required is
+missing. No `so:` name is provided by more than one package. The files
+still copied into more than one package are `libxul.so` and the other
+Gecko-only libraries, plus `libstdc++.so.6`, `libgcc_s.so.1`,
+`libz.so.1`, and `libtranslation.so`.
+
+These packages have not been installed on the dev VM. Part 5 is the
+signed test-channel run.
