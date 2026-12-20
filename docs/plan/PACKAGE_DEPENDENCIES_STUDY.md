@@ -1,6 +1,15 @@
 # Study: shared libraries and dependencies in the App Store
 
-Status: design study, 2026-12-20. Decisions marked **Owner** are open.
+Status: design study, 2026-12-20.
+
+**Decided by the owner, 2026-12-20:**
+
+- Libraries install side by side by ABI major.
+- Qt is split along its own module lines.
+- Orphaned libraries are removed automatically.
+- Decision 4 (whether existing ports keep their bundled libraries) is still open.
+
+Brief 1 is `GROK_DEPS_1_BUILD.md`.
 
 ## Why now
 
