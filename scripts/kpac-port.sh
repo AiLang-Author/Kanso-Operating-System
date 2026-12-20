@@ -307,6 +307,11 @@ meta=$work/meta
 	printf 'requires kanso_base >= 2026.4\n'
 } > "$meta"
 
+# Bundles land in usr/lib and stay private. Public provides are only for
+# a library that is not under that directory.
+"$ROOT/scripts/kpac-deps.sh" --stage "$STAGE" --append "$meta" \
+	--private-dir usr/lib --readelf "$TOOL/$TRIPLE-readelf"
+
 kpac=$OUT/$wave/$name-$version-x86_64.kpac
 rm -f "$kpac"
 "$KPAC" create --stage "$STAGE" --meta "$meta" --output "$kpac"

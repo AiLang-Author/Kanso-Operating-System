@@ -339,6 +339,11 @@ function(kanso_package_build)
 		${stage_cmds}
 		COMMAND ${CMAKE_COMMAND} -E copy "${meta}" "${meta_build}"
 		${rsrc_cmd}
+		# After the stage exists. Reads DT_NEEDED and appends provides.
+		# A missing base-provides fails this command, not configure.
+		COMMAND /bin/sh "${CMAKE_SOURCE_DIR}/scripts/kpac-deps.sh"
+			--stage "${stage}"
+			--append "${meta_build}"
 		COMMAND "${kpac_bin}" create
 			--stage "${stage}"
 			--meta "${meta_build}"
