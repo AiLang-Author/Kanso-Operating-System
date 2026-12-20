@@ -1,5 +1,5 @@
 #!/bin/sh
-# On a live USB, put OS Installer on the desktop and open it once.
+# On a live USB or the live ISO, put OS Installer on the desktop and open it once.
 # first_login runs this as the signed-in account. The window asks the
 # root helper to write the disk. An installed system keeps no icon.
 # This script exits 0 either way. first_login stops if a script fails.
@@ -9,7 +9,7 @@ kind=""
 if [ -f /etc/kanso/image-kind ]; then
 	kind=$(cat /etc/kanso/image-kind 2>/dev/null || true)
 fi
-[ "$kind" = usb ] || exit 0
+[ "$kind" = usb ] || [ "$kind" = live ] || exit 0
 
 desk=$(finddir B_DESKTOP_DIRECTORY 2>/dev/null) || desk=
 if [ -n "$desk" ] && command -v copyattr >/dev/null 2>&1; then

@@ -27,16 +27,20 @@ kind=""
 if [ -f /etc/kanso/image-kind ]; then
 	kind=$(cat /etc/kanso/image-kind 2>/dev/null || true)
 fi
-if [ "$kind" = "usb" ] || [ "$kind" = "installed" ]; then
+if [ "$kind" = "usb" ] || [ "$kind" = "installed" ] || [ "$kind" = "live" ]; then
 	# The desktop session is not root. This helper accepts one install
 	# request and runs kanso-install. It forks and returns.
 	if [ -x /usr/bin/Installer ]; then
 		/usr/bin/Installer --helper || echo "kanso-boot: installer helper failed" >/dev/console
 	fi
-	grow=$here/kanso-growroot.sh
-	[ -x "$grow" ] || grow=/usr/lib/kanso/kanso-growroot.sh
-	if [ -x "$grow" ]; then
-		"$grow" || echo "kanso-boot: grow-root failed" >/dev/console
+	# The live root is an overlay on a read-only squashfs. There is
+	# no partition to grow.
+	if [ "$kind" != "live" ]; then
+		grow=$here/kanso-growroot.sh
+		[ -x "$grow" ] || grow=/usr/lib/kanso/kanso-growroot.sh
+		if [ -x "$grow" ]; then
+			"$grow" || echo "kanso-boot: grow-root failed" >/dev/console
+		fi
 	fi
 fi
 

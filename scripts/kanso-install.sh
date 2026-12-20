@@ -1,8 +1,8 @@
 #!/bin/sh
 # Copy the running Kanso system onto a disk the user names.
 # Never run this on the host. The default is --check, which does not write.
-# --apply writes only when /etc/kanso/image-kind is usb or installed, and
-# that check happens before any device is written. A fake device table
+# --apply writes only when /etc/kanso/image-kind is usb, live, or installed,
+# and that check happens before any device is written. A fake device table
 # (KANSO_INSTALL_TABLE) never reads host sysfs and never writes.
 #
 # The OS Installer window calls --list, then --apply. --list prints
@@ -56,6 +56,46 @@ assert_silent() {
 		echo "kanso-install: BIOS config is not silent" >&2
 		exit 1
 	fi
+}
+
+# Whole-disk name for a /dev node or a findmnt source (sda, nvme0n1, sr0).
+disk_of() {
+	base=$(basename "$1")
+	[ -n "$base" ] || return 0
+	if [ -f "/sys/class/block/$base/partition" ]; then
+		base=$(basename "$(dirname "$(readlink -f "/sys/class/block/$base")")")
+	fi
+	printf '%s\n' "$base"
+}
+
+# The running root, and the live disc when this session booted from the ISO.
+# Cached. A pipe would hide the result in a subshell.
+SKIP_DISKS=""
+load_skip_disks() {
+	src=""
+	base=""
+	[ -n "$SKIP_DISKS" ] && return 0
+	SKIP_DISKS=" "
+	src=$(findmnt -n -o SOURCE / 2>/dev/null || awk '$2=="/"{print $1; exit}' /proc/mounts)
+	if [ -n "$src" ]; then
+		base=$(disk_of "$src")
+		[ -n "$base" ] && SKIP_DISKS="$SKIP_DISKS$base "
+	fi
+	if [ -d /run/live/medium ]; then
+		src=$(findmnt -n -o SOURCE /run/live/medium 2>/dev/null || awk '$2=="/run/live/medium"{print $1; exit}' /proc/mounts)
+		if [ -n "$src" ]; then
+			base=$(disk_of "$src")
+			[ -n "$base" ] && SKIP_DISKS="$SKIP_DISKS$base "
+		fi
+	fi
+}
+
+disk_skipped() {
+	load_skip_disks
+	case $SKIP_DISKS in
+		*" $1 "*) return 0 ;;
+	esac
+	return 1
 }
 
 mode=check
@@ -115,12 +155,6 @@ if [ "$mode" = list ]; then
 		done <"$TABLE"
 		exit 0
 	fi
-	root_src=$(findmnt -n -o SOURCE / 2>/dev/null || awk '$2=="/"{print $1; exit}' /proc/mounts)
-	root_base=$(basename "$root_src")
-	boot_disk=$root_base
-	if [ -f "/sys/class/block/$root_base/partition" ]; then
-		boot_disk=$(basename "$(dirname "$(readlink -f "/sys/class/block/$root_base")")")
-	fi
 	for sys in /sys/class/block/*; do
 		[ -d "$sys" ] || continue
 		[ -f "$sys/partition" ] && continue
@@ -128,8 +162,9 @@ if [ "$mode" = list ]; then
 		base=$(basename "$sys")
 		case $base in
 			*[!A-Za-z0-9_-]*) continue ;;
+			loop*) continue ;;
 		esac
-		[ "$base" = "$boot_disk" ] && continue
+		disk_skipped "$base" && continue
 		model=$(cat "$sys/device/model" 2>/dev/null || echo unknown)
 		model=$(printf '%s' "$model" | tr '\n\t' '  ')
 		sectors=$(cat "$sys/size" 2>/dev/null || echo 0)
@@ -149,7 +184,7 @@ if [ "$mode" = "apply" ]; then
 	if [ -f "$ROOT/etc/kanso/image-kind" ]; then
 		kind=$(cat "$ROOT/etc/kanso/image-kind" 2>/dev/null || true)
 	fi
-	if [ "$kind" != "usb" ] && [ "$kind" != "installed" ]; then
+	if [ "$kind" != "usb" ] && [ "$kind" != "live" ] && [ "$kind" != "installed" ]; then
 		echo "kanso-install: refusing to write; image-kind is '${kind:-unset}'" >&2
 		exit 6
 	fi
@@ -208,13 +243,7 @@ else
 	for node in "$sys"/"$base"*; do
 		[ -f "$node/partition" ] && parts=$((parts + 1))
 	done
-	root_src=$(findmnt -n -o SOURCE / 2>/dev/null || awk '$2=="/"{print $1; exit}' /proc/mounts)
-	root_base=$(basename "$root_src")
-	boot_disk=$root_base
-	if [ -f "/sys/class/block/$root_base/partition" ]; then
-		boot_disk=$(basename "$(dirname "$(readlink -f "/sys/class/block/$root_base")")")
-	fi
-	if [ "$base" = "$boot_disk" ]; then
+	if disk_skipped "$base"; then
 		boot=1
 	fi
 fi
@@ -313,14 +342,48 @@ trap cleanup EXIT
 echo "kanso-install: copying the root filesystem"
 # BusyBox cpio can extract an archive, not create one. tar -T stores each
 # path once, so a pruned directory is not walked into.
-cd /
-find . -xdev \
-	\( -path ./proc -o -path ./sys -o -path ./dev -o -path ./tmp \
-	   -o -path ./run -o -path ./mnt \
-	   -o -path ./data/kanso/dev \
-	   -o -path ./var/lib/kanso/grow-root.done \) -prune -o -print \
-	>"$work/files"
-tar -cf - -C / --no-recursion -T "$work/files" | tar -xf - -C "$work/root"
+copy_root() {
+	from=$1
+	(
+		cd "$from"
+		find . -xdev \
+			\( -path ./proc -o -path ./sys -o -path ./dev -o -path ./tmp \
+			   -o -path ./run -o -path ./mnt \
+			   -o -path ./data/kanso/dev \
+			   -o -path ./var/lib/kanso/grow-root.done \) -prune -o -print \
+			>"$work/files"
+	)
+	tar -cf - -C "$from" --no-recursion -T "$work/files" | tar -xf - -C "$work/root"
+}
+if [ "$kind" = live ] && [ -d /run/live/lower/bin ]; then
+	# The merged / is the overlay: RAM dirt and whiteouts. The disc's
+	# squashfs is the clean system. Accounts are copied after it.
+	copy_root /run/live/lower
+	for rel in var/lib/pgsql users data home etc/passwd etc/shadow etc/group etc/gshadow; do
+		[ -e "/$rel" ] || continue
+		rm -rf "$work/root/$rel"
+		mkdir -p "$work/root/$(dirname "$rel")"
+		if [ "$rel" = data ]; then
+			(
+				cd /
+				find ./data -xdev \
+					\( -path ./data/kanso/dev \) -prune -o -print \
+					>"$work/files"
+			)
+			tar -cf - -C / --no-recursion -T "$work/files" | tar -xf - -C "$work/root" || {
+				echo "kanso-install: could not copy /data" >&2
+				exit 1
+			}
+		else
+			tar -cf - -C / "$rel" | tar -xf - -C "$work/root" || {
+				echo "kanso-install: could not copy /$rel" >&2
+				exit 1
+			}
+		fi
+	done
+else
+	copy_root /
+fi
 if [ ! -x "$work/root/bin/sh" ] || [ ! -f "$work/root/etc/kanso/image-kind" ]; then
 	echo "kanso-install: copy failed" >&2
 	exit 1
@@ -332,38 +395,49 @@ printf '%s\n' installed >"$work/root/etc/kanso/image-kind"
 mkdir -p "$work/root/proc" "$work/root/sys" "$work/root/dev" \
 	"$work/root/tmp" "$work/root/run" "$work/root/mnt" "$work/root/boot"
 
-# The running kernel file lives on the ESP of the boot disk.
-src_root=$(findmnt -n -o SOURCE / 2>/dev/null || awk '$2=="/"{print $1; exit}' /proc/mounts)
-src_base=$(basename "$src_root")
-src_disk=$src_base
-if [ -f "/sys/class/block/$src_base/partition" ]; then
-	src_disk=$(basename "$(dirname "$(readlink -f "/sys/class/block/$src_base")")")
-fi
-case $src_disk in
-	nvme*|mmcblk*|loop*) src_sep=p ;;
-	*) src_sep="" ;;
-esac
-src_esp=/dev/${src_disk}${src_sep}2
-# mount_server mounts the boot ESP on its own (for example /media/sda2)
-# and the kernel then refuses a second open. Use the mount that exists.
-src_mnt=""
-if [ -b "$src_esp" ]; then
-	src_mnt=$(awk -v dev="$src_esp" '$1 == dev { print $2; exit }' /proc/mounts)
-fi
-if [ -z "$src_mnt" ] && [ -b "$src_esp" ]; then
-	if mount -o ro "$src_esp" "$work/src-esp"; then
-		src_mnt=$work/src-esp
+mkdir -p "$work/esp/EFI/BOOT"
+if [ "$kind" = live ] && [ -f /run/live/medium/live/bzImage ]; then
+	# The kernel the ISO boots has the live command line and an
+	# initrd= fallback. The installed disk needs the USB command line,
+	# which is the other file on the disc.
+	cp /run/live/medium/live/bzImage "$work/esp/bzImage"
+	cp /run/live/medium/live/bzImage "$work/esp/EFI/BOOT/BOOTX64.EFI"
+	if [ -f /run/live/medium/live/microcode.cpio ]; then
+		cp /run/live/medium/live/microcode.cpio "$work/esp/microcode.cpio"
 	fi
-fi
+else
+	# The running kernel file lives on the ESP of the boot disk.
+	src_root=$(findmnt -n -o SOURCE / 2>/dev/null || awk '$2=="/"{print $1; exit}' /proc/mounts)
+	src_base=$(basename "$src_root")
+	src_disk=$src_base
+	if [ -f "/sys/class/block/$src_base/partition" ]; then
+		src_disk=$(basename "$(dirname "$(readlink -f "/sys/class/block/$src_base")")")
+	fi
+	case $src_disk in
+		nvme*|mmcblk*|loop*) src_sep=p ;;
+		*) src_sep="" ;;
+	esac
+	src_esp=/dev/${src_disk}${src_sep}2
+	# mount_server mounts the boot ESP on its own (for example /media/sda2)
+	# and the kernel then refuses a second open. Use the mount that exists.
+	src_mnt=""
+	if [ -b "$src_esp" ]; then
+		src_mnt=$(awk -v dev="$src_esp" '$1 == dev { print $2; exit }' /proc/mounts)
+	fi
+	if [ -z "$src_mnt" ] && [ -b "$src_esp" ]; then
+		if mount -o ro "$src_esp" "$work/src-esp"; then
+			src_mnt=$work/src-esp
+		fi
+	fi
 
-if [ -n "$src_mnt" ] && [ -f "$src_mnt/bzImage" ]; then
-	cp "$src_mnt/bzImage" "$work/esp/bzImage"
-	mkdir -p "$work/esp/EFI/BOOT"
-	# UEFI loads this file itself. It is the kernel, not a bootloader.
-	cp "$src_mnt/bzImage" "$work/esp/EFI/BOOT/BOOTX64.EFI"
-fi
-if [ -n "$src_mnt" ] && [ -f "$src_mnt/microcode.cpio" ]; then
-	cp "$src_mnt/microcode.cpio" "$work/esp/microcode.cpio"
+	if [ -n "$src_mnt" ] && [ -f "$src_mnt/bzImage" ]; then
+		cp "$src_mnt/bzImage" "$work/esp/bzImage"
+		# UEFI loads this file itself. It is the kernel, not a bootloader.
+		cp "$src_mnt/bzImage" "$work/esp/EFI/BOOT/BOOTX64.EFI"
+	fi
+	if [ -n "$src_mnt" ] && [ -f "$src_mnt/microcode.cpio" ]; then
+		cp "$src_mnt/microcode.cpio" "$work/esp/microcode.cpio"
+	fi
 fi
 if [ ! -f "$work/esp/EFI/BOOT/BOOTX64.EFI" ]; then
 	echo "kanso-install: the boot disk has no kernel to copy" >&2

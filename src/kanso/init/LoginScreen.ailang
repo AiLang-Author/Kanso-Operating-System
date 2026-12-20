@@ -128,6 +128,7 @@ FixedPool.Login {
     "lock": Initialize=0, CanChange=True
     "owner": Initialize=0, CanChange=True
     "settle": Initialize=0, CanChange=True
+    "live": Initialize=0, CanChange=True
 }
 
 Function.Login_Quiet {
@@ -771,6 +772,34 @@ Function.Login_Host {
     }
 }
 
+// image-kind "live" is the CD session. The status line says so once.
+Function.Login_Live {
+    Body: {
+        Login.live = 0
+        buf = Allocate(8)
+        MemorySet(buf, 0, 8)
+        fd = SystemCall(2, "/etc/kanso/image-kind", 0, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: {
+            Deallocate(buf, 8)
+            ReturnValue(0)
+        }
+        n = SystemCall(0, fd, buf, 7)
+        SystemCall(3, fd, 0, 0)
+        IfCondition LessThan(n, 4) ThenBlock: {
+            Deallocate(buf, 8)
+            ReturnValue(0)
+        }
+        ok = 1
+        IfCondition NotEqual(RDMEM_8(buf, 0), 108) ThenBlock: { ok = 0 }
+        IfCondition NotEqual(RDMEM_8(buf, 1), 105) ThenBlock: { ok = 0 }
+        IfCondition NotEqual(RDMEM_8(buf, 2), 118) ThenBlock: { ok = 0 }
+        IfCondition NotEqual(RDMEM_8(buf, 3), 101) ThenBlock: { ok = 0 }
+        Deallocate(buf, 8)
+        Login.live = ok
+        ReturnValue(ok)
+    }
+}
+
 Function.Login_Blit {
     Input: surf: Integer
     Input: x: Integer
@@ -906,20 +935,36 @@ Function.Login_Draw {
         Draw_Pix_FillRect(Login.glass, sx, Login.b_y, Login.b_w, Login.b_h, sfill)
         word = Login_ButtonWord()
         Login_Label(word, sx, Login.b_y, Login.b_w, Login.b_h, Login.c_on)
-        dot = UIScale_Val(8)
-        gapd = UIScale_Val(8)
-        tw = 0
-        IfCondition EqualTo(Login.font_on, 1) ThenBlock: {
-            tw = VInst_MeasureWidth(Login.inst, "Ready", 5)
+        IfCondition EqualTo(Login.live, 1) ThenBlock: {
+            live_msg = "Live session: changes are lost at shutdown. Use the Installer to install Kanso."
+            tw = 0
+            IfCondition EqualTo(Login.font_on, 1) ThenBlock: {
+                tw = VInst_MeasureWidth(Login.inst, live_msg, 79)
+            }
+            gx2 = Divide(Subtract(Login.sw, tw), 2)
+            IfCondition LessThan(gx2, 8) ThenBlock: { gx2 = 8 }
+            IfCondition EqualTo(Login.font_on, 1) ThenBlock: {
+                ty = Add(Login.st_y, Divide(Subtract(Login.st_h, Login.font_px), 2))
+                FontState.draw_color = Login.c_text
+                VInst_DrawString(Login.inst, Login.glass, live_msg, 79, gx2, ty)
+            }
         }
-        gw = Add(dot, Add(gapd, tw))
-        gx2 = Divide(Subtract(Login.sw, gw), 2)
-        dy = Add(Login.st_y, Divide(Subtract(Login.st_h, dot), 2))
-        Draw_Pix_FillRect(Login.glass, gx2, dy, dot, dot, Login.c_accent)
-        IfCondition EqualTo(Login.font_on, 1) ThenBlock: {
-            ty = Add(Login.st_y, Divide(Subtract(Login.st_h, Login.font_px), 2))
-            FontState.draw_color = Login.c_text
-            VInst_DrawString(Login.inst, Login.glass, "Ready", 5, Add(gx2, Add(dot, gapd)), ty)
+        IfCondition EqualTo(Login.live, 0) ThenBlock: {
+            dot = UIScale_Val(8)
+            gapd = UIScale_Val(8)
+            tw = 0
+            IfCondition EqualTo(Login.font_on, 1) ThenBlock: {
+                tw = VInst_MeasureWidth(Login.inst, "Ready", 5)
+            }
+            gw = Add(dot, Add(gapd, tw))
+            gx2 = Divide(Subtract(Login.sw, gw), 2)
+            dy = Add(Login.st_y, Divide(Subtract(Login.st_h, dot), 2))
+            Draw_Pix_FillRect(Login.glass, gx2, dy, dot, dot, Login.c_accent)
+            IfCondition EqualTo(Login.font_on, 1) ThenBlock: {
+                ty = Add(Login.st_y, Divide(Subtract(Login.st_h, Login.font_px), 2))
+                FontState.draw_color = Login.c_text
+                VInst_DrawString(Login.inst, Login.glass, "Ready", 5, Add(gx2, Add(dot, gapd)), ty)
+            }
         }
         iy = Add(Login.bar_y, Divide(Subtract(Login.bar_h, Login.icon), 2))
         padx = UIScale_Val(40)
@@ -1413,6 +1458,7 @@ SubRoutine.Main {
     Login.cache_n = 0
     Login_LoadArt()
     Login_Host()
+    Login_Live()
     Login_NoteSeed()
     IfCondition EqualTo(Login.word, 0) ThenBlock: {
         Login_Mark("kanso-login: no art\n")

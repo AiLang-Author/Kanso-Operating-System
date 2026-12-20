@@ -325,7 +325,7 @@ InstallerWindow::InstallerWindow()
 	if (fKind == "installed") {
 		lead = "This computer is already installed. "
 			"You can copy it onto another disk. That disk is erased.";
-	} else if (fKind != "usb") {
+	} else if (fKind != "usb" && fKind != "live") {
 		lead = "OS Installer runs from a Kanso USB stick "
 			"or from an installed Kanso system.";
 	}
@@ -344,7 +344,7 @@ InstallerWindow::InstallerWindow()
 	fList->SetSelectionMessage(new BMessage(kMsgSelect));
 	fList->SetTarget(this);
 	fInstall->SetEnabled(false);
-	if (fKind != "usb" && fKind != "installed") {
+	if (fKind != "usb" && fKind != "live" && fKind != "installed") {
 		fScan->SetEnabled(false);
 		return;
 	}

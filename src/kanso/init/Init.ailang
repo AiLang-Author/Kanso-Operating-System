@@ -128,7 +128,18 @@ Function.Init_MountAll {
         Rk_Mkdir("/dev/input")
         Init_Mount("tmpfs", "/dev/shm", "tmpfs")
         Init_Mount("devpts", "/dev/pts", "devpts")
+        // The live initramfs parked the disc, the squashfs, and the
+        // overlay upper on /run/live. A tmpfs on /run would hide them,
+        // and the installer copies from /run/live/lower. MS_MOVE is 8192.
+        // A normal boot has no such mount, and the move fails quietly.
+        Rk_Mkdir("/mnt")
+        Rk_Mkdir("/mnt/kanso-live")
+        held = SystemCall(RkSys.SYS_MOUNT, "/run/live", "/mnt/kanso-live", 0, 8192, 0)
         Init_Mount("tmpfs", "/run", "tmpfs")
+        IfCondition GreaterEqual(held, 0) ThenBlock: {
+            Rk_Mkdir("/run/live")
+            SystemCall(RkSys.SYS_MOUNT, "/mnt/kanso-live", "/run/live", 0, 8192, 0)
+        }
         SystemCall(RkSys.SYS_SYMLINK, "/proc/self/fd", "/dev/fd", 0)
         Rk_Mkdir("/run/postgresql")
         Rk_Mkdir("/var")
