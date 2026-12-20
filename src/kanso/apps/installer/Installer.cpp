@@ -3,6 +3,10 @@
  * and asks for confirmation. A desktop click is the signed-in account,
  * so the write goes through the root helper (Installer --helper), which
  * runs kanso-install. Boot starts that helper.
+ *
+ * kanso-growroot is this binary under another name. It asks the same
+ * helper to run kanso-growroot.sh --again, which grows the root partition
+ * and its filesystem into the free space after it. Nothing is removed.
  */
 
 #include <Alert.h>
@@ -41,6 +45,9 @@ static const uint32 kMsgSelect = 'selc';
 static const uint32 kMsgInstall = 'inst';
 static const uint32 kMsgLine = 'line';
 static const uint32 kMsgDone = 'done';
+
+
+static const char kGrowBin[] = "/usr/lib/kanso/kanso-growroot.sh";
 
 
 static const char*
@@ -573,30 +580,11 @@ ReadLine(int fd, std::string* line)
 }
 
 
+// Runs PATH ARG [DEVICE] with its output sent to CONN, then the status
+// line. A DEVICE is also the kanso-install confirmation.
 static int
-Serve(int conn)
+StreamChild(int conn, const char* path, const char* arg, const char* device)
 {
-	struct ucred cred;
-	socklen_t credLen = sizeof(cred);
-	if (getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &cred, &credLen) != 0
-		|| (cred.uid != 0 && cred.uid < 1000)) {
-		const char* note = "kanso-install: refused\n\x1eSTATUS 1\n";
-		WriteAll(conn, note, std::strlen(note));
-		return 1;
-	}
-	std::string request;
-	if (!ReadLine(conn, &request) || request.compare(0, 6, "APPLY ") != 0) {
-		const char* note = "kanso-install: bad request\n\x1eSTATUS 7\n";
-		WriteAll(conn, note, std::strlen(note));
-		return 7;
-	}
-	std::string device = request.substr(6);
-	if (!DeviceNameOk(device.c_str())) {
-		const char* note = "kanso-install: bad device\n\x1eSTATUS 4\n";
-		WriteAll(conn, note, std::strlen(note));
-		return 4;
-	}
-
 	int fds[2];
 	if (pipe(fds) != 0)
 		return 1;
@@ -611,9 +599,12 @@ Serve(int conn)
 		dup2(fds[1], 2);
 		close(fds[0]);
 		close(fds[1]);
-		setenv("KANSO_INSTALL_CONFIRM", device.c_str(), 1);
-		execl(InstallBin(), "kanso-install", "--apply", device.c_str(),
-			static_cast<char*>(nullptr));
+		if (device != nullptr) {
+			setenv("KANSO_INSTALL_CONFIRM", device, 1);
+			execl(path, path, arg, device, static_cast<char*>(nullptr));
+		} else {
+			execl(path, path, arg, static_cast<char*>(nullptr));
+		}
 		_exit(127);
 	}
 	close(fds[1]);
@@ -637,6 +628,94 @@ Serve(int conn)
 	char tail[64];
 	std::snprintf(tail, sizeof(tail), "\n\x1eSTATUS %d\n", status);
 	WriteAll(conn, tail, std::strlen(tail));
+	return status;
+}
+
+
+static int
+Refuse(int conn, const char* note, int status)
+{
+	WriteAll(conn, note, std::strlen(note));
+	return status;
+}
+
+
+// APPLY /dev/NAME installs to that disk. GROWROOT grows the root
+// partition into the free space after it.
+static int
+Serve(int conn)
+{
+	struct ucred cred;
+	socklen_t credLen = sizeof(cred);
+	if (getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &cred, &credLen) != 0
+		|| (cred.uid != 0 && cred.uid < 1000))
+		return Refuse(conn, "kanso-install: refused\n\x1eSTATUS 1\n", 1);
+	std::string request;
+	if (!ReadLine(conn, &request))
+		return Refuse(conn, "kanso-install: bad request\n\x1eSTATUS 7\n", 7);
+	if (request == "GROWROOT")
+		return StreamChild(conn, kGrowBin, "--again", nullptr);
+	if (request.compare(0, 6, "APPLY ") != 0)
+		return Refuse(conn, "kanso-install: bad request\n\x1eSTATUS 7\n", 7);
+	std::string device = request.substr(6);
+	if (!DeviceNameOk(device.c_str()))
+		return Refuse(conn, "kanso-install: bad device\n\x1eSTATUS 4\n", 4);
+	return StreamChild(conn, InstallBin(), "--apply", device.c_str());
+}
+
+
+// kanso-growroot: root runs the script itself; an account asks the helper.
+// The helper's output goes to stdout. Returns the script's status.
+static int
+GrowRootMain()
+{
+	if (geteuid() == 0) {
+		execl(kGrowBin, kGrowBin, "--again", static_cast<char*>(nullptr));
+		std::perror(kGrowBin);
+		return 127;
+	}
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	sockaddr_un address;
+	std::memset(&address, 0, sizeof(address));
+	address.sun_family = AF_UNIX;
+	std::memcpy(address.sun_path + 1, kSockName, sizeof(kSockName) - 1);
+	socklen_t length = static_cast<socklen_t>(
+		offsetof(sockaddr_un, sun_path) + sizeof(kSockName));
+	if (fd < 0 || connect(fd, reinterpret_cast<sockaddr*>(&address),
+			length) != 0) {
+		std::fprintf(stderr, "kanso-growroot: the install service is not "
+			"running (it runs on USB and installed systems)\n");
+		return 1;
+	}
+	const char request[] = "GROWROOT\n";
+	if (!WriteAll(fd, request, sizeof(request) - 1)) {
+		std::fprintf(stderr, "kanso-growroot: the install service did not "
+			"answer\n");
+		close(fd);
+		return 1;
+	}
+	shutdown(fd, SHUT_WR);
+	int status = 1;
+	std::string pending;
+	char buf[512];
+	for (;;) {
+		ssize_t got = recv(fd, buf, sizeof(buf), 0);
+		if (got < 0 && errno == EINTR)
+			continue;
+		if (got <= 0)
+			break;
+		pending.append(buf, static_cast<size_t>(got));
+		size_t nl;
+		while ((nl = pending.find('\n')) != std::string::npos) {
+			std::string line = pending.substr(0, nl);
+			pending.erase(0, nl + 1);
+			if (line.compare(0, 8, "\x1eSTATUS ") == 0)
+				status = std::atoi(line.c_str() + 8);
+			else if (!line.empty())
+				std::printf("%s\n", line.c_str());
+		}
+	}
+	close(fd);
 	return status;
 }
 
@@ -698,6 +777,11 @@ main(int argc, char** argv)
 {
 	if (argc > 1 && std::strcmp(argv[1], "--helper") == 0)
 		return HelperMain();
+	const char* base = std::strrchr(argv[0], '/');
+	base = base != nullptr ? base + 1 : argv[0];
+	if (std::strcmp(base, "kanso-growroot") == 0
+		|| (argc > 1 && std::strcmp(argv[1], "--grow-root") == 0))
+		return GrowRootMain();
 	InstallerApp app;
 	app.Run();
 	return 0;

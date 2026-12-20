@@ -202,6 +202,10 @@ for f in "$(dirname "$0")"/../src/kanso/data/first_login/*.sh; do
 	put "$f" "/usr/lib/kanso/first_login/${f##*/}"
 done
 
+# kanso-growroot is the Installer under another name (its root helper).
+if [ -f "$DEST/usr/bin/Installer" ]; then
+	ln -sfn Installer "$DEST/usr/bin/kanso-growroot"
+fi
 put "$BUILD/kanso-init" /sbin/init
 put "$BUILD/kanso-svc" /usr/sbin/kanso-svc
 put "$BUILD/kanso-screen" /usr/lib/kanso/kanso-screen

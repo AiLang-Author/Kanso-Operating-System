@@ -11,7 +11,9 @@ log() {
 	mkdir -p /var/log
 	echo "$*" >>/var/log/kanso-grow.txt
 }
-if [ -f "$stamp" ]; then
+# Boot runs it once. --again (kanso-growroot, after the disk changed or a
+# first try was skipped) checks the layout again whatever the stamp says.
+if [ -f "$stamp" ] && [ "${1:-}" != --again ]; then
 	log "grow-root: already done"
 	exit 0
 fi
