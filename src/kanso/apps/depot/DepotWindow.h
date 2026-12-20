@@ -6,7 +6,9 @@
 #include <Window.h>
 
 #include <atomic>
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -54,6 +56,8 @@ private:
 			void				ShowSelected();
 			void				ShowHeading();
 			void				MarkTier();
+			void				LoadPrograms();
+			BBitmap*			IconFor(const std::string& name, bool large);
 			void				SetDetailVisible(bool on);
 			int					CategoryCount(const std::string& category) const;
 			bool				CategoryHoldsCli(const std::string& category) const;
@@ -90,6 +94,11 @@ private:
 			BScrollView*		fDescriptionScroll;
 			BView*				fIconView;
 			BBitmap*			fIcon;
+			bool				fProgramsLoaded;
+			std::map<std::string, std::string> fPrograms;
+			std::map<std::string, BBitmap*> fMiniIcons;
+			std::map<std::string, BBitmap*> fLargeIcons;
+			std::set<std::string> fNoIcon;
 
 			DepotCatalog		fCatalog;
 			std::vector<InstalledPackage> fInstalled;

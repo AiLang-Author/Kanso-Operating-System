@@ -11,8 +11,12 @@
 #include <Button.h>
 #include <ColumnListView.h>
 #include <ColumnTypes.h>
+#include <Directory.h>
+#include <Entry.h>
 #include <FindDirectory.h>
 #include <LayoutBuilder.h>
+#include <Node.h>
+#include <NodeInfo.h>
 #include <ListItem.h>
 #include <ListView.h>
 #include <MenuField.h>
@@ -129,8 +133,15 @@ public:
 	{
 		SetLowColor(ViewColor());
 		FillRect(updateRect, B_SOLID_LOW);
-		if (fBitmap != nullptr)
-			DrawBitmap(fBitmap, BPoint(8, 8));
+		if (fBitmap == nullptr)
+			return;
+		BRect bounds = fBitmap->Bounds();
+		int width = bounds.IntegerWidth() + 1;
+		int height = bounds.IntegerHeight() + 1;
+		BRect frame = Bounds();
+		int x = ((frame.IntegerWidth() + 1) - width) / 2;
+		int y = ((frame.IntegerHeight() + 1) - height) / 2;
+		DrawBitmap(fBitmap, BPoint(x, y));
 	}
 
 private:
@@ -181,6 +192,67 @@ MakeGenericIcon()
 			}
 			pixel[3] = 255;
 		}
+	}
+	return bitmap;
+}
+
+std::string
+FoldName(const std::string& text)
+{
+	std::string out = text;
+	for (size_t i = 0; i < out.size(); i++) {
+		if (out[i] >= 'A' && out[i] <= 'Z')
+			out[i] = out[i] - 'A' + 'a';
+	}
+	return out;
+}
+
+void
+RememberProgram(std::map<std::string, std::string>* paths,
+	const std::string& key, const std::string& path)
+{
+	if (key.empty() || path.empty())
+		return;
+	if (paths->find(key) == paths->end())
+		(*paths)[key] = path;
+}
+
+std::string
+ProgramPath(const std::map<std::string, std::string>& paths,
+	const std::string& package)
+{
+	std::string key = FoldName(package);
+	std::map<std::string, std::string>::const_iterator found = paths.find(key);
+	if (found != paths.end())
+		return found->second;
+	// Package kanso2048 is the program /usr/bin/2048.
+	if (key.size() > 5 && key.compare(0, 5, "kanso") == 0) {
+		std::string rest = key.substr(5);
+		if (!rest.empty() && rest[0] == '-')
+			rest.erase(0, 1);
+		found = paths.find(rest);
+		if (found != paths.end())
+			return found->second;
+	}
+	return std::string();
+}
+
+BBitmap*
+LoadProgramIcon(const std::string& path, int size)
+{
+	if (path.empty() || size < 1)
+		return nullptr;
+	BBitmap* bitmap = new BBitmap(BRect(0, 0, size - 1, size - 1), B_RGBA32);
+	if (bitmap->InitCheck() != B_OK) {
+		delete bitmap;
+		return nullptr;
+	}
+	BNode node(path.c_str());
+	BNodeInfo info(&node);
+	icon_size which = size >= 32 ? B_LARGE_ICON : B_MINI_ICON;
+	if (info.InitCheck() != B_OK || info.GetIcon(bitmap, which) != B_OK) {
+		delete bitmap;
+		return nullptr;
 	}
 	return bitmap;
 }
@@ -531,6 +603,7 @@ DepotWindow::DepotWindow()
 	fDescriptionScroll(nullptr),
 	fIconView(nullptr),
 	fIcon(nullptr),
+	fProgramsLoaded(false),
 	fFactNet(-1),
 	fFactSigned(0),
 	fBusy(false),
@@ -663,6 +736,12 @@ DepotWindow::~DepotWindow()
 {
 	if (fPackages != nullptr)
 		fPackages->Clear();
+	for (std::map<std::string, BBitmap*>::iterator it = fMiniIcons.begin();
+			it != fMiniIcons.end(); ++it)
+		delete it->second;
+	for (std::map<std::string, BBitmap*>::iterator it = fLargeIcons.begin();
+			it != fLargeIcons.end(); ++it)
+		delete it->second;
 	delete fIcon;
 	fIcon = nullptr;
 }
@@ -819,6 +898,72 @@ DepotWindow::MarkTier()
 }
 
 void
+DepotWindow::LoadPrograms()
+{
+	if (fProgramsLoaded)
+		return;
+	fProgramsLoaded = true;
+	BDirectory dir("/usr/bin");
+	if (dir.InitCheck() == B_OK) {
+		BEntry entry;
+		while (dir.GetNextEntry(&entry) == B_OK) {
+			if (entry.IsDirectory())
+				continue;
+			BPath path;
+			if (entry.GetPath(&path) != B_OK || path.Leaf() == nullptr)
+				continue;
+			RememberProgram(&fPrograms, FoldName(path.Leaf()), path.Path());
+		}
+	}
+	FILE* tab = fopen("/usr/share/kanso/deskbar/applications.tab", "r");
+	if (tab == nullptr)
+		return;
+	char line[512];
+	while (fgets(line, (int)sizeof(line), tab) != nullptr) {
+		char* first = strchr(line, '\t');
+		if (first == nullptr)
+			continue;
+		char* second = strchr(first + 1, '\t');
+		if (second == nullptr)
+			continue;
+		*second = '\0';
+		std::string name = first + 1;
+		std::string path = second + 1;
+		while (!path.empty()
+			&& (path[path.size() - 1] == '\n' || path[path.size() - 1] == '\r'))
+			path.erase(path.size() - 1);
+		RememberProgram(&fPrograms, FoldName(name), path);
+		size_t slash = path.rfind('/');
+		std::string base = slash == std::string::npos
+			? path : path.substr(slash + 1);
+		RememberProgram(&fPrograms, FoldName(base), path);
+	}
+	fclose(tab);
+}
+
+BBitmap*
+DepotWindow::IconFor(const std::string& name, bool large)
+{
+	LoadPrograms();
+	if (fNoIcon.find(name) != fNoIcon.end())
+		return fIcon;
+	std::map<std::string, BBitmap*>& cache = large ? fLargeIcons : fMiniIcons;
+	std::map<std::string, BBitmap*>::iterator have = cache.find(name);
+	if (have != cache.end() && have->second != nullptr)
+		return have->second;
+	BBitmap* bitmap = LoadProgramIcon(ProgramPath(fPrograms, name),
+		large ? 32 : 16);
+	if (bitmap == nullptr) {
+		// A missing mini icon means the program has no icon at all.
+		if (!large)
+			fNoIcon.insert(name);
+		return fIcon;
+	}
+	cache[name] = bitmap;
+	return bitmap;
+}
+
+void
 DepotWindow::SetDetailVisible(bool on)
 {
 	BView* views[] = {
@@ -962,10 +1107,10 @@ DepotWindow::Refill()
 			continue;
 		if (!PackageShown(pkg, fCategory, query, fTier))
 			continue;
-		AddPackageRow(fPackages, pkg, fIcon);
+		AddPackageRow(fPackages, pkg, IconFor(pkg.name, false));
 	}
 	if (fHaveOpened && PackageShown(fOpened, fCategory, query, fTier))
-		AddPackageRow(fPackages, fOpened, fIcon);
+		AddPackageRow(fPackages, fOpened, IconFor(fOpened.name, false));
 	bool wantInstalled = fCategory == kCategoryInstalled;
 	bool wantCli = CategoryHoldsCli(fCategory);
 	if (wantInstalled || wantCli) {
@@ -983,7 +1128,7 @@ DepotWindow::Refill()
 				continue;
 			if (!QueryMatches(row.name, "", query))
 				continue;
-			AddExtraRow(fPackages, row, fIcon);
+			AddExtraRow(fPackages, row, IconFor(row.name, false));
 		}
 	}
 	if (!keep.empty()) {
@@ -1012,8 +1157,10 @@ DepotWindow::ShowSelected()
 		return;
 	}
 	SetDetailVisible(true);
-	if (fIconView != nullptr)
-		((IconView*)fIconView)->SetBitmap(fIcon);
+	if (fIconView != nullptr) {
+		const std::string& iconName = extra_on ? extra.name : pkg->name;
+		((IconView*)fIconView)->SetBitmap(IconFor(iconName, true));
+	}
 	bool installed = extra_on || (pkg != nullptr && pkg->installed);
 	bool update = pkg != nullptr && IsUpdate(*pkg);
 	bool builtin = pkg != nullptr && PackageBuiltIn(*pkg);
