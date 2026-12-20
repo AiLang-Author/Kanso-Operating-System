@@ -203,9 +203,9 @@ function(kanso_applet)
 		message(FATAL_ERROR
 			"kanso_applet(${ARG_PACKAGE}): section must be one of: ${sections}")
 	endif()
-	if(ARG_MENU_NAME MATCHES "[ \t\r\n]")
+	if(ARG_MENU_NAME MATCHES "[\t\r\n]")
 		message(FATAL_ERROR
-			"kanso_applet(${ARG_PACKAGE}): MENU_NAME must be a single token")
+			"kanso_applet(${ARG_PACKAGE}): MENU_NAME must be one line")
 	endif()
 	if(ARG_EXEC MATCHES "[\t\r\n]" OR NOT ARG_EXEC MATCHES "^/")
 		message(FATAL_ERROR
@@ -434,9 +434,8 @@ function(kanso_package_program target)
 	if(menu STREQUAL "")
 		set(menu "${ARG_OUTPUT}")
 	endif()
-	# The applet record is one token. A menu name with a space uses the
-	# target name. The installed binary can still contain spaces.
-	if(menu MATCHES "[ \t]")
+	# A tab would split the applet record. A space is a real Deskbar name.
+	if(menu MATCHES "[\t]")
 		set(menu "${target}")
 	endif()
 	if(NOT DEFINED ARG_NAME OR ARG_NAME STREQUAL "")

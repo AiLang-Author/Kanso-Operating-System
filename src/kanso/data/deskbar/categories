@@ -43,6 +43,7 @@ applications TextSearch
 applications ResEdit
 applications Tracker
 applications Screenshot
+applications ScreenRecorder Screen Recorder
 # WebPositive's menu place is Applications. Iceweasel is that entry.
 applications Iceweasel
 # Mail Hound, from Kanso-Ports.
