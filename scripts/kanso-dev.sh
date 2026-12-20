@@ -132,8 +132,12 @@ do_push() {
 	# binary (no ETXTBSY) and the old inode stays valid for running processes.
 	# Owned by root on the guest. The host build user's uid is the first
 	# account's uid there (1000), and that account must not own /usr.
-	(cd "$STAGE" && tar --owner=0 --group=0 --numeric-owner -cf - -T "$CHANGED") | $SSH '
+	# Stage directories are created with the host umask, often 0775.
+	# go-w strips group and other write on every archived member.
+	# The guest mkdir uses 022 so a new directory is 0755 as well.
+	(cd "$STAGE" && tar --owner=0 --group=0 --numeric-owner --mode=go-w -cf - -T "$CHANGED") | $SSH '
 		set -e
+		umask 022
 		d=/.kanso-push; rm -rf $d; mkdir -p $d; tar -xf - -C $d
 		cd $d
 		find . \( -type f -o -type l \) | while IFS= read -r f; do
