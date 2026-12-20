@@ -1,7 +1,8 @@
 # Study: how files and folders look to a user
 
-Status: study only. The owner answers the questions at the end, then this
-becomes Grok briefs.
+Status: decided 2026-12-19. Names: **System**, **Home**, **Shared with
+everyone**. Changes 1 and 2 first, as one brief; 3 and 4 after. Still open:
+whether non-admin accounts see the System icon.
 
 Scope: names, icons and starting points that a user sees in the desktop,
 the file manager, and the Open and Save windows. Out of scope:
