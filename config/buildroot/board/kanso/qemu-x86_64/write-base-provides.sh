@@ -64,8 +64,13 @@ def consider(path):
             continue
         i = line.find("[")
         j = line.find("]", i + 1)
-        if i >= 0 and j > i:
-            sonames.add(line[i + 1:j])
+        if i < 0 or j <= i:
+            continue
+        # A plug-in such as gawk's filefuncs.so has a SONAME that does
+        # not start with lib. A library does. This is not a name list.
+        name = line[i + 1:j]
+        if name.startswith("lib"):
+            sonames.add(name)
 
 for root in roots:
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
