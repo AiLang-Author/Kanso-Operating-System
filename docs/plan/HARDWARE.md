@@ -1,6 +1,11 @@
 # Kanso on a real PC
 
 The USB image is `images/kanso-usb.img` (buildroot output, not in git).
+The live ISO is `images/kanso-live.iso`, in the same directory. It boots from
+CD, DVD, a USB stick, or QEMU, on BIOS and UEFI. The system on the disc is a
+zstd squashfs. A small initramfs finds the disc, mounts that squashfs
+read-only, and layers a tmpfs over it. Writes last until shutdown.
+`/etc/kanso/image-kind` is `live` on the ISO and `usb` on the disk image.
 One kernel and one root filesystem feed both QEMU and the PC. `run-qemu.sh`
 without `--pc` still boots `rootfs.ext4` with `-kernel` and virtio. That
 file keeps the empty root password. The USB image does not. `--usb` on that
@@ -158,7 +163,9 @@ No service row waits on a virtio or QEMU-only device.
 `kanso-install` is not run by boot. It requires a device argument, refuses
 the boot disk, prints model, size, and partition count, and requires the
 device name again (`KANSO_INSTALL_CONFIRM` or stdin). `--apply` checks
-`/etc/kanso/image-kind` is `usb` or `installed` before it writes. A fake
+`/etc/kanso/image-kind` is `usb`, `live`, or `installed` before it writes.
+A live session copies the clean system from the disc's squashfs, then the
+accounts from the running session. A fake
 device table (`KANSO_INSTALL_TABLE`) is for the host tests: it does not
 read sysfs and it does not write. The apply path writes a new GPT with new
 UUIDs, copies the root except the grow stamp, and installs both boot
@@ -177,7 +184,14 @@ BIOS, and the embedded core is what that machine uses.
 Do this yourself. Check the name twice. A stick smaller than the image
 cannot hold it.
 
+Before uploading either file, run the publish gate. It refuses `kanso.dev`
+on a boot command line, an SSH key, a Dropbear host key, and the wrong
+image-kind. An empty root password is a warning until password hashing is
+in the tree, and a failure after that. Do not upload a file the gate rejects.
+
 ```
+scripts/kanso-release-check.sh ~/kanso-br/images/kanso-live.iso
+scripts/kanso-release-check.sh ~/kanso-br/images/kanso-usb.img
 lsblk
 sudo dd if=~/kanso-br/images/kanso-usb.img of=/dev/sdX bs=4M conv=fsync status=progress
 ```

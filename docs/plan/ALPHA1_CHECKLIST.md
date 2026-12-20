@@ -29,7 +29,10 @@ docs sweep, a ship-path review and the open bugs on the PC. Items marked
 6. License files and notices (above). Done: LICENSE and THIRD_PARTY.md
    (8cdcfe0), Kanso-Ports db43a44b8. Still to do: legal-info in the image.
 7. Anyboot image build, plus a gate that fails on `kanso.dev` or an empty
-   root password in the published image.
+   root password in the published image. The gate is
+   `scripts/kanso-release-check.sh`. It also fails on an SSH key or a
+   Dropbear host key. An empty root password stays a warning until
+   password hashing lands, then it fails the gate.
 8. Clean-machine test, then release.
 
 ## Should fix
