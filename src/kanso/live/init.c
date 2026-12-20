@@ -375,6 +375,11 @@ int main(int argc, char **argv)
 
 	must_mkdir("/run");
 	must_mkdir("/run/live");
+	/* MS_MOVE only moves a mount point. This small tmpfs carries the
+	 * disc, the squashfs, and the overlay upper into the new root.
+	 * The writable layer is the separate tmpfs on /run/live/rw. */
+	must_mount("tmpfs", "/run/live", "tmpfs", 0, "mode=755,size=1m",
+		   "mount /run/live");
 	must_mkdir("/run/live/medium");
 	must_mkdir("/run/live/lower");
 	must_mkdir("/run/live/rw");
