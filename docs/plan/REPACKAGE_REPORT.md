@@ -1,8 +1,8 @@
 # Repackage report
 
-Parts 3 and 4. The packages are unsigned, under
+Parts 3, 4, and the Part 5 size table. The packages are unsigned, under
 `/home/bob/kanso-kpac-out/repack-2026.4/`. Nothing was signed, published,
-or installed on the dev VM. Part 5 is not done.
+or installed on the dev VM. The dev VM checks wait on signatures.
 
 `scripts/kpac-pack-lib.py` built 34 library packages.
 `scripts/kpac-deps-check.sh` on that directory and
@@ -117,5 +117,55 @@ still copied into more than one package are `libxul.so` and the other
 Gecko-only libraries, plus `libstdc++.so.6`, `libgcc_s.so.1`,
 `libz.so.1`, and `libtranslation.so`.
 
-These packages have not been installed on the dev VM. Part 5 is the
-signed test-channel run.
+These packages have not been installed on the dev VM.
+
+## Part 5
+
+`kpac-deps-check.sh` on the flat set of 176 packages exited 0 again
+after the final Telegram and LibreOffice requires were added. Nothing
+required is missing. No `so:` name has two providers.
+
+The download sizes below are the unsigned archives. A signature adds
+95 bytes to each file.
+
+| Download | Bytes | MiB |
+| --- | ---: | ---: |
+| Telegram 7.1.3, bundled | 112561583 | 107.3 |
+| Telegram 7.1.3-1 plus the libraries it requires | 113717476 | 108.4 |
+| LibreOffice 24.8.7.2, bundled | 273230500 | 260.6 |
+| LibreOffice 24.8.7.2-1 after Telegram is installed | 243732802 | 232.4 |
+| Telegram and LibreOffice, bundled | 385792083 | 367.9 |
+| Telegram and LibreOffice, shared libraries once | 357450278 | 340.9 |
+| Iceweasel 153.5.1 | 111552708 | 106.4 |
+| Mail Hound 160.0 | 122230439 | 116.6 |
+| All four, before | 619575230 | 590.9 |
+| All four, after | 591233425 | 563.8 |
+
+The four together are 28341805 bytes smaller, 27.0 MiB. Telegram on its
+own is 1155893 bytes larger, because the shared Qt, ICU, and ffmpeg
+packages are bigger than the copies that used to be trimmed into that
+one archive. LibreOffice then adds its own archive plus `libxext-6`
+(32000 bytes). Qt is not downloaded again. Iceweasel and Mail Hound
+are unchanged. `libxul` stays inside each of them.
+
+The dev VM sequence is not run. The helper refuses an unsigned archive,
+and these files are unsigned. Nothing was signed, and nothing was
+published. `scripts/kpac-publish.sh` publishes to channel 2026.4. Do
+not point it at this set. The packages go to 2026.4 only after this
+report has been read.
+
+Sign the 41 new archives (7 apps and 34 libraries) with one prompt:
+
+```
+/home/bob/kanso-wt/main/build/src/kanso/tools/kpac/kpac sign \
+  --key ~/kanso-keys/kanso-packages-2026.key \
+  /home/bob/kanso-kpac-out/repack-2026.4/*.kpac \
+  /home/bob/kanso-kpac-out/repack-2026.4/lib/*.kpac
+```
+
+After they are signed and on the `test` channel, the remaining checks
+are the App Store install of Telegram, LibreOffice without a second
+Qt download, remove Telegram then LibreOffice, the 7.1.3 to 7.1.3-1
+update, one jailed Qt app that cannot write `/usr/lib/kanso/lib`,
+`find / -xdev -uid 1000` outside `/users`, `/data`, `/home`, and
+`/tmp`, and `scripts/kanso-app-smoke.sh` for the repackaged GUI apps.
