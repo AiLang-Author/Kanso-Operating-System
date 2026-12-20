@@ -1,10 +1,12 @@
 #!/bin/sh
 # Check a directory of .kpac files against a base-provides list.
 #
-# usage: kpac-deps-check.sh <base-provides> <dir>
-# Prints requires nobody provides (exit 1 if any), so: names two packages
-# both provide, and the size of each library file copied into more than
-# one package.
+# The directory is the whole set: base, the library packages, and the
+# apps. usage: kpac-deps-check.sh <base-provides> <dir>
+# Prints requires nobody provides, and exits 1 if any. Exits 1 when two
+# library packages provide the same so: name. Also lists other shared
+# so: names, and the size of each library file copied into more than one
+# package.
 set -eu
 
 BASE=${1:?base-provides}
@@ -44,6 +46,7 @@ packages = sorted(
 provides = defaultdict(list)   # name -> [package]
 requires = []                  # (package, name)
 copies = defaultdict(list)     # basename -> [(package, size)]
+kinds = {}                     # package -> lib, cli, or app
 
 def package_of(path):
     base_name = os.path.basename(path)
@@ -60,7 +63,11 @@ for filename in packages:
         print(proc.stderr, file=sys.stderr)
         sys.exit(1)
     pkg = package_of(path)
+    kinds[pkg] = "app"
     for line in proc.stdout.splitlines():
+        if line.startswith("kind\t"):
+            kinds[pkg] = line.split("\t", 1)[1].strip() or "app"
+            continue
         fields = line.split("\t")
         if len(fields) >= 4 and fields[0] in (
                 "provides", "requires", "conflicts", "replaces", "supplements"):
@@ -97,18 +104,29 @@ else:
     print("unprovided: none")
 
 shared = []
+lib_clash = []
 for name, pkgs in sorted(provides.items()):
     if not name.startswith("so:"):
         continue
     uniq = sorted(set(pkgs))
-    if len(uniq) >= 2:
-        shared.append((name, uniq))
+    if len(uniq) < 2:
+        continue
+    shared.append((name, uniq))
+    libs = [pkg for pkg in uniq if kinds.get(pkg) == "lib"]
+    if len(libs) >= 2:
+        lib_clash.append((name, libs))
 if shared:
     print("provided by more than one package:")
     for name, pkgs in shared:
         print("  %s: %s" % (name, ", ".join(pkgs)))
 else:
     print("provided by more than one package: none")
+if lib_clash:
+    print("provided by more than one library package:")
+    for name, pkgs in lib_clash:
+        print("  %s: %s" % (name, ", ".join(pkgs)))
+else:
+    print("provided by more than one library package: none")
 
 rows = []
 for leaf, items in copies.items():
@@ -126,5 +144,5 @@ else:
     for total, copies_n, leaf, pkgs_n in rows:
         print("  %-12d %8d %6d  %s" % (total, copies_n, pkgs_n, leaf))
 
-sys.exit(1 if missing else 0)
+sys.exit(1 if missing or lib_clash else 0)
 PY

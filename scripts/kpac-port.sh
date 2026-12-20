@@ -188,10 +188,32 @@ for dir in "$STAGE/usr/bin" "$STAGE/bin"; do
 	find "$dir" -maxdepth 1 -type f -perm -0100 -exec chmod 0755 {} \;
 done
 
-# Shared libraries the base image does not already have.
+# Shared libraries the base image does not already have. A library a
+# library package provides is not copied: kpac-deps records the requirement.
+REPO=${KANSO_REPO_PROVIDES:-}
+repo_has() {
+	lib=$1
+	[ -n "$REPO" ] && [ -f "$REPO" ] || return 1
+	awk -v name="$lib" '
+		BEGIN { found = 0 }
+		/^#/ || NF == 0 { next }
+		{
+			n = split($0, f, /[ \t]+/)
+			if (f[1] ~ /^so:/ && f[1] == "so:" name) { found = 1 }
+			if (f[1] == "provides") {
+				for (i = 2; i <= n; i++)
+					if (f[i] == "so:" name) found = 1
+			}
+		}
+		END { exit found ? 0 : 1 }
+	' "$REPO"
+}
 bundled=0
 need_copy() {
 	lib=$1
+	if repo_has "$lib"; then
+		return 1
+	fi
 	for dir in "$IMAGE/lib" "$IMAGE/usr/lib" "$IMAGE/lib64" "$IMAGE/usr/lib64" \
 		"$STAGE/lib" "$STAGE/usr/lib"; do
 		if [ -e "$dir/$lib" ]; then
@@ -308,9 +330,15 @@ meta=$work/meta
 } > "$meta"
 
 # Bundles land in usr/lib and stay private. Public provides are only for
-# a library that is not under that directory.
-"$ROOT/scripts/kpac-deps.sh" --stage "$STAGE" --append "$meta" \
+# a library that is not under that directory. KANSO_REPO_PROVIDES names
+# the libraries a library package already provides, so those are required
+# instead of copied.
+set -- --stage "$STAGE" --append "$meta" \
 	--private-dir usr/lib --readelf "$TOOL/$TRIPLE-readelf"
+if [ -n "$REPO" ]; then
+	set -- "$@" --repo-provides "$REPO"
+fi
+"$ROOT/scripts/kpac-deps.sh" "$@"
 
 kpac=$OUT/$wave/$name-$version-x86_64.kpac
 rm -f "$kpac"

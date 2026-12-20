@@ -1,23 +1,30 @@
 #!/bin/sh
 # One generator for every .kpac producer.
 #
-# Reads each ELF in a stage. A DT_NEEDED name that the base image provides,
-# or that this package itself carries, is not a requirement. The package
-# carries it when a file's DT_SONAME is that name, or a file or symlink
-# is named that (the loader opens the name). Anything left over is an
-# error: phase 1 still bundles those libraries, so a miss means the
-# package would not run.
+# Reads each ELF in a stage. A DT_NEEDED name that the base image provides
+# is not recorded. A name listed in --repo-provides (the library packages)
+# becomes "requires so:<name> >= 0". A name this package itself carries is
+# not a requirement. The package carries it when a file's DT_SONAME is
+# that name, or a file or symlink is named that (the loader opens the
+# name). Anything left over is an error: it is still bundled, so a miss
+# means the package would not run.
 #
-# A shared object is provided only when it is public. Private copies are
-# marked by path: anything under usr/lib/kanso, a --private-dir, or a
-# lib/ directory that is not the public lib, usr/lib, lib64, or usr/lib64.
+# An app must not bundle a library a library package provides. A file
+# outside usr/lib/kanso/lib/<package>/ whose name or DT_SONAME is in
+# --repo-provides is an error.
+#
+# A shared object is provided only when it is public. A DT_SONAME under
+# usr/lib/kanso/lib/<package>/ is public. Every other file under
+# usr/lib/kanso stays private, as does a --private-dir, or a lib/
+# directory that is not the public lib, usr/lib, lib64, or usr/lib64.
 #
 # The container stores an operator and a version on every resolvable.
 # A SONAME has no version of its own, so a require is ">= 0" and a
 # provide is "= 0". The SONAME is the identity.
 #
 # usage: kpac-deps.sh --stage DIR [--base FILE] [--append META]
-#                     [--readelf PATH] [--private-dir REL]...
+#                     [--readelf PATH] [--repo-provides FILE]
+#                     [--private-dir REL]...
 set -eu
 
 STAGE=
@@ -25,6 +32,7 @@ BASE=${KANSO_BASE_PROVIDES:-}
 APPEND=
 READELF=${READELF:-}
 PRIV=
+REPO=${KANSO_REPO_PROVIDES:-}
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -32,9 +40,10 @@ while [ $# -gt 0 ]; do
 	--base) BASE=$2; shift 2 ;;
 	--append) APPEND=$2; shift 2 ;;
 	--readelf) READELF=$2; shift 2 ;;
+	--repo-provides) REPO=$2; shift 2 ;;
 	--private-dir) PRIV="$PRIV $2"; shift 2 ;;
 	-h|--help)
-		sed -n '2,20p' "$0"
+		sed -n '2,27p' "$0"
 		exit 0
 		;;
 	*) echo "kpac-deps: unknown argument $1" >&2; exit 2 ;;
@@ -71,27 +80,60 @@ fi
 	echo "kpac-deps: readelf not found" >&2
 	exit 1
 }
+if [ -n "$REPO" ] && [ ! -f "$REPO" ]; then
+	echo "kpac-deps: --repo-provides is not a file" >&2
+	exit 2
+fi
 
-lines=$(STAGE="$STAGE" BASE="$BASE" READELF="$READELF" PRIV="$PRIV" python3 - << 'PY'
+lines=$(STAGE="$STAGE" BASE="$BASE" READELF="$READELF" PRIV="$PRIV" REPO="$REPO" python3 - << 'PY'
 import os, subprocess, sys
 
 stage = os.environ["STAGE"]
 base_path = os.environ["BASE"]
 readelf = os.environ["READELF"]
 private_dirs = [p.strip("/") for p in os.environ.get("PRIV", "").split() if p.strip()]
+repo_path = os.environ.get("REPO", "")
 public_lib = {"lib", "usr/lib", "lib64", "usr/lib64"}
 
-base = set()
-with open(base_path) as fh:
-    for line in fh:
-        line = line.strip()
-        if line.startswith("so:"):
-            base.add(line[3:])
+def load_so(path, repo_file):
+    # Base lists are "so:<name>" lines. A repo file is that, or the
+    # "provides so:<name> = 0" lines this tool writes. A requires line
+    # is not a library the repo provides.
+    names = set()
+    with open(path) as fh:
+        for line in fh:
+            raw = line.strip()
+            if not raw or raw.startswith("#"):
+                continue
+            parts = raw.replace("\t", " ").split()
+            if not parts:
+                continue
+            tokens = []
+            if parts[0].startswith("so:"):
+                tokens = [parts[0]]
+            elif repo_file and parts[0] == "provides":
+                tokens = parts[1:]
+            for token in tokens:
+                if token.startswith("so:"):
+                    names.add(token[3:])
+    return names
+
+base = load_so(base_path, False)
+repo = load_so(repo_path, True) if repo_path else set()
+
+def is_public_lib(rel):
+    # usr/lib/kanso/lib/<package>/<file...>. The package name is one
+    # component. The shared directory itself is not a library.
+    parts = rel.strip("/").split("/")
+    if len(parts) < 6 or parts[0:4] != ["usr", "lib", "kanso", "lib"]:
+        return False
+    return parts[4] not in ("", ".", "..")
 
 def is_private(rel):
     rel = rel.strip("/")
-    # App modules and per-app trees (ardour, kasen, plugins). A public
-    # library does not live under usr/lib/kanso.
+    if is_public_lib(rel):
+        return False
+    # App modules and per-app trees (ardour, kasen, plugins).
     if rel == "usr/lib/kanso" or rel.startswith("usr/lib/kanso/"):
         return True
     for directory in private_dirs:
@@ -129,13 +171,16 @@ def elf_notes(path):
 
 sonames = {}
 names_here = set()
+entries = []
 elfs = []
 for dirpath, dirnames, filenames in os.walk(stage):
     for name in filenames:
         full = os.path.join(dirpath, name)
+        rel = os.path.relpath(full, stage)
         # A symlink's own name is what the loader opens for DT_NEEDED.
         if os.path.islink(full):
             names_here.add(name)
+            entries.append((rel, name))
             continue
         if not os.path.isfile(full):
             continue
@@ -143,17 +188,47 @@ for dirpath, dirnames, filenames in os.walk(stage):
         if notes is None:
             continue
         needed, soname = notes
-        rel = os.path.relpath(full, stage)
         elfs.append((rel, needed))
         names_here.add(name)
+        entries.append((rel, name))
         if soname:
             sonames.setdefault(soname, []).append(rel)
             names_here.add(soname)
 
+# A copy outside the library-package folder is bundling. The library
+# package is what provides it, so the app records a requirement instead.
+bundled = False
+seen = set()
+if repo:
+    reported = []
+    for soname, paths in sonames.items():
+        if soname not in repo:
+            continue
+        for path in paths:
+            if not is_public_lib(path):
+                reported.append((path, soname))
+    for rel, name in entries:
+        if name in repo and not is_public_lib(rel):
+            reported.append((rel, name))
+    for path, name in reported:
+        key = (path, name)
+        if key in seen:
+            continue
+        seen.add(key)
+        print("kpac-deps: %s bundles %s, which a library package provides"
+              % (path, name), file=sys.stderr)
+        bundled = True
+if bundled:
+    sys.exit(1)
+
+requires = set()
 missing = False
 for rel, needed in elfs:
     for name in needed:
         if name in base or name in names_here:
+            continue
+        if name in repo:
+            requires.add(name)
             continue
         print("kpac-deps: %s needs %s, which is not in the base image or this package"
               % (rel, name), file=sys.stderr)
@@ -161,11 +236,13 @@ for rel, needed in elfs:
 if missing:
     sys.exit(1)
 
-provides = []
+out = []
 for soname, paths in sonames.items():
     if any(not is_private(path) for path in paths):
-        provides.append("provides so:%s = 0" % soname)
-for line in sorted(provides):
+        out.append("provides so:%s = 0" % soname)
+for name in requires:
+    out.append("requires so:%s >= 0" % name)
+for line in sorted(out):
     print(line)
 PY
 ) || exit 1
