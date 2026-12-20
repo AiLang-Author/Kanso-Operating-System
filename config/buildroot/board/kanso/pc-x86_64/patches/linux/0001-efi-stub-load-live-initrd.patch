@@ -1,0 +1,70 @@
+El Torito loads BOOTX64.EFI with empty load options. The stub only
+reads initrd= from those options, not from CONFIG_CMDLINE, so a live
+ISO never gets its initrd. When the options name no initrd, also try
+\\EFI\\BOOT\\initrd. A missing file is the USB and installed disks; that
+stays a normal boot with no initrd and no error line.
+
+--- a/drivers/firmware/efi/libstub/file.c
++++ b/drivers/firmware/efi/libstub/file.c
+@@ -54,7 +54,9 @@
+ 	status = efi_call_proto(volume, open, &fh, fi->filename,
+ 				EFI_FILE_MODE_READ, 0);
+ 	if (status != EFI_SUCCESS) {
+-		efi_err("Failed to open file: %ls\n", fi->filename);
++		/* A missing live initrd is the USB disk. Do not print. */
++		if (status != EFI_NOT_FOUND)
++			efi_err("Failed to open file: %ls\n", fi->filename);
+ 		return status;
+ 	}
+ 
+--- a/drivers/firmware/efi/libstub/efi-stub-helper.c
++++ b/drivers/firmware/efi/libstub/efi-stub-helper.c
+@@ -534,18 +534,45 @@
+ 	return EFI_SUCCESS;
+ }
+ 
++static const efi_char16_t kanso_live_initrd[] = L"initrd=/EFI/BOOT/initrd";
++
+ static
+ efi_status_t efi_load_initrd_cmdline(efi_loaded_image_t *image,
+ 				     struct linux_efi_initrd *initrd,
+ 				     unsigned long soft_limit,
+ 				     unsigned long hard_limit)
+ {
++	efi_status_t status;
++	void *saved_options;
++	u32 saved_size;
++
+ 	if (image == NULL)
+ 		return EFI_UNSUPPORTED;
+ 
+-	return handle_cmdline_files(image, L"initrd=", sizeof(L"initrd=") - 2,
+-				    soft_limit, hard_limit,
+-				    &initrd->base, &initrd->size);
++	status = handle_cmdline_files(image, L"initrd=", sizeof(L"initrd=") - 2,
++				      soft_limit, hard_limit,
++				      &initrd->base, &initrd->size);
++	if (status != EFI_NOT_READY)
++		return status;
++
++	/*
++	 * El Torito firmware loads \EFI\BOOT\BOOTX64.EFI with empty load
++	 * options. This function reads those options, not CONFIG_CMDLINE.
++	 * The live ISO stores one initrd next to the stub. The USB image
++	 * and an installed disk have no such file.
++	 */
++	saved_options = image->load_options;
++	saved_size = image->load_options_size;
++	image->load_options = (void *)kanso_live_initrd;
++	image->load_options_size = sizeof(kanso_live_initrd);
++	status = handle_cmdline_files(image, L"initrd=", sizeof(L"initrd=") - 2,
++				      soft_limit, hard_limit,
++				      &initrd->base, &initrd->size);
++	image->load_options = saved_options;
++	image->load_options_size = saved_size;
++	if (status == EFI_NOT_FOUND)
++		return EFI_NOT_READY;
++	return status;
+ }
+ 
+ /**

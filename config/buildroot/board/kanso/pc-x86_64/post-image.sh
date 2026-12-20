@@ -49,6 +49,13 @@ dbg() {
 dbg 'mkdir /etc/kanso' || true
 dbg 'mkdir /root/.ssh' || true
 
+# The fakeroot hook wrote image-kind=live into both images so the
+# squashfs is a live system. The QEMU ext2 is not a live session.
+EXTREAL=$(readlink -f "$SRC")
+"$DEBUGFS" -w -R 'rm /etc/kanso/image-kind' "$EXTREAL" || true
+
+# The copy still has image-kind=live. debugfs write refuses an existing file.
+dbg 'rm /etc/kanso/image-kind' || true
 printf '%s\n' usb >"$WORK/image-kind"
 dbg "write $WORK/image-kind /etc/kanso/image-kind"
 dbg 'sif /etc/kanso/image-kind mode 0100644'
@@ -265,7 +272,13 @@ rm -f "$BINARIES_DIR/kanso-usb.img"
 
 refuse_block "$BINARIES_DIR/kanso-usb.img"
 [ -f "$BINARIES_DIR/kanso-usb.img" ] || { echo "post-image: genimage produced no image" >&2; exit 1; }
-
-# The 2G copy is inside the disk image now.
-rm -rf "$WORK"
 echo "post-image: wrote $BINARIES_DIR/kanso-usb.img"
+
+# The 2G copy is inside the disk image now. The ISO uses rootfs.squashfs,
+# not this work directory.
+rm -rf "$WORK"
+
+LIVE=$BOARD/live-iso.sh
+[ -x "$LIVE" ] || { echo "post-image: live-iso.sh missing ($LIVE)" >&2; exit 1; }
+BINARIES_DIR="$BINARIES_DIR" HOST_DIR="$HOST_DIR" BUILD_DIR="$BUILD_DIR" \
+	TARGET_DIR="$TARGET_DIR" BASE_DIR="$BASE_DIR" "$LIVE"

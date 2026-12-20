@@ -108,6 +108,14 @@ CONFIG_EFI_PARTITION=y
 CONFIG_MSDOS_PARTITION=y
 CONFIG_BLK_DEV_INITRD=y
 
+# Live ISO. The initramfs mounts the disc, a zstd squashfs, and an overlay.
+# ISO 9660 is already on in the built config; say so here so a fresh
+# arch defconfig does not drop it.
+CONFIG_ISO9660_FS=y
+CONFIG_JOLIET=y
+CONFIG_SQUASHFS=y
+CONFIG_SQUASHFS_ZSTD=y
+
 # PS/2 keyboard and mouse. USB HID is already enabled above.
 CONFIG_SERIO=y
 CONFIG_SERIO_I8042=y
