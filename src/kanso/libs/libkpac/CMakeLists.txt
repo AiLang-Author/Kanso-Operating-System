@@ -24,19 +24,50 @@ target_compile_features(libkpac_vfs PUBLIC cxx_std_17)
 target_compile_options(libkpac_vfs PRIVATE -Wall -Wextra)
 target_link_libraries(libkpac_vfs PUBLIC libkpac pq)
 
-# Stock libsolv. Missing on a host configure is not an error: the direct
-# test links a local static library. Do not include solv/repo_haiku.h.
-find_path(LIBSOLV_INCLUDE_DIR NAMES solv/pool.h)
-find_library(LIBSOLV_LIBRARY NAMES solv)
+# Stock libsolv. The image builds it; a host configure also accepts the
+# Buildroot sysroot. Missing is not an error. Do not include solv/repo_haiku.h.
+set(_kpac_solv_roots)
+if(DEFINED ENV{KANSO_BR})
+	list(APPEND _kpac_solv_roots "$ENV{KANSO_BR}")
+endif()
+if(DEFINED ENV{HOME})
+	list(APPEND _kpac_solv_roots "$ENV{HOME}/kanso-br")
+endif()
+set(_kpac_solv_inc_hints)
+set(_kpac_solv_lib_hints)
+foreach(_root ${_kpac_solv_roots})
+	list(APPEND _kpac_solv_inc_hints
+		"${_root}/host/x86_64-buildroot-linux-gnu/sysroot/usr/include")
+	list(APPEND _kpac_solv_lib_hints
+		"${_root}/host/x86_64-buildroot-linux-gnu/sysroot/usr/lib")
+endforeach()
+find_path(LIBSOLV_INCLUDE_DIR NAMES solv/pool.h HINTS ${_kpac_solv_inc_hints})
+find_library(LIBSOLV_LIBRARY NAMES solv HINTS ${_kpac_solv_lib_hints})
+# libpq-dev's libpq.so may be absent. The runtime soname still links.
+find_library(LIBPQ_LIBRARY NAMES pq)
+if(NOT LIBPQ_LIBRARY)
+	file(GLOB LIBPQ_LIBRARY LIST_DIRECTORIES false
+		/usr/lib/*/libpq.so.5 /usr/lib/libpq.so.5)
+	if(LIBPQ_LIBRARY)
+		list(GET LIBPQ_LIBRARY 0 LIBPQ_LIBRARY)
+	else()
+		set(LIBPQ_LIBRARY pq)
+	endif()
+endif()
 if(LIBSOLV_INCLUDE_DIR AND LIBSOLV_LIBRARY)
-	add_library(libkpac_solv STATIC solv/pool.cpp)
+	add_library(libkpac_solv STATIC solv/pool.cpp solv/plan.cpp)
 	set_target_properties(libkpac_solv PROPERTIES OUTPUT_NAME kpac_solv)
 	target_include_directories(libkpac_solv PUBLIC
 		${CMAKE_CURRENT_SOURCE_DIR}/include
 		${LIBSOLV_INCLUDE_DIR})
 	target_compile_features(libkpac_solv PUBLIC cxx_std_17)
 	target_compile_options(libkpac_solv PRIVATE -Wall -Wextra)
-	target_link_libraries(libkpac_solv PUBLIC ${LIBSOLV_LIBRARY} z pq)
+	target_link_libraries(libkpac_solv PUBLIC ${LIBSOLV_LIBRARY} z ${LIBPQ_LIBRARY})
+	if(KANSO_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
+		add_executable(kpac-solv-tests solv/kpac_solv_tests.cpp)
+		target_link_libraries(kpac-solv-tests PRIVATE libkpac_solv)
+		add_test(NAME kpac_solv COMMAND kpac-solv-tests)
+	endif()
 else()
 	message(STATUS "libsolv not found; libkpac_solv is not built")
 endif()

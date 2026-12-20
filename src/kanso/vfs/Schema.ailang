@@ -250,6 +250,11 @@ Function.VFS_Schema_Bootstrap {
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'system'")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        // user: somebody asked for this name. dependency: another package
+        // needs it, and it leaves when nothing does. Default user so a
+        // database from before this column does not start dropping packages.
+        r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS install_reason TEXT NOT NULL DEFAULT 'user'")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
         r = PG_Query(conn, "UPDATE packages SET kpac_path = hpkg_path WHERE kpac_path IS NULL AND hpkg_path IS NOT NULL")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
 
