@@ -33,6 +33,10 @@ if [ "$kind" = "usb" ] || [ "$kind" = "installed" ] || [ "$kind" = "live" ]; the
 	if [ -x /usr/bin/Installer ]; then
 		/usr/bin/Installer --helper || echo "kanso-boot: installer helper failed" >/dev/console
 	fi
+	# Drive Setup runs as the signed-in user. This helper opens the disks.
+	if [ -x /usr/sbin/kanso-disk ]; then
+		/usr/sbin/kanso-disk --helper || echo "kanso-boot: disk helper failed" >/dev/console
+	fi
 	# The live root is an overlay on a read-only squashfs. There is
 	# no partition to grow.
 	if [ "$kind" != "live" ]; then

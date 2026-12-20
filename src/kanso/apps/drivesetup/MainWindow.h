@@ -64,6 +64,8 @@ private:
 									BString title, BString status);
 
 			void				_ScanDrives();
+			void				_OfferEmptyDisk(bool tellUser);
+			void				_SetupRecommended(BPartition* partition);
 
 			void				_AdaptToSelectedPartition();
 			void				_SetToDiskAndPartition(partition_id diskID,
@@ -122,6 +124,8 @@ private:
 			BMenuItem*			fEjectMenuItem;
 			BMenuItem*			fSurfaceTestMenuItem;
 			BMenuItem*			fRescanMenuItem;
+			BMenuItem*			fSetupMenuItem;
+			bool				fOfferedGuide;
 
 			BMenuItem*			fCreateMenuItem;
 			BMenuItem*			fChangeMenuItem;

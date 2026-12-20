@@ -78,6 +78,12 @@ public:
 
 	int Format(const BlockNode& node, const std::string& pretty,
 		const std::string& label);
+	// The sentence from the last disk-tool failure. Empty when the last
+	// tool finished. Drive Setup shows this instead of a status number.
+	std::string LastFailure() const;
+	// One ext4 partition covering an empty disk. message is what to show.
+	int SetupRecommended(const std::string& path, const std::string& label,
+		std::string* message);
 	int CreateTable(const BlockNode& node, const std::string& pretty);
 	int CreatePartition(const BlockNode& parent, int64_t start, int64_t size,
 		const std::string& partedType, const std::string& name);

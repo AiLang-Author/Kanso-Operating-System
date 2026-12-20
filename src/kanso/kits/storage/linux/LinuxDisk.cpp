@@ -5,8 +5,10 @@
 #include <linux/loop.h>
 
 #include <sys/mount.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 
 #include <sys/syscall.h>
@@ -32,6 +34,7 @@ constexpr int64_t kMiB = 1024 * 1024;
 constexpr int64_t kMinGap = 8 * kMiB;
 
 std::mutex gLock;
+std::string gFailure;
 std::vector<std::string> gFiles;
 int32_t gNextId = 1;
 std::vector<std::pair<std::string, int32_t>> gIds;
@@ -405,12 +408,138 @@ struct ToolResult {
 	std::string err;
 };
 
+void
+Remember(const std::string& text)
+{
+	std::lock_guard<std::mutex> guard(gLock);
+	gFailure = text;
+}
+
+void
+NoteTool(const std::vector<std::string>& args, const ToolResult& result)
+{
+	if (result.status == 0)
+		return;
+	std::string line = FirstLine(result.err);
+	if (line.empty())
+		line = FirstLine(result.out);
+	std::string base = args.empty() ? std::string() : BaseName(args[0]);
+	std::string text;
+	if (base.compare(0, 4, "mkfs") == 0 || base == "mke2fs")
+		text = "Formatting did not finish.";
+	else if (base == "parted")
+		text = "The disk change did not finish.";
+	else
+		text = "The disk tool did not finish.";
+	if (!line.empty())
+		text += " " + line;
+	else
+		text += " The tool did not say why.";
+	Remember(text);
+}
+
+bool
+TouchesDevice(const std::vector<std::string>& args)
+{
+	for (const std::string& arg : args) {
+		if (arg.compare(0, 5, "/dev/") == 0)
+			return true;
+	}
+	return false;
+}
+
+// The desktop session is not root. /usr/sbin/kanso-disk listens on this
+// abstract socket and runs parted and mkfs. One request, two reply lines:
+// a status number, then the sentence to show.
+bool
+DiskHelper(const std::vector<std::string>& lines, int* status, std::string* message)
+{
+	*status = EIO;
+	message->clear();
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		return false;
+	sockaddr_un address;
+	std::memset(&address, 0, sizeof(address));
+	address.sun_family = AF_UNIX;
+	static const char kName[] = "kanso/disk";
+	std::memcpy(address.sun_path + 1, kName, sizeof(kName) - 1);
+	socklen_t length = static_cast<socklen_t>(
+		offsetof(sockaddr_un, sun_path) + sizeof(kName));
+	if (connect(fd, reinterpret_cast<sockaddr*>(&address), length) != 0) {
+		close(fd);
+		return false;
+	}
+	std::string request;
+	for (const std::string& line : lines) {
+		request += line;
+		request += '\n';
+	}
+	size_t left = 0;
+	while (left < request.size()) {
+		ssize_t wrote = write(fd, request.data() + left, request.size() - left);
+		if (wrote < 0) {
+			if (errno == EINTR)
+				continue;
+			close(fd);
+			return false;
+		}
+		left += static_cast<size_t>(wrote);
+	}
+	shutdown(fd, SHUT_WR);
+	std::string reply;
+	char buf[512];
+	for (;;) {
+		ssize_t n = read(fd, buf, sizeof(buf));
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (n == 0)
+			break;
+		if (reply.size() < 8192)
+			reply.append(buf, static_cast<size_t>(n));
+	}
+	close(fd);
+	size_t nl = reply.find('\n');
+	if (nl == std::string::npos)
+		return false;
+	*status = std::atoi(reply.c_str());
+	size_t start = nl + 1;
+	size_t end = reply.find('\n', start);
+	*message = reply.substr(start, end == std::string::npos
+		? std::string::npos : end - start);
+	return true;
+}
+
 ToolResult
 Run(const std::vector<std::string>& args, const char* input = nullptr)
 {
 	ToolResult result;
 	if (args.empty() || args[0].empty()) {
 		result.status = ENOENT;
+		Remember("A disk tool is missing.");
+		return result;
+	}
+	if (geteuid() != 0 && TouchesDevice(args)) {
+		std::vector<std::string> lines;
+		lines.push_back("EXEC " + std::to_string(args.size()));
+		for (const std::string& arg : args)
+			lines.push_back(arg);
+		if (input != nullptr && input[0] != '\0')
+			lines.push_back(std::string("IN ") + FirstLine(input));
+		else
+			lines.push_back("IN -");
+		std::string text;
+		if (!DiskHelper(lines, &result.status, &text)) {
+			result.status = EPERM;
+			text = "This disk could not be changed. The disk helper is not running.";
+		}
+		if (result.status != 0)
+			Remember(text);
+		else
+			Remember("");
 		return result;
 	}
 	int outPipe[2] = {-1, -1};
@@ -528,6 +657,10 @@ Run(const std::vector<std::string>& args, const char* input = nullptr)
 		result.status = WEXITSTATUS(status) == 0 ? 0 : EIO;
 	else
 		result.status = EIO;
+	if (result.status != 0)
+		NoteTool(args, result);
+	else
+		Remember("");
 	return result;
 }
 
@@ -543,11 +676,46 @@ Report(const char* what, const ToolResult& result)
 		fprintf(stderr, "disk: %s: %s\n", what, line.c_str());
 }
 
+void
+TakeProbeField(const std::string& text, int index, std::string* out)
+{
+	if (out == nullptr)
+		return;
+	out->clear();
+	size_t at = 0;
+	for (int i = 0; i < index; i++) {
+		size_t tab = text.find('\t', at);
+		if (tab == std::string::npos)
+			return;
+		at = tab + 1;
+	}
+	size_t tab = text.find('\t', at);
+	*out = text.substr(at, tab == std::string::npos ? std::string::npos : tab - at);
+}
+
 bool
-Probe(const std::string& path, int64_t offset, std::string* type, std::string* label)
+Probe(const std::string& path, int64_t offset, std::string* type, std::string* label,
+	std::string* partLabel, std::string* ptType)
 {
 	type->clear();
 	label->clear();
+	if (partLabel != nullptr)
+		partLabel->clear();
+	if (ptType != nullptr)
+		ptType->clear();
+	if (path.compare(0, 5, "/dev/") == 0 && geteuid() != 0) {
+		std::vector<std::string> lines;
+		lines.push_back("PROBE\t" + path);
+		int status = 0;
+		std::string text;
+		if (!DiskHelper(lines, &status, &text) || status != 0)
+			return false;
+		TakeProbeField(text, 0, type);
+		TakeProbeField(text, 1, label);
+		TakeProbeField(text, 2, partLabel);
+		TakeProbeField(text, 3, ptType);
+		return !type->empty() || (ptType != nullptr && !ptType->empty());
+	}
 	if (!Readable(path))
 		return false;
 	std::string blkid = Tool("blkid");
@@ -573,8 +741,16 @@ Probe(const std::string& path, int64_t offset, std::string* type, std::string* l
 			*type = line.substr(5);
 		else if (line.compare(0, 6, "LABEL=") == 0)
 			*label = line.substr(6);
+		else if (partLabel != nullptr && partLabel->empty()
+			&& (line.compare(0, 10, "PARTLABEL=") == 0
+				|| line.compare(0, 16, "PART_ENTRY_NAME=") == 0))
+			*partLabel = line.substr(line.compare(0, 10, "PARTLABEL=") == 0 ? 10 : 16);
+		else if (ptType != nullptr && ptType->empty()
+			&& (line.compare(0, 7, "PTTYPE=") == 0
+				|| line.compare(0, 18, "PART_ENTRY_SCHEME=") == 0))
+			*ptType = line.substr(line.compare(0, 7, "PTTYPE=") == 0 ? 7 : 18);
 	}
-	return !type->empty();
+	return !type->empty() || (ptType != nullptr && !ptType->empty());
 }
 
 std::vector<std::string>
@@ -662,17 +838,24 @@ ApplyMount(BlockNode* node, const std::vector<MountRow>& mounts)
 void
 ApplyProbe(BlockNode* node)
 {
-	if (!Readable(node->path))
+	if (node->path.compare(0, 5, "/dev/") != 0 && !Readable(node->path))
 		return;
 	int64_t offset = node->isFile ? node->offset : 0;
 	std::string type;
 	std::string label;
-	if (!Probe(node->path, offset, &type, &label))
+	std::string partLabel;
+	std::string ptType;
+	if (!Probe(node->path, offset, &type, &label, &partLabel, &ptType))
 		return;
 	if (node->fsLinux.empty() || node->fsLinux == "swap")
 		node->fsLinux = type;
 	if (node->label.empty())
 		node->label = label;
+	if (node->partName.empty())
+		node->partName = partLabel;
+	if (node->partNumber == 0 && node->tableKind.empty()
+		&& (ptType == "gpt" || ptType == "msdos"))
+		node->tableKind = ptType;
 }
 
 std::vector<std::string>
@@ -1549,8 +1732,28 @@ BlockCatalog::Mount(const BlockNode& node)
 {
 	if (node.mounted)
 		return 0;
-	if (DeniedFs(node.fsLinux))
+	if (geteuid() != 0 && !node.isFile && node.path.compare(0, 5, "/dev/") == 0) {
+		std::vector<std::string> lines;
+		lines.push_back("MOUNT\t" + node.path);
+		int status = 0;
+		std::string text;
+		if (!DiskHelper(lines, &status, &text)) {
+			Remember("This partition could not be mounted. The disk helper is not running.");
+			return EPERM;
+		}
+		if (status != 0) {
+			if (text.empty())
+				text = "This partition could not be mounted.";
+			Remember(text);
+			return status;
+		}
+		Remember("");
+		return 0;
+	}
+	if (DeniedFs(node.fsLinux)) {
+		Remember("This partition has no filesystem that can be mounted.");
 		return EINVAL;
+	}
 	if (WriteProtected(node.path) || UnmountProtected(node.path, node.mountPoint)) {
 		fprintf(stderr, "disk: refused to mount the boot disk %s\n",
 			Canonical(node.path).c_str());
@@ -1662,6 +1865,24 @@ BlockCatalog::Unmount(const BlockNode& node, bool force)
 	}
 	if (point.empty())
 		return EINVAL;
+	if (geteuid() != 0 && !node.isFile && node.path.compare(0, 5, "/dev/") == 0) {
+		std::vector<std::string> lines;
+		lines.push_back("UMOUNT\t" + node.path);
+		int status = 0;
+		std::string text;
+		if (!DiskHelper(lines, &status, &text)) {
+			Remember("This partition could not be unmounted. The disk helper is not running.");
+			return EPERM;
+		}
+		if (status != 0) {
+			if (text.empty())
+				text = "This partition could not be unmounted.";
+			Remember(text);
+			return status;
+		}
+		Remember("");
+		return 0;
+	}
 	if (UnmountProtected(node.path, point)) {
 		fprintf(stderr, "disk: refused to unmount the boot volume %s\n",
 			point.c_str());
@@ -1753,6 +1974,36 @@ BlockCatalog::Format(const BlockNode& node, const std::string& pretty,
 	}
 	if (status != 0)
 		fprintf(stderr, "disk: format %s failed (%d)\n", node.path.c_str(), status);
+	return status;
+}
+
+std::string
+BlockCatalog::LastFailure() const
+{
+	std::lock_guard<std::mutex> guard(gLock);
+	return gFailure;
+}
+
+int
+BlockCatalog::SetupRecommended(const std::string& path, const std::string& label,
+	std::string* message)
+{
+	std::string use = label.empty() ? std::string("Kanso") : label;
+	std::vector<std::string> lines;
+	lines.push_back("SETUP\t" + path + "\t" + use);
+	int status = 0;
+	std::string text;
+	if (!DiskHelper(lines, &status, &text)) {
+		status = EPERM;
+		text = "This disk could not be changed. The disk helper is not running.";
+	}
+	if (text.empty())
+		text = status == 0
+			? "This disk is ready."
+			: "This disk was not changed. The disk helper did not say why.";
+	Remember(status == 0 ? std::string() : text);
+	if (message != nullptr)
+		*message = text;
 	return status;
 }
 

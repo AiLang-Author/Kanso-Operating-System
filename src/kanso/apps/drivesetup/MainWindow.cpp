@@ -78,6 +78,7 @@ enum {
 	MSG_OPEN_DISKPROBE			= 'opdp',
 	MSG_SURFACE_TEST			= 'sfct',
 	MSG_RESCAN					= 'rscn',
+	MSG_SETUP					= 'setu',
 	MSG_REGISTER				= 'regi',
 	MSG_UNREGISTER				= 'unrg',
 	MSG_SAVE					= 'save',
@@ -247,7 +248,8 @@ MainWindow::MainWindow()
 		B_DOCUMENT_WINDOW, B_ASYNCHRONOUS_CONTROLS | B_AUTO_UPDATE_SIZE_LIMITS),
 	fCurrentDisk(NULL),
 	fCurrentPartitionID(-1),
-	fSpaceIDMap()
+	fSpaceIDMap(),
+	fOfferedGuide(false)
 {
 	fMenuBar = new BMenuBar("root menu");
 
@@ -299,6 +301,10 @@ MainWindow::MainWindow()
 	fDiskMenu = new BMenu(B_TRANSLATE("Disk"));
 
 	// fDiskMenu->AddItem(fWipeMenuItem);
+	fSetupMenuItem = new BMenuItem(
+		B_TRANSLATE("Set up as ext4 (recommended)" B_UTF8_ELLIPSIS),
+		new BMessage(MSG_SETUP));
+	fDiskMenu->AddItem(fSetupMenuItem);
 	fDiskInitMenu = new BMenu(B_TRANSLATE("Initialize"));
 	fDiskMenu->AddItem(fDiskInitMenu);
 
@@ -476,6 +482,13 @@ MainWindow::MessageReceived(BMessage* message)
 		case MSG_FORMAT:
 			printf("MSG_FORMAT\n");
 			break;
+
+		case MSG_SETUP: {
+			bool quiet = false;
+			message->FindBool("quiet", &quiet);
+			_OfferEmptyDisk(!quiet);
+			break;
+		}
 
 		case MSG_CREATE:
 			_Create(fCurrentDisk, fCurrentPartitionID);
@@ -1106,6 +1119,84 @@ MainWindow::_WriteDiskImage(BMessenger messenger, BFile source, BFile target,
 
 
 void
+MainWindow::_SetupRecommended(BPartition* partition)
+{
+	if (partition == NULL || !partition->IsDevice()) {
+		_DisplayPartitionError(B_TRANSLATE(
+			"Select the empty disk, then choose Set up as ext4."));
+		return;
+	}
+	if (partition->CountChildren() != 0 || partition->ContainsFileSystem()) {
+		_DisplayPartitionError(B_TRANSLATE(
+			"This disk already has something on it. "
+			"To format a partition, use Partition and choose "
+			"EXT4 File System (recommended)."));
+		return;
+	}
+	BPath path;
+	if (partition->GetPath(&path) != B_OK) {
+		_DisplayPartitionError(B_TRANSLATE(
+			"The disk path could not be read, so nothing was changed."));
+		return;
+	}
+
+	BString ask;
+	ask << "This disk is empty.\n\n"
+		"The recommended setup is one ext4 partition named Kanso. "
+		"ext4 is the filesystem Kanso uses.\n\nSet up ";
+	ask << path.Path();
+	ask << "?";
+	BAlert* alert = new BAlert("setup", ask.String(),
+		B_TRANSLATE("Not now"), B_TRANSLATE("Set up this disk"), NULL,
+		B_WIDTH_FROM_WIDEST, B_INFO_ALERT);
+	alert->SetShortcut(0, B_ESCAPE);
+	if (alert->Go() != 1)
+		return;
+
+	std::string message;
+	int status = kanso::disk::BlockCatalog::Get().SetupRecommended(
+		path.Path(), "Kanso", &message);
+	if (message.empty()) {
+		message = status == 0
+			? "This disk is ready."
+			: "This disk was not changed.";
+	}
+	BAlert* done = new BAlert("setup done", message.c_str(),
+		B_TRANSLATE("OK"), NULL, NULL, B_WIDTH_FROM_WIDEST,
+		status == 0 ? B_INFO_ALERT : B_STOP_ALERT);
+	done->Go();
+	_ScanDrives();
+}
+
+
+void
+MainWindow::_OfferEmptyDisk(bool tellUser)
+{
+	BDiskDeviceRoster roster;
+	BDiskDevice device;
+	roster.RewindDevices();
+	while (roster.GetNextDevice(&device) == B_OK) {
+		if (!device.IsDevice() || device.IsReadOnly() || !device.HasMedia())
+			continue;
+		if (device.IsMounted() || device.CountChildren() != 0)
+			continue;
+		if (device.ContainsFileSystem())
+			continue;
+		_SetupRecommended(&device);
+		return;
+	}
+	if (!tellUser)
+		return;
+	_DisplayPartitionError(B_TRANSLATE(
+		"No empty disk was found. Select a disk with no partitions, "
+		"or format a partition as EXT4 File System (recommended)."));
+}
+
+
+// #pragma mark -
+
+
+void
 MainWindow::_ScanDrives()
 {
 	fSpaceIDMap.Clear();
@@ -1127,6 +1218,12 @@ MainWindow::_ScanDrives()
 	}
 
 	PostMessage(MSG_UPDATE_ZOOM_LIMITS);
+	if (!fOfferedGuide) {
+		fOfferedGuide = true;
+		BMessage setup(MSG_SETUP);
+		setup.AddBool("quiet", true);
+		PostMessage(&setup);
+	}
 }
 
 
@@ -1207,6 +1304,7 @@ MainWindow::_UpdateMenus(BDiskDevice* disk,
 	while (BMenuItem* item = fFormatContextMenuItem->RemoveItem((int32)0))
 		delete item;
 
+	fSetupMenuItem->SetEnabled(false);
 	fCreateMenuItem->SetEnabled(false);
 	fResizeMenuItem->SetEnabled(false);
 	fResizeContextMenuItem->SetEnabled(false);
@@ -1261,6 +1359,12 @@ MainWindow::_UpdateMenus(BDiskDevice* disk,
 		fChangeContextMenuItem->SetEnabled(prepared);
 
 		BPartition* partition = disk->FindDescendant(selectedPartition);
+		if (partition != NULL && partition->IsDevice() && !partition->IsReadOnly()
+			&& partition->Device() != NULL && partition->Device()->HasMedia()
+			&& partition->CountChildren() == 0
+			&& !partition->ContainsFileSystem() && !partition->IsMounted()) {
+			fSetupMenuItem->SetEnabled(true);
+		}
 
 		BDiskSystem diskSystem;
 		fDiskDeviceRoster.RewindDiskSystems();
@@ -1273,6 +1377,10 @@ MainWindow::_UpdateMenus(BDiskDevice* disk,
 			message->AddString("disk system", diskSystem.PrettyName());
 
 			BString label = diskSystem.PrettyName();
+			bool recommended = strcmp(diskSystem.PrettyName(),
+				"EXT4 File System") == 0;
+			if (recommended)
+				label = B_TRANSLATE("EXT4 File System (recommended)");
 			label << B_UTF8_ELLIPSIS;
 			BMenuItem* item = new BMenuItem(label.String(), message);
 
@@ -1285,8 +1393,11 @@ MainWindow::_UpdateMenus(BDiskDevice* disk,
 				// Disk is selected, and DiskSystem is a partition map
 				fDiskInitMenu->AddItem(item);
 			} else if (diskSystem.IsFileSystem()) {
-				// Otherwise a filesystem
-				fFormatMenu->AddItem(item);
+				// ext4 stays at the top. It is the filesystem Kanso uses.
+				if (recommended)
+					fFormatMenu->AddItem(item, 0);
+				else
+					fFormatMenu->AddItem(item);
 
 				// Context menu
 				BMessage* message = new BMessage(MSG_INITIALIZE);
@@ -1402,10 +1513,16 @@ MainWindow::_DisplayPartitionError(BString _message,
 
 	if (error < B_OK) {
 		BString helper = message;
-		const char* errorString
-			= B_TRANSLATE_COMMENT("Error:", "in any error alert");
-		snprintf(message, sizeof(message), "%s\n\n%s %s", helper.String(),
-			errorString, strerror(error));
+		std::string detail = kanso::disk::BlockCatalog::Get().LastFailure();
+		if (!detail.empty()) {
+			snprintf(message, sizeof(message), "%s\n\n%s", helper.String(),
+				detail.c_str());
+		} else {
+			const char* errorString
+				= B_TRANSLATE_COMMENT("Error:", "in any error alert");
+			snprintf(message, sizeof(message), "%s\n\n%s %s", helper.String(),
+				errorString, strerror(error));
+		}
 	}
 
 	BAlert* alert = new BAlert("error", message, B_TRANSLATE("OK"), NULL, NULL,
@@ -1538,6 +1655,14 @@ MainWindow::_Initialize(BDiskDevice* disk, partition_id selectedPartition,
 	if (!partition) {
 		_DisplayPartitionError(B_TRANSLATE("Unable to find the selected "
 			"partition by ID."));
+		return;
+	}
+
+	// An empty disk has nothing to format yet. One ext4 partition is the
+	// setup a person installing Kanso actually wants.
+	if (diskSystemName == "EXT4 File System" && partition->IsDevice()
+		&& partition->CountChildren() == 0 && !partition->ContainsFileSystem()) {
+		_SetupRecommended(partition);
 		return;
 	}
 
