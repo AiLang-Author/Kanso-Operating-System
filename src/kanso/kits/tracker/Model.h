@@ -213,6 +213,9 @@ public:
 	void SniffMimeIfNeeded();
 		// if the filesystem does not support MIME, sets fMimeType using the MIME sniffer;
 		// makes no attempt to write the file's MIME attribute
+	void AdoptGenericType(const char* type);
+		// replace application/octet-stream with a guessed type; a type
+		// already read from the node is left alone
 
 	bool HasLocalizedName() const;
 

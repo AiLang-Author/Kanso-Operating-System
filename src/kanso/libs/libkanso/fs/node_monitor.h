@@ -30,6 +30,9 @@ struct NodeMonitorEvent {
 	std::string from_name;
 	uint32 stat_fields = 0;
 	int32 cause = 0;
+	// Set only for an attribute this process just wrote. Empty means the
+	// event cannot name it, and the message omits "attr".
+	std::string attr;
 	port_id port = -1;
 	uint32 token = 0;
 };
@@ -63,6 +66,15 @@ void testing_set_mounts(const std::vector<NodeMonitorTestMount>& mounts);
 // Drop the override and copy the live mount table into the snapshot
 // without delivering.
 void testing_reset_mounts();
+
+// Tell listeners in this process that it just wrote or removed an
+// attribute. dev and node are the FileTree pair of the file. Listeners
+// on that node with B_WATCH_ATTR are told, and so is a parent folder
+// watched with B_WATCH_CHILDREN and B_WATCH_ATTR (Tracker watches the
+// folder, not each file). cause is B_ATTR_CHANGED or B_ATTR_REMOVED.
+// The caller must not hold gLock or gRpc. Writes by other processes
+// are not notified.
+void note_local_attr(dev_t device, ino_t node, const char* name, int32 cause);
 
 }  // namespace fs
 }  // namespace kanso

@@ -201,9 +201,11 @@ GenerateThumbnailJob::Execute()
 	// write values to attributes
 	bool thumbnailWritten = false;
 	const int32 width = image->Bounds().IntegerWidth() + 1;
-	const size_t written = fFile->WriteAttr("Media:Width", B_INT32_TYPE,
+	// WriteAttr returns the byte count. A negative error must not look
+	// like success when stored in an unsigned size.
+	const ssize_t written = fFile->WriteAttr("Media:Width", B_INT32_TYPE,
 		0, &width, sizeof(int32));
-	if (written == sizeof(int32)) {
+	if (written == (ssize_t)sizeof(int32)) {
 		// first attribute succeeded, write the rest
 		const int32 height = image->Bounds().IntegerHeight() + 1;
 		fFile->WriteAttr("Media:Height", B_INT32_TYPE, 0, &height, sizeof(int32));
@@ -216,17 +218,27 @@ GenerateThumbnailJob::Execute()
 		BBitmapStream thumbStream(thumbPointer);
 		BMallocIO stream;
 		status = BTranslatorRoster::Default()->Translate(&thumbStream,
-			NULL, NULL, &stream, B_WEBP_FORMAT) == B_OK;
-		if (thumbStream.DetachBitmap(&thumbPointer) == B_OK && status == B_OK) {
-			// write WebP image data into an attribute
-			status = fFile->WriteAttr(kAttrThumbnail, B_RAW_TYPE, 0,
-				stream.Buffer(), stream.BufferLength());
-			thumbnailWritten = (status == B_OK);
+			NULL, NULL, &stream, B_WEBP_FORMAT);
+		status_t detached = thumbStream.DetachBitmap(&thumbPointer);
+		if (detached == B_OK && status == B_OK
+			&& stream.BufferLength() > 0) {
+			// Creation time goes down first. The thumbnail write is what
+			// asks the icon to redraw, and that redraw only keeps a stored
+			// thumb whose creation time is already there.
+			time_t modtime = 0;
+			fFile->GetModificationTime(&modtime);
+			int64_t clock = static_cast<int64_t>(real_time_clock());
+			int64_t created = clock;
+			if (created <= static_cast<int64_t>(modtime))
+				created = static_cast<int64_t>(modtime) + 1;
+			fFile->WriteAttr(kAttrThumbnailCreationTime,
+				B_TIME_TYPE, 0, &created, sizeof(int64_t));
 
-			// write thumbnail creation time into an attribute
-			int64_t created = real_time_clock();
-			fFile->WriteAttr(kAttrThumbnailCreationTime, B_TIME_TYPE,
-				0, &created, sizeof(int64_t));
+			// WriteAttr returns the byte count, not B_OK.
+			ssize_t thumbBytes = fFile->WriteAttr(kAttrThumbnail, B_RAW_TYPE, 0,
+				stream.Buffer(), stream.BufferLength());
+			thumbnailWritten = thumbBytes >= 0
+				&& static_cast<size_t>(thumbBytes) == stream.BufferLength();
 		}
 	}
 

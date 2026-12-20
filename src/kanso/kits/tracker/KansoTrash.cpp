@@ -1,6 +1,5 @@
 #include "KansoTrash.h"
 
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -9,7 +8,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <cstddef>
+#include <cstdint>
+
 #include <sys/stat.h>
+#include <sys/syscall.h>
 
 
 namespace {
@@ -401,6 +404,49 @@ KansoListTrashFilesDirs(std::vector<std::string>* dirs)
 }
 
 
+namespace {
+
+// glibc readdir writes a glibc dirent. This file is compiled against
+// Kanso's dirent, and d_name there starts 15 bytes later, so the name
+// comes back as the tail of the real one. Read the Linux record instead.
+struct LinuxDirent64 {
+	uint64_t ino;
+	int64_t off;
+	unsigned short reclen;
+	unsigned char type;
+	char name[];
+};
+
+static_assert(offsetof(LinuxDirent64, name) == 19, "linux_dirent64 name");
+
+std::vector<std::string>
+DirectoryNames(const std::string& path)
+{
+	std::vector<std::string> names;
+	int fd = open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0)
+		return names;
+	alignas(LinuxDirent64) char buf[8192];
+	for (;;) {
+		long count = syscall(SYS_getdents64, fd, buf, sizeof(buf));
+		if (count <= 0)
+			break;
+		for (long pos = 0; pos < count;) {
+			auto* entry = reinterpret_cast<LinuxDirent64*>(buf + pos);
+			if (entry->reclen == 0)
+				break;
+			if (entry->name[0] != '\0')
+				names.emplace_back(entry->name);
+			pos += entry->reclen;
+		}
+	}
+	close(fd);
+	return names;
+}
+
+} // namespace
+
+
 void
 KansoPruneTrashInfo(const std::string& filesDir)
 {
@@ -408,23 +454,20 @@ KansoPruneTrashInfo(const std::string& filesDir)
 	if (slash == std::string::npos || slash == 0)
 		return;
 	std::string infoDir = filesDir.substr(0, slash) + "/info";
-	DIR* dir = opendir(infoDir.c_str());
-	if (dir == NULL)
-		return;
 	static const char kSuffix[] = ".trashinfo";
 	const size_t suffixLength = sizeof(kSuffix) - 1;
 	std::vector<std::string> stale;
-	while (struct dirent* entry = readdir(dir)) {
-		std::string name = entry->d_name;
+	for (const std::string& name : DirectoryNames(infoDir)) {
 		if (name.size() <= suffixLength
-			|| name.compare(name.size() - suffixLength, suffixLength, kSuffix) != 0)
+			|| name.compare(name.size() - suffixLength, suffixLength,
+				kSuffix) != 0)
 			continue;
-		std::string trashed = filesDir + "/" + name.substr(0, name.size() - suffixLength);
+		std::string trashed = filesDir + "/"
+			+ name.substr(0, name.size() - suffixLength);
 		struct stat st;
 		if (lstat(trashed.c_str(), &st) != 0 && errno == ENOENT)
 			stale.push_back(infoDir + "/" + name);
 	}
-	closedir(dir);
 	for (const std::string& path : stale)
 		unlink(path.c_str());
 }

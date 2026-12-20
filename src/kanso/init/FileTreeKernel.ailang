@@ -166,8 +166,8 @@ Function.FtK_IsDir {
     }
 }
 
-// Seconds since the epoch, for folders: FileTree keeps no times yet, so a
-// folder shows when the server started.
+// Seconds since the epoch. A folder with no modified_at shows when the
+// server started. A file prefers modified_at, then the blob's own time.
 Function.FtK_WallSecs {
     Output: Integer
     Body: {
@@ -230,7 +230,8 @@ Function.FtK_PutAttr {
         perm = BitwiseAnd(perm, 511)
         mode = Add(32768, perm)
         nlink = 1
-        t = FtK.started
+        t = FtK_Num(row, "modified_at")
+        IfCondition EqualTo(t, 0) ThenBlock: { t = FtK.started }
         IfCondition EqualTo(isdir, 1) ThenBlock: {
             mode = Add(16384, BitwiseOr(perm, 73))
             // 1: the subfolder count is not kept, and find and other
@@ -240,8 +241,11 @@ Function.FtK_PutAttr {
             size = 4096
         }
         IfCondition EqualTo(isdir, 0) ThenBlock: {
-            bt = FtK_BlobTime(row)
-            IfCondition GreaterThan(bt, 0) ThenBlock: { t = bt }
+            column = FtK_Num(row, "modified_at")
+            IfCondition EqualTo(column, 0) ThenBlock: {
+                bt = FtK_BlobTime(row)
+                IfCondition GreaterThan(bt, 0) ThenBlock: { t = bt }
+            }
         }
         islink = FtK_IsLink(row)
         IfCondition EqualTo(islink, 1) ThenBlock: {

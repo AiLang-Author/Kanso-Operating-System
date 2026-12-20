@@ -6,7 +6,8 @@
 //
 //   RESOLVE path                 -> ID n
 //   LIST id                      -> COUNT n / ENT dir|file|link id name / END
-//   STAT id                      -> STAT file|dir|link size parent
+//   STAT id                      -> STAT file|dir|link size parent modified created
+//   SETTIME id seconds           -> OK     (modified_at, and the blob's mtime)
 //   WALK follow path             -> ID n, or LINK prefix target
 //   READLINK id                  -> TARGET target
 //   SYMLINK parent size name + target -> ID n
@@ -615,6 +616,28 @@ Function.FtSrv_DoSymlink {
     }
 }
 
+// The blob file's modification time, or 0. uuid is not freed.
+Function.FtSrv_BlobMTime {
+    Input: uuid: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(uuid, 0) ThenBlock: { ReturnValue(0) }
+        ulen = StringLength(uuid)
+        IfCondition EqualTo(ulen, 0) ThenBlock: { ReturnValue(0) }
+        path = UUID_StorePath(uuid)
+        st = Allocate(144)
+        MemorySet(st, 0, 144)
+        rc = SystemCall(RkSys.SYS_STAT, path, st, 0)
+        t = 0
+        IfCondition GreaterEqual(rc, 0) ThenBlock: {
+            t = RDMEM_64(st, 88)
+        }
+        Deallocate(st, 144)
+        Deallocate(path, 128)
+        ReturnValue(t)
+    }
+}
+
 Function.FtSrv_DoStat {
     Input: fd: Integer
     Input: conn: Integer
@@ -656,12 +679,31 @@ Function.FtSrv_DoStat {
         IfCondition NotEqual(pars, 0) ThenBlock: {
             parent = StringToNumber(pars)
         }
+        mod = 0
+        cre = 0
+        mod_s = Hash.Get(row, "modified_at")
+        IfCondition NotEqual(mod_s, 0) ThenBlock: {
+            mod = StringToNumber(mod_s)
+        }
+        cre_s = Hash.Get(row, "created_at")
+        IfCondition NotEqual(cre_s, 0) ThenBlock: {
+            cre = StringToNumber(cre_s)
+        }
+        IfCondition EqualTo(mod, 0) ThenBlock: {
+            blob = Hash.Get(row, "blob_uuid")
+            bt = FtSrv_BlobMTime(blob)
+            IfCondition GreaterThan(bt, 0) ThenBlock: { mod = bt }
+        }
         FtSrv_Write(fd, "STAT ")
         FtSrv_Write(fd, word)
         FtSrv_Write(fd, " ")
         FtSrv_WriteNum(fd, sz)
         FtSrv_Write(fd, " ")
         FtSrv_WriteNum(fd, parent)
+        FtSrv_Write(fd, " ")
+        FtSrv_WriteNum(fd, mod)
+        FtSrv_Write(fd, " ")
+        FtSrv_WriteNum(fd, cre)
         FtSrv_Write(fd, "\n")
         PG_DestroyResult(r)
         ReturnValue(0)
@@ -1591,6 +1633,46 @@ Function.FtSrv_AppEntry {
     }
 }
 
+// SETTIME id seconds. The column and the blob's mtime become that second.
+Function.FtSrv_DoSetTime {
+    Input: fd: Integer
+    Input: conn: Integer
+    Input: line: Address
+    Input: at: Integer
+    Body: {
+        slot = Allocate(16)
+        MemorySet(slot, 0, 16)
+        nxt = FtSrv_Num(line, at, slot)
+        IfCondition GreaterEqual(nxt, 0) ThenBlock: {
+            nxt = FtSrv_Num(line, nxt, Add(slot, 8))
+        }
+        id = RDMEM_64(slot, 0)
+        seconds = RDMEM_64(slot, 8)
+        Deallocate(slot, 16)
+        IfCondition LessThan(nxt, 0) ThenBlock: {
+            FtSrv_Write(fd, "ERR\n")
+            ReturnValue(0)
+        }
+        IfCondition LessEqual(id, 0) ThenBlock: {
+            FtSrv_Write(fd, "ERR\n")
+            ReturnValue(0)
+        }
+        ts = Allocate(32)
+        MemorySet(ts, 0, 32)
+        WRMEM_64(ts, 8, 1073741822)
+        WRMEM_64(ts, 16, seconds)
+        WRMEM_64(ts, 24, 0)
+        rc = FileTree_SetTimes(conn, id, ts)
+        Deallocate(ts, 32)
+        IfCondition LessThan(rc, 0) ThenBlock: {
+            FtSrv_Write(fd, "ERR\n")
+            ReturnValue(0)
+        }
+        FtSrv_Write(fd, "OK\n")
+        ReturnValue(0)
+    }
+}
+
 // 1 for a verb that may change the tree: its reply bumps the counter.
 Function.FtSrv_Changes {
     Input: verb: Address
@@ -1605,6 +1687,7 @@ Function.FtSrv_Changes {
         IfCondition EqualTo(Rk_StrEq(verb, "DELETE"), 1) ThenBlock: { hit = 1 }
         IfCondition EqualTo(Rk_StrEq(verb, "RENAME"), 1) ThenBlock: { hit = 1 }
         IfCondition EqualTo(Rk_StrEq(verb, "SYMLINK"), 1) ThenBlock: { hit = 1 }
+        IfCondition EqualTo(Rk_StrEq(verb, "SETTIME"), 1) ThenBlock: { hit = 1 }
         ReturnValue(hit)
     }
 }
@@ -1652,6 +1735,12 @@ Function.FtSrv_Dispatch {
         IfCondition EqualTo(hit, 1) ThenBlock: {
             Deallocate(verb, 32)
             FtSrv_DoWrite(fd, conn, line, at)
+            ReturnValue(0)
+        }
+        hit = Rk_StrEq(verb, "SETTIME")
+        IfCondition EqualTo(hit, 1) ThenBlock: {
+            Deallocate(verb, 32)
+            FtSrv_DoSetTime(fd, conn, line, at)
             ReturnValue(0)
         }
         hit = Rk_StrEq(verb, "CREATE")

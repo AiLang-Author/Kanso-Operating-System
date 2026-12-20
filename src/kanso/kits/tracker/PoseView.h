@@ -632,6 +632,11 @@ protected:
 	void HandleAttrMenuItemSelected(BMessage*);
 	void TryUpdatingBrokenLinks();
 		// ran a little after a volume gets mounted
+	bool RecheckEmptyType(node_ref node, int32 tries);
+		// a new file can show up before its type is written.
+		// true means stop looking.
+	static int32 ImageRecheckThread(void* arg);
+	static void StartImageRecheck(BPoseView* view, node_ref node);
 
 	void MapToNewIconMode(BPose*, BPoint oldGrid, BPoint oldOffset);
 	void ResetOrigin();

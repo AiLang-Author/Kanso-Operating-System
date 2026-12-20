@@ -1279,6 +1279,17 @@ Model::Mimeset(bool force)
 
 
 void
+Model::AdoptGenericType(const char* type)
+{
+	if (type == NULL || type[0] == '\0')
+		return;
+	if (fMimeType.Length() > 0 && fMimeType != B_FILE_MIMETYPE)
+		return;
+	fMimeType = type;
+}
+
+
+void
 Model::SniffMimeIfNeeded()
 {
 	if (fMimeType != B_FILE_MIMETYPE)

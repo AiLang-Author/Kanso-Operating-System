@@ -2,6 +2,7 @@
 #include "fs/vfs_session.h"
 
 #include "fs/app_list.h"
+#include "fs/node_monitor.h"
 #include "fs/path_cache.h"
 #include "fs/posix_status.h"
 
@@ -80,6 +81,8 @@ struct NodeInfo {
 	bool is_link = false;
 	int64_t size = 0;
 	int64_t parent = 0;
+	int64_t modified = 0;
+	int64_t created = 0;
 };
 
 struct Listed {
@@ -540,7 +543,28 @@ stat_unlocked(int64_t id, NodeInfo* info)
 		return EIO;
 	if (info->size < 0)
 		return EIO;
+	// Older servers omit the times. One number without the other is not a
+	// stat line this client understands.
+	int64_t modified = 0;
+	int64_t created = 0;
+	if (take_i64(reply.line, &at, &modified)) {
+		if (!take_i64(reply.line, &at, &created))
+			return EIO;
+	}
+	if (modified < 0 || created < 0)
+		return EIO;
+	info->modified = modified;
+	info->created = created;
 	return 0;
+}
+
+static int
+set_mtime_unlocked(int64_t id, int64_t seconds)
+{
+	Reply reply;
+	std::string request = "SETTIME " + std::to_string(id) + " "
+		+ std::to_string(seconds);
+	return exchange(request, nullptr, 0, Body::None, EIO, &reply);
 }
 
 static int
@@ -812,6 +836,12 @@ fill_node_stat(struct stat* st, int64_t id, const NodeInfo& info)
 	st->st_blksize = 4096;
 	if (size > 0)
 		st->st_blocks = static_cast<blkcnt_t>((size + 511) / 512);
+	time_t modified = static_cast<time_t>(info.modified);
+	time_t created = info.created > 0 ? static_cast<time_t>(info.created) : modified;
+	st->st_atime = modified;
+	st->st_mtime = modified;
+	st->st_ctime = modified;
+	st->st_crtime = created;
 }
 
 static std::string
@@ -1530,16 +1560,25 @@ vfs_write_stat_node(Descriptor& descriptor, const struct stat* stat, int statMas
 {
 	if (stat == nullptr)
 		return B_BAD_VALUE;
-	if ((statMask & ~B_STAT_SIZE) != 0)
+	const int allowed = B_STAT_SIZE | B_STAT_MODIFICATION_TIME | B_STAT_ACCESS_TIME;
+	if ((statMask & ~allowed) != 0)
 		return B_NOT_SUPPORTED;
-	if ((statMask & B_STAT_SIZE) == 0)
+	if ((statMask & (B_STAT_SIZE | B_STAT_MODIFICATION_TIME)) == 0)
 		return B_OK;
-	if (stat->st_size < 0)
+	if ((statMask & B_STAT_SIZE) != 0 && stat->st_size < 0)
 		return B_BAD_VALUE;
 	std::lock_guard<std::mutex> rpc(gRpc);
-	int err = resize_unlocked(descriptor.vfs_file_id, stat->st_size);
-	if (err != 0)
-		return fail_status(err);
+	if ((statMask & B_STAT_SIZE) != 0) {
+		int err = resize_unlocked(descriptor.vfs_file_id, stat->st_size);
+		if (err != 0)
+			return fail_status(err);
+	}
+	if ((statMask & B_STAT_MODIFICATION_TIME) != 0) {
+		int err = set_mtime_unlocked(descriptor.vfs_file_id,
+			static_cast<int64_t>(stat->st_mtime));
+		if (err != 0)
+			return fail_status(err);
+	}
 	return B_OK;
 }
 
@@ -1548,11 +1587,12 @@ vfs_write_stat_path(const std::string& path, const struct stat* stat, int statMa
 {
 	if (stat == nullptr)
 		return B_BAD_VALUE;
-	if ((statMask & ~B_STAT_SIZE) != 0)
+	const int allowed = B_STAT_SIZE | B_STAT_MODIFICATION_TIME | B_STAT_ACCESS_TIME;
+	if ((statMask & ~allowed) != 0)
 		return B_NOT_SUPPORTED;
-	if ((statMask & B_STAT_SIZE) == 0)
+	if ((statMask & (B_STAT_SIZE | B_STAT_MODIFICATION_TIME)) == 0)
 		return B_OK;
-	if (stat->st_size < 0)
+	if ((statMask & B_STAT_SIZE) != 0 && stat->st_size < 0)
 		return B_BAD_VALUE;
 	std::string normal = normalize_path(path);
 	std::lock_guard<std::mutex> rpc(gRpc);
@@ -1562,9 +1602,16 @@ vfs_write_stat_path(const std::string& path, const struct stat* stat, int statMa
 		return fail_status(err);
 	if (id <= 0)
 		return fail_status(ENOENT);
-	err = resize_unlocked(id, stat->st_size);
-	if (err != 0)
-		return fail_status(err);
+	if ((statMask & B_STAT_SIZE) != 0) {
+		err = resize_unlocked(id, stat->st_size);
+		if (err != 0)
+			return fail_status(err);
+	}
+	if ((statMask & B_STAT_MODIFICATION_TIME) != 0) {
+		err = set_mtime_unlocked(id, static_cast<int64_t>(stat->st_mtime));
+		if (err != 0)
+			return fail_status(err);
+	}
 	return B_OK;
 }
 
@@ -1779,33 +1826,37 @@ vfs_session_write_attr(const Descriptor& descriptor, const char* name, uint32 ty
 		errno = EINVAL;
 		return -1;
 	}
-	std::lock_guard<std::mutex> rpc(gRpc);
-	uint32 oldType = 0;
-	std::vector<char> bytes;
-	int err = getattr_unlocked(descriptor.vfs_file_id, name, &oldType, &bytes);
-	if (err == ENOENT) {
-		bytes.clear();
-		err = 0;
+	int64_t id = descriptor.vfs_file_id;
+	{
+		std::lock_guard<std::mutex> rpc(gRpc);
+		uint32 oldType = 0;
+		std::vector<char> bytes;
+		int err = getattr_unlocked(id, name, &oldType, &bytes);
+		if (err == ENOENT) {
+			bytes.clear();
+			err = 0;
+		}
+		if (err != 0) {
+			errno = err;
+			return -1;
+		}
+		size_t end = static_cast<size_t>(pos) + size;
+		if (end > static_cast<size_t>(kVfsIoCap)) {
+			errno = EFBIG;
+			return -1;
+		}
+		if (bytes.size() < end)
+			bytes.resize(end, 0);
+		if (size > 0)
+			memcpy(bytes.data() + pos, buffer, size);
+		err = setattr_unlocked(id, name, type,
+			bytes.empty() ? nullptr : bytes.data(), static_cast<int64_t>(bytes.size()));
+		if (err != 0) {
+			errno = err;
+			return -1;
+		}
 	}
-	if (err != 0) {
-		errno = err;
-		return -1;
-	}
-	size_t end = static_cast<size_t>(pos) + size;
-	if (end > static_cast<size_t>(kVfsIoCap)) {
-		errno = EFBIG;
-		return -1;
-	}
-	if (bytes.size() < end)
-		bytes.resize(end, 0);
-	if (size > 0)
-		memcpy(bytes.data() + pos, buffer, size);
-	err = setattr_unlocked(descriptor.vfs_file_id, name, type,
-		bytes.empty() ? nullptr : bytes.data(), static_cast<int64_t>(bytes.size()));
-	if (err != 0) {
-		errno = err;
-		return -1;
-	}
+	note_local_attr(vfs_node_dev(), static_cast<ino_t>(id), name, B_ATTR_CHANGED);
 	return static_cast<ssize_t>(size);
 }
 
@@ -1814,12 +1865,16 @@ vfs_session_remove_attr(const Descriptor& descriptor, const char* name)
 {
 	if (!attr_name_ok(name))
 		return -1;
-	std::lock_guard<std::mutex> rpc(gRpc);
-	int err = delattr_unlocked(descriptor.vfs_file_id, name);
-	if (err != 0) {
-		errno = err;
-		return -1;
+	int64_t id = descriptor.vfs_file_id;
+	{
+		std::lock_guard<std::mutex> rpc(gRpc);
+		int err = delattr_unlocked(id, name);
+		if (err != 0) {
+			errno = err;
+			return -1;
+		}
 	}
+	note_local_attr(vfs_node_dev(), static_cast<ino_t>(id), name, B_ATTR_REMOVED);
 	return 0;
 }
 

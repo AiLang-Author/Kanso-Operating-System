@@ -113,8 +113,11 @@ public:
 ScreenshotWindow::ScreenshotWindow(const Utility& utility, bool silent,
 	bool clipboard)
 	:
+	// The capture is already taken before this window opens. B_AVOID_FRONT
+	// left it behind the app that had the key, so closing it from the
+	// Deskbar wrote the settings and Save was never reached.
 	BWindow(BRect(0, 0, 200.0, 100.0), B_TRANSLATE_SYSTEM_NAME("Screenshot"),
-		B_TITLED_WINDOW, B_NOT_ZOOMABLE | B_NOT_RESIZABLE | B_AVOID_FRONT
+		B_TITLED_WINDOW, B_NOT_ZOOMABLE | B_NOT_RESIZABLE
 			| B_QUIT_ON_WINDOW_CLOSE | B_AUTO_UPDATE_SIZE_LIMITS
 			| B_CLOSE_ON_ESCAPE),
 	fUtility(utility),

@@ -3745,42 +3745,9 @@ BWindow::_HandleKeyDown(BMessage* event)
 		return true;
 	}
 
-	// PrtScr key takes a screenshot
-	if (key == B_FUNCTION_KEY && rawKey == B_PRINT_KEY) {
-		// With no modifier keys the best way to get a screenshot is by
-		// calling the screenshot CLI
-		if (modifiers == 0) {
-			be_roster->Launch("application/x-vnd.kanso-screenshot-cli");
-			return true;
-		}
-
-		// If option is held, then launch the area selector via CLI
-		if ((modifiers & B_OPTION_KEY) != 0) {
-			BMessage message(B_ARGV_RECEIVED);
-			message.AddString("argv", "screenshot");
-			message.AddString("argv", "--area");
-			message.AddInt32("argc", 2);
-			be_roster->Launch("application/x-vnd.kanso-screenshot-cli", &message);
-			return true;
-		}
-
-		// Prepare a message based on the modifier keys pressed and launch the
-		// screenshot GUI
-		BMessage message(B_ARGV_RECEIVED);
-		int32 argc = 1;
-		message.AddString("argv", "Screenshot");
-		if ((modifiers & B_CONTROL_KEY) != 0) {
-			argc++;
-			message.AddString("argv", "--clipboard");
-		}
-		if ((modifiers & B_SHIFT_KEY) != 0) {
-			argc++;
-			message.AddString("argv", "--silent");
-		}
-		message.AddInt32("argc", argc);
-		be_roster->Launch("application/x-vnd.kanso-screenshot", &message);
-		return true;
-	}
+	// Print Screen is handled in app_server, before a window sees the key.
+	// An app that takes keys itself would otherwise eat it, and handling
+	// it here as well would save a second image.
 
 	// Special handling for Command+q, Command+Left, Command+Right
 	if ((modifiers & B_COMMAND_KEY) != 0) {

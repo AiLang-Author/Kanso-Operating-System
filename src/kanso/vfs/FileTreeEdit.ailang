@@ -52,7 +52,7 @@ Function.FTE_SetSize {
     Body: {
         id_s = NumberToString(file_id)
         sz_s = NumberToString(size)
-        r = FT_Text2(conn, "UPDATE files SET blob_size=$1::bigint WHERE id=$2::bigint", sz_s, id_s)
+        r = FT_Text2(conn, "UPDATE files SET blob_size=$1::bigint, modified_at=EXTRACT(EPOCH FROM NOW())::bigint WHERE id=$2::bigint", sz_s, id_s)
         FT_FreeStr(id_s)
         FT_FreeStr(sz_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
@@ -86,6 +86,22 @@ Function.FileTree_WriteAt {
     }
 }
 
+// modified_at becomes the current second. Returns 0 or -1. Attribute
+// writes do not call this: a thumbnail must stay newer than the file.
+Function.FTE_TouchModified {
+    Input: conn:    Integer
+    Input: file_id: Integer
+    Output: Integer
+    Body: {
+        id_s = NumberToString(file_id)
+        r = FT_Text1(conn, "UPDATE files SET modified_at=EXTRACT(EPOCH FROM NOW())::bigint WHERE id=$1::bigint", id_s)
+        FT_FreeStr(id_s)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        PG_DestroyResult(r)
+        ReturnValue(0)
+    }
+}
+
 // A write through a uuid the caller already holds. The uuid is not freed
 // and the descriptor is not kept. Does not update blob_size: the caller
 // does that when the file grows. -2 when the blob is gone, -1 on error,
@@ -101,7 +117,10 @@ Function.FileTree_WriteHeld {
     Body: {
         gate = FT_Gate(conn, file_id, "write")
         IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(-1) }
-        ReturnValue(UUID_WriteOpen(uuid, data, offset, size))
+        end = UUID_WriteOpen(uuid, data, offset, size)
+        IfCondition LessThan(end, 0) ThenBlock: { ReturnValue(end) }
+        FTE_TouchModified(conn, file_id)
+        ReturnValue(end)
     }
 }
 
@@ -159,10 +178,29 @@ Function.FileTree_Sync {
     }
 }
 
+// modified_at becomes seconds. Returns 0 or -1.
+Function.FTE_NoteModified {
+    Input: conn:    Integer
+    Input: file_id: Integer
+    Input: seconds: Integer
+    Output: Integer
+    Body: {
+        id_s = NumberToString(file_id)
+        sec_s = NumberToString(seconds)
+        r = FT_Text2(conn, "UPDATE files SET modified_at=$1::bigint WHERE id=$2::bigint", sec_s, id_s)
+        FT_FreeStr(id_s)
+        FT_FreeStr(sec_s)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        PG_DestroyResult(r)
+        ReturnValue(0)
+    }
+}
+
 // =============================================================================
-// SET TIMES — access and modification time of a file, as two timespecs
-// (utimensat's layout). The blob carries them. A folder keeps none yet, so
-// the call succeeds and changes nothing. Returns 0 or -1.
+// SET TIMES — access and modification time, as two timespecs (utimensat's
+// layout). The blob keeps them, and modified_at keeps the same second so
+// the socket and the kernel view agree. UTIME_OMIT on the modification
+// time changes nothing. UTIME_NOW stores the current second. Returns 0 or -1.
 // =============================================================================
 Function.FileTree_SetTimes {
     Input: conn:    Integer
@@ -173,10 +211,20 @@ Function.FileTree_SetTimes {
         gate = FT_Gate(conn, file_id, "write")
         IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(-1) }
         uuid = FTE_BlobOf(conn, file_id)
-        IfCondition EqualTo(uuid, 0) ThenBlock: { ReturnValue(0) }
-        rc = UUID_SetTimes(uuid, times)
-        FT_FreeStr(uuid)
-        ReturnValue(rc)
+        IfCondition NotEqual(uuid, 0) ThenBlock: {
+            rc = UUID_SetTimes(uuid, times)
+            FT_FreeStr(uuid)
+            IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(-1) }
+        }
+        nsec = RDMEM_64(times, 24)
+        omit = 1073741822
+        now = 1073741823
+        IfCondition EqualTo(nsec, omit) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(nsec, now) ThenBlock: {
+            ReturnValue(FTE_TouchModified(conn, file_id))
+        }
+        sec = RDMEM_64(times, 16)
+        ReturnValue(FTE_NoteModified(conn, file_id, sec))
     }
 }
 

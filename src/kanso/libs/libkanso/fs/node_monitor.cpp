@@ -26,7 +26,12 @@
 // Limits: inotify is not recursive, IN_Q_OVERFLOW is dropped, IN_ATTRIB
 // cannot name the attribute (the "attr" field is omitted so Tracker still
 // takes the stat path), and a move's node id is 0 when the source name is
-// already gone.
+// already gone. An attribute this process writes through the FileTree
+// socket is delivered as B_ATTR_CHANGED with the name in "attr"
+// (note_local_attr). The file's own B_WATCH_ATTR listeners get it, and so
+// does a parent folder watched with B_WATCH_CHILDREN | B_WATCH_ATTR.
+// Tracker watches the folder, not each file. Writes by other processes
+// are not.
 #include "fs/desktop_volume.h"
 #include "fs/node_monitor.h"
 #include "fs/path_cache.h"
@@ -351,14 +356,15 @@ BuildEvent(const NodeMonitorEvent& event, KMessage* message)
 				&& message->AddInt32("fields",
 					static_cast<int32>(event.stat_fields)) == B_OK;
 		case B_ATTR_CHANGED:
-			// The attribute name is unknown (inotify only says the file).
-			// Omitting "attr" makes Tracker refresh the node instead of a
-			// widget that does not exist.
+			// inotify cannot name the attribute. Omitting "attr" makes
+			// Tracker refresh the node. A local write sets event.attr.
 			return AddDevice(message, "device", event.device, false)
 				&& (event.directory == 0
 					|| AddInode(message, "directory", event.directory))
 				&& AddInode(message, "node", event.node)
-				&& message->AddInt32("cause", event.cause) == B_OK;
+				&& message->AddInt32("cause", event.cause) == B_OK
+				&& (event.attr.empty()
+					|| message->AddString("attr", event.attr.c_str()) == B_OK);
 		default:
 			return true;
 	}
@@ -519,6 +525,69 @@ SnapshotBaselineLocked()
 	if (!list_unique_volumes_for_monitor(&listed))
 		return;
 	StoreBaselineLocked(SnapsFromListed(listed));
+}
+
+// The folder Tracker is watching, when this process has seen the file.
+// gLock is not held across stat_node: that takes gRpc, and gLock is first.
+bool
+parent_of_node(dev_t device, ino_t node, dev_t* parentDevice, ino_t* parentNode)
+{
+	*parentDevice = static_cast<dev_t>(-1);
+	*parentNode = 0;
+	std::string path;
+	if (resolve_node(device, node, path) != B_OK)
+		return false;
+	std::string parent = parent_path(path);
+	if (parent == path)
+		return false;
+	{
+		std::lock_guard<std::mutex> guard(gLock);
+		for (const auto& item : gWatches) {
+			if (item.second.path != parent)
+				continue;
+			*parentDevice = item.second.dev;
+			*parentNode = item.second.ino;
+			return *parentNode != 0;
+		}
+	}
+	return stat_node(parent, parentDevice, parentNode) && *parentNode != 0;
+}
+
+void
+note_local_attr(dev_t device, ino_t node, const char* name, int32 cause)
+{
+	if (name == nullptr || name[0] == '\0' || node == 0)
+		return;
+	dev_t parentDevice = static_cast<dev_t>(-1);
+	ino_t parentNode = 0;
+	bool haveParent = parent_of_node(device, node, &parentDevice, &parentNode);
+	std::vector<NodeMonitorEvent> batch;
+	{
+		std::lock_guard<std::mutex> guard(gLock);
+		for (const Listener& listener : gListeners) {
+			bool onNode = listener.device == device && listener.node == node
+				&& (listener.flags & B_WATCH_ATTR) != 0;
+			bool onFolder = haveParent
+				&& listener.device == parentDevice
+				&& listener.node == parentNode
+				&& (listener.flags & B_WATCH_ATTR) != 0
+				&& (listener.flags & B_WATCH_CHILDREN) != 0;
+			if (!onNode && !onFolder)
+				continue;
+			NodeMonitorEvent event;
+			event.opcode = B_ATTR_CHANGED;
+			event.device = device;
+			event.node = node;
+			event.directory = haveParent ? parentNode : 0;
+			event.cause = cause;
+			event.attr = name;
+			event.port = listener.port;
+			event.token = listener.token;
+			batch.push_back(event);
+		}
+	}
+	for (const NodeMonitorEvent& event : batch)
+		deliver(event);
 }
 
 void

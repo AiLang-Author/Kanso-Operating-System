@@ -35,6 +35,7 @@ All rights reserved.
 
 #include "PoseView.h"
 #include "KansoNodeWire.h"
+#include "Thumbnails.h"
 
 #include <algorithm>
 #include <functional>
@@ -5745,7 +5746,161 @@ BPoseView::EntryCreated(const node_ref* dirNode, const node_ref* itemNode,
 		return NULL;
 	}
 
-	return CreatePose(model, &poseInfo, true, indexPtr);
+	BPose* pose = CreatePose(model, &poseInfo, true, indexPtr);
+	// The file can be listed before its bytes and type are in place.
+	// The desktop window's pulse never starts, so a delayed task on
+	// that window never runs. A short thread looks again itself.
+	if (pose != NULL && !model->IsDirectory() && !model->IsVolume()
+		&& !model->IsSymLink() && Window() != NULL)
+		StartImageRecheck(this, *model->NodeRef());
+	return pose;
+}
+
+
+struct ImageRecheck {
+	BMessenger target;
+	node_ref node;
+};
+
+
+int32
+BPoseView::ImageRecheckThread(void* arg)
+{
+	ImageRecheck* job = static_cast<ImageRecheck*>(arg);
+	for (int32 tries = 1; tries <= 16; tries++) {
+		snooze(200000);
+		BLooper* looper = NULL;
+		if (job->target.LockTargetWithTimeout(500000) != B_OK)
+			break;
+		BPoseView* view = dynamic_cast<BPoseView*>(job->target.Target(&looper));
+		bool stop = true;
+		if (view != NULL)
+			stop = view->RecheckEmptyType(job->node, tries);
+		if (looper != NULL)
+			looper->Unlock();
+		if (stop)
+			break;
+	}
+	delete job;
+	return 0;
+}
+
+
+void
+BPoseView::StartImageRecheck(BPoseView* view, node_ref node)
+{
+	ImageRecheck* job = new(std::nothrow) ImageRecheck;
+	if (job == NULL)
+		return;
+	job->target = BMessenger(view);
+	job->node = node;
+	thread_id thread = spawn_thread(&BPoseView::ImageRecheckThread,
+		"image recheck", B_LOW_PRIORITY, job);
+	if (thread < B_OK) {
+		delete job;
+		return;
+	}
+	resume_thread(thread);
+}
+
+
+static bool
+NameIsImage(const char* name)
+{
+	if (name == NULL)
+		return false;
+	const char* dot = strrchr(name, '.');
+	if (dot == NULL)
+		return false;
+	static const char* kExt[] = {
+		".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
+		".tif", ".tiff", ".tga", NULL
+	};
+	for (int32 index = 0; kExt[index] != NULL; index++) {
+		if (strcasecmp(dot, kExt[index]) == 0)
+			return true;
+	}
+	return false;
+}
+
+
+bool
+BPoseView::RecheckEmptyType(node_ref node, int32 tries)
+{
+	AutoLock<BWindow> lock(Window());
+	if (!lock)
+		return true;
+
+	BPose* pose = fPoseList->FindPose(&node);
+	if (pose == NULL)
+		return true;
+	Model* model = pose->TargetModel();
+	if (model == NULL || model->IsDirectory() || model->IsVolume()
+		|| model->IsSymLink())
+		return true;
+
+	bool image = BString(model->MimeType()).IStartsWith("image");
+	bool haveThumb = false;
+	bool typeRead = false;
+	off_t size = 0;
+	{
+		BModelOpener opener(model);
+		if (model->Node() == NULL)
+			return false;
+		char type[B_MIME_TYPE_LENGTH];
+		type[0] = '\0';
+		BNodeInfo info(model->Node());
+		if (info.GetType(type) == B_OK && type[0] != '\0') {
+			typeRead = true;
+			if (BString(type).IStartsWith("image")) {
+				image = true;
+				if (strcmp(model->MimeType(), type) != 0)
+					model->AttrChanged(kAttrMIMEType);
+			} else {
+				image = false;
+			}
+		}
+		attr_info thumb;
+		haveThumb = model->Node()->GetAttrInfo(kAttrThumbnail, &thumb) == B_OK
+			&& thumb.size > 0;
+		struct stat st;
+		if (model->Node()->GetStat(&st) == B_OK)
+			size = st.st_size;
+	}
+	// A stored thumb is the icon. Refresh once in this process so the
+	// pose does not keep the generic document if the attribute notice
+	// was missed, then stop.
+	if (haveThumb) {
+		if (model->IconFrom() != kNode)
+			UpdateIcon(pose);
+		return true;
+	}
+	// A settled non-image type will not grow a thumbnail.
+	if (typeRead && !image)
+		return true;
+
+	// The type is written after the bytes. A copy can arrive with neither
+	// yet. The name is enough to try once the file has a size.
+	if (!image && NameIsImage(model->Name()) && size > 0) {
+		image = true;
+		model->AdoptGenericType("image/png");
+	}
+	// The first looks often see a file that is still being written.
+	// A job then fails and does not try again, so wait and retry.
+	// Start it here. UpdateIcon only queues a job if this spot is
+	// actually drawn, and a new icon can sit under another window.
+	if (image && tries >= 2 && (tries % 3) == 2) {
+		{
+			BModelOpener opener(model);
+			if (model->Node() != NULL) {
+				BBitmap scratch(BRect(0, 0, 31, 31), B_RGBA32);
+				GetThumbnailFromAttr(model, &scratch,
+					scratch.Bounds().Size());
+			}
+		}
+		UpdateIcon(pose);
+	}
+	return false;
 }
 
 

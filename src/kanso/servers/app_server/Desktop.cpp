@@ -25,6 +25,9 @@
 #include <string.h>
 #include <syslog.h>
 
+#include <AppDefs.h>
+#include <OS.h>
+
 #include <Debug.h>
 #include <DirectWindow.h>
 #include <Entry.h>
@@ -180,6 +183,68 @@ KeyboardFilter::_UpdateFocus(int32 key, uint32 modifiers, EventTarget** _target)
 }
 
 
+struct ScreenshotLaunch {
+	uint32 modifiers;
+};
+
+static status_t
+launch_screenshot_roster(uint32 modifiers)
+{
+	BRoster roster;
+	if (modifiers == 0)
+		return roster.Launch("application/x-vnd.kanso-screenshot-cli");
+
+	if ((modifiers & B_OPTION_KEY) != 0) {
+		BMessage message(B_ARGV_RECEIVED);
+		message.AddString("argv", "screenshot");
+		message.AddString("argv", "--area");
+		message.AddInt32("argc", 2);
+		return roster.Launch("application/x-vnd.kanso-screenshot-cli", &message);
+	}
+
+	BMessage message(B_ARGV_RECEIVED);
+	int32 argc = 1;
+	message.AddString("argv", "Screenshot");
+	if ((modifiers & B_CONTROL_KEY) != 0) {
+		argc++;
+		message.AddString("argv", "--clipboard");
+	}
+	if ((modifiers & B_SHIFT_KEY) != 0) {
+		argc++;
+		message.AddString("argv", "--silent");
+	}
+	message.AddInt32("argc", argc);
+	return roster.Launch("application/x-vnd.kanso-screenshot", &message);
+}
+
+static int32
+screenshot_launch_thread(void* arg)
+{
+	ScreenshotLaunch* launch = static_cast<ScreenshotLaunch*>(arg);
+	uint32 modifiers = launch->modifiers;
+	delete launch;
+	launch_screenshot_roster(modifiers);
+	return 0;
+}
+
+// The event thread must not wait on Launch: the new app talks back to
+// this server to open its window.
+static void
+launch_screenshot(uint32 modifiers)
+{
+	ScreenshotLaunch* launch = new(std::nothrow) ScreenshotLaunch;
+	if (launch == NULL)
+		return;
+	launch->modifiers = modifiers;
+	thread_id thread = spawn_thread(screenshot_launch_thread, "screenshot",
+		B_NORMAL_PRIORITY, launch);
+	if (thread < B_OK) {
+		delete launch;
+		return;
+	}
+	resume_thread(thread);
+}
+
 filter_result
 KeyboardFilter::Filter(BMessage* message, EventTarget** _target,
 	int32* /*_viewToken*/, BMessage* /*latestMouseMoved*/)
@@ -189,6 +254,15 @@ KeyboardFilter::Filter(BMessage* message, EventTarget** _target,
 
 	message->FindInt32("key", &key);
 	message->FindInt32("modifiers", &modifiers);
+
+	if ((message->what == B_KEY_DOWN || message->what == B_UNMAPPED_KEY_DOWN)
+		&& key == B_PRINT_KEY) {
+		int32 repeat = 0;
+		message->FindInt32("be:key_repeat", &repeat);
+		if (repeat <= 1)
+			launch_screenshot(static_cast<uint32>(modifiers));
+		return B_SKIP_MESSAGE;
+	}
 
 	if ((message->what == B_KEY_DOWN || message->what == B_UNMAPPED_KEY_DOWN)) {
 		// Check for safe video mode (shift + cmd + ctrl + escape)
