@@ -7,6 +7,12 @@
 # stays in the package, and /usr/lib/kanso/lib/<package>/lib for a
 # DT_NEEDED a library package provides. No LD_LIBRARY_PATH.
 # The package version gains a -1 revision. Nothing is signed.
+#
+# Telegram and LibreOffice payloads move from usr/lib/<name> to
+# usr/lib/kanso/<name>. --bump rebuilds a -2 archive from the signed -1
+# in OUT: it copies that archive's provides and requires, and it does
+# not replace the signed file. A fresh deps pass would mark the moved
+# tree private and drop LibreOffice's public SONAMEs.
 
 import glob
 import os
@@ -58,6 +64,18 @@ LAUNCHERS = {
         "app-office/libreoffice/kanso/launcher.c",
         "usr/bin/LibreOffice",
     ),
+}
+
+# Activation admits /usr/lib/kanso/ and refuses /usr/lib/<app>/.
+RELOCATE = {
+    "telegram-desktop": ("usr/lib/telegram", "usr/lib/kanso/telegram"),
+    "libreoffice": ("usr/lib/libreoffice", "usr/lib/kanso/libreoffice"),
+}
+
+# The new prefix is longer, so an ELF cannot be patched by replacing bytes.
+ABS_PREFIX = {
+    "telegram-desktop": (b"/usr/lib/telegram", b"/usr/lib/kanso/telegram"),
+    "libreoffice": (b"/usr/lib/libreoffice", b"/usr/lib/kanso/libreoffice"),
 }
 
 # Plug-in packages and the preload stub are not DT_NEEDED, so the
@@ -469,6 +487,195 @@ def write_meta(archive, stage, meta_path, repo_file):
     return name, revised, applets, len(attrs)
 
 
+def relocate(name, stage):
+    spec = RELOCATE.get(name)
+    if spec is None:
+        return None
+    old_rel, new_rel = spec
+    src = os.path.join(stage, old_rel)
+    dst = os.path.join(stage, new_rel)
+    if os.path.isdir(dst) and not os.path.isdir(src):
+        return new_rel
+    if not os.path.isdir(src):
+        die("missing %s" % old_rel)
+    if os.path.lexists(dst):
+        die("both %s and %s exist" % (old_rel, new_rel))
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.move(src, dst)
+    parent = os.path.dirname(src)
+    while parent != stage:
+        try:
+            os.rmdir(parent)
+        except OSError:
+            break
+        parent = os.path.dirname(parent)
+    return new_rel
+
+
+def replace_rpath_prefix(path, old_s, new_s):
+    _needed, _soname, runpath, rpath = elf_dyn(path)
+    if old_s not in (runpath or "") and old_s not in (rpath or ""):
+        return False
+    updated = (runpath or rpath or "").replace(old_s, new_s)
+    mode = os.stat(path).st_mode & 0o777
+    if updated:
+        run([PATCHELF, "--set-rpath", updated, path])
+    else:
+        run([PATCHELF, "--remove-rpath", path])
+    os.chmod(path, mode)
+    _needed, _soname, got, still = elf_dyn(path)
+    if still:
+        die("RPATH remains on %s" % path)
+    if (got or "") != updated:
+        die("RUNPATH of %s is %s, wanted %s" % (path, got, updated))
+    return True
+
+
+def rewrite_abs(name, stage, skip_rel):
+    """Replace the old absolute prefix in text. An ELF is retargeted only
+    when the prefix is in its RUNPATH; any other ELF hit is a hard error."""
+    pair = ABS_PREFIX.get(name)
+    if pair is None:
+        return []
+    old, new = pair
+    old_s = old.decode()
+    new_s = new.decode()
+    changed = []
+    for path in walk_files(stage):
+        rel = os.path.relpath(path, stage).replace(os.sep, "/")
+        if os.path.islink(path):
+            if old_s in os.readlink(path):
+                die("symlink %s names %s" % (rel, old_s))
+            continue
+        with open(path, "rb") as fh:
+            data = fh.read()
+        if old not in data:
+            continue
+        if rel == skip_rel:
+            continue
+        if data.startswith(b"\x7fELF"):
+            if not replace_rpath_prefix(path, old_s, new_s):
+                die("ELF %s names %s outside RUNPATH" % (rel, old_s))
+            with open(path, "rb") as fh:
+                data = fh.read()
+            if old in data:
+                die("ELF %s still names %s after RUNPATH edit" % (rel, old_s))
+            changed.append(rel)
+            continue
+        if b"\0" in data:
+            die("%s names %s and is not text" % (rel, old_s))
+        mode = os.stat(path).st_mode & 0o777
+        with open(path, "wb") as fh:
+            fh.write(data.replace(old, new))
+        os.chmod(path, mode)
+        changed.append(rel)
+    return changed
+
+
+def assert_no_abs(name, stage):
+    pair = ABS_PREFIX.get(name)
+    if pair is None:
+        return
+    old = pair[0]
+    old_s = old.decode()
+    for path in walk_files(stage):
+        rel = os.path.relpath(path, stage).replace(os.sep, "/")
+        if os.path.islink(path):
+            if old_s in os.readlink(path):
+                die("symlink %s still names %s" % (rel, old_s))
+            continue
+        with open(path, "rb") as fh:
+            data = fh.read()
+        if old in data:
+            die("%s still names %s" % (rel, old_s))
+
+
+def revision_number(version):
+    head, sep, tail = version.rpartition("-")
+    if sep and tail.isdigit() and head and head[0].isdigit():
+        return head, int(tail)
+    return None, None
+
+
+def bump_revision(version):
+    head, number = revision_number(version)
+    if head is None:
+        return version + "-1"
+    return "%s-%d" % (head, number + 1)
+
+
+def revision_archives(name):
+    prefix = name + "-"
+    suffix = "-x86_64.kpac"
+    found = []
+    for path in sorted(glob.glob(os.path.join(OUT, prefix + "*" + suffix))):
+        base = os.path.basename(path)
+        version = base[len(prefix):-len(suffix)]
+        if version and version[0].isdigit():
+            found.append((version, path))
+    return found
+
+
+def find_revision(name, number):
+    rows = []
+    for version, path in revision_archives(name):
+        _head, n = revision_number(version)
+        if n == number:
+            rows.append((version, path))
+    if len(rows) != 1:
+        die("expected one -%d archive for %s, found %s" % (number, name, rows))
+    return rows[0]
+
+
+def resolvable_text(line):
+    fields = line.split("\t")
+    if len(fields) != 4 or fields[0] not in ("provides", "requires"):
+        die("bad resolvable: %s" % line)
+    return "%s %s %s %s\n" % (fields[0], fields[1], fields[2], fields[3])
+
+
+def write_bumped_meta(archive, meta_path, revised):
+    """Copy the source resolvables. Only the package version changes."""
+    lines = kpac_info(archive)
+    name, _version, arch, summary = header_of(lines)
+    applets = [line for line in lines if line.startswith("applet\t")]
+    attrs = [attr_meta(line) for line in lines if line.startswith("attr\t")]
+    with open(meta_path, "w") as fh:
+        fh.write("name %s\n" % name)
+        fh.write("version %s\n" % revised)
+        fh.write("architecture %s\n" % arch)
+        fh.write("summary %s\n" % summary)
+        fh.write("net %s\n" % network_of(archive))
+        wrote_self = False
+        for line in lines:
+            if not line.startswith("provides\t"):
+                continue
+            fields = line.split("\t")
+            if len(fields) >= 2 and fields[1] == name:
+                fh.write("provides %s = %s\n" % (name, revised))
+                wrote_self = True
+            else:
+                fh.write(resolvable_text(line))
+        if not wrote_self:
+            die("no self provide on %s" % archive)
+        for line in lines:
+            if line.startswith("requires\t"):
+                fh.write(resolvable_text(line))
+        for line in applets:
+            fh.write(line + "\n")
+        for line in attrs:
+            fh.write(line + "\n")
+    return name, applets, len(attrs)
+
+
+def refuse_signed(path):
+    if not os.path.exists(path):
+        return
+    if "signature\tpresent" in kpac_info(path):
+        die("refusing to replace signed %s" % path)
+    os.remove(path)
+
+
 def find_phase1(name):
     matches = sorted(glob.glob(
         os.path.join(PHASE1, name + "-*-x86_64.kpac")))
@@ -512,6 +719,12 @@ def drop_unused_mp3lame(stage, needed_names):
 def repack_one(name, sonames, base, repo_file):
     archive = find_phase1(name)
     print("repack %s" % os.path.basename(archive), flush=True)
+    src_lines = kpac_info(archive)
+    src_name, src_version, _arch, _summary = header_of(src_lines)
+    predicted = os.path.join(
+        OUT, "%s-%s-1-x86_64.kpac" % (src_name, src_version))
+    if os.path.exists(predicted) and "signature\tpresent" in kpac_info(predicted):
+        die("refusing to replace signed %s; use --bump" % predicted)
     free = shutil.disk_usage(OUT).free
     if free < 3 * 1024 * 1024 * 1024:
         die("less than 3G free (%d)" % free)
@@ -519,6 +732,7 @@ def repack_one(name, sonames, base, repo_file):
         shutil.rmtree(STAGE)
     os.makedirs(STAGE)
     run([KPAC, "extract", "--dest", STAGE, archive])
+    relocate(name, STAGE)
 
     dropped = []
     for path in walk_files(STAGE):
@@ -564,15 +778,17 @@ def repack_one(name, sonames, base, repo_file):
             patched += 1
 
     scripts = strip_ld_library_path(STAGE)
+    launcher_rel = LAUNCHERS[name][1] if name in LAUNCHERS else None
+    rewritten = rewrite_abs(name, STAGE, launcher_rel)
     launcher = install_launcher(name, STAGE)
+    assert_no_abs(name, STAGE)
     remove_empty_dirs(STAGE)
 
     meta_path = os.path.join(OUT, ".meta")
     pkg, revised, applets, attr_n = write_meta(
         archive, STAGE, meta_path, repo_file)
     out = os.path.join(OUT, "%s-%s-x86_64.kpac" % (pkg, revised))
-    if os.path.exists(out):
-        os.remove(out)
+    refuse_signed(out)
     run([KPAC, "create", "--stage", STAGE, "--meta", meta_path, "--output", out])
     check_archive(out, pkg, revised, sonames, applets, attr_n)
     shutil.rmtree(STAGE)
@@ -580,15 +796,84 @@ def repack_one(name, sonames, base, repo_file):
         os.remove(meta_path)
     print(
         "packed %s dropped %d soname-named %d dangling %d "
-        "patchelf %d scripts %s launcher %s"
+        "patchelf %d scripts %s launcher %s paths %s"
         % (os.path.basename(out), len(dropped), len(soname_dropped),
-           dangling, patched, ",".join(scripts) or "-", launcher or "-"),
+           dangling, patched, ",".join(scripts) or "-", launcher or "-",
+           ",".join(rewritten) or "-"),
         flush=True)
     if lame:
         print("  dropped unused %s" % " ".join(lame), flush=True)
     info = kpac_info(out)
     for line in info:
         if line.startswith("requires\t"):
+            print("  %s" % line, flush=True)
+    return out
+
+
+def member_allowed(path):
+    if path.startswith("usr/lib/kanso/lib/") or path == "usr/lib/kanso/lib":
+        return False
+    prefixes = (
+        "usr/bin/",
+        "usr/lib/kanso/",
+        "usr/share/kanso/",
+        "usr/lib/iceweasel/",
+        "usr/lib/mailhound/",
+    )
+    for prefix in prefixes:
+        if path.startswith(prefix) and len(path) > len(prefix):
+            return True
+    return False
+
+
+def check_members(out):
+    bad = []
+    for line in kpac_info(out):
+        if not line.startswith("member\t"):
+            continue
+        fields = line.split("\t")
+        if len(fields) < 6 or fields[1] == "dir":
+            continue
+        if not member_allowed(fields[5]):
+            bad.append(fields[5])
+    if bad:
+        die("member outside allowed folders: %s" % ", ".join(bad[:8]))
+
+
+def bump_one(name, sonames):
+    version, archive = find_revision(name, 1)
+    revised = bump_revision(version)
+    print("bump %s -> %s" % (os.path.basename(archive), revised), flush=True)
+    free = shutil.disk_usage(OUT).free
+    if free < 3 * 1024 * 1024 * 1024:
+        die("less than 3G free (%d)" % free)
+    if os.path.isdir(STAGE):
+        shutil.rmtree(STAGE)
+    os.makedirs(STAGE)
+    run([KPAC, "extract", "--dest", STAGE, archive])
+    relocate(name, STAGE)
+    launcher_rel = LAUNCHERS[name][1] if name in LAUNCHERS else None
+    rewritten = rewrite_abs(name, STAGE, launcher_rel)
+    launcher = install_launcher(name, STAGE)
+    assert_no_abs(name, STAGE)
+    remove_empty_dirs(STAGE)
+    meta_path = os.path.join(OUT, ".meta")
+    pkg, applets, attr_n = write_bumped_meta(archive, meta_path, revised)
+    out = os.path.join(OUT, "%s-%s-x86_64.kpac" % (pkg, revised))
+    refuse_signed(out)
+    run([KPAC, "create", "--stage", STAGE, "--meta", meta_path, "--output", out])
+    check_archive(out, pkg, revised, sonames, applets, attr_n)
+    check_members(out)
+    shutil.rmtree(STAGE)
+    if os.path.exists(meta_path):
+        os.remove(meta_path)
+    print(
+        "bumped %s paths %s launcher %s"
+        % (os.path.basename(out), ",".join(rewritten) or "-", launcher or "-"),
+        flush=True)
+    info = kpac_info(out)
+    for line in info:
+        if line.startswith("requires\t") or line.startswith("provides\t" + pkg):
             print("  %s" % line, flush=True)
     return out
 
@@ -621,13 +906,18 @@ def check_archive(out, name, version, sonames, applets, attr_n):
 
 
 def main():
+    args = sys.argv[1:]
+    bump = False
+    if args and args[0] == "--bump":
+        bump = True
+        args = args[1:]
     for tool in (KPAC, PATCHELF, READELF, BASE, DEPS):
         if not os.path.exists(tool):
             die("missing %s" % tool)
     if not os.path.isdir(LIBDIR) or not os.path.isdir(PHASE1):
         die("phase-1 packages or library packages are missing")
     os.makedirs(OUT, exist_ok=True)
-    wanted = sys.argv[1:] or APPS
+    wanted = args or APPS
     for name in wanted:
         if name not in APPS:
             die("unknown app %s" % name)
@@ -638,7 +928,10 @@ def main():
         for soname in sorted(sonames):
             fh.write("so:%s\n" % soname)
     for name in wanted:
-        repack_one(name, sonames, base, repo_file)
+        if bump:
+            bump_one(name, sonames)
+        else:
+            repack_one(name, sonames, base, repo_file)
     print("ok", flush=True)
 
 
