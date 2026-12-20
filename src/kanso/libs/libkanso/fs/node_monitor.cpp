@@ -13,6 +13,16 @@
 // BMessage here. A dev_t that does not survive the int32
 // wire is reported and not delivered as a different volume.
 //
+// Document folders (/users, /shared, /sandboxes) are not inotify watches.
+// Kanso apps change them through FileTree's socket, and inotify on the
+// kernel view never sees those changes. The watcher thread reads
+// FileTree's change counter every kDocPollMs instead. When it moved, each
+// watched document folder is listed again (the server checks the listing
+// like any other) and the difference becomes created, removed and moved
+// events, moves paired by node across the watched folders. A watched
+// document node gets a size check. Kernel-view changes move the same
+// counter, so this one path covers both.
+//
 // Limits: inotify is not recursive, IN_Q_OVERFLOW is dropped, IN_ATTRIB
 // cannot name the attribute (the "attr" field is omitted so Tracker still
 // takes the stat path), and a move's node id is 0 when the source name is
@@ -69,7 +79,19 @@ struct Watch {
 	std::string path;
 	dev_t dev = 0;
 	ino_t ino = 0;
+	bool document = false;
 };
+
+// What a document watch last saw. listed: entries hold a listing. sized:
+// size holds a STAT.
+struct DocState {
+	bool listed = false;
+	bool sized = false;
+	std::map<std::string, VfsEntry> entries;
+	off_t size = 0;
+};
+
+constexpr int kDocPollMs = 250;
 
 struct HeldMove {
 	int wd = -1;
@@ -107,6 +129,13 @@ bool gMountOverride = false;
 
 std::vector<Listener> gListeners;
 std::map<int, Watch> gWatches;
+// Document watches have negative keys, so no inotify descriptor clashes.
+std::map<int, DocState> gDocState;
+int gNextDocWd = -2;
+std::atomic<bool> gHaveDocs{false};
+// Watcher thread only.
+uint64_t gDocCount = 0;
+bool gDocCountReady = false;
 // Watcher thread only. Cookie → IN_MOVED_FROM still waiting for its TO.
 std::map<uint32_t, HeldMove> gHeld;
 
@@ -140,7 +169,41 @@ drop_watch_locked(std::map<int, Watch>::iterator it)
 {
 	if (gInotify >= 0 && it->second.wd >= 0)
 		inotify_rm_watch(gInotify, it->second.wd);
+	gDocState.erase(it->second.wd);
 	gWatches.erase(it);
+}
+
+// The listing a document watch compares against.
+void
+prime_doc_listing(const std::string& path, DocState* state)
+{
+	std::vector<VfsEntry> now;
+	state->entries.clear();
+	if (vfs_list_path(path, &now) == B_OK) {
+		for (const VfsEntry& entry : now)
+			state->entries[entry.name] = entry;
+	}
+	state->listed = true;
+}
+
+// The size a watched document node compares against.
+void
+prime_doc_size(const std::string& path, DocState* state)
+{
+	struct stat st;
+	state->size = vfs_stat_path(path, &st) == B_OK ? st.st_size : 0;
+	state->sized = true;
+}
+
+// Takes what the mask asks for and has not been taken yet.
+void
+prime_doc_locked(const Watch& watch, uint32 mask)
+{
+	DocState& state = gDocState[watch.wd];
+	if ((mask & IN_CREATE) != 0 && !state.listed)
+		prime_doc_listing(watch.path, &state);
+	if ((mask & IN_MODIFY) != 0 && !state.sized)
+		prime_doc_size(watch.path, &state);
 }
 
 void
@@ -154,6 +217,10 @@ refresh_watch_locked(dev_t device, ino_t node)
 			continue;
 		if (mask == 0) {
 			drop_watch_locked(it);
+			return;
+		}
+		if (it->second.document) {
+			prime_doc_locked(it->second, mask);
 			return;
 		}
 		int wd = inotify_add_watch(gInotify, it->second.path.c_str(), mask);
@@ -580,6 +647,165 @@ emit_modify(const Watch& watch, const std::string& name)
 	fanout(watch, event, child, kStatFlags);
 }
 
+// Document events carry the node from the listing, so a removed entry
+// still names the pose Tracker has to drop.
+void
+emit_doc_created(const Watch& watch, const VfsEntry& entry)
+{
+	NodeMonitorEvent event;
+	event.opcode = B_ENTRY_CREATED;
+	event.directory = watch.ino;
+	event.name = entry.name;
+	event.node_device = watch.dev;
+	event.node = static_cast<ino_t>(entry.id);
+	fanout(watch, event, true, 0);
+}
+
+void
+emit_doc_removed(const Watch& watch, const VfsEntry& entry)
+{
+	NodeMonitorEvent event;
+	event.opcode = B_ENTRY_REMOVED;
+	event.directory = watch.ino;
+	event.name = entry.name;
+	event.node_device = watch.dev;
+	event.node = static_cast<ino_t>(entry.id);
+	fanout(watch, event, true, 0);
+}
+
+void
+emit_doc_moved(const Watch& fromWatch, const VfsEntry& from,
+	const Watch& toWatch, const VfsEntry& to)
+{
+	NodeMonitorEvent event;
+	event.opcode = B_ENTRY_MOVED;
+	event.from_directory = fromWatch.ino;
+	event.to_directory = toWatch.ino;
+	event.directory = toWatch.ino;
+	event.from_name = from.name;
+	event.name = to.name;
+	event.node_device = toWatch.dev;
+	event.node = static_cast<ino_t>(to.id);
+	fanout(fromWatch, event, true, 0);
+	if (toWatch.wd != fromWatch.wd)
+		fanout(toWatch, event, true, 0);
+}
+
+struct DocChange {
+	Watch watch;
+	VfsEntry entry;
+	bool paired = false;
+};
+
+// Lists one watched document folder and records what left and arrived.
+void
+diff_doc_folder(const Watch& watch, std::vector<DocChange>* gone,
+	std::vector<DocChange>* added)
+{
+	std::vector<VfsEntry> now;
+	if (vfs_list_path(watch.path, &now) != B_OK)
+		return;
+	std::map<std::string, VfsEntry> next;
+	for (const VfsEntry& entry : now)
+		next[entry.name] = entry;
+	std::map<std::string, VfsEntry> previous;
+	{
+		std::lock_guard<std::mutex> guard(gLock);
+		auto it = gDocState.find(watch.wd);
+		if (it == gDocState.end() || !it->second.listed)
+			return;
+		previous.swap(it->second.entries);
+		it->second.entries = next;
+	}
+	for (const auto& item : previous) {
+		auto found = next.find(item.first);
+		if (found == next.end() || found->second.id != item.second.id)
+			gone->push_back(DocChange{watch, item.second, false});
+	}
+	for (const auto& item : next) {
+		auto found = previous.find(item.first);
+		if (found == previous.end() || found->second.id != item.second.id)
+			added->push_back(DocChange{watch, item.second, false});
+	}
+}
+
+// true when a watched document node changed size since the last check.
+bool
+doc_size_changed(const Watch& watch)
+{
+	struct stat st;
+	if (vfs_stat_path(watch.path, &st) != B_OK)
+		return false;
+	std::lock_guard<std::mutex> guard(gLock);
+	auto it = gDocState.find(watch.wd);
+	if (it == gDocState.end() || !it->second.sized)
+		return false;
+	bool changed = it->second.size != st.st_size;
+	it->second.size = st.st_size;
+	return changed;
+}
+
+// Pairs each left entry with an arrived one of the same node as a move.
+// The rest are plain removals and creations.
+void
+publish_doc_changes(std::vector<DocChange>& gone, std::vector<DocChange>& added)
+{
+	for (DocChange& left : gone) {
+		for (DocChange& arrived : added) {
+			if (arrived.paired || arrived.entry.id != left.entry.id)
+				continue;
+			emit_doc_moved(left.watch, left.entry, arrived.watch, arrived.entry);
+			left.paired = true;
+			arrived.paired = true;
+			break;
+		}
+	}
+	for (const DocChange& left : gone) {
+		if (!left.paired)
+			emit_doc_removed(left.watch, left.entry);
+	}
+	for (const DocChange& arrived : added) {
+		if (!arrived.paired)
+			emit_doc_created(arrived.watch, arrived.entry);
+	}
+}
+
+// Watcher thread: when FileTree's counter moved, compare every document
+// watch with what it last saw.
+void
+scan_documents()
+{
+	uint64_t count = 0;
+	if (!vfs_change_count(&count))
+		return;
+	if (gDocCountReady && count == gDocCount)
+		return;
+	gDocCount = count;
+	gDocCountReady = true;
+	std::vector<std::pair<Watch, uint32>> watches;
+	{
+		std::lock_guard<std::mutex> guard(gLock);
+		for (const auto& item : gWatches) {
+			if (item.second.document) {
+				watches.push_back(std::make_pair(item.second,
+					mask_for_node_locked(item.second.dev, item.second.ino)));
+			}
+		}
+	}
+	std::vector<DocChange> gone;
+	std::vector<DocChange> added;
+	std::vector<Watch> resized;
+	for (const auto& item : watches) {
+		if ((item.second & IN_CREATE) != 0)
+			diff_doc_folder(item.first, &gone, &added);
+		if ((item.second & IN_MODIFY) != 0 && doc_size_changed(item.first))
+			resized.push_back(item.first);
+	}
+	publish_doc_changes(gone, added);
+	for (const Watch& watch : resized)
+		emit_modify(watch, std::string());
+}
+
 struct RawEvent {
 	int wd = -1;
 	uint32 mask = 0;
@@ -727,7 +953,7 @@ watcher_main(void*)
 			fds[2].revents = 0;
 			count = 3;
 		}
-		int ready = poll(fds, count, -1);
+		int ready = poll(fds, count, gHaveDocs.load() ? kDocPollMs : -1);
 		if (ready < 0) {
 			if (errno == EINTR)
 				continue;
@@ -744,6 +970,8 @@ watcher_main(void*)
 			drain_inotify();
 		if (count == 3 && (fds[2].revents & (POLLPRI | POLLERR)) != 0)
 			PollMounts();
+		if (gHaveDocs.load())
+			scan_documents();
 	}
 	return nullptr;
 }
@@ -791,6 +1019,9 @@ shutdown_node_monitor()
 	gMountBaseline.clear();
 	gReady = false;
 	gWatches.clear();
+	gDocState.clear();
+	gHaveDocs.store(false);
+	gDocCountReady = false;
 	gListeners.clear();
 	gHeld.clear();
 }
@@ -851,6 +1082,19 @@ ensure_started_locked()
 status_t
 add_watch_locked(dev_t device, ino_t node, const std::string& path, uint32 mask)
 {
+	if (vfs_document_path(path)) {
+		Watch watch;
+		watch.wd = gNextDocWd--;
+		watch.path = path;
+		watch.dev = device;
+		watch.ino = node;
+		watch.document = true;
+		gWatches[watch.wd] = watch;
+		prime_doc_locked(watch, mask);
+		gHaveDocs.store(true);
+		wake_watcher();
+		return B_OK;
+	}
 	int wd = inotify_add_watch(gInotify, path.c_str(), mask);
 	if (wd < 0)
 		return posix_status();

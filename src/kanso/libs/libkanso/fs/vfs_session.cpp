@@ -1635,6 +1635,45 @@ vfs_unlink(const std::string& path, bool directory)
 }
 
 status_t
+vfs_list_path(const std::string& path, std::vector<VfsEntry>* out)
+{
+	if (out == nullptr)
+		return B_BAD_VALUE;
+	std::string normal = normalize_path(path);
+	if (!vfs_document_path(normal))
+		return fail_status(EXDEV);
+	std::lock_guard<std::mutex> rpc(gRpc);
+	int64_t id = 0;
+	int err = resolve_unlocked(normal, &id);
+	if (err != 0)
+		return fail_status(err);
+	if (id <= 0)
+		return fail_status(ENOENT);
+	std::vector<Listed> kids;
+	err = list_unlocked(id, &kids);
+	if (err != 0)
+		return fail_status(err);
+	out->clear();
+	out->reserve(kids.size());
+	for (const Listed& kid : kids)
+		out->push_back(VfsEntry{kid.id, kid.is_dir, kid.name});
+	return B_OK;
+}
+
+bool
+vfs_change_count(uint64_t* count)
+{
+	if (count == nullptr)
+		return false;
+	std::lock_guard<std::mutex> rpc(gRpc);
+	Generation now;
+	if (!read_generation(&now))
+		return false;
+	*count = now.socket + now.view;
+	return true;
+}
+
+status_t
 vfs_rename(const std::string& from, const std::string& to)
 {
 	std::string src = normalize_path(from);

@@ -105,6 +105,21 @@ status_t vfs_unlink(const std::string& path, bool directory);
 
 status_t vfs_rename(const std::string& from, const std::string& to);
 
+// One entry of a document folder, as the server lists it to this account.
+struct VfsEntry {
+	int64_t id = 0;
+	bool is_dir = false;
+	std::string name;
+};
+
+// The entries of the document folder at path. The server checks the
+// listing as any other LIST.
+status_t vfs_list_path(const std::string& path, std::vector<VfsEntry>* out);
+
+// FileTree's change counter: socket changes plus kernel view changes.
+// false when the counter page cannot be read.
+bool vfs_change_count(uint64_t* count);
+
 ssize_t vfs_session_read_attr(const Descriptor& descriptor, const char* name,
 	off_t pos, void* buffer, size_t size);
 
