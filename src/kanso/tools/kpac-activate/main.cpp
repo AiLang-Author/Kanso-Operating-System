@@ -165,12 +165,16 @@ library_trust(const kpac *pkg)
 }
 
 static void
-finish_fd(int pkg_fd, char *password)
+close_fds(int *fds, int n)
 {
-	if (pkg_fd >= 0)
-		close(pkg_fd);
-	if (password != nullptr)
-		wipe(password, 129);
+	if (fds == nullptr)
+		return;
+	for (int i = 0; i < n; i++) {
+		if (fds[i] >= 0) {
+			close(fds[i]);
+			fds[i] = -1;
+		}
+	}
 }
 
 static void
@@ -186,34 +190,38 @@ serve(int conn)
 
 	char req[8192];
 	size_t req_n = 0;
-	int pkg_fd = -1;
+	int pkg_fds[KPAC_HELPER_MAX_FILES];
+	for (int i = 0; i < KPAC_HELPER_MAX_FILES; i++)
+		pkg_fds[i] = -1;
 	int fd_count = 0;
-	int recvd = kpac_req_recv(conn, req, sizeof(req), &req_n, &pkg_fd,
-		&fd_count);
+	int recvd = kpac_req_recv(conn, req, sizeof(req), &req_n, pkg_fds,
+		KPAC_HELPER_MAX_FILES, &fd_count);
 	if (recvd != 0) {
 		wipe(req, sizeof(req));
-		finish_fd(pkg_fd, nullptr);
-		send_status(conn, 8);
+		close_fds(pkg_fds, KPAC_HELPER_MAX_FILES);
+		send_status(conn, recvd < 0 ? 8 : recvd);
 		return;
 	}
 	int op = KPAC_OP_NONE;
+	int job = 0;
+	int file_count = -1;
 	char user[33];
 	char name[129];
 	const char *pass = nullptr;
 	size_t pass_len = 0;
 	if (kpac_req_parse(req, req_n, &op, user, sizeof(user), name,
-			sizeof(name), &pass, &pass_len) != 0) {
+			sizeof(name), &pass, &pass_len, &job, &file_count) != 0) {
 		wipe(req, sizeof(req));
-		finish_fd(pkg_fd, nullptr);
+		close_fds(pkg_fds, KPAC_HELPER_MAX_FILES);
 		send_status(conn, 8);
 		return;
 	}
 	char password[129];
 	explicit_bzero(password, sizeof(password));
-	if (op != KPAC_OP_LIST) {
+	if (op != KPAC_OP_LIST && op != KPAC_OP_PLAN) {
 		if (pass == nullptr || pass_len >= sizeof(password)) {
 			wipe(req, sizeof(req));
-			finish_fd(pkg_fd, nullptr);
+			close_fds(pkg_fds, KPAC_HELPER_MAX_FILES);
 			send_status(conn, 8);
 			return;
 		}
@@ -224,7 +232,8 @@ serve(int conn)
 
 	int fd_status = kpac_req_fd_status(op, fd_count);
 	if (fd_status != 0) {
-		finish_fd(pkg_fd, password);
+		close_fds(pkg_fds, KPAC_HELPER_MAX_FILES);
+		wipe(password, sizeof(password));
 		send_status(conn, fd_status);
 		return;
 	}
@@ -233,7 +242,8 @@ serve(int conn)
 	conninfo(info, sizeof(info));
 	PGconn *db = PQconnectdb(info);
 	if (PQstatus(db) != CONNECTION_OK) {
-		finish_fd(pkg_fd, password);
+		close_fds(pkg_fds, KPAC_HELPER_MAX_FILES);
+		wipe(password, sizeof(password));
 		PQfinish(db);
 		send_status(conn, 2);
 		return;
@@ -248,33 +258,80 @@ serve(int conn)
 			send_status(conn, 2);
 		return;
 	}
+	if (op == KPAC_OP_PLAN || op == KPAC_OP_APPLY) {
+		if (kpac_req_apply_fds(file_count, fd_count) != 0) {
+			close_fds(pkg_fds, KPAC_HELPER_MAX_FILES);
+			wipe(password, sizeof(password));
+			PQfinish(db);
+			send_status(conn, 8);
+			return;
+		}
+		if (op == KPAC_OP_APPLY) {
+			int auth = kpac_helper_auth(db, user, password);
+			wipe(password, sizeof(password));
+			if (auth != 0) {
+				close_fds(pkg_fds, KPAC_HELPER_MAX_FILES);
+				PQfinish(db);
+				send_status(conn, auth < 0 ? 2 : auth);
+				return;
+			}
+		} else
+			wipe(password, sizeof(password));
+		int have_key = -1;
+		uint8_t key[32];
+		explicit_bzero(key, sizeof(key));
+		int key_status = kpac_helper_key_status();
+		if (key_status == 1) {
+			if (kpac_helper_copy_key(key))
+				have_key = 1;
+		} else if (key_status == 0) {
+#ifdef KPAC_TEST_UNSIGNED
+			have_key = 0;
+#else
+			have_key = -1;
+#endif
+		}
+		char reply[8192];
+		reply[0] = '\0';
+		int applied = kpac_helper_apply(db, op == KPAC_OP_PLAN, job, name,
+			pkg_fds, fd_count, key, have_key, reply, sizeof(reply));
+		wipe(key, sizeof(key));
+		PQfinish(db);
+		close_fds(pkg_fds, KPAC_HELPER_MAX_FILES);
+		if (applied != 0 || reply[0] == '\0')
+			send_status(conn, 2);
+		else
+			write_all(conn, reply, strlen(reply));
+		return;
+	}
 
 	int auth = kpac_helper_auth(db, user, password);
 	wipe(password, sizeof(password));
 	if (auth != 0) {
-		finish_fd(pkg_fd, nullptr);
+		close_fds(pkg_fds, KPAC_HELPER_MAX_FILES);
 		PQfinish(db);
 		send_status(conn, auth < 0 ? 2 : auth);
 		return;
 	}
 	if (op == KPAC_OP_REMOVE) {
+		close_fds(pkg_fds, KPAC_HELPER_MAX_FILES);
 		kpac_status st = kpac_deactivate(db, name, nullptr);
 		PQfinish(db);
 		send_status(conn, st == KPAC_OK ? 0 : (int)st);
 		return;
 	}
 
+	int pkg_fd = pkg_fds[0];
 	struct stat stbuf;
-	if (fstat(pkg_fd, &stbuf) != 0 || !S_ISREG(stbuf.st_mode)) {
-		finish_fd(pkg_fd, nullptr);
+	if (pkg_fd < 0 || fstat(pkg_fd, &stbuf) != 0 || !S_ISREG(stbuf.st_mode)) {
+		close_fds(pkg_fds, KPAC_HELPER_MAX_FILES);
 		PQfinish(db);
 		send_status(conn, 10);
 		return;
 	}
 	kpac *pkg = nullptr;
 	kpac_status opened = kpac_open_fd(pkg_fd, &pkg);
-	finish_fd(pkg_fd, nullptr);
-	pkg_fd = -1;
+	close_fds(pkg_fds, KPAC_HELPER_MAX_FILES);
 	if (opened != KPAC_OK) {
 		PQfinish(db);
 		send_status(conn, (int)opened);

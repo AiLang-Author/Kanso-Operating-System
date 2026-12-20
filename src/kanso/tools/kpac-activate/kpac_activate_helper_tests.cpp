@@ -111,10 +111,10 @@ store_u16(uint8_t *p, uint16_t v)
 
 static int
 parse_of(const char *text, int *op, char *user, char *name,
-	const char **pass, size_t *pass_len)
+	const char **pass, size_t *pass_len, int *job, int *file_count)
 {
 	return kpac_req_parse(text, strlen(text), op, user, 33, name, 129,
-		pass, pass_len);
+		pass, pass_len, job, file_count);
 }
 
 static void
@@ -125,7 +125,9 @@ expect_parse(const char *text, int want, const char *msg)
 	char name[129];
 	const char *pass = nullptr;
 	size_t pass_len = 0;
-	int got = parse_of(text, &op, user, name, &pass, &pass_len);
+	int job = 0;
+	int files = -1;
+	int got = parse_of(text, &op, user, name, &pass, &pass_len, &job, &files);
 	if (got != want) {
 		fprintf(stderr, "FAIL %s: got %d want %d\n", msg, got, want);
 		exit(1);
@@ -148,8 +150,11 @@ test_parse_and_peer(void)
 	char name[129];
 	const char *pass = nullptr;
 	size_t pass_len = 0;
+	int job = 0;
+	int files = -1;
 	const char *ok = "INSTALL admin\nPASS secret\n";
-	check(parse_of(ok, &op, user, name, &pass, &pass_len) == 0, "parse ok");
+	check(parse_of(ok, &op, user, name, &pass, &pass_len, &job, &files) == 0,
+		"parse ok");
 	check(op == KPAC_OP_INSTALL, "install op");
 	check(strcmp(user, "admin") == 0, "user");
 	check(name[0] == '\0', "install has no name");
@@ -157,8 +162,8 @@ test_parse_and_peer(void)
 
 	std::string long_user(32, 'a');
 	std::string line = "INSTALL " + long_user + "\nPASS x\n";
-	check(parse_of(line.c_str(), &op, user, name, &pass, &pass_len) == 0,
-		"user 32");
+	check(parse_of(line.c_str(), &op, user, name, &pass, &pass_len, &job,
+		&files) == 0, "user 32");
 	line = "INSTALL " + long_user + "a\nPASS x\n";
 	expect_parse(line.c_str(), 8, "user 33");
 	expect_parse("INSTALL admin\nPASS \n", 8, "empty pass");
@@ -176,26 +181,30 @@ test_parse_and_peer(void)
 	char name_n[129];
 	const char *pass_n = nullptr;
 	size_t pass_n_len = 0;
+	int job_n = 0;
+	int files_n = -1;
 	check(kpac_req_parse(nulreq, sample_n, &op_n, user_n, sizeof(user_n),
-		name_n, sizeof(name_n), &pass_n, &pass_n_len) == 8,
+		name_n, sizeof(name_n), &pass_n, &pass_n_len, &job_n, &files_n) == 8,
 		"nul in request");
 	std::string pw(128, 'p');
 	line = "INSTALL admin\nPASS " + pw + "\n";
-	check(parse_of(line.c_str(), &op, user, name, &pass, &pass_len) == 0,
-		"pass 128");
+	check(parse_of(line.c_str(), &op, user, name, &pass, &pass_len, &job,
+		&files) == 0, "pass 128");
 	line = "INSTALL admin\nPASS " + pw + "q\n";
 	expect_parse(line.c_str(), 8, "pass 129");
 
 	const char *rm = "REMOVE admin tool\nPASS x\n";
-	check(parse_of(rm, &op, user, name, &pass, &pass_len) == 0, "remove");
+	check(parse_of(rm, &op, user, name, &pass, &pass_len, &job, &files) == 0,
+		"remove");
 	check(op == KPAC_OP_REMOVE, "remove op");
 	check(strcmp(user, "admin") == 0 && strcmp(name, "tool") == 0,
 		"remove fields");
 	expect_parse("REMOVE admin\nPASS x\n", 8, "remove without name");
 	expect_parse("REMOVE admin bad name\nPASS x\n", 8, "remove two names");
 	expect_parse("LIST\n", 0, "list");
-	check(parse_of("LIST\n", &op, user, name, &pass, &pass_len) == 0
-		&& op == KPAC_OP_LIST && pass == nullptr, "list fields");
+	check(parse_of("LIST\n", &op, user, name, &pass, &pass_len, &job, &files) == 0
+		&& op == KPAC_OP_LIST && pass == nullptr && job == 0 && files == -1,
+		"list fields");
 	expect_parse("LIST\nPASS x\n", 8, "list password");
 	expect_parse("LIST extra\n", 8, "list extra");
 	check(kpac_req_fd_status(KPAC_OP_INSTALL, 0) == 10, "install missing fd");
@@ -203,6 +212,44 @@ test_parse_and_peer(void)
 	check(kpac_req_fd_status(KPAC_OP_INSTALL, 2) == 8, "install extra fd");
 	check(kpac_req_fd_status(KPAC_OP_REMOVE, 0) == 0, "remove no fd");
 	check(kpac_req_fd_status(KPAC_OP_LIST, 1) == 8, "list with fd");
+
+	const char *plan = "PLAN admin\nJOB install hello\nFILES 0\n";
+	check(parse_of(plan, &op, user, name, &pass, &pass_len, &job, &files) == 0,
+		"plan");
+	check(op == KPAC_OP_PLAN && job == KPAC_REQ_JOB_INSTALL, "plan op");
+	check(strcmp(user, "admin") == 0 && strcmp(name, "hello") == 0,
+		"plan fields");
+	check(files == 0 && pass == nullptr, "plan has no password");
+	const char *upd = "APPLY admin\nPASS secret\nJOB update *\nFILES 2\n";
+	check(parse_of(upd, &op, user, name, &pass, &pass_len, &job, &files) == 0,
+		"apply update");
+	check(op == KPAC_OP_APPLY && job == KPAC_REQ_JOB_UPDATE, "apply op");
+	check(strcmp(name, "*") == 0 && files == 2, "apply star");
+	check(pass_len == 6 && memcmp(pass, "secret", 6) == 0, "apply pass");
+	const char *rmj = "APPLY admin\nPASS secret\nJOB remove hello\nFILES 0\n";
+	check(parse_of(rmj, &op, user, name, &pass, &pass_len, &job, &files) == 0,
+		"apply remove");
+	check(job == KPAC_REQ_JOB_REMOVE && files == 0 && strcmp(name, "hello") == 0,
+		"remove job");
+	expect_parse("APPLY admin\nPASS secret\nJOB install *\nFILES 0\n", 8,
+		"install star");
+	expect_parse("APPLY admin\nPASS secret\nJOB install hello\nFILES 65\n", 8,
+		"files 65");
+	expect_parse("APPLY admin\nPASS secret\nJOB install hello\nFILES 2x\n", 8,
+		"files text");
+	expect_parse("APPLY admin\nPASS secret\nNOTE install hello\nFILES 0\n", 8,
+		"missing job");
+	expect_parse("PLAN admin\nPASS secret\nJOB install hello\nFILES 0\n", 8,
+		"plan password");
+	expect_parse("PLAN admin\nJOB install hello\nFILES 0\nX", 8, "plan trailer");
+	expect_parse("APPLY admin\nPASS secret\nJOB install hello\nFILES 0\nX", 8,
+		"apply trailer");
+	check(kpac_req_fd_status(KPAC_OP_PLAN, 4) == 0, "plan ignores fd count");
+	check(kpac_req_fd_status(KPAC_OP_APPLY, 0) == 0, "apply ignores fd count");
+	check(kpac_req_apply_fds(0, 0) == 0, "zero files");
+	check(kpac_req_apply_fds(2, 2) == 0, "matching files");
+	check(kpac_req_apply_fds(65, 65) == 8, "declared 65");
+	check(kpac_req_apply_fds(2, 1) == 8, "fd count mismatch");
 
 	char reply[160];
 	check(kpac_reply_text(reply, sizeof(reply), 0) > 0, "reply 0");
@@ -524,6 +571,31 @@ send_text_fd(int sock, const std::string &text, int file_fd)
 }
 
 static void
+send_many_fds(int sock, const std::string &text, const int *fds, int nfd)
+{
+	struct iovec iov;
+	iov.iov_base = const_cast<char *>(text.data());
+	iov.iov_len = text.size();
+	size_t space = CMSG_SPACE(sizeof(int) * (size_t)nfd);
+	std::vector<char> control(space);
+	memset(control.data(), 0, control.size());
+	struct msghdr msg;
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = control.data();
+	msg.msg_controllen = control.size();
+	struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+	cmsg->cmsg_level = SOL_SOCKET;
+	cmsg->cmsg_type = SCM_RIGHTS;
+	cmsg->cmsg_len = CMSG_LEN(sizeof(int) * (size_t)nfd);
+	memcpy(CMSG_DATA(cmsg), fds, sizeof(int) * (size_t)nfd);
+	ssize_t n = sendmsg(sock, &msg, 0);
+	if (n != (ssize_t)text.size())
+		die("sendmsg many");
+}
+
+static void
 test_recv_fd(void)
 {
 	std::string path = g_dir + "/signed.kpac";
@@ -536,16 +608,18 @@ test_recv_fd(void)
 	close(file);
 	char buf[256];
 	size_t n = 0;
-	int pkg_fd = -1;
+	int pkg_fds[KPAC_HELPER_MAX_FILES];
+	for (int i = 0; i < KPAC_HELPER_MAX_FILES; i++)
+		pkg_fds[i] = -1;
 	int count = 0;
-	check(kpac_req_recv(sv[0], buf, sizeof(buf), &n, &pkg_fd, &count) == 0,
-		"recv install");
-	check(count == 1 && pkg_fd >= 0, "one received fd");
+	check(kpac_req_recv(sv[0], buf, sizeof(buf), &n, pkg_fds,
+		KPAC_HELPER_MAX_FILES, &count) == 0, "recv install");
+	check(count == 1 && pkg_fds[0] >= 0, "one received fd");
 	kpac *pkg = nullptr;
-	check(kpac_open_fd(pkg_fd, &pkg) == KPAC_OK, "helper open fd");
+	check(kpac_open_fd(pkg_fds[0], &pkg) == KPAC_OK, "helper open fd");
 	check(kpac_signature_present(pkg) == 1, "received file is signed");
 	kpac_close(pkg);
-	close(pkg_fd);
+	close(pkg_fds[0]);
 	close(sv[0]);
 	close(sv[1]);
 
@@ -553,14 +627,39 @@ test_recv_fd(void)
 		die("socketpair");
 	send_text_fd(sv[1], "LIST\n", -1);
 	n = 0;
-	pkg_fd = -1;
+	for (int i = 0; i < KPAC_HELPER_MAX_FILES; i++)
+		pkg_fds[i] = -1;
 	count = 0;
-	check(kpac_req_recv(sv[0], buf, sizeof(buf), &n, &pkg_fd, &count) == 0,
-		"recv list");
-	check(count == 0 && pkg_fd < 0, "list brought no fd");
+	check(kpac_req_recv(sv[0], buf, sizeof(buf), &n, pkg_fds,
+		KPAC_HELPER_MAX_FILES, &count) == 0, "recv list");
+	check(count == 0 && pkg_fds[0] < 0, "list brought no fd");
 	check(n == 5 && memcmp(buf, "LIST\n", 5) == 0, "list bytes");
 	close(sv[0]);
 	close(sv[1]);
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		die("socketpair");
+	int many[65];
+	for (int i = 0; i < 65; i++)
+		many[i] = -1;
+	for (int i = 0; i < 65; i++) {
+		int p[2];
+		if (pipe2(p, O_CLOEXEC) != 0)
+			die("pipe2");
+		many[i] = p[0];
+		close(p[1]);
+	}
+	send_many_fds(sv[1], "LIST\n", many, 65);
+	for (int i = 0; i < 65; i++)
+		close(many[i]);
+	close(sv[1]);
+	n = 0;
+	for (int i = 0; i < KPAC_HELPER_MAX_FILES; i++)
+		pkg_fds[i] = -1;
+	count = 0;
+	check(kpac_req_recv(sv[0], buf, sizeof(buf), &n, pkg_fds,
+		KPAC_HELPER_MAX_FILES, &count) == 8, "65 fds refused");
+	close(sv[0]);
 }
 
 static int

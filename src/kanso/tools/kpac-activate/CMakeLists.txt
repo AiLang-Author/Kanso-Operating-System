@@ -4,11 +4,32 @@ option(KPAC_TEST_UNSIGNED
 	"Skip signature verification when the public key file is missing"
 	OFF)
 
-add_executable(kpac-activate main.cpp request.cpp)
+# The host compiler has no libpq-dev. The Buildroot sysroot header is the
+# one the solver already uses. A cross build has the header in its sysroot.
+# The linker still asks for -lpq, and only libpq.so.5 is installed.
+if(NOT CMAKE_CROSSCOMPILING AND LIBSOLV_INCLUDE_DIR)
+	target_include_directories(libkpac_vfs PRIVATE ${LIBSOLV_INCLUDE_DIR})
+endif()
+set(_kpac_host_pq /usr/lib/x86_64-linux-gnu/libpq.so.5)
+if(NOT CMAKE_CROSSCOMPILING AND EXISTS "${_kpac_host_pq}")
+	set(_kpac_pq_dir ${CMAKE_CURRENT_BINARY_DIR}/host-pq)
+	file(MAKE_DIRECTORY ${_kpac_pq_dir})
+	file(CREATE_LINK ${_kpac_host_pq} ${_kpac_pq_dir}/libpq.so SYMBOLIC)
+endif()
+
+add_executable(kpac-activate main.cpp request.cpp apply.cpp)
 target_compile_features(kpac-activate PRIVATE cxx_std_17)
 target_compile_options(kpac-activate PRIVATE -Wall -Wextra)
 target_include_directories(kpac-activate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(kpac-activate PRIVATE libkpac libkpac_vfs pq)
+if(_kpac_pq_dir)
+	target_link_directories(kpac-activate BEFORE PRIVATE ${_kpac_pq_dir})
+	target_link_options(kpac-activate PRIVATE
+		"-Wl,-rpath-link,/usr/lib/x86_64-linux-gnu")
+endif()
+if(TARGET libkpac_solv)
+	target_link_libraries(kpac-activate PRIVATE libkpac_solv)
+endif()
 if(KPAC_TEST_UNSIGNED)
 	target_compile_definitions(kpac-activate PRIVATE KPAC_TEST_UNSIGNED)
 endif()
@@ -20,10 +41,39 @@ if(KANSO_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
 	target_compile_options(kpac-activate-tests PRIVATE -Wall -Wextra)
 	target_include_directories(kpac-activate-tests PRIVATE
 		${CMAKE_CURRENT_SOURCE_DIR})
+	if(LIBSOLV_INCLUDE_DIR)
+		target_include_directories(kpac-activate-tests PRIVATE
+			${LIBSOLV_INCLUDE_DIR})
+	endif()
 	target_link_libraries(kpac-activate-tests PRIVATE libkpac pq crypto)
+	if(_kpac_pq_dir)
+		target_link_directories(kpac-activate-tests BEFORE PRIVATE ${_kpac_pq_dir})
+		target_link_options(kpac-activate-tests PRIVATE
+			"-Wl,-rpath-link,/usr/lib/x86_64-linux-gnu")
+	endif()
 	if(KPAC_TEST_UNSIGNED)
 		target_compile_definitions(kpac-activate-tests PRIVATE
 			KPAC_TEST_UNSIGNED)
 	endif()
 	add_test(NAME kpac_activate_helper COMMAND kpac-activate-tests)
+
+	if(TARGET libkpac_solv)
+		add_executable(kpac-apply-tests
+			kpac_apply_tests.cpp request.cpp apply.cpp)
+		target_compile_features(kpac-apply-tests PRIVATE cxx_std_17)
+		target_compile_options(kpac-apply-tests PRIVATE -Wall -Wextra)
+		target_include_directories(kpac-apply-tests PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR})
+		target_compile_definitions(kpac-apply-tests PRIVATE
+			KPAC_TEST_UNSIGNED)
+		target_link_libraries(kpac-apply-tests PRIVATE
+			libkpac libkpac_vfs libkpac_solv pq crypto)
+		if(_kpac_pq_dir)
+			target_link_directories(kpac-apply-tests BEFORE PRIVATE
+				${_kpac_pq_dir})
+			target_link_options(kpac-apply-tests PRIVATE
+				"-Wl,-rpath-link,/usr/lib/x86_64-linux-gnu")
+		endif()
+		add_test(NAME kpac_apply COMMAND kpac-apply-tests)
+	endif()
 endif()
