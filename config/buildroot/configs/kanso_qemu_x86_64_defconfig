@@ -40,7 +40,7 @@ BR2_TARGET_GENERIC_GETTY_PORT="ttyS0"
 BR2_TARGET_GENERIC_ROOT_PASSWD=""
 BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/rootfs_overlay"
 BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/post-build.sh"
-BR2_ROOTFS_POST_FAKEROOT_SCRIPT="$(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/check-system-owner.sh" $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/write-base-provides.sh
+BR2_ROOTFS_POST_FAKEROOT_SCRIPT="$(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/check-system-owner.sh $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/write-base-provides.sh"
 
 # Kernel
 BR2_LINUX_KERNEL=y
