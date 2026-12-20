@@ -1,4 +1,5 @@
 #include "kpac.h"
+#include "transaction.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -484,5 +485,13 @@ main(int argc, char **argv)
 		return cmd_verify(argc, argv);
 	if (strcmp(argv[1], "sign") == 0)
 		return cmd_sign(argc, argv);
+	if (strcmp(argv[1], "plan") == 0)
+		return cmd_plan(argc, argv);
+	if (strcmp(argv[1], "install") == 0)
+		return cmd_install(argc, argv);
+	if (strcmp(argv[1], "remove") == 0)
+		return cmd_remove(argc, argv);
+	if (strcmp(argv[1], "update") == 0)
+		return cmd_update(argc, argv);
 	return usage();
 }
