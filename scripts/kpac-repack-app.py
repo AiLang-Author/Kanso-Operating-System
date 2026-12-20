@@ -3,9 +3,11 @@
 #
 # Drops every bundled file whose name or DT_SONAME a library package
 # provides, and the Qt plug-ins and libbglstub.so (they have no SONAME).
-# Each remaining ELF gets a RUNPATH: $ORIGIN for a private library that
-# stays in the package, and /usr/lib/kanso/lib/<package>/lib for a
-# DT_NEEDED a library package provides. No LD_LIBRARY_PATH.
+# Each remaining ELF gets a RUNPATH: directories inside this package
+# first (so a bundled libstdc++ wins over the base copy), then
+# /usr/lib/kanso/lib/<package>/lib for a DT_NEEDED a library package
+# provides. Entries that already point inside the package are kept.
+# No LD_LIBRARY_PATH.
 # The package version gains a -1 revision. Nothing is signed.
 #
 # Telegram and LibreOffice payloads move from usr/lib/<name> to
@@ -295,7 +297,49 @@ def old_dirs_of(runpath, rpath, elf_dir):
     return dirs
 
 
+def resolved_entry(entry, elf_dir):
+    if entry.startswith("$ORIGIN"):
+        return resolve_origin(entry, elf_dir)
+    if entry.startswith("/"):
+        return os.path.join(STAGE, entry.lstrip("/"))
+    return None
+
+
+def inside_package(entry, elf_dir):
+    resolved = resolved_entry(entry, elf_dir)
+    if not resolved or not os.path.lexists(resolved):
+        return False
+    root = os.path.realpath(STAGE)
+    try:
+        return os.path.commonpath([os.path.realpath(resolved), root]) == root
+    except ValueError:
+        return False
+
+
+def same_dir(entry, elf_dir, directory):
+    resolved = resolved_entry(entry, elf_dir)
+    if not resolved or not os.path.lexists(resolved):
+        return False
+    return os.path.realpath(resolved) == os.path.realpath(directory)
+
+
+def private_entry(elf_dir, chosen):
+    lib_dir = os.path.dirname(chosen)
+    if os.path.realpath(lib_dir) == os.path.realpath(elf_dir):
+        return "$ORIGIN"
+    rel = os.path.relpath(lib_dir, STAGE).replace(os.sep, "/")
+    return "/" + rel
+
+
 def rpath_for(path, needed, runpath, rpath, sonames, base, index):
+    """Private directories first, then library packages.
+
+    A SONAME the base image also provides still keeps the copy in this
+    package on the search path. Otherwise the base libstdc++ loads and
+    a newer GLIBCXX in the package is never seen. The base set is not
+    consulted: the default path finds that copy after RUNPATH.
+    """
+    del base
     elf_dir = os.path.dirname(path)
     old_dirs = old_dirs_of(runpath, rpath, elf_dir)
     parts = []
@@ -306,19 +350,44 @@ def rpath_for(path, needed, runpath, rpath, sonames, base, index):
             seen.add(entry)
             parts.append(entry)
 
+    text = runpath or rpath or ""
+    for entry in text.split(":"):
+        if entry and inside_package(entry, elf_dir):
+            add(entry)
     for name in needed:
-        if name in base:
-            continue
-        if name in sonames:
-            add(sonames[name])
-            continue
-        paths = index.get(name) or []
-        paths = [item for item in paths if os.path.lexists(item)]
+        paths = [item for item in (index.get(name) or []) if os.path.lexists(item)]
         if not paths:
             continue
         chosen = choose_private(paths, elf_dir, old_dirs)
-        add(origin_entry(elf_dir, chosen))
+        directory = os.path.dirname(chosen)
+        if any(same_dir(entry, elf_dir, directory) for entry in parts):
+            continue
+        add(private_entry(elf_dir, chosen))
+    for name in needed:
+        if name in sonames:
+            add(sonames[name])
     return ":".join(parts)
+
+
+def retarget_tree(stage, sonames, base):
+    index = index_names(stage)
+    elves = []
+    for path in walk_files(stage):
+        if os.path.islink(path):
+            continue
+        dyn = elf_dyn(path)
+        if dyn is None:
+            continue
+        needed, _soname, runpath, rpath = dyn
+        elves.append((path, needed, runpath, rpath))
+    patched = 0
+    for path, needed, runpath, rpath in elves:
+        if not os.path.isfile(path):
+            continue
+        new = rpath_for(path, needed, runpath, rpath, sonames, base, index)
+        if apply_rpath(path, new, runpath, rpath):
+            patched += 1
+    return patched
 
 
 def apply_rpath(path, new, old_runpath, old_rpath):
@@ -840,7 +909,7 @@ def check_members(out):
         die("member outside allowed folders: %s" % ", ".join(bad[:8]))
 
 
-def bump_one(name, sonames):
+def bump_one(name, sonames, base):
     version, archive = find_revision(name, 1)
     revised = bump_revision(version)
     print("bump %s -> %s" % (os.path.basename(archive), revised), flush=True)
@@ -856,6 +925,7 @@ def bump_one(name, sonames):
     rewritten = rewrite_abs(name, STAGE, launcher_rel)
     launcher = install_launcher(name, STAGE)
     assert_no_abs(name, STAGE)
+    patched = retarget_tree(STAGE, sonames, base)
     remove_empty_dirs(STAGE)
     meta_path = os.path.join(OUT, ".meta")
     pkg, applets, attr_n = write_bumped_meta(archive, meta_path, revised)
@@ -868,8 +938,9 @@ def bump_one(name, sonames):
     if os.path.exists(meta_path):
         os.remove(meta_path)
     print(
-        "bumped %s paths %s launcher %s"
-        % (os.path.basename(out), ",".join(rewritten) or "-", launcher or "-"),
+        "bumped %s paths %s launcher %s patchelf %d"
+        % (os.path.basename(out), ",".join(rewritten) or "-",
+           launcher or "-", patched),
         flush=True)
     info = kpac_info(out)
     for line in info:
@@ -929,7 +1000,7 @@ def main():
             fh.write("so:%s\n" % soname)
     for name in wanted:
         if bump:
-            bump_one(name, sonames)
+            bump_one(name, sonames, base)
         else:
             repack_one(name, sonames, base, repo_file)
     print("ok", flush=True)
