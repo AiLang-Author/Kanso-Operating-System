@@ -70,3 +70,33 @@ The release steps in the docs run the gate before upload.
 - Real hardware, if the owner has a burner: one CD-R boot on the PC.
 
 Commit in small steps on main and push. Do not publish a release; the owner does that.
+
+## Update 2026-12-20: priority, and what changed since the brief
+
+- **Priority.** The ISO is required, not optional, and comes next after the
+  current lanes. The live session only has to be good enough to install
+  Kanso: it boots to sign-in, and the OS Installer is on the desktop (the
+  `os_installer.sh` first-login script already puts it there). Nothing beyond
+  that is in scope for this lane: no saved live data, no persistence
+  partition, no boot menu.
+- **Build the squashfs with Buildroot's own rootfs step**
+  (`BR2_TARGET_ROOTFS_SQUASHFS=y`, zstd), not with `mksquashfs` run on
+  `target/` in post-image.
+  - Running `mksquashfs` on `target/` as the build user gives every file
+    uid 1000 in the image. uid 1000 is the guest's `admin` account. kanso-jaild
+    then refuses every jailed app, and the App Store does not start: that
+    happened in the dev VM on 2026-12-19.
+  - Buildroot's rootfs step runs inside fakeroot, applies the permission
+    tables, and runs the post-fakeroot scripts, including
+    `check-system-owner.sh` (4db5696). That script stops the build when a
+    system file is not root's.
+  - The ISO's post-image step only packs the finished `rootfs.squashfs` into
+    the ISO.
+- **The image reports Kanso OS 2026.4** in `/etc/os-release` (00b51c2). The
+  App Store sends that version to kansoos.com. The squashfs inherits the
+  file from `post-build.sh`, so do not overwrite it.
+- **Checks to add:**
+  - In the live session from `-cdrom`: the App Store opens and lists the 141
+    packages.
+  - Run `find / -xdev -uid 1000` outside `/users`, `/data` and `/home`: it
+    prints nothing.
