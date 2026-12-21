@@ -1,0 +1,69 @@
+US	US.keymap	us	United States
+FR	French.keymap	fr	French
+DE	German.keymap	de	German
+UK	United-Kingdom.keymap	gb	United Kingdom
+ES	Spanish.keymap	es	Spanish
+PT	Portuguese.keymap	pt	Portuguese
+IT	Italian.keymap	it	Italian
+SE	Swedish.keymap	se	Swedish
+NO	Norwegian.keymap	no	Norwegian
+DK	Danish.keymap	dk	Danish
+NL	Dutch.keymap	nl	Dutch
+CH-FR	Swiss-French.keymap	ch	Swiss French
+CH-DE	Swiss-German.keymap	ch	Swiss German
+BE	Belgian (point).keymap	be	Belgian
+BR	Brazilian (ABNT2).keymap	br	Brazilian
+JP	Japanese.keymap	jp	Japanese
+RU	Russian.keymap	ru	Russian
+PL	Polish.keymap	pl	Polish
+CZ	Czech.keymap	cz	Czech
+AL	Albanian.keymap	al	Albanian
+AR	Arabic (102).keymap	-	Arabic
+BY	Belarusian.keymap	by	Belarusian
+BY-L	Belarusian (Latin).keymap	by	Belarusian Latin
+BY-M	Belarusian (Mac).keymap	by	Belarusian Mac
+BE-C	Belgian (comma).keymap	be	Belgian Comma
+BG	Bulgarian (Cyrillic).keymap	bg	Bulgarian
+BG-P	Bulgarian (Phonetic).keymap	bg	Bulgarian Phonetic
+CA	Canadian-French.keymap	ca	Canadian French
+COLE	Colemak.keymap	-	Colemak
+CZ-M	Czech (Mac).keymap	cz	Czech Mac
+DV	Dvorak.keymap	-	Dvorak
+DV-P	Dvorak (programmer's).keymap	-	Dvorak Programmer
+EO	Esperanto.keymap	-	Esperanto
+ET	Estonian.keymap	ee	Estonian
+FO	Faeroese.keymap	fo	Faeroese
+BEPO	French (Bépo).keymap	fr	French Bepo
+FR-M	French (Mac).keymap	fr	French Mac
+FR-N	French (NF Z71-300).keymap	fr	French NF Z71-300
+FUR	Friulian.keymap	-	Friulian
+DE-M	German (Mac).keymap	de	German Mac
+EL	Greek.keymap	gr	Greek
+HE	Hebrew.keymap	il	Hebrew
+HU	Hungarian.keymap	hu	Hungarian
+IS	Icelandic.keymap	is	Icelandic
+GA	Irish.keymap	ie	Irish
+ISO	ISO-9995.keymap	-	ISO-9995
+KK	Kazakh.keymap	kz	Kazakh
+LA	Latin-American.keymap	-	Latin American
+LT	Lithuanian.keymap	lt	Lithuanian
+LT-S	Lithuanian (Standard).keymap	lt	Lithuanian Standard
+MK	Macedonian.keymap	mk	Macedonian
+PL-T	Polish (Typewriter).keymap	pl	Polish Typewriter
+RO	Romanian.keymap	ro	Romanian
+RU-M	Russian (Mac).keymap	ru	Russian Mac
+RU-T	Russian (Typewriter).keymap	ru	Russian Typewriter
+RU-U	Russian (Udmurt, Komi, Mari).keymap	ru	Russian Udmurt
+RU-Y	Russian (Yawert).keymap	ru	Russian Yawert
+SR	Serbian (Cyrillic).keymap	rs	Serbian
+SR-L	Serbian (Latin).keymap	rs	Serbian Latin
+SK	Slovak.keymap	sk	Slovak
+SL	Slovene.keymap	si	Slovene
+ES-D	Spanish (Dvorak).keymap	es	Spanish Dvorak
+SVO	Svorak.keymap	se	Svorak
+TH	Thai (TIS-820.2538).keymap	th	Thai
+TR-F	Turkish (Type-F).keymap	tr	Turkish Type-F
+TR	Turkish (Type-Q).keymap	tr	Turkish
+UA	Ukrainian.keymap	ua	Ukrainian
+UA-M	Ukrainian (Mac).keymap	ua	Ukrainian Mac
+US-I	US-International.keymap	us	US International

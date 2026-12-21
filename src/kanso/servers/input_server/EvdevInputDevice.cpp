@@ -69,6 +69,16 @@ EvdevInputDevice::Start(const char* /*device*/, void* /*cookie*/)
 
 
 status_t
+EvdevInputDevice::Control(const char* device, void* cookie, uint32 code,
+	BMessage* message)
+{
+	if (code == B_KEY_MAP_CHANGED)
+		return EvdevKeymapLoad(&fKeys);
+	return BInputServerDevice::Control(device, cookie, code, message);
+}
+
+
+status_t
 EvdevInputDevice::Stop(const char* /*device*/, void* /*cookie*/)
 {
 	if (!fStarted)

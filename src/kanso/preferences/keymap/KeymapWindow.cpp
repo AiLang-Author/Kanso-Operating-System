@@ -16,6 +16,9 @@
 #include <string.h>
 #include <stdio.h>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <Alert.h>
 #include <Button.h>
 #include <Catalog.h>
@@ -824,6 +827,45 @@ KeymapWindow::_UpdateDeadKeyMenu()
 }
 
 
+static bool
+login_keymap_name_ok(const char* name)
+{
+	if (name == NULL || name[0] == '\0')
+		return false;
+	size_t n = strlen(name);
+	if (n < 8 || n > 240)
+		return false;
+	if (strcmp(name + n - 7, ".keymap") != 0)
+		return false;
+	if (strstr(name, "..") != NULL)
+		return false;
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)name[i];
+		if (c < 32 || c == 127 || c == '/' || c == '\\')
+			return false;
+	}
+	return true;
+}
+
+
+// Login reads this on the next boot. A session that is not root cannot
+// write it; the per-user Key_map still applies on the desktop.
+static void
+write_login_keymap(const char* name)
+{
+	if (!login_keymap_name_ok(name))
+		return;
+	mkdir("/etc/kanso", 0755);
+	BFile file("/etc/kanso/keymap", B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+	if (file.InitCheck() != B_OK)
+		return;
+	ssize_t wrote = file.Write(name, strlen(name));
+	if (wrote == (ssize_t)strlen(name))
+		file.Write("\n", 1);
+	chmod("/etc/kanso/keymap", 0644);
+}
+
+
 void
 KeymapWindow::_UpdateButtons()
 {
@@ -866,6 +908,7 @@ KeymapWindow::_SwitchShortcutKeys()
 void
 KeymapWindow::_DefaultKeymap()
 {
+	unlink("/etc/kanso/keymap");
 	fCurrentMap.RestoreSystemDefault();
 	fAppliedMap = fCurrentMap;
 
@@ -888,6 +931,11 @@ KeymapWindow::_RevertKeymap()
 		printf("error when saving keymap: %s", strerror(status));
 		return;
 	}
+
+	if (login_keymap_name_ok(fPreviousMap.Name()))
+		write_login_keymap(fPreviousMap.Name());
+	else
+		unlink("/etc/kanso/keymap");
 
 	fPreviousMap.Use();
 	fCurrentMap.Load(ref);
@@ -912,6 +960,8 @@ KeymapWindow::_UseKeymap()
 		printf("error when saving : %s", strerror(status));
 		return;
 	}
+
+	write_login_keymap(fCurrentMap.Name());
 
 	fCurrentMap.Use();
 	fAppliedMap.Load(ref);

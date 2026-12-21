@@ -83,6 +83,10 @@ for t in kanso-fbtest kanso-evtest kanso-hwdemo; do
 done
 put "$BUILD/src/kanso/tools/kanso-coldplug" /usr/lib/kanso/kanso-coldplug
 put "$BUILD/src/kanso/tools/kanso-disk" /usr/sbin/kanso-disk
+put "$BUILD/src/kanso/tools/kanso-keymap" /usr/bin/kanso-keymap
+# Text keymaps become Haiku binary maps under /usr/share/kanso/Keymaps.
+# No /etc/kanso/keymap: a missing file is the US login default.
+sh "$(dirname "$0")/../src/kanso/tools/keymap/build-keymaps.sh" "$DEST"
 # JAIL-001. The probe has its own directory: the launcher checks that
 # every directory above a jailed program is root's.
 put "$BUILD/src/kanso/tools/kanso-jaild" /usr/lib/kanso/kanso-jaild

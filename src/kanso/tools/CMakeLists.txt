@@ -14,6 +14,12 @@ target_compile_options(kanso-coldplug PRIVATE -Wall -Wextra)
 
 add_executable(kanso-disk kanso-disk.c)
 target_compile_options(kanso-disk PRIVATE -Wall -Wextra)
+
+# Host-run compiler for the text keymaps. The image build compiles it
+# again with HOSTCC (see tools/keymap/build-keymaps.sh); this target is
+# the copy that lands on the guest.
+add_executable(kanso-keymap keymap/keymap.c)
+target_compile_options(kanso-keymap PRIVATE -Wall -Wextra -Werror)
 if(KANSO_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
 	add_test(NAME gl_coldplug
 		COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/coldplug_test.sh

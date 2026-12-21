@@ -1,0 +1,5 @@
+splash_icons.png and splash.bgra are the Haiku boot-splash icon sheet
+(data/artwork/boot_splash/splash_icons.png). The top row is lit, the
+bottom row is dim. splash.bgra is the same pixels, packed BGRA, 308 by 80.
+
+Copyright 2001-2024 Haiku, Inc. Distributed under the MIT License.

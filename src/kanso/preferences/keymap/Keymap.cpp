@@ -67,6 +67,7 @@ Keymap::Keymap()
 	:
 	fModificationMessage(NULL)
 {
+	fName[0] = '\0';
 }
 
 

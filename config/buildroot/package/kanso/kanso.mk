@@ -110,7 +110,7 @@ KANSO_POST_BUILD_HOOKS += KANSO_BUILD_INIT
 
 # Same guest layout as scripts/kanso-dev.sh. Buildroot builds in $(@D).
 define KANSO_INSTALL_TARGET_CMDS
-	$(@D)/scripts/kanso-stage.sh $(@D) $(TARGET_DIR)$(if $(BR2_PACKAGE_KANSO_TESTS), --tests)
+	HOSTCC='$(HOSTCC)' $(@D)/scripts/kanso-stage.sh $(@D) $(TARGET_DIR)$(if $(BR2_PACKAGE_KANSO_TESTS), --tests)
 endef
 
 $(eval $(cmake-package))

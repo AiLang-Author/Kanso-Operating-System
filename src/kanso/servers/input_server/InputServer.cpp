@@ -255,10 +255,19 @@ InputServer::_LoadKeymap()
 		return B_BAD_VALUE;
 
 	path.Append("Key_map");
+	return _LoadKeymapFile(path.Path());
+}
+
+
+status_t
+InputServer::_LoadKeymapFile(const char* path)
+{
+	if (path == NULL || path[0] == '\0')
+		return B_BAD_VALUE;
 
 	status_t err;
 
-	BFile file(path.Path(), B_READ_ONLY);
+	BFile file(path, B_READ_ONLY);
 	if ((err = file.InitCheck()) != B_OK)
 		return err;
 
@@ -268,11 +277,14 @@ InputServer::_LoadKeymap()
 	for (uint32 i = 0; i < sizeof(fKeys) / 4; i++)
 		((uint32*)&fKeys)[i] = B_BENDIAN_TO_HOST_INT32(((uint32*)&fKeys)[i]);
 
+	if (fKeys.version != 3)
+		return B_BAD_DATA;
+
 	if (file.Read(&fCharsSize, sizeof(uint32)) < (ssize_t)sizeof(uint32))
 		return B_BAD_VALUE;
 
 	fCharsSize = B_BENDIAN_TO_HOST_INT32(fCharsSize);
-	if (fCharsSize <= 0)
+	if (fCharsSize <= 0 || fCharsSize > 16 * 1024)
 		return B_BAD_VALUE;
 
 	delete[] fChars;
@@ -290,6 +302,15 @@ InputServer::_LoadKeymap()
 status_t
 InputServer::_LoadSystemKeymap()
 {
+	// Named file first, then save THAT into the user's Key_map. Saving
+	// the baked US blob here would make the first desktop session ignore
+	// the layout chosen at login.
+	char path[512];
+	char name[256];
+	if (EvdevSystemKeymapPath(path, sizeof(path), name, sizeof(name))
+		&& _LoadKeymapFile(path) == B_OK)
+		return _SaveKeymap(true, name);
+
 	if (kUsInternationalKeymapSize < sizeof(fKeys) + sizeof(uint32))
 		return B_BAD_DATA;
 
@@ -317,7 +338,7 @@ InputServer::_LoadSystemKeymap()
 
 
 status_t
-InputServer::_SaveKeymap(bool isDefault)
+InputServer::_SaveKeymap(bool isDefault, const char* name)
 {
 	// we save this keymap to file
 	BPath path;
@@ -356,7 +377,10 @@ InputServer::_SaveKeymap(bool isDefault)
 	// the keymap will still be functional, and will just be identified as (Current) in prefs instead of its
 	// actual name
 	if (isDefault) {
-		const BString systemKeymapName("US-International");
+		const char* label = "US-International";
+		if (name != NULL && name[0] != '\0')
+			label = name;
+		const BString systemKeymapName(label);
 		file.WriteAttrString("keymap:name", &systemKeymapName);
 	}
 

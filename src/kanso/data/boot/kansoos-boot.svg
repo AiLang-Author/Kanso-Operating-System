@@ -61,14 +61,6 @@
     <ellipse id="knot" cx="445.26" cy="205.57" rx="7" ry="6" transform="rotate(11.79 445.26 205.57)"/>
   </g>
 
-  <!-- These are not the dots you're looking for. -->
-  <g id="loading-dots">
-    <circle fill="#E4E7EC" id="dot"1" cx="736.0" cy="776" r="8.5"/>
-    <circle fill="#E4E7EC" id="dot"2" cx="776.0" cy="776" r="8.5"/>
-    <circle fill="#E4E7EC" id="dot"3" cx="816.0" cy="776" r="8.5"/>
-    <circle fill="#E4E7EC" id="dot"4" cx="856.0" cy="776" r="8.5"/>
-    <circle fill="#E4E7EC" id="dot"5" cx="896.0" cy="776" r="8.5"/>
-    <circle fill="#E4E7EC" id="dot"6" cx="936.0" cy="776" r="8.5"/>
-  </g>
+  <!-- The boot icons are drawn over this row. -->
   <!-- Shiny. -->
 </svg>

@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" id="flag-icons-us" viewBox="0 0 640 480">
+  <path fill="#bd3d44" d="M0 0h640v480H0z"/>
+  <path fill="#ffffff" d="M0 36.92h640v36.93H0z"/>
+  <path fill="#ffffff" d="M0 110.77h640v36.92H0z"/>
+  <path fill="#ffffff" d="M0 184.62h640v36.92H0z"/>
+  <path fill="#ffffff" d="M0 258.46h640v36.93H0z"/>
+  <path fill="#ffffff" d="M0 332.31h640v36.92H0z"/>
+  <path fill="#ffffff" d="M0 406.15h640v36.93H0z"/>
+  <path fill="#192f5d" d="M0 0h364.8v258.46H0z"/>
+  <circle cx="40" cy="32" r="18" fill="#ffffff"/>
+  <circle cx="110" cy="32" r="18" fill="#ffffff"/>
+  <circle cx="180" cy="32" r="18" fill="#ffffff"/>
+  <circle cx="250" cy="32" r="18" fill="#ffffff"/>
+  <circle cx="320" cy="32" r="18" fill="#ffffff"/>
+  <circle cx="75" cy="78" r="18" fill="#ffffff"/>
+  <circle cx="145" cy="78" r="18" fill="#ffffff"/>
+  <circle cx="215" cy="78" r="18" fill="#ffffff"/>
+  <circle cx="285" cy="78" r="18" fill="#ffffff"/>
+  <circle cx="40" cy="124" r="18" fill="#ffffff"/>
+  <circle cx="110" cy="124" r="18" fill="#ffffff"/>
+  <circle cx="180" cy="124" r="18" fill="#ffffff"/>
+  <circle cx="250" cy="124" r="18" fill="#ffffff"/>
+  <circle cx="320" cy="124" r="18" fill="#ffffff"/>
+  <circle cx="75" cy="170" r="18" fill="#ffffff"/>
+  <circle cx="145" cy="170" r="18" fill="#ffffff"/>
+  <circle cx="215" cy="170" r="18" fill="#ffffff"/>
+  <circle cx="285" cy="170" r="18" fill="#ffffff"/>
+  <circle cx="40" cy="216" r="18" fill="#ffffff"/>
+  <circle cx="110" cy="216" r="18" fill="#ffffff"/>
+  <circle cx="180" cy="216" r="18" fill="#ffffff"/>
+  <circle cx="250" cy="216" r="18" fill="#ffffff"/>
+  <circle cx="320" cy="216" r="18" fill="#ffffff"/>
+</svg>

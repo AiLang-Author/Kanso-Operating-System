@@ -12,6 +12,15 @@ FixedPool.Keys {
     "qn":     Initialize=0, CanChange=True
     "slots":  Initialize=0, CanChange=True
     "tick":   Initialize=0, CanChange=True
+    "evmap":  Initialize=0, CanChange=True
+    "ncount": Initialize=0, CanChange=True
+    "labels": Initialize=0, CanChange=True
+    "files":  Initialize=0, CanChange=True
+    "cur":    Initialize=0, CanChange=True
+    "scroll": Initialize=0, CanChange=True
+    "label":  Initialize=0, CanChange=True
+    "titles": Initialize=0, CanChange=True
+    "flags":  Initialize=0, CanChange=True
 }
 
 Function.Keys_Set {
@@ -131,6 +140,12 @@ Function.Keys_Init {
         Keys.qn = 0
         Keys.shift = 0
         Keys.caps = 0
+        IfCondition EqualTo(Keys.label, 0) ThenBlock: {
+            Keys.label = Allocate(8)
+            MemorySet(Keys.label, 0, 8)
+            WRMEM_8(Keys.label, 0, 85)
+            WRMEM_8(Keys.label, 1, 83)
+        }
     }
 }
 
@@ -362,5 +377,524 @@ Function.Keys_Poll {
             }
             dev = Add(dev, 1)
         }
+    }
+}
+
+// Haiku key 0..127 to a Linux evdev code below 128. Built from the same
+// tables as libs/hw/KeyMap.cpp: walk evdev 139 down to 1 so the AT set
+// wins when an extended code repeats a Haiku key. Codes past 127 are 0.
+Function.Keys_Nibble {
+    Input: c: Integer
+    Output: Integer
+    Body: {
+        IfCondition And(GreaterEqual(c, 48), LessEqual(c, 57)) ThenBlock: {
+            ReturnValue(Subtract(c, 48))
+        }
+        IfCondition And(GreaterEqual(c, 97), LessEqual(c, 102)) ThenBlock: {
+            ReturnValue(Subtract(c, 87))
+        }
+        ReturnValue(0)
+    }
+}
+
+Function.Keys_Evmap {
+    Body: {
+        IfCondition NotEqual(Keys.evmap, 0) ThenBlock: { ReturnValue(0) }
+        hex = "54013b3c3d3e3f404142434457586346772902030405060708090a0b0c0d0e6e66684562374a0f101112131415161718191a1b2b6f6b6d4748494e3a1e1f2021222324252627281c4b4c4d2a2c2d2e2f30313233343536674f5051601d38396461696c6a52537d7e7f5675595e5c5d0079000000000000000000000000000000"
+        Keys.evmap = Allocate(128)
+        MemorySet(Keys.evmap, 0, 128)
+        i = 0
+        WhileLoop LessThan(i, 128) {
+            hi = Keys_Nibble(RDMEM_8(hex, Multiply(i, 2)))
+            lo = Keys_Nibble(RDMEM_8(hex, Add(Multiply(i, 2), 1)))
+            WRMEM_8(Keys.evmap, i, Add(Multiply(hi, 16), lo))
+            i = Add(i, 1)
+        }
+    }
+}
+
+// Big-endian uint32 that must fit in 16 bits. Offsets and the chars
+// size do. A wider value is rejected so a bad file cannot index past
+// the buffer.
+Function.Keys_BeU16 {
+    Input: buf: Address
+    Input: off: Integer
+    Output: Integer
+    Body: {
+        b0 = RDMEM_8(buf, off)
+        b1 = RDMEM_8(buf, Add(off, 1))
+        b2 = RDMEM_8(buf, Add(off, 2))
+        b3 = RDMEM_8(buf, Add(off, 3))
+        IfCondition GreaterThan(b0, 0) ThenBlock: { ReturnValue(-1) }
+        IfCondition GreaterThan(b1, 0) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(Add(b3, Multiply(b2, 256)))
+    }
+}
+
+// One column of one Haiku key. Login keeps a byte only when the chars
+// entry is a single ASCII printable. Esc, tab, enter and backspace stay
+// on their evdev codes in Keys_On.
+Function.Keys_PutCol {
+    Input: buf: Address
+    Input: csz: Integer
+    Input: haiku: Integer
+    Input: ev: Integer
+    Input: base: Integer
+    Input: dest: Address
+    Body: {
+        off = Keys_BeU16(buf, Add(base, Multiply(haiku, 4)))
+        IfCondition LessThan(off, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterEqual(Add(off, 1), csz) ThenBlock: { ReturnValue(0) }
+        at = Add(5328, off)
+        nch = RDMEM_8(buf, at)
+        IfCondition NotEqual(nch, 1) ThenBlock: { ReturnValue(0) }
+        ch = RDMEM_8(buf, Add(at, 1))
+        IfCondition LessThan(ch, 32) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterThan(ch, 126) ThenBlock: { ReturnValue(0) }
+        WRMEM_8(dest, ev, ch)
+    }
+}
+
+// key_map is 5324 big-endian bytes, then a big-endian chars size, then
+// the chars blob. normal_map is at byte 4152, shift_map at 3640.
+// A short or foreign file leaves the tables Keys_Init already filled.
+Function.Keys_LoadBinary {
+    Input: path: Address
+    Output: Integer
+    Body: {
+        Keys_Evmap()
+        IfCondition EqualTo(Keys.table, 0) ThenBlock: { ReturnValue(0) }
+        fd = SystemCall(2, path, 0, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        sz = SystemCall(8, fd, 0, 2)
+        SystemCall(8, fd, 0, 0)
+        bad = 0
+        IfCondition LessThan(sz, 5328) ThenBlock: { bad = 1 }
+        IfCondition GreaterThan(sz, 22016) ThenBlock: { bad = 1 }
+        IfCondition EqualTo(bad, 1) ThenBlock: {
+            SystemCall(3, fd, 0, 0)
+            ReturnValue(0)
+        }
+        buf = Allocate(sz)
+        IfCondition EqualTo(buf, 0) ThenBlock: {
+            SystemCall(3, fd, 0, 0)
+            ReturnValue(0)
+        }
+        filled = 0
+        WhileLoop LessThan(filled, sz) {
+            n = SystemCall(0, fd, Add(buf, filled), Subtract(sz, filled))
+            IfCondition LessEqual(n, 0) ThenBlock: {
+                bad = 1
+                filled = sz
+            }
+            IfCondition GreaterThan(n, 0) ThenBlock: {
+                filled = Add(filled, n)
+            }
+        }
+        SystemCall(3, fd, 0, 0)
+        IfCondition EqualTo(bad, 1) ThenBlock: {
+            Deallocate(buf, sz)
+            ReturnValue(0)
+        }
+        ver = Keys_BeU16(buf, 0)
+        csz = Keys_BeU16(buf, 5324)
+        IfCondition NotEqual(ver, 3) ThenBlock: { bad = 1 }
+        IfCondition LessThan(csz, 0) ThenBlock: { bad = 1 }
+        IfCondition GreaterThan(Add(5328, csz), sz) ThenBlock: { bad = 1 }
+        IfCondition EqualTo(bad, 1) ThenBlock: {
+            Deallocate(buf, sz)
+            ReturnValue(0)
+        }
+        MemorySet(Keys.table, 0, 128)
+        MemorySet(Keys.stable, 0, 128)
+        i = 0
+        WhileLoop LessThan(i, 128) {
+            ev = RDMEM_8(Keys.evmap, i)
+            IfCondition And(GreaterEqual(ev, 1), LessThan(ev, 128)) ThenBlock: {
+                Keys_PutCol(buf, csz, i, ev, 4152, Keys.table)
+                Keys_PutCol(buf, csz, i, ev, 3640, Keys.stable)
+            }
+            i = Add(i, 1)
+        }
+        Deallocate(buf, sz)
+        ReturnValue(1)
+    }
+}
+
+Function.Keys_Copy {
+    Input: dst: Address
+    Input: src: Address
+    Input: n: Integer
+    Body: {
+        i = 0
+        WhileLoop LessThan(i, n) {
+            WRMEM_8(dst, i, RDMEM_8(src, i))
+            i = Add(i, 1)
+        }
+        WRMEM_8(dst, n, 0)
+    }
+}
+
+Function.Keys_BadName {
+    Input: s: Address
+    Input: n: Integer
+    Output: Integer
+    Body: {
+        i = 0
+        WhileLoop LessThan(i, n) {
+            c = RDMEM_8(s, i)
+            IfCondition EqualTo(c, 47) ThenBlock: { ReturnValue(1) }
+            IfCondition EqualTo(c, 92) ThenBlock: { ReturnValue(1) }
+            IfCondition EqualTo(c, 46) ThenBlock: {
+                IfCondition LessThan(Add(i, 1), n) ThenBlock: {
+                    IfCondition EqualTo(RDMEM_8(s, Add(i, 1)), 46) ThenBlock: {
+                        ReturnValue(1)
+                    }
+                }
+            }
+            i = Add(i, 1)
+        }
+        ReturnValue(0)
+    }
+}
+
+Function.Keys_Eq {
+    Input: a: Address
+    Input: b: Address
+    Output: Integer
+    Body: {
+        i = 0
+        WhileLoop LessThan(i, 96) {
+            ca = RDMEM_8(a, i)
+            cb = RDMEM_8(b, i)
+            IfCondition NotEqual(ca, cb) ThenBlock: { ReturnValue(0) }
+            IfCondition EqualTo(ca, 0) ThenBlock: { ReturnValue(1) }
+            i = Add(i, 1)
+        }
+        ReturnValue(0)
+    }
+}
+
+// One names.txt line. Returns the index just past the line.
+Function.Keys_TakeLine {
+    Input: buf: Address
+    Input: got: Integer
+    Input: p: Integer
+    Output: Integer
+    Body: {
+        ls = p
+        llen = 0
+        WhileLoop LessThan(p, got) {
+            c = RDMEM_8(buf, p)
+            IfCondition EqualTo(c, 9) ThenBlock: { BreakLoop }
+            IfCondition EqualTo(c, 10) ThenBlock: { BreakLoop }
+            p = Add(p, 1)
+            llen = Add(llen, 1)
+        }
+        c = 0
+        IfCondition LessThan(p, got) ThenBlock: { c = RDMEM_8(buf, p) }
+        IfCondition NotEqual(c, 9) ThenBlock: {
+            WhileLoop LessThan(p, got) {
+                c = RDMEM_8(buf, p)
+                p = Add(p, 1)
+                IfCondition EqualTo(c, 10) ThenBlock: { BreakLoop }
+            }
+            ReturnValue(p)
+        }
+        p = Add(p, 1)
+        fs = p
+        flen = 0
+        WhileLoop LessThan(p, got) {
+            c = RDMEM_8(buf, p)
+            IfCondition EqualTo(c, 9) ThenBlock: { BreakLoop }
+            IfCondition EqualTo(c, 10) ThenBlock: { BreakLoop }
+            IfCondition EqualTo(c, 13) ThenBlock: { BreakLoop }
+            p = Add(p, 1)
+            flen = Add(flen, 1)
+        }
+        gs = 0
+        glen = 0
+        ts = 0
+        tlen = 0
+        c = 0
+        IfCondition LessThan(p, got) ThenBlock: { c = RDMEM_8(buf, p) }
+        IfCondition EqualTo(c, 9) ThenBlock: {
+            p = Add(p, 1)
+            gs = p
+            WhileLoop LessThan(p, got) {
+                c = RDMEM_8(buf, p)
+                IfCondition EqualTo(c, 9) ThenBlock: { BreakLoop }
+                IfCondition EqualTo(c, 10) ThenBlock: { BreakLoop }
+                IfCondition EqualTo(c, 13) ThenBlock: { BreakLoop }
+                p = Add(p, 1)
+                glen = Add(glen, 1)
+            }
+            c = 0
+            IfCondition LessThan(p, got) ThenBlock: { c = RDMEM_8(buf, p) }
+            IfCondition EqualTo(c, 9) ThenBlock: {
+                p = Add(p, 1)
+                ts = p
+                WhileLoop LessThan(p, got) {
+                    c = RDMEM_8(buf, p)
+                    IfCondition EqualTo(c, 10) ThenBlock: { BreakLoop }
+                    IfCondition EqualTo(c, 13) ThenBlock: { BreakLoop }
+                    p = Add(p, 1)
+                    tlen = Add(tlen, 1)
+                }
+            }
+        }
+        IfCondition LessThan(p, got) ThenBlock: {
+            IfCondition EqualTo(RDMEM_8(buf, p), 13) ThenBlock: { p = Add(p, 1) }
+        }
+        IfCondition LessThan(p, got) ThenBlock: {
+            IfCondition EqualTo(RDMEM_8(buf, p), 10) ThenBlock: { p = Add(p, 1) }
+        }
+        ok = 1
+        IfCondition EqualTo(llen, 0) ThenBlock: { ok = 0 }
+        IfCondition GreaterThan(llen, 7) ThenBlock: { ok = 0 }
+        IfCondition EqualTo(flen, 0) ThenBlock: { ok = 0 }
+        IfCondition GreaterThan(flen, 95) ThenBlock: { ok = 0 }
+        IfCondition GreaterEqual(Keys.ncount, 80) ThenBlock: { ok = 0 }
+        IfCondition EqualTo(ok, 1) ThenBlock: {
+            IfCondition EqualTo(Keys_BadName(Add(buf, fs), flen), 1) ThenBlock: {
+                ok = 0
+            }
+        }
+        IfCondition EqualTo(ok, 1) ThenBlock: {
+            Keys_Copy(Add(Keys.labels, Multiply(Keys.ncount, 8)), Add(buf, ls), llen)
+            Keys_Copy(Add(Keys.files, Multiply(Keys.ncount, 96)), Add(buf, fs), flen)
+            IfCondition EqualTo(glen, 2) ThenBlock: {
+                Keys_Copy(Add(Keys.flags, Multiply(Keys.ncount, 4)), Add(buf, gs), 2)
+            }
+            IfCondition GreaterThan(tlen, 39) ThenBlock: { tlen = 39 }
+            IfCondition GreaterThan(tlen, 0) ThenBlock: {
+                Keys_Copy(Add(Keys.titles, Multiply(Keys.ncount, 40)), Add(buf, ts), tlen)
+            }
+            Keys.ncount = Add(Keys.ncount, 1)
+        }
+        ReturnValue(p)
+    }
+}
+
+Function.Keys_LoadNames {
+    Input: path: Address
+    Output: Integer
+    Body: {
+        IfCondition NotEqual(Keys.labels, 0) ThenBlock: { ReturnValue(Keys.ncount) }
+        Keys.labels = Allocate(640)
+        Keys.files = Allocate(7680)
+        Keys.titles = Allocate(3200)
+        Keys.flags = Allocate(320)
+        MemorySet(Keys.labels, 0, 640)
+        MemorySet(Keys.files, 0, 7680)
+        MemorySet(Keys.titles, 0, 3200)
+        MemorySet(Keys.flags, 0, 320)
+        Keys.ncount = 0
+        fd = SystemCall(2, path, 0, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        sz = SystemCall(8, fd, 0, 2)
+        SystemCall(8, fd, 0, 0)
+        IfCondition LessEqual(sz, 0) ThenBlock: {
+            SystemCall(3, fd, 0, 0)
+            ReturnValue(0)
+        }
+        IfCondition GreaterThan(sz, 16384) ThenBlock: { sz = 16384 }
+        buf = Allocate(Add(sz, 1))
+        IfCondition EqualTo(buf, 0) ThenBlock: {
+            SystemCall(3, fd, 0, 0)
+            ReturnValue(0)
+        }
+        got = SystemCall(0, fd, buf, sz)
+        SystemCall(3, fd, 0, 0)
+        IfCondition LessThan(got, 1) ThenBlock: {
+            Deallocate(buf, Add(sz, 1))
+            ReturnValue(0)
+        }
+        WRMEM_8(buf, got, 0)
+        p = 0
+        WhileLoop LessThan(p, got) {
+            c = RDMEM_8(buf, p)
+            IfCondition EqualTo(c, 10) ThenBlock: { p = Add(p, 1) }
+            IfCondition NotEqual(c, 10) ThenBlock: {
+                p = Keys_TakeLine(buf, got, p)
+            }
+        }
+        Deallocate(buf, Add(sz, 1))
+        ReturnValue(Keys.ncount)
+    }
+}
+
+Function.Keys_FindFile {
+    Input: name: Address
+    Output: Integer
+    Body: {
+        i = 0
+        WhileLoop LessThan(i, Keys.ncount) {
+            IfCondition EqualTo(Keys_Eq(Add(Keys.files, Multiply(i, 96)), name), 1) ThenBlock: {
+                ReturnValue(i)
+            }
+            i = Add(i, 1)
+        }
+        ReturnValue(-1)
+    }
+}
+
+Function.Keys_CopyLabel {
+    Input: idx: Integer
+    Body: {
+        IfCondition EqualTo(Keys.label, 0) ThenBlock: { ReturnValue(0) }
+        src = Add(Keys.labels, Multiply(idx, 8))
+        MemorySet(Keys.label, 0, 8)
+        i = 0
+        WhileLoop LessThan(i, 7) {
+            c = RDMEM_8(src, i)
+            IfCondition EqualTo(c, 0) ThenBlock: { i = 7 }
+            IfCondition NotEqual(c, 0) ThenBlock: {
+                WRMEM_8(Keys.label, i, c)
+            }
+            i = Add(i, 1)
+        }
+    }
+}
+
+Function.Keys_Apply {
+    Input: idx: Integer
+    Output: Integer
+    Body: {
+        IfCondition LessThan(idx, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterEqual(idx, Keys.ncount) ThenBlock: { ReturnValue(0) }
+        path = Allocate(160)
+        MemorySet(path, 0, 160)
+        pre = "/usr/share/kanso/Keymaps/"
+        i = 0
+        c = RDMEM_8(pre, 0)
+        WhileLoop NotEqual(c, 0) {
+            WRMEM_8(path, i, c)
+            i = Add(i, 1)
+            c = RDMEM_8(pre, i)
+        }
+        file = Add(Keys.files, Multiply(idx, 96))
+        j = 0
+        c = RDMEM_8(file, 0)
+        WhileLoop NotEqual(c, 0) {
+            IfCondition GreaterThan(i, 150) ThenBlock: { c = 0 }
+            IfCondition LessEqual(i, 150) ThenBlock: {
+                WRMEM_8(path, i, c)
+                i = Add(i, 1)
+                j = Add(j, 1)
+                c = RDMEM_8(file, j)
+            }
+        }
+        WRMEM_8(path, i, 0)
+        ok = Keys_LoadBinary(path)
+        IfCondition EqualTo(ok, 1) ThenBlock: {
+            Keys_CopyLabel(idx)
+            Keys.cur = idx
+        }
+        Deallocate(path, 160)
+        ReturnValue(ok)
+    }
+}
+
+// One line, mode 0644. Login runs as root. A later preflet write that
+// cannot open this path leaves the per-user map alone.
+Function.Keys_Save {
+    Input: idx: Integer
+    Output: Integer
+    Body: {
+        IfCondition LessThan(idx, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterEqual(idx, Keys.ncount) ThenBlock: { ReturnValue(0) }
+        SystemCall(83, "/etc", 493, 0)
+        SystemCall(83, "/etc/kanso", 493, 0)
+        file = Add(Keys.files, Multiply(idx, 96))
+        n = 0
+        c = RDMEM_8(file, 0)
+        WhileLoop NotEqual(c, 0) {
+            n = Add(n, 1)
+            c = RDMEM_8(file, n)
+        }
+        fd = SystemCall(2, "/etc/kanso/keymap", 577, 420)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        wn = SystemCall(1, fd, file, n)
+        nl = Allocate(1)
+        WRMEM_8(nl, 0, 10)
+        IfCondition EqualTo(wn, n) ThenBlock: { SystemCall(1, fd, nl, 1) }
+        Deallocate(nl, 1)
+        SystemCall(3, fd, 0, 0)
+        IfCondition NotEqual(wn, n) ThenBlock: { ReturnValue(0) }
+        SystemCall(90, "/etc/kanso/keymap", 420, 0)
+        ReturnValue(1)
+    }
+}
+
+Function.Keys_TitleAt {
+    Input: idx: Integer
+    Output: Address
+    Body: {
+        IfCondition LessThan(idx, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterEqual(idx, Keys.ncount) ThenBlock: { ReturnValue(0) }
+        t = Add(Keys.titles, Multiply(idx, 40))
+        IfCondition EqualTo(RDMEM_8(t, 0), 0) ThenBlock: {
+            ReturnValue(Add(Keys.labels, Multiply(idx, 8)))
+        }
+        ReturnValue(t)
+    }
+}
+
+Function.Keys_FlagAt {
+    Input: idx: Integer
+    Output: Address
+    Body: {
+        IfCondition LessThan(idx, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterEqual(idx, Keys.ncount) ThenBlock: { ReturnValue(0) }
+        ReturnValue(Add(Keys.flags, Multiply(idx, 4)))
+    }
+}
+
+Function.Keys_LabelAt {
+    Input: idx: Integer
+    Output: Address
+    Body: {
+        ReturnValue(Add(Keys.labels, Multiply(idx, 8)))
+    }
+}
+
+// US tables are already in place. A saved name is loaded only when it
+// is in names.txt and the binary opens. Nothing is written here, so
+// deleting /etc/kanso/keymap comes back as US.
+Function.Keys_Startup {
+    Body: {
+        Keys_Evmap()
+        IfCondition EqualTo(Keys.label, 0) ThenBlock: {
+            Keys.label = Allocate(8)
+            MemorySet(Keys.label, 0, 8)
+            WRMEM_8(Keys.label, 0, 85)
+            WRMEM_8(Keys.label, 1, 83)
+        }
+        Keys_LoadNames("/usr/share/kanso/Keymaps/names.txt")
+        Keys.cur = 0
+        us = Keys_FindFile("US.keymap")
+        IfCondition GreaterEqual(us, 0) ThenBlock: { Keys.cur = us }
+        fd = SystemCall(2, "/etc/kanso/keymap", 0, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        buf = Allocate(128)
+        MemorySet(buf, 0, 128)
+        n = SystemCall(0, fd, buf, 127)
+        SystemCall(3, fd, 0, 0)
+        IfCondition LessThan(n, 1) ThenBlock: {
+            Deallocate(buf, 128)
+            ReturnValue(0)
+        }
+        i = 0
+        WhileLoop LessThan(i, n) {
+            c = RDMEM_8(buf, i)
+            IfCondition EqualTo(c, 10) ThenBlock: { WRMEM_8(buf, i, 0) }
+            IfCondition EqualTo(c, 13) ThenBlock: { WRMEM_8(buf, i, 0) }
+            i = Add(i, 1)
+        }
+        WRMEM_8(buf, n, 0)
+        idx = Keys_FindFile(buf)
+        IfCondition GreaterEqual(idx, 0) ThenBlock: { Keys_Apply(idx) }
+        Deallocate(buf, 128)
     }
 }

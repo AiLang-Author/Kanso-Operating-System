@@ -28,6 +28,10 @@ FixedPool.Boot {
     "ox": Initialize=0, CanChange=True
     "oy": Initialize=0, CanChange=True
     "digits": Initialize=0, CanChange=True
+    "ipx": Initialize=0, CanChange=True
+    "in": Initialize=0, CanChange=True
+    "isz": Initialize=0, CanChange=True
+    "igap": Initialize=0, CanChange=True
 }
 
 Function.Boot_Quiet {
@@ -320,8 +324,181 @@ Function.Boot_WriteFill {
     }
 }
 
+Function.Boot_ReadFile {
+    Input: path: Address
+    Output: Address
+    Body: {
+        fd = SystemCall(2, path, 0, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        sz = SystemCall(8, fd, 0, 2)
+        SystemCall(8, fd, 0, 0)
+        IfCondition NotEqual(sz, 98560) ThenBlock: {
+            SystemCall(3, fd, 0, 0)
+            ReturnValue(0)
+        }
+        buf = Allocate(sz)
+        IfCondition EqualTo(buf, 0) ThenBlock: {
+            SystemCall(3, fd, 0, 0)
+            ReturnValue(0)
+        }
+        got = SystemCall(0, fd, buf, sz)
+        SystemCall(3, fd, 0, 0)
+        IfCondition LessThan(got, sz) ThenBlock: {
+            Deallocate(buf, sz)
+            ReturnValue(0)
+        }
+        ReturnValue(buf)
+    }
+}
+
+// One 40px cell of the sheet, nearest-neighbour scaled.
+Function.Boot_ScaleCell {
+    Input: sheet: Integer
+    Input: sx0: Integer
+    Input: sy0: Integer
+    Input: cell: Integer
+    Input: dw: Integer
+    Output: Integer
+    Body: {
+        IfCondition LessEqual(dw, 0) ThenBlock: { ReturnValue(0) }
+        dst = Surface_Create(SurfaceFormat.PIXEL_32, dw, dw)
+        IfCondition EqualTo(dst, 0) ThenBlock: { ReturnValue(0) }
+        sd = Surface_GetData(sheet)
+        sp = Surface_GetPitch(sheet)
+        dd = Surface_GetData(dst)
+        dp = Surface_GetPitch(dst)
+        y = 0
+        WhileLoop LessThan(y, dw) {
+            sy = Add(sy0, Divide(Multiply(y, cell), dw))
+            srow = Add(sd, Multiply(sy, sp))
+            drow = Add(dd, Multiply(y, dp))
+            x = 0
+            WhileLoop LessThan(x, dw) {
+                sx = Add(sx0, Divide(Multiply(x, cell), dw))
+                pix = RDMEM_32(srow, Multiply(sx, 4))
+                WRMEM_32(drow, Multiply(x, 4), pix)
+                x = Add(x, 1)
+            }
+            y = Add(y, 1)
+        }
+        ReturnValue(dst)
+    }
+}
+
+// Haiku splash sheet, 308 by 80 BGRA. Seven icons, lit on top, dim below.
+// Cells start at x = 2 + i*44.
+Function.Boot_LoadIcons {
+    Body: {
+        buf = Boot_ReadFile("/usr/share/kanso/boot/splash.bgra")
+        expect = Multiply(Multiply(308, 80), 4)
+        IfCondition EqualTo(buf, 0) ThenBlock: { ReturnValue(0) }
+        sheet = Surface_Create(SurfaceFormat.PIXEL_32, 308, 80)
+        IfCondition EqualTo(sheet, 0) ThenBlock: {
+            Deallocate(buf, expect)
+            ReturnValue(0)
+        }
+        pitch = Surface_GetPitch(sheet)
+        data = Surface_GetData(sheet)
+        rowb = Multiply(308, 4)
+        row = 0
+        WhileLoop LessThan(row, 80) {
+            MemoryCopy(Add(data, Multiply(row, pitch)), Add(buf, Multiply(row, rowb)), rowb)
+            row = Add(row, 1)
+        }
+        Deallocate(buf, expect)
+        // 57 is the old 52px cell plus ten percent.
+        px = Divide(Multiply(57, Boot.rw), 1672)
+        IfCondition LessThan(px, 26) ThenBlock: { px = 26 }
+        gap = Divide(px, 5)
+        IfCondition LessThan(gap, 4) ThenBlock: { gap = 4 }
+        slots = Allocate(128)
+        IfCondition EqualTo(slots, 0) ThenBlock: {
+            Surface_Destroy(sheet)
+            ReturnValue(0)
+        }
+        MemorySet(slots, 0, 128)
+        i = 0
+        WhileLoop LessThan(i, 7) {
+            sx = Add(2, Multiply(i, 44))
+            dim = Boot_ScaleCell(sheet, sx, 40, 40, px)
+            lit = Boot_ScaleCell(sheet, sx, 0, 40, px)
+            WRMEM_64(slots, Multiply(i, 8), dim)
+            WRMEM_64(slots, Multiply(Add(i, 7), 8), lit)
+            i = Add(i, 1)
+        }
+        Surface_Destroy(sheet)
+        Boot.ipx = slots
+        Boot.in = 7
+        Boot.isz = px
+        Boot.igap = gap
+        PrintMessage("[BOOT] splash icons\n")
+        ReturnValue(0)
+    }
+}
+
+// The row sits just under the wordmark. The letters end near y=448.
+Function.Boot_BlitIcons {
+    Input: dst: Integer
+    Input: nlit: Integer
+    Body: {
+        count = Boot.in
+        px = Boot.isz
+        gap = Boot.igap
+        total = Add(Multiply(count, px), Multiply(Subtract(count, 1), gap))
+        cx = Divide(Multiply(836, Boot.rw), 1672)
+        cy = Divide(Multiply(520, Boot.rh), 941)
+        x = Subtract(cx, Divide(total, 2))
+        y = Subtract(cy, Divide(px, 2))
+        i = 0
+        WhileLoop LessThan(i, count) {
+            slot = i
+            IfCondition LessThan(i, nlit) ThenBlock: { slot = Add(i, 7) }
+            surf = RDMEM_64(Boot.ipx, Multiply(slot, 8))
+            IfCondition NotEqual(surf, 0) ThenBlock: {
+                Surface_BlitAlpha(dst, surf, x, y)
+            }
+            x = Add(x, Add(px, gap))
+            i = Add(i, 1)
+        }
+        ReturnValue(0)
+    }
+}
+
+// One icon lights each second and stays lit. ms is unused: the old
+// hold divided by eight was only about 600ms, and a slow frame skipped
+// stages. The count advances once per presented frame.
+Function.Boot_Stages {
+    Input: pic: Integer
+    Input: glass: Integer
+    Input: ms: Integer
+    Body: {
+        live = Surface_Create(SurfaceFormat.PIXEL_32, Boot.rw, Boot.rh)
+        IfCondition EqualTo(live, 0) ThenBlock: {
+            Boot_Present(glass)
+            ReturnValue(0)
+        }
+        nlit = 0
+        more = 1
+        WhileLoop EqualTo(more, 1) {
+            Surface_BlitOpaque(live, pic, 0, 0)
+            Boot_BlitIcons(live, nlit)
+            Surface_BlitOpaque(glass, live, Boot.ox, Boot.oy)
+            Boot_Present(glass)
+            IfCondition GreaterEqual(nlit, Boot.in) ThenBlock: {
+                more = 0
+            }
+            IfCondition EqualTo(more, 1) ThenBlock: {
+                Rk_SleepMs(1000)
+                nlit = Add(nlit, 1)
+            }
+        }
+        ReturnValue(0)
+    }
+}
+
 // The file already paints the six dots blue. Each frame covers them
 // with the stylesheet color so the highlight sweeps left to right.
+// Icons replace that sweep when the sheet loaded.
 Function.Boot_Pulse {
     Input: pic: Integer
     Input: glass: Integer
@@ -330,6 +507,10 @@ Function.Boot_Pulse {
         IfCondition EqualTo(pic, 0) ThenBlock: {
             Boot_Present(glass)
             IfCondition GreaterThan(ms, 0) ThenBlock: { Rk_SleepMs(ms) }
+            ReturnValue(0)
+        }
+        IfCondition NotEqual(Boot.in, 0) ThenBlock: {
+            Boot_Stages(pic, glass, ms)
             ReturnValue(0)
         }
         src = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1672 941' width='1672' height='941'><circle cx='736' cy='776' r='8.5' fill='#E4E7EC'/><circle cx='776' cy='776' r='8.5' fill='#E4E7EC'/><circle cx='816' cy='776' r='8.5' fill='#E4E7EC'/><circle cx='856' cy='776' r='8.5' fill='#E4E7EC'/><circle cx='896' cy='776' r='8.5' fill='#E4E7EC'/><circle cx='936' cy='776' r='8.5' fill='#E4E7EC'/></svg>"
@@ -561,6 +742,7 @@ SubRoutine.Main {
         Surface_BlitOpaque(glass, pic, Boot.ox, Boot.oy)
     }
     ms = Rk_EnvInt("KANSO_BOOT_HOLD", 4800)
+    Boot_LoadIcons()
     Boot_Pulse(pic, glass, ms)
     PrintMessage("[BOOT] splash done\n")
     SystemCall(60, 0)

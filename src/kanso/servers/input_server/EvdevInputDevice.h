@@ -24,6 +24,8 @@ public:
 
 	virtual status_t			Start(const char* device, void* cookie);
 	virtual status_t			Stop(const char* device, void* cookie);
+	virtual status_t			Control(const char* device, void* cookie,
+									uint32 code, BMessage* message);
 			void				SetScreen(int width, int height);
 
 private:
