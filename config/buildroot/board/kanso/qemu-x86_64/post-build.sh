@@ -5,10 +5,17 @@
 set -e
 TARGET_DIR="$1"
 
+# KANSO_SSH_PUBKEY set means a release build: that one file is the only
+# key, and a path that is not a file means no key at all. The live ISO's
+# squashfs is this target, so a release must not pick up ~/.ssh.
 keys=""
-for k in "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/id_ecdsa.pub" "$HOME/.ssh/id_rsa.pub"; do
-	[ -f "$k" ] && keys="$keys $k"
-done
+if [ -n "${KANSO_SSH_PUBKEY:-}" ]; then
+	[ -f "$KANSO_SSH_PUBKEY" ] && keys="$KANSO_SSH_PUBKEY"
+else
+	for k in "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/id_ecdsa.pub" "$HOME/.ssh/id_rsa.pub"; do
+		[ -f "$k" ] && keys="$keys $k"
+	done
+fi
 
 # Buildroot makes /etc/dropbear a symlink to /var/run/dropbear. AOS Init mounts
 # a fresh tmpfs on /run, so the target is gone and dropbear can't write host
@@ -47,15 +54,20 @@ if [ -n "$keys" ]; then
 	cat $keys >"$TARGET_DIR/root/.ssh/authorized_keys"
 	chmod 0600 "$TARGET_DIR/root/.ssh/authorized_keys"
 else
-	echo "post-build: no ~/.ssh/*.pub found; SSH into the guest won't work" >&2
+	# A key left in target/ by an earlier build goes too.
+	rm -f "$TARGET_DIR/root/.ssh/authorized_keys"
+	echo "post-build: no SSH public key; SSH into the guest won't work" >&2
 fi
 
 # The USB post-image reads this one file. It is not the QEMU authorized_keys
 # (those stay every key above) and it is never committed.
 usb_key=${KANSO_SSH_PUBKEY:-$HOME/.ssh/id_ed25519.pub}
-if [ -n "${BINARIES_DIR:-}" ] && [ -f "$usb_key" ]; then
-	cp "$usb_key" "$BINARIES_DIR/kanso-usb.pub"
-	chmod 0644 "$BINARIES_DIR/kanso-usb.pub"
+if [ -n "${BINARIES_DIR:-}" ]; then
+	rm -f "$BINARIES_DIR/kanso-usb.pub"
+	if [ -f "$usb_key" ]; then
+		cp "$usb_key" "$BINARIES_DIR/kanso-usb.pub"
+		chmod 0644 "$BINARIES_DIR/kanso-usb.pub"
+	fi
 fi
 
 # The lean image has no native gcc, so this block does not run there.
