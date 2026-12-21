@@ -1020,6 +1020,40 @@ read_all(int fd, std::string *text, size_t cap)
 	return -1;
 }
 
+// The reply to a transaction. Activation of large packages runs for
+// minutes, so a receive timeout is a wait that goes on: the helper
+// keeps the connection open while it works, and the kernel closes it
+// if the helper dies.
+int
+read_apply_reply(int fd, std::string *text, size_t cap)
+{
+	char buf[4096];
+	bool noted = false;
+	while (text->size() < cap) {
+		ssize_t n = recv(fd, buf, sizeof(buf), 0);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			if (errno == EAGAIN || errno == EWOULDBLOCK) {
+				if (!noted)
+					fprintf(stderr, "kpac: the install helper is still "
+						"working\n");
+				noted = true;
+				continue;
+			}
+			return -1;
+		}
+		if (n == 0)
+			return 0;
+		text->append(buf, (size_t)n);
+		size_t mark = text->find("\x1eSTATUS ");
+		if (mark != std::string::npos
+			&& text->find('\n', mark) != std::string::npos)
+			return 0;
+	}
+	return -1;
+}
+
 int
 status_number(const std::string &text, int *status)
 {
@@ -1521,7 +1555,7 @@ run_job(int dry, int op, int ntargets, char **targets)
 	close_fds(fds, nfds);
 	kpac_install_view_free(&view);
 	std::string reply;
-	int got = sent == 0 ? read_all(fd, &reply, 1024u * 1024u) : -1;
+	int got = sent == 0 ? read_apply_reply(fd, &reply, 1024u * 1024u) : -1;
 	close(fd);
 	if (sent != 0 || got != 0)
 		return say("the install helper did not answer");
