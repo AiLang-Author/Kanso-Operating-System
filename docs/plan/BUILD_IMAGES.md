@@ -80,7 +80,20 @@ running QEMU guest. Seconds, not an image rebuild.
 
 ## What the build includes
 
-### Kernel (6.6.18)
+### Kernel (6.6.18 LTS)
+
+**Kernel policy:** Kanso tracks one Linux LTS branch per release year.
+Point-fix updates within that branch (6.6.x → 6.6.y) are taken as they
+ship. No non-LTS kernels, no backports from newer branches, no breaking
+changes mid-year. The kernel version advances to the next LTS once a year
+in December, with a two-week image rebuild + full test gate before it
+ships. This pins the Kanso annual release cadence to the kernel bump:
+each December release is the only version that may contain breaking
+changes (new drivers, removed configs, ABI shifts). Everything between
+December releases is stable point-fix only.
+
+Current branch: **6.6 LTS** (EOL Dec 2026). The 2027 release will move
+to the next designated LTS (expected 6.12 or its successor).
 
 Six config fragments, applied in order:
 
