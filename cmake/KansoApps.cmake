@@ -323,5 +323,6 @@ function(kanso_finish_ported_apps)
 		# tree; the guest skips it when that directory is absent.
 		set_property(TARGET ${exe} PROPERTY BUILD_RPATH
 			"${CMAKE_BINARY_DIR}/lib/kanso/apps;\$ORIGIN/../lib/kanso/apps")
+		set_property(TARGET ${exe} PROPERTY INSTALL_RPATH "/usr/lib/kanso/apps")
 	endforeach()
 endfunction()
