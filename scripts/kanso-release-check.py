@@ -631,6 +631,19 @@ def xorriso_bin():
     return None
 
 
+def iso_esp_offset(path):
+    """Byte offset of the EFI system partition (MBR type 0xef), or None."""
+    with open(path, "rb") as fh:
+        mbr = fh.read(512)
+    if len(mbr) < 512 or mbr[510:512] != b"\x55\xaa":
+        return None
+    for i in range(4):
+        entry = mbr[446 + 16 * i:462 + 16 * i]
+        if entry[4] == 0xef:
+            return struct.unpack("<I", entry[8:12])[0] * 512
+    return None
+
+
 def check_iso(path, landed):
     tool = xorriso_bin()
     if tool is None:
@@ -668,13 +681,18 @@ def check_iso(path, landed):
                 with open(dest, "rb") as fh:
                     scan_boot(rel, fh.read(), problems)
         efi = os.path.join(work, "boot/efi.img")
+        efi_offset = 0
         if not os.path.isfile(efi):
-            problems.append("ISO has no boot/efi.img")
+            # The EFI image is the ISO's appended EFI system partition.
+            efi = path
+            efi_offset = iso_esp_offset(path)
+        if efi_offset is None:
+            problems.append("ISO has no EFI system partition")
         else:
             try:
-                fat = Fat(efi, 0)
+                fat = Fat(efi, efi_offset)
             except ValueError as exc:
-                problems.append("boot/efi.img: %s" % exc)
+                problems.append("EFI system partition: %s" % exc)
             else:
                 try:
                     for name, blob in fat.walk():

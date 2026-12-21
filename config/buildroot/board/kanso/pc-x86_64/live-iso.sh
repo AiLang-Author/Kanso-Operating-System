@@ -142,6 +142,14 @@ export MTOOLS_SKIP_CHECK=1
 
 OUT=$BINARIES_DIR/kanso-live.iso
 rm -f "$OUT"
+# Written to a USB stick, the ISO is a disk with a plain MBR: partition 1
+# is the ISO, marked bootable for BIOSes that want an active partition,
+# and partition 2 is the EFI system partition. GRUB's boot_hybrid.img
+# needs --grub2-mbr and --grub2-boot-info; -isohybrid-mbr is for
+# isolinux's MBR and left the stick unbootable on a BIOS. The UEFI El
+# Torito entry points at the same partition, so a disc and a stick boot
+# the same EFI image.
+mv "$WORK/iso/boot/efi.img" "$WORK/efi.img"
 "$XORRISO" -as mkisofs \
 	-V "$LABEL" \
 	-J -R \
@@ -149,11 +157,14 @@ rm -f "$OUT"
 	-no-emul-boot \
 	-boot-load-size 4 \
 	-boot-info-table \
+	--grub2-boot-info \
+	--grub2-mbr "$PC_DIR/boot_hybrid.img" \
+	--mbr-force-bootable \
+	-partition_offset 16 \
+	-append_partition 2 0xef "$WORK/efi.img" \
 	-eltorito-alt-boot \
-	--efi-boot boot/efi.img \
+	-e --interval:appended_partition_2:all:: \
 	-no-emul-boot \
-	-isohybrid-mbr "$PC_DIR/boot_hybrid.img" \
-	-isohybrid-gpt-basdat \
 	-o "$OUT" \
 	"$WORK/iso"
 
