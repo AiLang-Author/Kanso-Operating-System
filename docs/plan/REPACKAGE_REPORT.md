@@ -343,3 +343,390 @@ All seven are in `/home/bob/kanso-kpac-out/repack-2026.4/`. After they
 are signed, publish them to `test` only. Do not put these revisions on
 2026.4. Then rerun Telegram and LibreOffice starting, the jailed app,
 and the smoke tests.
+
+## Repack fixes, round 2
+
+E to H are done. The new archives are unsigned. Nothing was signed or
+published, and channel 2026.4 was not touched. The base image's
+`libstdc++.so.6.0.30` was not replaced. It still stops at
+`GLIBCXX_3.4.30`.
+
+### E. A GCC 14 runtime for LibreOffice
+
+`gcc14-runtime` 14.3.0 is a library package. It ships the host GCC 14
+`libstdc++.so.6` and `libgcc_s.so.1` under
+`/usr/lib/kanso/lib/gcc14-runtime/lib`. It requires only
+`kanso_base >= 2026.4`. It provides `so:libstdc++.so.6` and
+`so:libgcc_s.so.1`. Those two names are already in the base image, and
+the packer allows this one overlap. A program uses the newer copy
+because its RUNPATH names that directory. The dynamic linker does not
+inherit `DT_RUNPATH`, so every ELF that needs the newer library has the
+directory on its own RUNPATH.
+
+LibreOffice 24.8.7.2-3 requires `gcc14-runtime >= 14.3.0`. The private
+`extra/libstdc++.so.6`, `extra/libstdc++.so.6.0.35`, and
+`extra/libgcc_s.so.1` are gone. The archive does not provide
+`so:libstdc++.so.6` or `so:libgcc_s.so.1`. `soffice.bin` RUNPATH is
+`$ORIGIN:/usr/lib/kanso/lib/gcc14-runtime/lib`. A library such as
+`libdrawinglayerlo.so` keeps its own folders first, then that directory.
+The `/usr/bin/LibreOffice` launcher has the same directory.
+
+DRUMku and NAMku keep their private `libstdc++` this round. They move
+to `gcc14-runtime` later.
+
+### F. The NEEDED check reads symbol versions
+
+`scripts/kpac-needed-check.sh` still resolves each `DT_NEEDED` soname.
+It then reads that file's version definitions. A missing version is a
+failure, printed as `<package> <elf>: <lib> lacks <version>`. Exit 1 if
+any soname is unresolved or any version is missing. On success it
+prints `symbol versions: none`.
+
+A library package required by name wins over the base image when the
+RUNPATH entry is a member of that package. LibreOffice -2 does not
+require `gcc14-runtime`, so the check reads the base `libstdc++` and
+reports `GLIBCXX_3.4.31` and `GLIBCXX_3.4.32`. That is the gap that let
+-2 pass before. LibreOffice -3 requires the runtime package, and the
+check reads that copy.
+
+The round-2 directory is 37 archives: the library packages with
+`qt6-base` 6.10.3.1 in place of 6.10.3, plus `gcc14-runtime`,
+LibreOffice 24.8.7.2-3, and Ardour 9.11.0-3. The check read 479 ELFs.
+`unresolved: none`. `symbol versions: none`. Exit 0.
+
+The 176-package set is the previous set, with the seven `-2` revisions
+and without these round-2 archives. It is expected to fail. 904 ELFs.
+Exit 1. 125 launchers are unresolved. 115 version lines fail. Every
+line is below. The 125 launchers are the empty-RUNPATH gap already
+recorded. They were not rebuilt. The other version misses were not
+fixed this round.
+
+### G. Ardour closes the shared display once
+
+`XOpenDisplay` returns one shared `Display`. Ardour's GUI and its
+LXVST loop each open one. `XCloseDisplay` now drops one reference.
+Only the last close tears the display down. The teardown order is the
+one already in the shim: release the display lock, `Lock()` and
+`Quit()` the windows, post `B_QUIT_REQUESTED`, then wait for the pump.
+The copy of this shim in the OS tree was not changed.
+
+The test opens the display twice and closes it from a second thread
+while the first still has a window. On the dev VM, with `registrar`
+and `app_server` running, `/tmp/close_display_guest` printed `ok` and
+exited 0. A host run is not that test: with no registrar,
+`BApplication` calls `exit(0)` from its constructor.
+
+Ardour 9.11.0-3 replaces the bundled `libX11.so.6` with that shim,
+linked with Buildroot GCC 12.3.0. The highest `GLIBCXX` it needs is
+3.4.30, which the base image has, so the package does not require
+`gcc14-runtime`. `libX11.so`, `libX11.so.6`, `libXext.so`, and
+`libXext.so.6` stay inside the archive. `so:libX11.so.6` and
+`so:libXext.so.6` stay out of requires.
+
+Ardour was not started in the guest. `kpac install` of unsigned
+`gcc14-runtime` stopped with `ERROR not signed by the Kanso key`. The
+helper has `/usr/share/kanso/keys/kanso-packages-2026.pub` and refuses
+an unsigned archive. Nothing was installed, and `/usr/lib/kanso/lib`
+stayed empty. The archives were not signed.
+
+### H. Qt starts without OpenGL
+
+`qhaiku` `isOpenGLEnabled` returns false, and
+`createPlatformOpenGLContext` returns null. Qt then uses the raster
+backend. The plugin does not hand out a context. `MESA_GL_VERSION_OVERRIDE`
+is unchanged. `qt6-base` 6.10.3.1 is that plugin. The signed
+`qt6-base` 6.10.3 in `lib/` was not overwritten. Version 6.10.3.1 has
+no hyphen, so it is not read as a second package of the same name.
+Telegram does not bundle `libqhaiku` and was not rebuilt.
+
+The fresh-profile first start was not run. The same signature refusal
+blocked the install.
+
+### Host checks
+
+`kpac-deps-check.sh` on the 177-package set (the 176 set, with
+LibreOffice -3, Ardour -3, and `qt6-base` 6.10.3.1 in place of the
+older files, plus `gcc14-runtime`) exits 0. `unprovided: none`. No
+SONAME is provided by two packages, and none by two library packages.
+The "bundled in more than one package" list is informational. DRUMku
+and NAMku are still on that list for their private `libstdc++`.
+
+`kpac-solv-tests`, `kpac-install-tests`, `kpac-transaction-tests`, and
+`kpac-activate-tests` exit 0.
+
+### Archives to sign
+
+Unsigned. The signed files next to them were not replaced.
+`qt6-base` 6.10.3.1 is in `repack-2026.4/`, not beside the signed
+6.10.3 in `lib/`, because two library packages must not provide the
+same `so:` names in one directory.
+
+| File | Bytes | sha256 |
+| --- | --- | --- |
+| `lib/gcc14-runtime-14.3.0-x86_64.kpac` | 1069861 | `e1c28471881cdd07360d102db92ae9cfb20e6318b9d01d2c21fbb32087592374` |
+| `libreoffice-24.8.7.2-3-x86_64.kpac` | 242123803 | `068601bef53d79b540bf92d33a4c30e350e38ee4e4ab51ab4d7500213c2fe670` |
+| `ardour-9.11.0-3-x86_64.kpac` | 53933734 | `68c3e0df109ac38aa73caf7884d215c9cf79fd79814f29ccb25282959774f53b` |
+| `qt6-base-6.10.3.1-x86_64.kpac` | 14651679 | `dc90707bf88ba77d7e44d02e481b49b5ff1cfe1a9756107c72b2e38b451f1800` |
+
+All four are under `/home/bob/kanso-kpac-out/repack-2026.4/`. After they
+are signed, publish them to `test` only. Do not put these revisions on
+2026.4. Then start Ardour and quit it, and start Telegram from a fresh
+profile. The guest helper refused the unsigned copies, so those two
+checks are still open.
+
+### 176-package set: unresolved
+
+125 thin `/usr/bin/<App>` launchers. Each NEEDs `<App>.so` and has an
+empty RUNPATH. Not rebuilt.
+
+```
+  abook usr/bin/A-Book needs A-Book.so
+  aboutsystem usr/bin/AboutSystem needs AboutSystem.so
+  activitymonitor usr/bin/ActivityMonitor needs ActivityMonitor.so
+  aesaddon usr/bin/AESAddOn-D needs AESAddOn-D.so
+  appearance usr/bin/Appearance needs Appearance.so
+  autoraise usr/bin/AutoRaise needs AutoRaise.so
+  backgrounds usr/bin/Backgrounds needs Backgrounds.so
+  bafx usr/bin/BAfx needs BAfx.so
+  bamkeys usr/bin/BamKeys needs BamKeys.so
+  bdhcalc usr/bin/bdhcalc needs bdhcalc.so
+  becheckers usr/bin/BeCheckers needs BeCheckers.so
+  beohms usr/bin/BeOhms needs BeOhms.so
+  beostilink usr/bin/BeOSTiLink needs BeOSTiLink.so
+  bluetooth usr/bin/Bluetooth needs Bluetooth.so
+  bookmarkconverter usr/bin/bookmarkconverter needs bookmarkconverter.so
+  brie usr/bin/BRIE needs BRIE.so
+  bsnow usr/bin/BSnow needs BSnow.so
+  charactermap usr/bin/CharacterMap needs CharacterMap.so
+  chart usr/bin/Chart needs Chart.so
+  clipup usr/bin/ClipUp needs ClipUp.so
+  clock usr/bin/Clock needs Clock.so
+  codycam usr/bin/CodyCam needs CodyCam.so
+  colors usr/bin/Colors needs Colors.so
+  connect4 usr/bin/Connect4 needs Connect4.so
+  conway usr/bin/Conway needs Conway.so
+  copynametoclipboard usr/bin/CopyNameToClipboard needs CopyNameToClipboard.so
+  cortex usr/bin/Cortex needs Cortex.so
+  datatranslations usr/bin/DataTranslations needs DataTranslations.so
+  debugmonitor usr/bin/DebugMonitor needs DebugMonitor.so
+  deskbarpreferences usr/bin/DeskbarPreferences needs DeskbarPreferences.so
+  deskcalc usr/bin/DeskCalc needs DeskCalc.so
+  desknotes usr/bin/DeskNotes needs DeskNotes.so
+  devices usr/bin/Devices needs Devices.so
+  diskprobe usr/bin/DiskProbe needs DiskProbe.so
+  diskusage usr/bin/DiskUsage needs DiskUsage.so
+  dock8 usr/bin/8Dock needs 8Dock.so
+  drivesetup usr/bin/DriveSetup needs DriveSetup.so
+  expander usr/bin/Expander needs Expander.so
+  filecropper usr/bin/FileCropper needs FileCropper.so
+  filetypes usr/bin/FileTypes needs FileTypes.so
+  fontdemo usr/bin/FontDemo needs FontDemo.so
+  fortuna usr/bin/Fortuna needs Fortuna.so
+  genesiscommander usr/bin/GenesisCommander needs GenesisCommander.so
+  gloom3d usr/bin/Gloom3D needs Gloom3D.so
+  gradients usr/bin/Gradients needs Gradients.so
+  haikuwebsearch usr/bin/HaikuWebSearch needs HaikuWebSearch.so
+  hdialog usr/bin/hdialog needs hdialog.so
+  icon-o-matic usr/bin/Icon-O-Matic needs Icon-O-Matic.so
+  input usr/bin/Input needs Input.so
+  installer usr/bin/Installer needs Installer.so
+  joystickutilizer usr/bin/JoystickUtilizer needs JoystickUtilizer.so
+  kanso2048 usr/bin/2048 needs 2048.so
+  keycursor usr/bin/KeyCursor needs KeyCursor.so
+  keymap usr/bin/Keymap needs Keymap.so
+  keymapswitcher usr/bin/KeymapSwitcher needs KeymapSwitcher.so
+  launchbox usr/bin/LaunchBox needs LaunchBox.so
+  locale usr/bin/Locale needs Locale.so
+  magnify usr/bin/Magnify needs Magnify.so
+  mandelbrot usr/bin/Mandelbrot needs Mandelbrot.so
+  matchingcolumns usr/bin/matching-columns needs matching-columns.so
+  media usr/bin/Media needs Media.so
+  mediaconverter usr/bin/MediaConverter needs MediaConverter.so
+  mediaplayer usr/bin/MediaPlayer needs MediaPlayer.so
+  memochip usr/bin/MemoChip needs MemoChip.so
+  midiplayer usr/bin/MidiPlayer needs MidiPlayer.so
+  musiccollection usr/bin/MusicCollection needs MusicCollection.so
+  network usr/bin/Network needs Network.so
+  networkstatus usr/bin/NetworkStatus needs NetworkStatus.so
+  nightandday usr/bin/NightAndDay needs NightAndDay.so
+  notifications usr/bin/Notifications needs Notifications.so
+  overlayimage usr/bin/OverlayImage needs OverlayImage.so
+  pad usr/bin/Pad needs Pad.so
+  pairs usr/bin/Pairs needs Pairs.so
+  patchbay usr/bin/PatchBay needs PatchBay.so
+  peggy usr/bin/Peggy needs Peggy.so
+  people usr/bin/People needs People.so
+  people2vcard usr/bin/people2vcard needs people2vcard.so
+  physics2d usr/bin/2dPhysicsDemo needs 2dPhysicsDemo.so
+  playground usr/bin/Playground needs Playground.so
+  poorman usr/bin/PoorMan needs PoorMan.so
+  pow2 usr/bin/2Pow needs 2Pow.so
+  powerstatus usr/bin/PowerStatus needs PowerStatus.so
+  printers usr/bin/Printers needs Printers.so
+  processcontroller usr/bin/ProcessController needs ProcessController.so
+  pulse usr/bin/Pulse needs Pulse.so
+  querywatcher usr/bin/QueryWatcher needs QueryWatcher.so
+  randomizer usr/bin/Randomizer needs Randomizer.so
+  rawaes usr/bin/rawaes needs rawaes.so
+  remember usr/bin/Remember needs Remember.so
+  rename usr/bin/ReName needs ReName.so
+  resedit usr/bin/ResEdit needs ResEdit.so
+  romannumbers usr/bin/RomanNumbers needs RomanNumbers.so
+  runprogram usr/bin/RunProgram needs RunProgram.so
+  screen usr/bin/Screen needs Screen.so
+  screenshot usr/bin/Screenshot needs Screenshot.so
+  serialconnect usr/bin/SerialConnect needs SerialConnect.so
+  serviceswatcher usr/bin/ServicesWatcher needs ServicesWatcher.so
+  shortcuts usr/bin/Shortcuts needs Shortcuts.so
+  showimage usr/bin/ShowImage needs ShowImage.so
+  shredder usr/bin/Shredder needs Shredder.so
+  simplebackupqueue usr/bin/SimpleBackupQueue needs SimpleBackupQueue.so
+  slayer usr/bin/Slayer needs Slayer.so
+  soundrecorder usr/bin/SoundRecorder needs SoundRecorder.so
+  sounds usr/bin/Sounds needs Sounds.so
+  stylededit usr/bin/StyledEdit needs StyledEdit.so
+  sudoku usr/bin/Sudoku needs Sudoku.so
+  superprefs usr/bin/SuperPrefs needs SuperPrefs.so
+  switcher usr/bin/Switcher needs Switcher.so
+  systeminfo usr/bin/SystemInfo needs SystemInfo.so
+  textsearch usr/bin/TextSearch needs TextSearch.so
+  time usr/bin/Time needs Time.so
+  timetracker usr/bin/TimeTracker needs TimeTracker.so
+  tipster usr/bin/Tipster needs Tipster.so
+  trackerpreferences usr/bin/TrackerPreferences needs TrackerPreferences.so
+  universalscroller usr/bin/Preferences needs Preferences.so
+  users usr/bin/Users needs Users.so
+  vcard2people usr/bin/vcard2people needs vcard2people.so
+  virtualmemory usr/bin/VirtualMemory needs VirtualMemory.so
+  weather usr/bin/Weather needs Weather.so
+  webwatch usr/bin/WebWatch needs WebWatch.so
+  whereismymouse usr/bin/WhereIsMyMouse needs WhereIsMyMouse.so
+  wordclock usr/bin/WordClock needs WordClock.so
+  workspacenumber usr/bin/WorkspaceNumber needs WorkspaceNumber.so
+  workspaces usr/bin/Workspaces needs Workspaces.so
+  zookeeper usr/bin/ZooKeeper needs ZooKeeper.so
+```
+
+### 176-package set: symbol versions
+
+115 lines. 96 are LibreOffice 24.8.7.2-2, `GLIBCXX_3.4.31` or
+`GLIBCXX_3.4.32` or both, across 70 ELFs. The other 19 are below
+with them, in the order the check printed them.
+
+```
+autoraise usr/lib/kanso/apps/AutoRaise.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+bookmarkconverter usr/lib/kanso/apps/bookmarkconverter.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+brie usr/lib/kanso/apps/BRIE.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+colors usr/lib/kanso/apps/Colors.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+cortex usr/lib/kanso/apps/Cortex.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+devices usr/lib/kanso/apps/Devices.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+haikuwebsearch usr/lib/kanso/apps/HaikuWebSearch.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+hdialog usr/lib/kanso/apps/hdialog.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+kanso2048 usr/lib/kanso/apps/2048.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/sdk/bin/unoidl-read: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/sdk/bin/cppumaker: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/sdk/bin/javamaker: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/sdk/bin/unoidl-write: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libhelplinkerlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libhelplinkerlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libCoinUtils.so.3: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libsblo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/liborcus-0.18.so.0: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/liborcus-0.18.so.0: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libCgl.so.1: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libfrmlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libxolo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libCbc.so.3: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libsolverlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libmwaw-0.3-lo.so.3: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libmwaw-0.3-lo.so.3: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libswuilo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libmswordlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/liborcus-parser-0.18.so.0: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/liborcus-parser-0.18.so.0: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libvbaobjlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libsvllo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libsvllo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libsvxlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libClpSolver.so.1: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/liblwpftlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libwpftwriterlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libwpftwriterlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libClp.so.1: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libclucene.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libclucene.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libdbahsqllo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libdbahsqllo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libuno_cppuhelpergcc3.so.3: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libxmlfalo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libxsltfilterlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libsdlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libsdlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libCbcSolver.so.3: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libnumbertextlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libnumbertextlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libsw_writerfilterlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libsvtlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libwpd-0.10-lo.so.10: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libwpd-0.10-lo.so.10: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libeditenglo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libcomphelper.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libcomphelper.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libpdfimportlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libguesslanglo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libguesslanglo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libsvxcorelo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libsvxcorelo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libsclo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libsclo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libodfgen-0.1-lo.so.1: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libdbtoolslo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libvbaswobjlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libslideshowlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libuno_sal.so.3: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libOsiClp.so.1: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libOsi.so.1: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libtllo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libunopkgapp.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libetonyek-0.1-lo.so.1: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libetonyek-0.1-lo.so.1: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libavmedialo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libstaroffice-0.0-lo.so.0: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libstaroffice-0.0-lo.so.0: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libwpftdrawlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libwpftdrawlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libdocmodello.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libsfxlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libsfxlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libCoinMP.so.1: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libutllo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libhwplo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/librevenge-0.0-lo.so.0: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/librevenge-0.0-lo.so.0: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libscfiltlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libscfiltlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libsaxlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/xpdfimport: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/xpdfimport: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libsofficeapp.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libsofficeapp.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libscuilo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libswlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libswlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libbasegfxlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libwps-0.4-lo.so.4: libstdc++.so.6 lacks GLIBCXX_3.4.32
+libreoffice usr/lib/kanso/libreoffice/program/libwps-0.4-lo.so.4: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libchartcontrollerlo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libwpftcalclo.so: libstdc++.so.6 lacks GLIBCXX_3.4.31
+libreoffice usr/lib/kanso/libreoffice/program/libwpftcalclo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+locale usr/lib/kanso/apps/Locale.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+mailhound usr/lib/mailhound/libnss3.so: libnssutil3.so lacks NSSUTIL_3.130
+mailhound usr/lib/mailhound/libsmime3.so: libnss3.so lacks NSS_3.126
+mailhound usr/lib/mailhound/libsmime3.so: libnssutil3.so lacks NSSUTIL_3.130
+mailhound usr/lib/mailhound/libxul.so: libnss3.so lacks NSS_3.126
+mailhound usr/lib/mailhound/libxul.so: libnss3.so lacks NSS_3.131
+randomizer usr/lib/kanso/apps/Randomizer.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+rawaes usr/lib/kanso/apps/rawaes.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+rename usr/lib/kanso/apps/ReName.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+systeminfo usr/lib/kanso/apps/SystemInfo.so: libstdc++.so.6 lacks GLIBCXX_3.4.32
+```
