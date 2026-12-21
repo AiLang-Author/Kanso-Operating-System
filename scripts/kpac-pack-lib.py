@@ -203,6 +203,21 @@ PACKAGES = [
          deps=[],
          items=F(("libbglstub.so",
                   "kpac:usr/lib/telegram/qt6/lib/libbglstub.so"))),
+    # Same SONAMEs as the base image, which stops at GLIBCXX_3.4.30.
+    # A newer copy is a different package so GCC 12 and GCC 14 can both
+    # be installed. Apps that need the newer symbols require this package
+    # by name. The base image is not upgraded.
+    dict(name="gcc14-runtime", version="14.3.0",
+         summary="GCC 14 C++ and libgcc runtime",
+         lic=["/usr/share/doc/libstdc++6/copyright",
+              "/usr/share/doc/libgcc-14-dev/copyright"],
+         deps=[],
+         items=F(
+             ("libstdc++.so.6",
+              "/usr/lib/x86_64-linux-gnu/libstdc++.so.6.0.35"),
+             ("libgcc_s.so.1",
+              "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1"),
+         )),
 ]
 
 
@@ -225,8 +240,9 @@ def qt_packages():
     ]
     items = [("file", leaf, os.path.join(QT, "lib", leaf)) for leaf in base_libs]
     items += P(*plugs)
+    qt6_base_version = os.environ.get("KANSO_QT6_BASE_VERSION", "6.10.3")
     return [
-        dict(name="qt6-base", version="6.10.3",
+        dict(name="qt6-base", version=qt6_base_version,
              summary="Qt 6 base libraries",
              licdir=os.path.join(os.path.expanduser("~/kanso-qt"),
                                  "qtbase-everywhere-src-6.10.3/LICENSES"),
@@ -482,20 +498,41 @@ def check_rpath(path, expect_prefix):
         sys.exit("kpac-pack-lib: RUNPATH of %s is %s" % (path, runpath))
 
 
+# These SONAMEs are also in the base image. gcc14-runtime ships a newer
+# build of the same names. Every other overlap is still refused.
+BASE_OVERLAP_OK = {"libstdc++.so.6", "libgcc_s.so.1"}
+
+
+def runtime_ok(path):
+    proc = subprocess.run(["readelf", "-V", path], capture_output=True, text=True)
+    if proc.returncode != 0 or "GLIBCXX_3.4.32" not in proc.stdout:
+        sys.exit("kpac-pack-lib: %s does not define GLIBCXX_3.4.32" % path)
+    for major, minor in __import__("re").findall(r"GLIBC_(\d+)\.(\d+)", proc.stdout):
+        if (int(major), int(minor)) > (2, 38):
+            sys.exit("kpac-pack-lib: %s needs GLIBC_%s.%s" % (path, major, minor))
+
+
 def main():
     for tool in (KPAC, PATCHELF, BASE, LGPL, KANSO_LICENSE):
         if not os.path.exists(tool):
             sys.exit("kpac-pack-lib: missing %s" % tool)
     ld = ldconfig_map()
     base = load_base()
-    packages = PACKAGES + qt_packages()
-    names = [p["name"] for p in packages]
+    catalog = PACKAGES + qt_packages()
+    names = [p["name"] for p in catalog]
     if len(names) != len(set(names)):
         sys.exit("kpac-pack-lib: duplicate package name")
-    for pkg in packages:
+    for pkg in catalog:
         for dep in pkg["deps"]:
             if dep not in names:
                 sys.exit("kpac-pack-lib: %s depends on unknown %s" % (pkg["name"], dep))
+    packages = catalog
+    if len(sys.argv) > 1:
+        wanted = sys.argv[1:]
+        for name in wanted:
+            if name not in names:
+                sys.exit("kpac-pack-lib: unknown package %s" % name)
+        packages = [p for p in catalog if p["name"] in wanted]
     work = os.path.join(OUT, ".stage")
     if os.path.isdir(work):
         shutil.rmtree(work)
@@ -512,13 +549,34 @@ def main():
     with open(repo) as fh:
         for line in fh:
             name = line.strip()[3:]
-            if name in base:
+            if name in base and name not in BASE_OVERLAP_OK:
                 sys.exit("kpac-pack-lib: %s is already in the base image" % name)
+    if len(sys.argv) > 1:
+        # Requires are resolved against library packages already in OUT.
+        extra = []
+        for filename in sorted(os.listdir(OUT)):
+            if not filename.endswith(".kpac"):
+                continue
+            proc = subprocess.run(
+                [KPAC, "info", os.path.join(OUT, filename)],
+                capture_output=True, text=True)
+            if proc.returncode != 0:
+                sys.exit("kpac-pack-lib: info failed for %s" % filename)
+            for line in proc.stdout.splitlines():
+                if line.startswith("provides\tso:"):
+                    extra.append(line.split("\t", 2)[1])
+        if extra:
+            with open(repo, "a") as fh:
+                for item in sorted(set(extra)):
+                    fh.write(item + "\n")
     built = []
     for pkg, root in staged:
         meta = os.path.join(work, pkg["name"] + ".meta")
         write_meta(pkg, root, repo, meta)
         out = create_package(pkg, root, meta)
+        if pkg["name"] == "gcc14-runtime":
+            runtime_ok(os.path.join(
+                root, "usr/lib/kanso/lib/gcc14-runtime/lib/libstdc++.so.6"))
         built.append(out)
         print("packed %s" % out, flush=True)
     check = os.path.join(ROOT, "scripts/kpac-deps-check.sh")

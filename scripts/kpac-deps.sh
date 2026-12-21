@@ -223,9 +223,12 @@ if bundled:
 
 requires = set()
 missing = False
+# The dynamic linker is the base image's interpreter. base-provides
+# does not list it, and no library package ships a second one.
+interp = {"ld-linux-x86-64.so.2"}
 for rel, needed in elfs:
     for name in needed:
-        if name in base or name in names_here:
+        if name in base or name in names_here or name in interp:
             continue
         if name in repo:
             requires.add(name)

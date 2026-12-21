@@ -106,6 +106,37 @@ KEEP_SONAMES = {
     "ardour": frozenset(("libX11.so.6", "libXext.so.6")),
 }
 
+# The base libstdc++ stops at GLIBCXX_3.4.30. LibreOffice was built with
+# GCC 14, so every ELF searches this directory after its own folders.
+# The loader then shares that one libstdc++ with every later library.
+GCC14_LIB = "/usr/lib/kanso/lib/gcc14-runtime/lib"
+RUNTIME_RPATH = {
+    "libreoffice": GCC14_LIB,
+}
+ADD_REQUIRES = {
+    "libreoffice": ["gcc14-runtime >= 14.3.0"],
+}
+
+# LibreOffice's extra/ copy is a second libstdc++. The runtime package is
+# the one every ELF must share, so the private files come out.
+DROP_FILES = {
+    "libreoffice": (
+        "usr/lib/kanso/libreoffice/extra/libstdc++.so.6",
+        "usr/lib/kanso/libreoffice/extra/libstdc++.so.6.0.35",
+        "usr/lib/kanso/libreoffice/extra/libgcc_s.so.1",
+    ),
+}
+
+# The files above were the only copies. The copied metadata must not
+# keep providing them, or the package and gcc14-runtime both claim
+# the same SONAME.
+DROP_PROVIDES = {
+    "libreoffice": frozenset((
+        "so:libstdc++.so.6",
+        "so:libgcc_s.so.1",
+    )),
+}
+
 # Plug-in packages and the preload stub are not DT_NEEDED, so the
 # dependency tool does not record them. The app still needs them.
 EXTRA_REQUIRES = {
@@ -192,8 +223,9 @@ def load_repo():
     found = {}
     packages = sorted(
         name for name in os.listdir(LIBDIR) if name.endswith(".kpac"))
-    if len(packages) != 34:
-        die("expected 34 library packages, found %d" % len(packages))
+    # 34 shared libraries, plus gcc14-runtime.
+    if len(packages) != 35:
+        die("expected 35 library packages, found %d" % len(packages))
     for filename in packages:
         lines = kpac_info(os.path.join(LIBDIR, filename))
         name, _version, _arch, _summary = header_of(lines)
@@ -775,16 +807,25 @@ def write_bumped_meta(archive, meta_path, revised, drop_requires=()):
             if len(fields) >= 2 and fields[1] == name:
                 fh.write("provides %s = %s\n" % (name, revised))
                 wrote_self = True
+            elif len(fields) >= 2 and fields[1] in DROP_PROVIDES.get(name, ()):
+                continue
             else:
                 fh.write(resolvable_text(line))
         if not wrote_self:
             die("no self provide on %s" % archive)
+        seen_req = set()
         for line in lines:
             if line.startswith("requires\t"):
                 fields = line.split("\t")
                 if len(fields) > 1 and fields[1] in drop_requires:
                     continue
+                if len(fields) > 1:
+                    seen_req.add(fields[1])
                 fh.write(resolvable_text(line))
+        for extra in ADD_REQUIRES.get(name, []):
+            token = extra.split()[0]
+            if token not in seen_req:
+                fh.write("requires %s\n" % extra)
         for line in applets:
             fh.write(line + "\n")
         for line in attrs:
@@ -964,8 +1005,65 @@ def check_members(out):
         die("member outside allowed folders: %s" % ", ".join(bad[:8]))
 
 
-def bump_one(name, sonames, base):
-    version, archive = find_revision(name, 1)
+def append_runtime(name, stage):
+    """Put the C++ runtime after this package's own directories."""
+    extra = RUNTIME_RPATH.get(name)
+    if not extra:
+        return 0
+    patched = 0
+    for path in walk_files(stage):
+        if os.path.islink(path):
+            continue
+        dyn = elf_dyn(path)
+        if dyn is None:
+            continue
+        _needed, _soname, runpath, rpath = dyn
+        parts = [item for item in (runpath or "").split(":") if item]
+        if extra in parts:
+            continue
+        parts.append(extra)
+        if apply_rpath(path, ":".join(parts), runpath, rpath):
+            patched += 1
+    return patched
+
+
+def drop_files(name, stage):
+    dropped = []
+    for rel in DROP_FILES.get(name, ()):
+        path = os.path.join(stage, rel)
+        if not os.path.lexists(path):
+            continue
+        os.remove(path)
+        dropped.append(rel)
+    return dropped
+
+
+def apply_overlay(stage):
+    """Replace bundled files. KANSO_REPACK_OVERLAY is relpath=source lines."""
+    text = os.environ.get("KANSO_REPACK_OVERLAY", "")
+    done = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if "=" not in line:
+            die("overlay line needs relpath=source")
+        rel, src = line.split("=", 1)
+        rel = rel.strip().lstrip("/")
+        src = src.strip()
+        if not os.path.isfile(src):
+            die("overlay missing %s" % src)
+        dest = os.path.join(stage, rel)
+        if not os.path.isfile(dest):
+            die("package has no %s" % rel)
+        shutil.copyfile(src, dest)
+        os.chmod(dest, 0o755)
+        done.append(rel)
+    return done
+
+
+def bump_one(name, sonames, base, source_rev):
+    version, archive = find_revision(name, source_rev)
     revised = bump_revision(version)
     print("bump %s -> %s" % (os.path.basename(archive), revised), flush=True)
     free = shutil.disk_usage(OUT).free
@@ -975,6 +1073,8 @@ def bump_one(name, sonames, base):
         shutil.rmtree(STAGE)
     os.makedirs(STAGE)
     run([KPAC, "extract", "--dest", STAGE, archive])
+    overlaid = apply_overlay(STAGE)
+    dropped_files = drop_files(name, STAGE)
     relocate(name, STAGE)
     launcher_rel = LAUNCHERS[name][1] if name in LAUNCHERS else None
     rewritten = rewrite_abs(name, STAGE, launcher_rel)
@@ -982,6 +1082,7 @@ def bump_one(name, sonames, base):
     assert_no_abs(name, STAGE)
     restored = restore_members(name, STAGE)
     patched = retarget_tree(STAGE, sonames, base)
+    patched += append_runtime(name, STAGE)
     remove_empty_dirs(STAGE)
     meta_path = os.path.join(OUT, ".meta")
     pkg, applets, attr_n = write_bumped_meta(
@@ -997,9 +1098,10 @@ def bump_one(name, sonames, base):
     if os.path.exists(meta_path):
         os.remove(meta_path)
     print(
-        "bumped %s paths %s launcher %s patchelf %d restored %s"
+        "bumped %s paths %s launcher %s patchelf %d restored %s overlay %s dropped %s"
         % (os.path.basename(out), ",".join(rewritten) or "-",
-           launcher or "-", patched, ",".join(restored) or "-"),
+           launcher or "-", patched, ",".join(restored) or "-",
+           ",".join(overlaid) or "-", ",".join(dropped_files) or "-"),
         flush=True)
     info = kpac_info(out)
     for line in info:
@@ -1041,9 +1143,19 @@ def check_archive(out, name, version, sonames, applets, attr_n,
 def main():
     args = sys.argv[1:]
     bump = False
-    if args and args[0] == "--bump":
-        bump = True
-        args = args[1:]
+    source_rev = 1
+    while args and args[0].startswith("--"):
+        if args[0] == "--bump":
+            bump = True
+            args = args[1:]
+            continue
+        if args[0] == "--from":
+            if len(args) < 2 or not args[1].isdigit():
+                die("--from needs a revision number")
+            source_rev = int(args[1])
+            args = args[2:]
+            continue
+        die("unknown option %s" % args[0])
     for tool in (KPAC, PATCHELF, READELF, BASE, DEPS):
         if not os.path.exists(tool):
             die("missing %s" % tool)
@@ -1062,7 +1174,7 @@ def main():
             fh.write("so:%s\n" % soname)
     for name in wanted:
         if bump:
-            bump_one(name, sonames, base)
+            bump_one(name, sonames, base, source_rev)
         else:
             repack_one(name, sonames, base, repo_file)
     print("ok", flush=True)
