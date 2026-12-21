@@ -81,7 +81,9 @@ WpaCommand(const char* name, const char* command, std::string& reply)
 	if (fd < 0)
 		return B_FROM_POSIX_ERROR(errno);
 
-	std::string localPath = ControlDirectory() + "/.kanso-"
+	std::string ctrlDir = ControlDirectory();
+	std::string localDir = access(ctrlDir.c_str(), W_OK) == 0 ? ctrlDir : "/tmp";
+	std::string localPath = localDir + "/.kanso-wpa-"
 		+ std::to_string(getpid()) + "-" + std::to_string(fd);
 	sockaddr_un local;
 	memset(&local, 0, sizeof(local));

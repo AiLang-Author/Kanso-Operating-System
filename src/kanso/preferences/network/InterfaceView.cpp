@@ -15,10 +15,12 @@
 
 #include <stdio.h>
 
+#include <Alert.h>
 #include <AutoDeleter.h>
 #include <String.h>
 #include <Button.h>
 #include <Catalog.h>
+#include <CheckBox.h>
 #include <ControlLook.h>
 #include <LayoutBuilder.h>
 #include <NetworkAddress.h>
@@ -33,6 +35,10 @@
 static const uint32 kMsgInterfaceToggle = 'onof';
 static const uint32 kMsgInterfaceRenegotiate = 'redo';
 static const uint32 kMsgJoinNetwork = 'join';
+static const uint32 kMsgScanNetworks = 'scan';
+static const uint32 kMsgConnectManual = 'conn';
+static const uint32 kMsgDisconnectWireless = 'disc';
+static const uint32 kMsgTogglePassword = 'spwd';
 
 
 #undef B_TRANSLATION_CONTEXT
@@ -78,6 +84,25 @@ InterfaceView::InterfaceView()
 	fNetworkMenuField->SetAlignment(B_ALIGN_RIGHT);
 	fNetworkMenuField->Menu()->SetLabelFromMarked(true);
 
+	fScanButton = new BButton("scan", B_TRANSLATE("Scan"),
+		new BMessage(kMsgScanNetworks));
+
+	fSsidControl = new BTextControl("ssid", B_TRANSLATE("SSID:"), "", NULL);
+	fSsidControl->SetAlignment(B_ALIGN_RIGHT, B_ALIGN_LEFT);
+
+	fPasswordControl = new BTextControl("password", B_TRANSLATE("Password:"),
+		"", NULL);
+	fPasswordControl->SetAlignment(B_ALIGN_RIGHT, B_ALIGN_LEFT);
+	fPasswordControl->TextView()->HideTyping(true);
+
+	fShowPasswordBox = new BCheckBox("show_password",
+		B_TRANSLATE("Show password"), new BMessage(kMsgTogglePassword));
+
+	fConnectButton = new BButton("connect", B_TRANSLATE("Connect"),
+		new BMessage(kMsgConnectManual));
+	fDisconnectButton = new BButton("disconnect", B_TRANSLATE("Disconnect"),
+		new BMessage(kMsgDisconnectWireless));
+
 	// Construct the BButtons
 	fToggleButton = new BButton("onoff", B_TRANSLATE("Disable"),
 		new BMessage(kMsgInterfaceToggle));
@@ -89,16 +114,25 @@ InterfaceView::InterfaceView()
 	BLayoutBuilder::Group<>(this)
 		.AddGrid()
 			.Add(statusLabel, 0, 0)
-			.Add(fStatusField, 1, 0)
-			.AddMenuField(fNetworkMenuField, 0, 1, B_ALIGN_RIGHT, 1, 2)
-			.Add(macAddressLabel, 0, 2)
-			.Add(fMacAddressField, 1, 2)
-			.Add(linkSpeedLabel, 0, 3)
-			.Add(fLinkSpeedField, 1, 3)
-			.Add(linkTxLabel, 0, 4)
-			.Add(fLinkTxField, 1, 4)
-			.Add(linkRxLabel, 0, 5)
-			.Add(fLinkRxField, 1, 5)
+			.Add(fStatusField, 1, 0, 2, 1)
+			.AddMenuField(fNetworkMenuField, 0, 1, B_ALIGN_RIGHT, 1, 1)
+			.Add(fScanButton, 2, 1)
+			.AddTextControl(fSsidControl, 0, 2, B_ALIGN_RIGHT, 1, 2)
+			.AddTextControl(fPasswordControl, 0, 3, B_ALIGN_RIGHT, 1, 2)
+			.Add(fShowPasswordBox, 1, 4)
+			.AddGroup(B_HORIZONTAL, B_USE_HALF_ITEM_SPACING, 1, 5, 2, 1)
+				.Add(fConnectButton)
+				.Add(fDisconnectButton)
+				.AddGlue()
+			.End()
+			.Add(macAddressLabel, 0, 6)
+			.Add(fMacAddressField, 1, 6, 2, 1)
+			.Add(linkSpeedLabel, 0, 7)
+			.Add(fLinkSpeedField, 1, 7, 2, 1)
+			.Add(linkTxLabel, 0, 8)
+			.Add(fLinkTxField, 1, 8, 2, 1)
+			.Add(linkRxLabel, 0, 9)
+			.Add(fLinkRxField, 1, 9, 2, 1)
 		.End()
 		.AddGlue()
 		.AddGroup(B_HORIZONTAL)
@@ -129,6 +163,29 @@ InterfaceView::AttachedToWindow()
 
 	fToggleButton->SetTarget(this);
 	fRenegotiateButton->SetTarget(this);
+	fScanButton->SetTarget(this);
+	fShowPasswordBox->SetTarget(this);
+	fConnectButton->SetTarget(this);
+	fDisconnectButton->SetTarget(this);
+}
+
+
+void
+InterfaceView::_SetWirelessControlsVisible(bool visible)
+{
+	BView* controls[] = {
+		fNetworkMenuField, fScanButton,
+		fSsidControl, fPasswordControl,
+		fShowPasswordBox, fConnectButton, fDisconnectButton
+	};
+	for (size_t i = 0; i < sizeof(controls) / sizeof(controls[0]); i++) {
+		if (controls[i] == NULL)
+			continue;
+		if (visible && controls[i]->IsHidden(controls[i]))
+			controls[i]->Show();
+		else if (!visible && !controls[i]->IsHidden(controls[i]))
+			controls[i]->Hide();
+	}
 }
 
 
@@ -142,8 +199,60 @@ InterfaceView::MessageReceived(BMessage* message)
 			BNetworkAddress address;
 			if (message->FindString("name", &name) == B_OK
 				&& message->FindFlat("address", &address) == B_OK) {
+				fSsidControl->SetText(name);
 				JoinWirelessFromMenu(fInterface.Name(), name, address);
+				_Update(true);
 			}
+			break;
+		}
+		case kMsgScanNetworks:
+		{
+			BNetworkDevice device(fInterface.Name());
+			device.Scan(true, true);
+			_Update(true);
+			break;
+		}
+		case kMsgTogglePassword:
+		{
+			fPasswordControl->TextView()->HideTyping(
+				fShowPasswordBox->Value() == B_CONTROL_OFF);
+			break;
+		}
+		case kMsgConnectManual:
+		{
+			const char* ssid = fSsidControl->Text();
+			if (ssid == NULL || ssid[0] == '\0') {
+				BAlert* alert = new BAlert("Wi-Fi",
+					B_TRANSLATE("Enter an SSID or choose a network first."),
+					B_TRANSLATE("OK"));
+				alert->Go(NULL);
+				break;
+			}
+			const char* password = fPasswordControl->Text();
+			BNetworkDevice device(fInterface.Name());
+			status_t status = device.JoinNetwork(ssid,
+				(password != NULL && password[0] != '\0') ? password : NULL);
+			if (status != B_OK) {
+				BString msg(B_TRANSLATE("Could not join wireless network:\n"));
+				msg << strerror(status);
+				BAlert* alert = new BAlert(ssid, msg.String(),
+					B_TRANSLATE("OK"), NULL, NULL,
+					B_WIDTH_AS_USUAL, B_STOP_ALERT);
+				alert->Go(NULL);
+			} else {
+				fPasswordControl->SetText("");
+			}
+			_Update(true);
+			break;
+		}
+		case kMsgDisconnectWireless:
+		{
+			BNetworkDevice device(fInterface.Name());
+			wireless_network assoc;
+			uint32 cookie = 0;
+			if (device.GetNextAssociatedNetwork(cookie, assoc) == B_OK)
+				device.LeaveNetwork(assoc);
+			_Update(true);
 			break;
 		}
 		case kMsgInterfaceToggle:
@@ -238,13 +347,20 @@ InterfaceView::_Update(bool updateWirelessNetworks)
 		fLinkRxField->SetText(buffer);
 	}
 
-	// TODO: move the wireless info to a separate tab. We should have a
-	// BListView of available networks, rather than a menu, to make them more
-	// readable and easier to browse and select.
-	if (fNetworkMenuField->IsHidden(fNetworkMenuField) && isWireless)
-		fNetworkMenuField->Show();
-	else if (!fNetworkMenuField->IsHidden(fNetworkMenuField) && !isWireless)
-		fNetworkMenuField->Hide();
+	_SetWirelessControlsVisible(isWireless);
+
+	if (isWireless) {
+		wireless_network assoc;
+		uint32 assocCookie = 0;
+		if (device.GetNextAssociatedNetwork(assocCookie, assoc) == B_OK) {
+			BString statusLabel(B_TRANSLATE("connected"));
+			statusLabel << " (" << assoc.name << ")";
+			fStatusField->SetText(statusLabel.String());
+			fDisconnectButton->SetEnabled(true);
+		} else {
+			fDisconnectButton->SetEnabled(false);
+		}
+	}
 
 	if (isWireless && updateWirelessNetworks) {
 		// Rebuild network menu

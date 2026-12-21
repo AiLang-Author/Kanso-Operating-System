@@ -16,9 +16,11 @@
 
 
 class BButton;
+class BCheckBox;
 class BMenuField;
 class BMessage;
 class BStringView;
+class BTextControl;
 
 
 class InterfaceView : public BGroupView {
@@ -35,6 +37,7 @@ public:
 private:
 			status_t			_Update(bool updateWirelessNetworks = true);
 			void				_EnableFields(bool enabled);
+			void				_SetWirelessControlsVisible(bool visible);
 
 private:
 			BNetworkInterface	fInterface;
@@ -47,6 +50,12 @@ private:
 			BStringView*		fLinkRxField;
 
 			BMenuField*			fNetworkMenuField;
+			BButton*			fScanButton;
+			BTextControl*		fSsidControl;
+			BTextControl*		fPasswordControl;
+			BCheckBox*			fShowPasswordBox;
+			BButton*			fConnectButton;
+			BButton*			fDisconnectButton;
 
 			BButton*			fToggleButton;
 			BButton*			fRenegotiateButton;

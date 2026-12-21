@@ -315,11 +315,10 @@ BNetworkDevice::Scan(bool wait, bool forceRescan)
 		return status;
 
 	std::string reply;
-	if (forceRescan) {
-		status = kanso::WpaCommand(Name(), "SCAN", reply);
-		if (status != B_OK && reply.find("FAIL-BUSY") == std::string::npos)
-			return status;
-	}
+	(void)forceRescan;
+	status = kanso::WpaCommand(Name(), "SCAN", reply);
+	if (status != B_OK && reply.find("FAIL-BUSY") == std::string::npos)
+		return status;
 	if (!wait)
 		return B_OK;
 	return kanso::WpaCommand(Name(), "SCAN_RESULTS", reply);
@@ -473,9 +472,14 @@ JoinNamed(const char* device, const char* name, const char* password)
 		if (status != B_OK)
 			return status;
 		char keyMgmt[64];
-		snprintf(keyMgmt, sizeof(keyMgmt), "SET_NETWORK %d key_mgmt WPA-PSK",
-			id);
+		snprintf(keyMgmt, sizeof(keyMgmt),
+			"SET_NETWORK %d key_mgmt WPA-PSK SAE", id);
 		status = kanso::WpaCommand(device, keyMgmt, reply);
+		if (status != B_OK) {
+			snprintf(keyMgmt, sizeof(keyMgmt),
+				"SET_NETWORK %d key_mgmt WPA-PSK", id);
+			status = kanso::WpaCommand(device, keyMgmt, reply);
+		}
 	} else {
 		char keyMgmt[64];
 		snprintf(keyMgmt, sizeof(keyMgmt), "SET_NETWORK %d key_mgmt NONE", id);
