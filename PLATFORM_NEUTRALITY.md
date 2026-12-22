@@ -1,13 +1,13 @@
 ## Community Forums and Platform Neutrality
 
-### Forum Organization
+### Organization
 
-- All technical forums are strictly for discussion relevant to their designated subjects.
-- A separate, unmoderated **Off Topic** forum exists for nontechnical discussion, including politics, religion, philosophy, humor, and general conversation.
+- All technical forums, mailing lists, and communication channels used by and for this project are strictly for discussion relevant to their designated subjects if run by or sponsored by this project.
+- A separate, unmoderated **Off Topic** forums, mailing lists, and communication channels exists for nontechnical discussion, including politics, religion, philosophy, humor, and general conversation.
 - The Off Topic forum is not moderated for opinions, profanity, interpersonal disagreements, or offensive language. Administrative intervention is reserved for illegal content, credible threats, spam, security abuse, and platform disruption.
 - Users who do not wish to participate in such discussions are free to ignore the Off Topic forum.
 
-### Intentional Feature Exclusions
+### Intentional Feature Exclusions on all platforms
 
 The following features are explicitly excluded from KansoOS, its applications, websites, forums, account systems, and associated infrastructure:
 
