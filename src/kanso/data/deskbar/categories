@@ -48,6 +48,8 @@ applications ScreenRecorder Screen Recorder
 applications Iceweasel
 # Mail Hound, from Kanso-Ports.
 applications Mailhound
+# Vision IRC client, from Kanso-Ports.
+applications Vision
 # App Store. The binary and the signature stay Depot.
 applications Depot App Store
 
