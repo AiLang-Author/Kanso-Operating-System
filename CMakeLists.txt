@@ -159,6 +159,16 @@ if(KANSO_BUILD_KITS)
         add_subdirectory("${KANSO_PORTS_DIR}/src/kanso/apps/mailhound"
             "${CMAKE_BINARY_DIR}/ports/mailhound")
     endif()
+    # Vision is a store package, not part of the image. Add it on its own:
+    # KANSO_BUILD_PORTS configures every sibling, and one of those can fail
+    # before Vision is reached.
+    if(EXISTS "${KANSO_PORTS_DIR}/src/kanso/apps/vision/CMakeLists.txt")
+        set(KANSO_PORTS_EXCLUDE_FROM_ALL TRUE)
+        set_property(GLOBAL APPEND PROPERTY KANSO_PACKAGE_NET_YES Vision)
+        add_subdirectory("${KANSO_PORTS_DIR}/src/kanso/apps/vision"
+            "${CMAKE_BINARY_DIR}/ports/vision")
+        unset(KANSO_PORTS_EXCLUDE_FROM_ALL)
+    endif()
     # Store packages only. Targets stay off the default all target so an
     # image build that turns this on does not copy them into /usr/bin.
     # Mail Hound is added above and stays NO_PACKAGE.
@@ -175,7 +185,8 @@ if(KANSO_BUILD_KITS)
                 continue()
             endif()
             get_filename_component(_kanso_port_name "${_kanso_port_dir}" NAME)
-            if(_kanso_port_name STREQUAL "mailhound")
+            if(_kanso_port_name STREQUAL "mailhound"
+                OR _kanso_port_name STREQUAL "vision")
                 continue()
             endif()
             add_subdirectory("${_kanso_port_dir}"
