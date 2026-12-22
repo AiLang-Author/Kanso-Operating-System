@@ -1,10 +1,12 @@
-/* Load the module for every device the kernel has enumerated.
+/* Load modules for PCI devices the kernel has enumerated.
  *
  * Kanso has no udev. GPU drivers are modules because their firmware lives
- * on the root filesystem, and the same step covers every other module-only
- * device. modules.alias does the matching. A device whose alias matches
- * more than one module (GCN 1.0/1.1 is both amdgpu and radeon) loads each
- * of them; the module options decide which one binds.
+ * on the root filesystem. Only PCI devices are walked: USB and other bus
+ * modules are not needed at boot and a hanging USB probe can block init.
+ * modules.alias does the matching. A device whose alias matches more than
+ * one module (GCN 1.0/1.1 is both amdgpu and radeon) loads each of them;
+ * the module options decide which one binds. Each modprobe has a 30-second
+ * timeout.
  *
  * A missing module or a module that fails to init does not fail the boot.
  * coldplug_prefer_kms skips a framebuffer driver when this device already
@@ -17,6 +19,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <fnmatch.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -281,6 +284,7 @@ run_modprobe(const char* modprobe, const char* module)
 {
 	pid_t pid = fork();
 	int status;
+	int elapsed;
 
 	if (pid < 0) {
 		fprintf(stderr, "kanso-coldplug: fork failed\n");
@@ -290,27 +294,34 @@ run_modprobe(const char* modprobe, const char* module)
 		execl(modprobe, modprobe, module, (char*)NULL);
 		_exit(127);
 	}
-	for (;;) {
-		if (waitpid(pid, &status, 0) < 0)
+	for (elapsed = 0; elapsed < 30; elapsed++) {
+		pid_t r = waitpid(pid, &status, WNOHANG);
+		if (r < 0)
 			return -1;
-		if (WIFEXITED(status))
-			break;
-		if (WIFSIGNALED(status)) {
-			fprintf(stderr, "kanso-coldplug: modprobe %s killed by signal %d\n",
-				module, WTERMSIG(status));
-			fflush(stderr);
-			return -1;
+		if (r > 0) {
+			if (WIFSIGNALED(status)) {
+				fprintf(stderr, "kanso-coldplug: modprobe %s killed by signal %d\n",
+					module, WTERMSIG(status));
+				fflush(stderr);
+				return -1;
+			}
+			if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+				fprintf(stderr, "kanso-coldplug: modprobe %s failed exit %d\n",
+					module, WEXITSTATUS(status));
+				fflush(stderr);
+				return -1;
+			}
+			printf("kanso-coldplug: %s\n", module);
+			fflush(stdout);
+			return 0;
 		}
+		sleep(1);
 	}
-	if (WEXITSTATUS(status) != 0) {
-		fprintf(stderr, "kanso-coldplug: modprobe %s failed exit %d\n",
-			module, WEXITSTATUS(status));
-		fflush(stderr);
-		return -1;
-	}
-	printf("kanso-coldplug: %s\n", module);
-	fflush(stdout);
-	return 0;
+	fprintf(stderr, "kanso-coldplug: modprobe %s timed out, killing\n", module);
+	fflush(stderr);
+	kill(pid, SIGKILL);
+	waitpid(pid, &status, 0);
+	return -1;
 }
 
 /* Try a module once. 1 if it is bound, 0 if this attempt failed or an
@@ -460,30 +471,13 @@ walk_bus(const char* modprobe, const char* devices, int pass)
 static void
 walk_sys(const char* modprobe, const char* sysfs, int pass)
 {
-	char bus[4096];
-	DIR* dir;
-	struct dirent* ent;
+	char devices[4096];
 	int n;
 
-	n = snprintf(bus, sizeof(bus), "%s/bus", sysfs);
-	if (n < 0 || (size_t)n >= sizeof(bus))
+	n = snprintf(devices, sizeof(devices), "%s/bus/pci/devices", sysfs);
+	if (n < 0 || (size_t)n >= sizeof(devices))
 		return;
-	dir = opendir(bus);
-	if (dir == NULL) {
-		fprintf(stderr, "kanso-coldplug: no %s\n", bus);
-		return;
-	}
-	while ((ent = readdir(dir)) != NULL) {
-		char devices[4096];
-
-		if (ent->d_name[0] == '.')
-			continue;
-		n = snprintf(devices, sizeof(devices), "%s/%s/devices", bus, ent->d_name);
-		if (n < 0 || (size_t)n >= sizeof(devices))
-			continue;
-		walk_bus(modprobe, devices, pass);
-	}
-	closedir(dir);
+	walk_bus(modprobe, devices, pass);
 }
 
 static const char*
