@@ -144,6 +144,8 @@ do_push() {
 			t=${f#.}; mkdir -p "${t%/*}"; mv -f "$f" "$t"
 		done
 		cd /; rm -rf $d
+		chown root:root /usr /usr/bin /usr/lib /usr/sbin /usr/share /usr/local 2>/dev/null || true
+		chmod 755 /usr /usr/bin /usr/lib /usr/sbin /usr/share /usr/local 2>/dev/null || true
 		sync'  # a guest killed right after a push otherwise keeps empty files
 	rsync -a "$STAGE/" "$PUSHED/"
 	echo "push: $n file(s)"

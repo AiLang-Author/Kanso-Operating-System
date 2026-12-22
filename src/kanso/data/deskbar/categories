@@ -1,57 +1,59 @@
 # Deskbar leaf categories. One installed /usr/bin program per line:
 #   <category> <binary> [menu-name words...]
-# category is applications, applets, preferences, demos, or skip.
-# menu-name is the symlink name. It defaults to the binary name.
-# Words after the binary are one menu name, so it can contain spaces.
-# The lists are Kanso's DESKBAR_APPLICATIONS, DESKBAR_DESKTOP_APPLETS,
-# SYSTEM_PREFERENCES and SYSTEM_DEMOS (minimum + regular), plus Kanso
-# apps Kanso ships outside those lists. A staged program that is not
-# listed here is added to Applications only if it carries Kanso resources
-# (a .kanso.rsrc section), and the stage step prints a note. Command-line
-# tools have none and stay out of the menu.
+# category is internet, media, productivity, system, applets, preferences,
+# demos, or skip. menu-name is the symlink name. It defaults to the binary
+# name. Words after the binary are one menu name, so it can contain spaces.
+# The old flat "applications" category is split into internet, media,
+# productivity and system so the Deskbar menu stays on screen. A staged
+# program that is not listed here is added to System only if it carries
+# Kanso resources (a .kanso.rsrc section), and the stage step prints a
+# note. Command-line tools have none and stay out of the menu.
 # screenshot is the PrintScreen CLI. The GUI is Screenshot.
 skip screenshot
 # kanso-* tools are skipped by the stage script. They are not apps.
 
-# Applications
-applications CharacterMap
-applications DeskCalc
-applications Devices
-applications DiskProbe
-applications DiskUsage
-applications DriveSetup
-applications Expander
-applications Installer
-applications StyledEdit
-applications Terminal
-applications ActivityMonitor
-applications CodyCam
-applications Icon-O-Matic
-applications Magnify
-applications MediaConverter
-applications MediaPlayer
-applications MidiPlayer
-applications People
-applications PoorMan
-applications SerialConnect
-applications SoundRecorder
-# Shipped in the image, not in the deskbar lists.
-applications AboutSystem
-applications MusicCollection
-applications ShowImage
-applications TextSearch
-applications ResEdit
-applications Tracker
-applications Screenshot
-applications ScreenRecorder Screen Recorder
-# WebPositive's menu place is Applications. Iceweasel is that entry.
-applications Iceweasel
-# Mail Hound, from Kanso-Ports.
-applications Mailhound
-# Vision IRC client, from Kanso-Ports.
-applications Vision
-# App Store. The binary and the signature stay Depot.
-applications Depot App Store
+# Internet & Networking
+internet Iceweasel
+internet Mailhound
+internet Vision
+internet PoorMan
+internet SerialConnect
+
+# Graphics & Media
+media CodyCam
+media Icon-O-Matic
+media Magnify
+media MediaConverter
+media MediaPlayer
+media MidiPlayer
+media MusicCollection
+media ShowImage
+media SoundRecorder
+media ScreenRecorder Screen Recorder
+
+# Productivity
+productivity CharacterMap
+productivity DeskCalc
+productivity People
+productivity StyledEdit
+productivity TextSearch
+
+# System
+system AboutSystem
+system ActivityMonitor
+system Depot App Store
+system Devices
+system DiskProbe
+system DiskUsage
+system DriveSetup
+system Expander
+system Installer
+system ResEdit
+system Screenshot
+system Terminal
+system Tracker
+system BeOhms
+system 2048
 
 # Desktop applets. The canonical symlink lives in apps/.
 applets NetworkStatus
