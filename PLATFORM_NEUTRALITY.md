@@ -1,4 +1,4 @@
-## Community Forums and Platform Neutrality
+## Community  Neutrality
 
 ### Organization
 
