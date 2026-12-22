@@ -332,7 +332,7 @@ Function.Boot_ReadFile {
         IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
         sz = SystemCall(8, fd, 0, 2)
         SystemCall(8, fd, 0, 0)
-        IfCondition NotEqual(sz, 98560) ThenBlock: {
+        IfCondition NotEqual(sz, 147456) ThenBlock: {
             SystemCall(3, fd, 0, 0)
             ReturnValue(0)
         }
@@ -351,7 +351,7 @@ Function.Boot_ReadFile {
     }
 }
 
-// One 40px cell of the sheet, nearest-neighbour scaled.
+// One square cell of the sheet, nearest-neighbour scaled.
 Function.Boot_ScaleCell {
     Input: sheet: Integer
     Input: sx0: Integer
@@ -385,23 +385,23 @@ Function.Boot_ScaleCell {
     }
 }
 
-// Haiku splash sheet, 308 by 80 BGRA. Seven icons, lit on top, dim below.
-// Cells start at x = 2 + i*44.
+// Industrial sheet, 384 by 96 BGRA. Eight icons, lit on top, dim below.
+// Each cell is 48px and the cells sit edge to edge.
 Function.Boot_LoadIcons {
     Body: {
         buf = Boot_ReadFile("/usr/share/kanso/boot/splash.bgra")
-        expect = Multiply(Multiply(308, 80), 4)
+        expect = Multiply(Multiply(384, 96), 4)
         IfCondition EqualTo(buf, 0) ThenBlock: { ReturnValue(0) }
-        sheet = Surface_Create(SurfaceFormat.PIXEL_32, 308, 80)
+        sheet = Surface_Create(SurfaceFormat.PIXEL_32, 384, 96)
         IfCondition EqualTo(sheet, 0) ThenBlock: {
             Deallocate(buf, expect)
             ReturnValue(0)
         }
         pitch = Surface_GetPitch(sheet)
         data = Surface_GetData(sheet)
-        rowb = Multiply(308, 4)
+        rowb = Multiply(384, 4)
         row = 0
-        WhileLoop LessThan(row, 80) {
+        WhileLoop LessThan(row, 96) {
             MemoryCopy(Add(data, Multiply(row, pitch)), Add(buf, Multiply(row, rowb)), rowb)
             row = Add(row, 1)
         }
@@ -418,17 +418,17 @@ Function.Boot_LoadIcons {
         }
         MemorySet(slots, 0, 128)
         i = 0
-        WhileLoop LessThan(i, 7) {
-            sx = Add(2, Multiply(i, 44))
-            dim = Boot_ScaleCell(sheet, sx, 40, 40, px)
-            lit = Boot_ScaleCell(sheet, sx, 0, 40, px)
+        WhileLoop LessThan(i, 8) {
+            sx = Multiply(i, 48)
+            dim = Boot_ScaleCell(sheet, sx, 48, 48, px)
+            lit = Boot_ScaleCell(sheet, sx, 0, 48, px)
             WRMEM_64(slots, Multiply(i, 8), dim)
-            WRMEM_64(slots, Multiply(Add(i, 7), 8), lit)
+            WRMEM_64(slots, Multiply(Add(i, 8), 8), lit)
             i = Add(i, 1)
         }
         Surface_Destroy(sheet)
         Boot.ipx = slots
-        Boot.in = 7
+        Boot.in = 8
         Boot.isz = px
         Boot.igap = gap
         PrintMessage("[BOOT] splash icons\n")
@@ -452,7 +452,7 @@ Function.Boot_BlitIcons {
         i = 0
         WhileLoop LessThan(i, count) {
             slot = i
-            IfCondition LessThan(i, nlit) ThenBlock: { slot = Add(i, 7) }
+            IfCondition LessThan(i, nlit) ThenBlock: { slot = Add(i, Boot.in) }
             surf = RDMEM_64(Boot.ipx, Multiply(slot, 8))
             IfCondition NotEqual(surf, 0) ThenBlock: {
                 Surface_BlitAlpha(dst, surf, x, y)
