@@ -17,6 +17,8 @@
 #include <MenuItem.h>
 #include <Screen.h>
 
+#include "MenuPlacement.h"
+
 #include <MenuPrivate.h>
 #include <WindowPrivate.h>
 
@@ -242,7 +244,7 @@ BMenuFrame::LayoutChanged()
 
 	// shift child menus over recursively
 	MoveSubmenusOver(fMenu, fMenu->ConvertToScreen(fMenu->Frame()),
-		(BScreen(fMenu->Window())).Frame());
+		menu_usable_screen((BScreen(fMenu->Window())).Frame()));
 
 	BView::LayoutChanged();
 }
@@ -304,8 +306,9 @@ BMenuFrame::MoveSubmenusOver(BMenu* menu, BRect menuFrame, BRect screenFrame)
 			else if (submenuFrame.top <= screenFrame.top)
 				submenuLoc.y += (screenFrame.top - submenuFrame.top);
 		} else {
-			// put menu at top of screen, turn on the scroll arrows
-			submenuLoc.y = 0;
+			// Taller than the usable screen. The menu window already
+			// carries the scroll arrows; pin it to the top of that area.
+			submenuLoc.y = screenFrame.top;
 		}
 
 		// move submenu window into place

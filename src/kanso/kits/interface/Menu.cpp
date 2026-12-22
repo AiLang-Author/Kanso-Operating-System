@@ -35,6 +35,8 @@
 #include <Path.h>
 #include <PropertyInfo.h>
 #include <Screen.h>
+
+#include "MenuPlacement.h"
 #include <ScrollBar.h>
 #include <SystemCatalog.h>
 #include <UnicodeChar.h>
@@ -2868,7 +2870,9 @@ BMenu::_CalcFrame(BPoint where, bool* scrollOn)
 	BRect frame = bounds.OffsetToCopy(where);
 
 	BScreen screen(Window());
-	BRect screenFrame = screen.Frame();
+	// Leave the shelf's margin clear so a tall column scrolls instead of
+	// running off the bottom of the display.
+	BRect screenFrame = menu_usable_screen(screen.Frame());
 
 	BMenu* superMenu = Supermenu();
 	BMenuItem* superItem = Superitem();
@@ -3406,7 +3410,7 @@ BMenu::_UpdateWindowViewSize(const bool &move)
 			// Resize the window to fit the screen without overflowing the
 			// frame, and attach scrollers to our cached BMenuWindow.
 			BScreen screen(window);
-			frame = frame & screen.Frame();
+			frame = frame & menu_usable_screen(screen.Frame());
 			window->ResizeTo(Bounds().Width(), frame.Height());
 
 			// we currently only support scrolling for B_ITEMS_IN_COLUMN
