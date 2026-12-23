@@ -76,7 +76,34 @@ done
 IFS=$oldifs
 [ $# -ge 1 ] || usage
 
-"$kpac" sign --key "$key" "$@"
+# A second sign is rejected. Leave an archive that already has a signature.
+need=
+for f in "$@"; do
+	sig=$("$kpac" info "$f" | awk -F '	' '$1 == "signature" { print $2; exit }')
+	if [ "$sig" != "present" ]; then
+		need="$need
+$f"
+	fi
+done
+if [ -n "$need" ]; then
+	set --
+	IFS='
+'
+	for f in $need; do
+		[ -n "$f" ] || continue
+		set -- "$@" "$f"
+	done
+	IFS=$oldifs
+	"$kpac" sign --key "$key" "$@"
+	set --
+	IFS='
+'
+	for f in $files; do
+		[ -n "$f" ] || continue
+		set -- "$@" "$f"
+	done
+	IFS=$oldifs
+fi
 
 json_escape() {
 	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
