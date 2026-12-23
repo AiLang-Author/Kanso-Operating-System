@@ -37,8 +37,10 @@ Rules:
   system, in dev mode (`kanso.dev`). It grows the disk to 8G before boot
   (`KANSO_QEMU_DISK=12G` for more). SSH: `ssh -p 2223 root@127.0.0.1`.
 - That boot skips the live session, so the Installer and DriveSetup don't
-  start on their own. To test first start, boot the USB image the way the
-  PC does: `scripts/kanso-hw-qemu.sh`.
+  start on their own. To test first start, boot a USB image the way a PC
+  does, in one window: put `kanso-usb.img` in a folder (for a release,
+  `xz -dc <name>-usb.img.xz`) and run
+  `run-qemu.sh --pc --firmware uefi --bus usb <folder>`.
 - One QEMU window at a time. Check `pgrep -af qemu-system` before starting
   one. Other agents' VMs use other SSH ports; leave them alone.
 
@@ -62,7 +64,7 @@ Dev loop and tests:
 | `kanso-dev.sh` | Build, push changed files to a guest (`--host` for the PC), restart |
 | `kanso-stage.sh` | Guest file layout, shared by `kanso-dev.sh` and `kanso.mk` |
 | `kanso-app-smoke.sh` | Launch GUI apps in a guest; OK / NOWIN / EXIT / CRASH |
-| `kanso-hw-qemu.sh` | Boot `kanso-usb.img` the way the PC does |
+| `kanso-hw-qemu.sh` | Automated: boots `kanso-usb.img` six ways (UEFI/BIOS on USB, AHCI, NVMe) |
 | `kanso-boot-video.sh` | Record a boot to video |
 | `filetree-bench.sh` | FileTree speed and leak check (piped into a guest) |
 
