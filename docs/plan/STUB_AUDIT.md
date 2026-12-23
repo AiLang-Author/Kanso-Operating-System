@@ -420,7 +420,7 @@ Operations that stay unsupported, on purpose:
 - An unknown sockaddr family returns `B_UNSUPPORTED`.
 - `AddInterface` / `RemoveInterface` on a missing name return `B_NAME_NOT_FOUND`. They bring an existing link up or down. They do not create or delete a device.
 - `GetStats` with neither `IFLA_STATS64` nor `IFLA_STATS` returns `B_NOT_SUPPORTED`. `send.multicast_packets` is `kIfreqStatsUnavailable` (`0xffffffff`), because Linux does not count transmitted multicast.
-- Network-monitor delivery is `kanso::NetworkEventSink`. `BMessenger::SendMessage` waits on L6 phase A (`TODO(L6-phase-A)`).
+- Network-monitor delivery is `BMessenger::SendMessage` to each watcher, plus net_server's `kanso::NetworkEventSink`.
 - `kMsgIsServiceRunning` returns `B_NOT_SUPPORTED` and does not report a service table. PPP and the built-in telnet/ftp service are not ported.
 - `BMessenger` lookup of `net_server` still needs the registrar. Until `be_roster` is set, the kit uses the abstract `SOCK_SEQPACKET` socket.
 

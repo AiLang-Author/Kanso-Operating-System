@@ -6,9 +6,9 @@
 /*!	One rtnetlink socket and one watcher thread translate link, address,
 	and route events into B_NETWORK_MONITOR messages.
 
-	Delivery is kanso::NetworkEventSink. TODO(L6-phase-A): send the same
-	BMessage with BMessenger::SendMessage once lane L6 phase A lands.
-	The messenger is stored so start and stop still match.
+	Each event goes to every watcher whose flags ask for it, with
+	BMessenger::SendMessage, and to the kanso::NetworkEventSink if
+	net_server set one. The thread runs in the watching process.
 */
 
 #include <NetworkNotifications.h>
@@ -81,16 +81,24 @@ SetNetworkEventSink(NetworkEventSink* sink)
 
 
 static void
-Deliver(const BMessage& message)
+Deliver(const BMessage& message, uint32 mask)
 {
 	kanso::NetworkEventSink* sink = NULL;
+	std::vector<BMessenger> targets;
 	{
 		std::lock_guard<std::mutex> guard(gLock);
 		sink = gSink;
+		for (size_t i = 0; i < gWatchers.size(); i++) {
+			if ((gWatchers[i].second & mask) != 0)
+				targets.push_back(gWatchers[i].first);
+		}
 	}
 	if (sink != NULL)
 		sink->Deliver(message);
-	/* TODO(L6-phase-A): BMessenger::SendMessage(message). */
+	/* The watcher thread runs in the watching process, so each target is a
+	   handler of this team. */
+	for (size_t i = 0; i < targets.size(); i++)
+		targets[i].SendMessage(const_cast<BMessage*>(&message));
 }
 
 
@@ -98,8 +106,7 @@ static bool
 AnyoneWants(uint32 mask)
 {
 	std::lock_guard<std::mutex> guard(gLock);
-	/* A sink is the delivery path until BMessenger works. It wants
-	   every event the monitor can produce. */
+	/* net_server's sink wants every event the monitor can produce. */
 	if (gSink != NULL)
 		return true;
 	for (size_t i = 0; i < gWatchers.size(); i++) {
@@ -123,7 +130,7 @@ EmitInterface(int32 opcode, const char* name, unsigned oldFlags,
 		message.AddInt32("old flags", (int32)oldFlags);
 		message.AddInt32("new flags", (int32)newFlags);
 	}
-	Deliver(message);
+	Deliver(message, B_WATCH_NETWORK_INTERFACE_CHANGES);
 }
 
 
@@ -137,7 +144,7 @@ EmitLink(const char* name, int32 speed)
 	message.AddString("device", name == NULL ? "" : name);
 	if (speed >= 0)
 		message.AddInt64("link speed", (int64)speed);
-	Deliver(message);
+	Deliver(message, B_WATCH_NETWORK_LINK_CHANGES);
 }
 
 
@@ -152,7 +159,7 @@ EmitEvent(const char* name, const char* event)
 	/* No Kanso route opcode. Address and route events reuse
 	   B_NETWORK_INTERFACE_CHANGED and carry this string. */
 	message.AddString("event", event);
-	Deliver(message);
+	Deliver(message, B_WATCH_NETWORK_INTERFACE_CHANGES);
 }
 
 

@@ -139,8 +139,8 @@ events use opcode `B_NETWORK_INTERFACE_CHANGED` and a string field
 knows it.
 
 The watcher stores the `BMessenger` so start and stop still match.
-Delivery is `kanso::NetworkEventSink` until lane L6 phase A can send
-on `BMessenger` (`TODO(L6-phase-A)` in `linux/NetworkSink.h`).
+Delivery is `BMessenger::SendMessage` to each watcher whose flags ask for
+the event, plus net_server's in-process `kanso::NetworkEventSink`.
 
 ### TLS
 
