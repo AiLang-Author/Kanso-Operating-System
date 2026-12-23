@@ -3,7 +3,7 @@
 # lean image at ~/kanso-br. Never writes the shared defconfig.
 #
 # usage: scripts/kanso-buildroot-dev.sh [make targets...]
-#   no args                 configure (first time) and build everything
+#   no args                 configure (first time), rebuild Kanso, build everything
 #   kanso-gcc-rebuild all   rebuild one package and refresh the image
 # Env:
 #   BUILDROOT_DIR       default ~/buildroot
@@ -39,6 +39,8 @@ if [ ! -f "$OUT/.config" ] || [ "${KANSO_DEV_RECONFIG:-0}" = 1 ]; then
 fi
 
 if [ "$#" -eq 0 ]; then
+	# Buildroot keeps the Kanso package's stamps: rebuild it from the checkout.
+	run kanso-rebuild
 	run
 else
 	run "$@"

@@ -65,9 +65,11 @@ for f in "$IMAGES/kanso-live.iso" "$IMAGES/kanso-usb.img" "$IMAGES/rootfs.squash
 done
 unsquashfs -cat "$IMAGES/rootfs.squashfs" usr/lib/os-release \
 	| grep -qx "BUILD_ID=$short" || die "the image does not carry BUILD_ID=$short"
-if unsquashfs -l "$IMAGES/rootfs.squashfs" | grep -q 'root/.ssh/authorized_keys$'; then
-	die "the image has an SSH key"
-fi
+# Boot command line (kanso.dev), root password, SSH key, Dropbear, image-kind.
+"$ROOT/scripts/kanso-release-check.sh" "$IMAGES/kanso-usb.img" \
+	|| die "kanso-release-check refused kanso-usb.img"
+"$ROOT/scripts/kanso-release-check.sh" "$IMAGES/kanso-live.iso" \
+	|| die "kanso-release-check refused kanso-live.iso"
 
 mkdir -p "$DEST"
 cp "$IMAGES/kanso-live.iso" "$DEST/$name.iso"

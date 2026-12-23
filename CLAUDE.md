@@ -215,6 +215,9 @@ it blocks 7 milestones. Prioritize it above all else.
   Read it before touching ports, areas, BMessenger or ServerLink
 - `scripts/shim_audit.sh` + `docs/plan/SHIM_REGISTER.md` — every compatibility shim,
   why it exists and how it goes away; the audit fails on unregistered shims
+- `scripts/README.md` — which build script to use when. Every image tested for a
+  release or published comes from `scripts/kanso-release.sh <name>`, never from
+  `~/kanso-br/images/` (`BUILD_ID=dev` in `/etc/os-release`, SSH key inside)
 - `scripts/kanso-buildroot.sh`, `config/buildroot/` — QEMU dev image (br2-external);
   boot with `config/buildroot/board/kanso/qemu-x86_64/run-qemu.sh`, SSH on port 2223.
   Rebuild the image only when the base system changes (packages, kernel, defconfig,
