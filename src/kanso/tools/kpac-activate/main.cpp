@@ -27,6 +27,7 @@
 
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -56,6 +57,34 @@ write_all(int fd, const char *p, size_t n)
 		off += (size_t)w;
 	}
 	return 0;
+}
+
+// The helper writes PG directly, so FileTree's change counter does not
+// move on its own and clients keep stale answers (the Deskbar menu).
+// CHANGED makes PID 1 bump it. Best effort: the commit already stands.
+static void
+notify_filetree(void)
+{
+	static const char kFileTree[] = "kanso/filetree";
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		return;
+	timeval wait = {2, 0};
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof(wait));
+	sockaddr_un address;
+	memset(&address, 0, sizeof(address));
+	address.sun_family = AF_UNIX;
+	memcpy(address.sun_path + 1, kFileTree, sizeof(kFileTree) - 1);
+	socklen_t length = (socklen_t)(offsetof(sockaddr_un, sun_path)
+		+ sizeof(kFileTree));
+	if (connect(fd, reinterpret_cast<sockaddr *>(&address), length) == 0
+		&& write_all(fd, "CHANGED\n", 8) == 0) {
+		char ack[16];
+		while (read(fd, ack, sizeof(ack)) > 0) {
+		}
+	}
+	close(fd);
 }
 
 static void
@@ -298,6 +327,8 @@ serve(int conn)
 		wipe(key, sizeof(key));
 		PQfinish(db);
 		close_fds(pkg_fds, KPAC_HELPER_MAX_FILES);
+		if (op == KPAC_OP_APPLY)
+			notify_filetree();
 		if (applied != 0 || reply[0] == '\0')
 			send_status(conn, 2);
 		else
@@ -317,6 +348,7 @@ serve(int conn)
 		close_fds(pkg_fds, KPAC_HELPER_MAX_FILES);
 		kpac_status st = kpac_deactivate(db, name, nullptr);
 		PQfinish(db);
+		notify_filetree();
 		send_status(conn, st == KPAC_OK ? 0 : (int)st);
 		return;
 	}
@@ -390,6 +422,7 @@ serve(int conn)
 		append_log(line);
 	kpac_close(pkg);
 	PQfinish(db);
+	notify_filetree();
 	if (st == KPAC_OK)
 		send_status(conn, 0);
 	else
