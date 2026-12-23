@@ -624,20 +624,10 @@ BIconUtils::GetSystemIcon(const char* iconName, BBitmap* icon)
 	static bool resourcesAreLoaded = false;
 
 	if (!resourcesAreLoaded) {
-		BPath path;
-		status_t status = find_directory(B_SYSTEM_LIB_DIRECTORY, &path);
-		if (status != B_OK) {
-			return status;
-		}
-
-		path.Append("libbe.so");
-		BFile file;
-		status = file.SetTo(path.Path(), B_READ_ONLY);
-		if (status != B_OK) {
-			return status;
-		}
-
-		status = resources.SetTo(&file);
+		// The system icons are resources of libbe.so, the library this
+		// function is in. Its loaded image names the file.
+		status_t status = resources.SetToImage(
+			(const void*)&BIconUtils::GetSystemIcon);
 		if (status != B_OK) {
 			return status;
 		}
@@ -666,7 +656,6 @@ BIconUtils::GetSystemIcon(const char* iconName, BBitmap* icon)
 	rawIcon = (const uint8*)resources.LoadResource(B_LARGE_ICON_TYPE,
 		iconName, &size);
 	if (rawIcon == NULL) {
-		delete icon;
 		return B_ENTRY_NOT_FOUND;
 	}
 

@@ -998,11 +998,19 @@ SysInfoView::_GetABIVersion()
 {
 	BString abiVersion;
 
-	// the version is stored in the BEOS:APP_VERSION attribute of libbe.so
+	// the version is stored in the BEOS:APP_VERSION attribute of libbe.so,
+	// the loaded image of that name
 	BPath path;
-	if (find_directory(B_BEOS_LIB_DIRECTORY, &path) == B_OK) {
-		path.Append("libbe.so");
-
+	image_info image;
+	int32 cookie = 0;
+	while (get_next_image_info(B_CURRENT_TEAM, &cookie, &image) == B_OK) {
+		BString name(image.name);
+		if (name.EndsWith("/libbe.so")) {
+			path.SetTo(image.name);
+			break;
+		}
+	}
+	if (path.InitCheck() == B_OK) {
 		BAppFileInfo appFileInfo;
 		version_info versionInfo;
 		BFile file;

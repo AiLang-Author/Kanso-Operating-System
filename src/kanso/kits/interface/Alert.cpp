@@ -576,8 +576,11 @@ BAlert::_CreateTypeIcon()
 		return NULL;
 	}
 
-	// Load the raw icon data
-	BIconUtils::GetSystemIcon(iconName, icon);
+	// A bitmap the icon was not drawn into holds whatever its memory held.
+	if (BIconUtils::GetSystemIcon(iconName, icon) != B_OK) {
+		delete icon;
+		return NULL;
+	}
 
 	return icon;
 }
