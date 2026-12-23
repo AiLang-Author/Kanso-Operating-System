@@ -34,3 +34,21 @@ pure bug fixes. Driver packages follow the same policy.
 Between December releases, a working system stays working. No new
 kernel, no removed drivers, no changed ABIs, no features that require
 migration. If it booted in January it boots in November.
+
+## Building an image
+
+Every image that is tested for a release or shipped comes from
+`scripts/kanso-release.sh <name>`:
+
+1. Commit and push. The script builds the committed HEAD of
+   origin/main, in a clean worktree, never the working tree.
+2. Run `scripts/kanso-release.sh Kanso-V1-Beta-R3` (for example).
+3. The script rebuilds Kanso and the images with no SSH key, checks
+   that the image carries `BUILD_ID=<commit>` in `/etc/os-release` and
+   no SSH key, and writes the ISO, the USB image, `COMMIT` and
+   `SHA256SUMS` to `~/kanso-release/<name>/`.
+4. Test that ISO or USB image, not a dev build. `cat /etc/os-release`
+   on the tested machine names the commit.
+
+Dev builds (`kanso-dev.sh`, plain `kanso-buildroot.sh`, `run-qemu.sh`)
+carry `BUILD_ID=dev` and are never published.

@@ -806,10 +806,13 @@ MainWindow::ApplyDefaultSettings()
 	if (enlargeHeightBy > 0.0f)
 		windowHeight += enlargeHeightBy;
 
-	if (windowWidth > screen.Frame().Width() - 20.0f)
-		windowWidth = screen.Frame().Width() - 20.0f;
-	if (windowHeight > screen.Frame().Height() - 20.0f)
-		windowHeight = screen.Frame().Height() - 20.0f;
+	// The list asks for far more than it needs: open at half the screen.
+	float maxWidth = screen.Frame().Width() * 0.5f;
+	float maxHeight = screen.Frame().Height() * 0.5f;
+	if (windowWidth > maxWidth)
+		windowWidth = maxWidth;
+	if (windowHeight > maxHeight)
+		windowHeight = maxHeight;
 
 	ResizeTo(windowWidth, windowHeight);
 	CenterOnScreen();

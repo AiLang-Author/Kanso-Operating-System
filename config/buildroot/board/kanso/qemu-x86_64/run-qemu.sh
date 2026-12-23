@@ -214,6 +214,17 @@ for f in "$KERNEL" "$ROOTFS"; do
 	[ -f "$f" ] || { echo "missing $f; build first: scripts/kanso-buildroot.sh" >&2; exit 1; }
 done
 
+# The image is built at 2G, which store installs and dev pushes fill.
+# Grow the guest disk before boot. KANSO_QEMU_DISK sets the size.
+DISK_SIZE=${KANSO_QEMU_DISK:-8G}
+want=$(numfmt --from=iec "$DISK_SIZE")
+if [ "$(stat -c %s "$ROOTFS")" -lt "$want" ]; then
+	echo "run-qemu: growing $ROOTFS to $DISK_SIZE"
+	truncate -s "$DISK_SIZE" "$ROOTFS"
+	/usr/sbin/e2fsck -fy "$ROOTFS" >/dev/null || [ $? -le 1 ]
+	/usr/sbin/resize2fs "$ROOTFS" >/dev/null
+fi
+
 if [ "$HEADLESS" -eq 1 ]; then
 	# No host window. The VGA stays so app_server can take /dev/fb0,
 	# and the monitor socket is how a test takes a screendump.

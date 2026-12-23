@@ -1,0 +1,78 @@
+#!/bin/sh
+# Build a Kanso image to test or ship. This is the one procedure for it.
+#
+# usage: scripts/kanso-release.sh <name>      e.g. Kanso-V1-Beta-R3
+#
+# - Builds the committed HEAD, never the working tree. Kanso's source is a
+#   detached worktree at HEAD, so uncommitted work in a shared tree stays
+#   out. config/ and scripts/ (the board files and this script) come from
+#   this checkout and must match HEAD.
+# - HEAD must be on origin/main.
+# - No SSH key in the image.
+# - Rebuilds Kanso, GRUB and the images from scratch stamps.
+# - Writes the commit into os-release as BUILD_ID and checks that the
+#   image carries it.
+# - Writes <name>.iso, <name>-usb.img.xz, COMMIT and SHA256SUMS to
+#   ~/kanso-release/<name>/.
+# Dev builds stay on kanso-dev.sh and run-qemu.sh.
+# Env: KANSO_BR_OUT (default ~/kanso-br), KANSO_RELEASE_DIR (default
+# ~/kanso-release).
+set -eu
+
+die() { echo "kanso-release: $*" >&2; exit 1; }
+
+[ "$#" -eq 1 ] || { echo "usage: $0 <name>" >&2; exit 2; }
+name=$1
+case "$name" in ""|-*|*[!A-Za-z0-9._-]*) die "bad name: $name" ;; esac
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+OUT=${KANSO_BR_OUT:-$HOME/kanso-br}
+DEST=${KANSO_RELEASE_DIR:-$HOME/kanso-release}/$name
+IMAGES=$OUT/images
+[ ! -e "$DEST" ] || die "$DEST exists"
+
+commit=$(git -C "$ROOT" rev-parse HEAD)
+short=$(git -C "$ROOT" rev-parse --short=12 HEAD)
+[ -z "$(git -C "$ROOT" status --porcelain -- config scripts)" ] \
+	|| die "config/ or scripts/ have uncommitted or untracked files; commit them first"
+git -C "$ROOT" fetch -q origin main
+git -C "$ROOT" merge-base --is-ancestor "$commit" origin/main \
+	|| die "HEAD $short is not on origin/main; push it first"
+
+SRC=$HOME/kanso-wt/release-src
+[ ! -e "$SRC" ] || die "$SRC exists from an earlier run; remove it with git worktree remove"
+touch "$OUT/local.mk"
+cp "$OUT/local.mk" "$OUT/local.mk.release-save"
+cleanup() {
+	mv -f "$OUT/local.mk.release-save" "$OUT/local.mk"
+	git -C "$ROOT" worktree remove --force "$SRC" 2>/dev/null || true
+}
+trap cleanup EXIT
+git -C "$ROOT" worktree add -q --detach "$SRC" "$commit"
+
+start=$(date +%s)
+echo "kanso-release: building $name from $short"
+KANSO_OVERRIDE_SRCDIR=$SRC \
+KANSO_SSH_PUBKEY=/nonexistent/no-key.pub \
+KANSO_BUILD_ID=$short \
+	"$ROOT/scripts/kanso-buildroot.sh" usb
+
+# Each check is on what ships, not on what the build said.
+[ "$(stat -c %Y "$OUT/build/kanso-custom/.stamp_built")" -ge "$start" ] \
+	|| die "Kanso was not rebuilt"
+for f in "$IMAGES/kanso-live.iso" "$IMAGES/kanso-usb.img" "$IMAGES/rootfs.squashfs"; do
+	[ "$(stat -c %Y "$f")" -ge "$start" ] || die "$f is older than this build"
+done
+unsquashfs -cat "$IMAGES/rootfs.squashfs" usr/lib/os-release \
+	| grep -qx "BUILD_ID=$short" || die "the image does not carry BUILD_ID=$short"
+if unsquashfs -l "$IMAGES/rootfs.squashfs" | grep -q 'root/.ssh/authorized_keys$'; then
+	die "the image has an SSH key"
+fi
+
+mkdir -p "$DEST"
+cp "$IMAGES/kanso-live.iso" "$DEST/$name.iso"
+xz -T0 -c "$IMAGES/kanso-usb.img" >"$DEST/$name-usb.img.xz"
+echo "$commit" >"$DEST/COMMIT"
+(cd "$DEST" && sha256sum "$name.iso" "$name-usb.img.xz" COMMIT >SHA256SUMS)
+echo "kanso-release: $name ($short) in $DEST"
+ls -l "$DEST"

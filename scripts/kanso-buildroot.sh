@@ -2,7 +2,8 @@
 # Build the Kanso QEMU image with the shared ~/buildroot checkout, out of tree.
 #
 # usage: scripts/kanso-buildroot.sh [make targets...]
-#   no args               configure (first time) and build everything
+#   no args               configure (first time), rebuild Kanso from the
+#                         checkout, and build everything
 #   usb                   merge the defconfig into the existing out .config,
 #                         rebuild GRUB, and build images/kanso-usb.img
 #                         and images/kanso-live.iso. One config, both files.
@@ -54,6 +55,9 @@ if [ "${1:-}" = usb ]; then
 fi
 
 if [ "$#" -eq 0 ]; then
+	# Buildroot keeps the Kanso package's stamps, so a plain make ships
+	# the last Kanso it built. Re-sync the checkout and rebuild it.
+	run kanso-rebuild
 	run
 elif [ "$1" = savedefconfig ]; then
 	run savedefconfig BR2_DEFCONFIG="$ROOT/config/buildroot/configs/$DEFCONFIG"

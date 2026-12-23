@@ -135,10 +135,20 @@ do_push() {
 	# Stage directories are created with the host umask, often 0775.
 	# go-w strips group and other write on every archived member.
 	# The guest mkdir uses 022 so a new directory is 0755 as well.
+	# The files land once in the unpack directory before the rename, and
+	# a running program keeps its old inode: ask for twice the size.
+	need=$(cd "$STAGE" && tr '\n' '\0' <"$CHANGED" | du -ck --files0-from=- | tail -1 | cut -f1)
+	need=$((need * 2 + 20480))
+	free=$($SSH 'rm -rf /.kanso-push; df -Pk / | tail -1' | awk '{print $4}')
+	if [ "${free:-0}" -lt "$need" ]; then
+		echo "push: guest / has ${free:-0} KiB free, push needs $need KiB." >&2
+		echo "push: nothing copied. Boot the guest with run-qemu.sh, which grows its disk." >&2
+		exit 1
+	fi
 	(cd "$STAGE" && tar --owner=0 --group=0 --numeric-owner --mode=go-w -cf - -T "$CHANGED") | $SSH '
 		set -e
 		umask 022
-		d=/.kanso-push; rm -rf $d; mkdir -p $d; tar -xf - -C $d
+		d=/.kanso-push; trap "rm -rf $d" EXIT; rm -rf $d; mkdir -p $d; tar -xf - -C $d
 		cd $d
 		find . \( -type f -o -type l \) | while IFS= read -r f; do
 			t=${f#.}; mkdir -p "${t%/*}"; mv -f "$f" "$t"

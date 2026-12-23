@@ -38,6 +38,8 @@ VERSION_ID=2026.4
 PRETTY_NAME="Kanso OS 2026.4"
 HOME_URL="https://kansoos.com"
 EOF
+# The commit a release build came from (kanso-release.sh); "dev" otherwise.
+printf 'BUILD_ID=%s\n' "${KANSO_BUILD_ID:-dev}" >>"$TARGET_DIR/usr/lib/os-release"
 ln -sf ../usr/lib/os-release "$TARGET_DIR/etc/os-release"
 
 # Scratch that outlives a reboot (vim swap files, git, python). /tmp is a
