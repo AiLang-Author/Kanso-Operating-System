@@ -7,6 +7,7 @@
 #define KANSO_NET_SERVER_APP_H
 
 #include <map>
+#include <set>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -55,6 +56,9 @@ private:
 								fLock;
 			std::map<std::string, AutoconfigLooper*>
 								fLoopers;
+			// Interfaces without settings that this server runs DHCP on.
+			std::set<std::string>
+								fAutoDevices;
 			std::thread			fAcceptThread;
 			int					fListen;
 			bool				fStopAccept;

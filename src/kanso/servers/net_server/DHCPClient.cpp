@@ -81,6 +81,11 @@ struct dhcp_message {
 } __attribute__((packed));
 
 
+/* After a failed negotiation the client waits, doubling the wait up to
+   the last value, and tries again for as long as it runs. */
+static const int64 kRetryFirstUs = 5000000;
+static const int64 kRetryLastUs = 60000000;
+
 static const uint8 kRequestParameters[] = {
 	OPTION_SUBNET_MASK,
 	OPTION_ROUTER_ADDRESS,
@@ -373,31 +378,59 @@ DHCPClient::Stop()
 void
 DHCPClient::ThreadMain()
 {
-	syslog(LOG_DEBUG, "%s: DHCP negotiator started\n", Device());
+	syslog(LOG_INFO, "%s: DHCP negotiator started\n", Device());
 	int fd = -1;
-	status_t status = OpenSocket(fd);
-	if (status != B_OK) {
-		syslog(LOG_ERR, "%s: DHCP socket: %s\n", Device(), strerror(status));
-	} else {
-		fSocket.store(fd);
-		while (!fStop.load()) {
-			status = Negotiate(fd);
-			if (fStop.load() || status != B_OK)
-				break;
+	bool reported = false;
+	int64 delayUs = kRetryFirstUs;
+	while (!fStop.load()) {
+		status_t status = B_OK;
+		if (fd < 0) {
+			status = OpenSocket(fd);
+			if (status == B_OK)
+				fSocket.store(fd);
 		}
+		if (status == B_OK)
+			status = Negotiate(fd);
+		if (fStop.load())
+			break;
+		if (status == B_OK) {
+			/* Bound, then the lease is due: negotiate again. */
+			reported = false;
+			delayUs = kRetryFirstUs;
+			continue;
+		}
+
+		/* No lease. The next try starts over with a discover. */
+		fAssignedAddress = 0;
+		syslog(LOG_WARNING, "%s: DHCP: %s; next try in %d s\n", Device(),
+			strerror(status), (int)(delayUs / 1000000));
+		if (!reported && fServer != NULL) {
+			/* A link-local address until a lease comes. */
+			BMessage failed(kMsgAutoConfigureFailed);
+			failed.AddString("device", Device());
+			BMessage reply;
+			fServer->Handle(failed, &reply);
+			reported = true;
+		}
+		WaitUs(delayUs);
+		delayUs *= 2;
+		if (delayUs > kRetryLastUs)
+			delayUs = kRetryLastUs;
+	}
+
+	if (fd >= 0) {
 		fSocket.store(-1);
 		close(fd);
 	}
+}
 
-	if (fStop.load())
-		return;
 
-	if (status != B_OK && fServer != NULL) {
-		BMessage failed(kMsgAutoConfigureFailed);
-		failed.AddString("device", Device());
-		BMessage reply;
-		fServer->Handle(failed, &reply);
-	}
+void
+DHCPClient::WaitUs(int64 us)
+{
+	int64 until = NowUs() + us;
+	while (!fStop.load() && NowUs() < until)
+		usleep(200000);
 }
 
 

@@ -82,6 +82,24 @@ AddOneAddress(BNetworkInterface& interface,
 }
 
 
+/* Removes the interface's IPv4 link-local addresses (169.254.0.0/16). */
+static void
+RemoveLinkLocal(BNetworkInterface& interface)
+{
+	for (int32 index = interface.CountAddresses() - 1; index >= 0; index--) {
+		BNetworkInterfaceAddress address;
+		if (interface.GetAddressAt(index, address) != B_OK
+			|| address.Address().Family() != AF_INET) {
+			continue;
+		}
+		const sockaddr_in& in = reinterpret_cast<const sockaddr_in&>(
+			address.Address().SockAddr());
+		if ((ntohl(in.sin_addr.s_addr) & 0xffff0000) == 0xa9fe0000)
+			interface.RemoveAddress(address.Address());
+	}
+}
+
+
 NetServer::NetServer()
 	:
 	fListen(-1),
@@ -378,12 +396,12 @@ NetServer::AddLinkLocal(const char* device)
 
 	char text[64];
 	snprintf(text, sizeof(text), "169.254.0.%u", last);
+	/* inet_addr, not the string resolver: with AI_ADDRCONFIG that fails
+	   while the system has no IPv4 address, which is the case here. */
 	BNetworkAddress address;
-	status_t status = address.SetTo(AF_INET, text);
-	if (status != B_OK)
-		return status;
+	address.SetTo(inet_addr(text));
 	BNetworkAddress mask;
-	status = mask.SetToMask(AF_INET, 16);
+	status_t status = mask.SetToMask(AF_INET, 16);
 	if (status != B_OK)
 		return status;
 
@@ -462,7 +480,9 @@ NetServer::ConfigureInterface(BMessage& message, bool& startDhcp,
 
 	if (autoConfigured) {
 		/* The DHCP client just handed us the address it was given.
-		   Do not start another client, and do not stop this one. */
+		   Do not start another client, and do not stop this one. The
+		   link-local address from a failed try has done its job. */
+		RemoveLinkLocal(interface);
 		return B_OK;
 	}
 
@@ -647,9 +667,20 @@ NetServer::Consider(const char* name)
 					stop = name;
 				if (start)
 					stop.clear();
+			} else if (!interface.HasLink()) {
+				/* The kernel drops the routes with the link. A DHCP
+				   client this server started stops now and starts again
+				   when the link is back, to restore the lease and the
+				   gateway. */
+				if (fAutoDevices.count(name) != 0)
+					stop = name;
 			} else if (interface.FindFirstAddress(AF_INET) < 0
-				&& interface.HasLink()) {
+				|| fAutoDevices.count(name) != 0) {
+				/* No settings: DHCP for an interface without an IPv4
+				   address, and again for one this server configured. An
+				   address set by hand is left alone. */
 				start = true;
+				fAutoDevices.insert(name);
 			}
 		}
 	}

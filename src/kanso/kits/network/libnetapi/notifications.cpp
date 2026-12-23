@@ -66,7 +66,11 @@ SetNetworkEventSink(NetworkEventSink* sink)
 			gFailed = false;
 			gStatus = B_OK;
 			gThread = std::thread(WatchLoop);
-			gReadyCv.wait_for(guard, std::chrono::seconds(2), []() {
+			/* The sink owner scans the links when this returns. That scan
+			   must come after the watcher's snapshot: a change between the
+			   two would be in the snapshot and never sent. WatchLoop sets
+			   one of the two flags after one bounded netlink dump. */
+			gReadyCv.wait(guard, []() {
 				return gReady || gFailed;
 			});
 		}

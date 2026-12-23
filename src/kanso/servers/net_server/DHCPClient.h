@@ -30,6 +30,7 @@ public:
 
 private:
 			void				ThreadMain();
+			void				WaitUs(int64 us);
 			status_t			Negotiate(int socket);
 			status_t			OpenSocket(int& socket);
 			void				Prepare(struct dhcp_message& message,

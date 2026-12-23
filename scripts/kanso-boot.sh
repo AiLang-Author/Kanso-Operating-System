@@ -12,6 +12,14 @@ here=$(dirname "$0")
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# System log: net_server, dropbear and the helpers write to syslog. Without
+# a daemon on /dev/log those messages are lost. 512 KB, two old files.
+if have syslogd; then
+	mkdir -p /var/log
+	syslogd -O /var/log/messages -s 512 -b 2 \
+		|| echo "kanso-boot: syslogd failed" >/dev/console
+fi
+
 ip_bin=""
 if have ip; then
 	ip_bin=$(command -v ip)
