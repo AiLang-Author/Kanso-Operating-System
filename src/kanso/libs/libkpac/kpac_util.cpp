@@ -417,7 +417,7 @@ kpac_menu_ok(const std::string &s)
 bool
 kpac_section_ok(const std::string &s)
 {
-	return s == "Applications" || s == "Internet & Networking"
+	return s == "Internet & Networking"
 		|| s == "Graphics & Media" || s == "Productivity" || s == "System"
 		|| s == "Preferences" || s == "Desktop applets" || s == "Demos";
 }

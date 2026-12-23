@@ -125,6 +125,8 @@ if [ -d "$portdir/licenses" ]; then
 fi
 wave=wave1
 net=no
+section=
+menu=
 kanso_build() { echo "kpac-port: kanso.build defines no kanso_build" >&2; exit 1; }
 kanso_install() { echo "kpac-port: kanso.build defines no kanso_install" >&2; exit 1; }
 # shellcheck disable=SC1091
@@ -132,6 +134,10 @@ kanso_install() { echo "kpac-port: kanso.build defines no kanso_install" >&2; ex
 case "$net" in
 yes|no) ;;
 *) echo "kpac-port: kanso.build net must be yes or no" >&2; exit 1 ;;
+esac
+case "$section" in
+""|internet|media|productivity|system|applets|preferences|demos) ;;
+*) echo "kpac-port: bad section '$section'" >&2; exit 1 ;;
 esac
 case "$wave" in
 *[!A-Za-z0-9_-]*|"") echo "kpac-port: bad wave name" >&2; exit 1 ;;
@@ -323,7 +329,23 @@ meta=$work/meta
 	printf 'version %s\n' "$version"
 	printf 'architecture x86_64\n'
 	printf 'summary %s\n' "$PORT_SUMMARY"
-	printf 'kind cli\n'
+	if [ -n "$section" ]; then
+		# Map short names to Deskbar display names.
+		case "$section" in
+		internet) full="Internet & Networking" ;;
+		media)    full="Graphics & Media" ;;
+		productivity) full="Productivity" ;;
+		system)   full="System" ;;
+		applets)  full="Desktop applets" ;;
+		preferences) full="Preferences" ;;
+		demos)    full="Demos" ;;
+		esac
+		printf 'kind gui\n'
+		bin=${menu:-$(basename "$(find "$STAGE/usr/bin" -maxdepth 1 -type f -perm -0100 | head -1)")}
+		printf 'applet\t%s\t%s\t/usr/bin/%s\n' "$full" "$bin" "$bin"
+	else
+		printf 'kind cli\n'
+	fi
 	printf 'net %s\n' "$net"
 	printf 'provides %s = %s\n' "$name" "$version"
 	printf 'requires kanso_base >= 2026.4\n'

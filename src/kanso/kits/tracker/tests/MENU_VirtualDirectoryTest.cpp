@@ -172,7 +172,7 @@ TEST(MENU_VirtualDirectory, MenuEntriesResolveForUser)
 }
 
 
-TEST(MENU_Stage, UnknownAppLandsInApplications)
+TEST(MENU_Stage, UnknownAppLandsInSystem)
 {
 	std::string dest = make_temp_dir();
 	ASSERT_FALSE(dest.empty());
@@ -202,7 +202,7 @@ TEST(MENU_Stage, UnknownAppLandsInApplications)
 	std::ostringstream errText;
 	errText << err.rdbuf();
 	EXPECT_TRUE(contains(errText.str(),
-		"kanso-deskbar: MysteryApp is not in the deskbar category file; adding it to Applications"));
+		"kanso-deskbar: MysteryApp is not in the deskbar category file; adding it to System"));
 
 	std::string apps = dest + "/usr/share/kanso/apps";
 	std::string prefs = dest + "/usr/share/kanso/preferences";
@@ -210,9 +210,9 @@ TEST(MENU_Stage, UnknownAppLandsInApplications)
 	std::string menu = dest + "/usr/share/kanso/deskbar/menu";
 
 	EXPECT_EQ(read_link(apps + "/DeskCalc"), "../../../bin/DeskCalc");
-	EXPECT_EQ(read_link(menu + "/Applications/DeskCalc"), "../../../apps/DeskCalc");
-	EXPECT_EQ(read_link(menu + "/Applications/MysteryApp"), "../../../apps/MysteryApp");
-	EXPECT_EQ(read_link(menu + "/Applications/cli-tool"), "");
+	EXPECT_EQ(read_link(menu + "/Productivity/DeskCalc"), "../../../apps/DeskCalc");
+	EXPECT_EQ(read_link(menu + "/System/MysteryApp"), "../../../apps/MysteryApp");
+	EXPECT_EQ(read_link(menu + "/System/cli-tool"), "");
 	EXPECT_EQ(read_link(apps + "/cli-tool"), "");
 	EXPECT_FALSE(contains(errText.str(), "cli-tool"));
 	EXPECT_EQ(read_link(prefs + "/Deskbar"), "../../../bin/DeskbarPreferences");
@@ -225,15 +225,15 @@ TEST(MENU_Stage, UnknownAppLandsInApplications)
 	char resolved[PATH_MAX];
 	ASSERT_NE(realpath((apps + "/DeskCalc").c_str(), resolved), nullptr);
 	EXPECT_EQ(std::string(resolved), bin + "/DeskCalc");
-	ASSERT_NE(realpath((menu + "/Applications/DeskCalc").c_str(), resolved), nullptr);
+	ASSERT_NE(realpath((menu + "/Productivity/DeskCalc").c_str(), resolved), nullptr);
 	EXPECT_EQ(std::string(resolved), bin + "/DeskCalc");
 	ASSERT_NE(realpath((menu + "/Preferences/Deskbar").c_str(), resolved), nullptr);
 	EXPECT_EQ(std::string(resolved), bin + "/DeskbarPreferences");
 
 	EXPECT_EQ(access((apps + "/NetworkStatus").c_str(), F_OK), 0);
-	EXPECT_NE(access((menu + "/Applications/NetworkStatus").c_str(), F_OK), 0);
+	EXPECT_NE(access((menu + "/System/NetworkStatus").c_str(), F_OK), 0);
 	EXPECT_NE(access((apps + "/app_server").c_str(), F_OK), 0);
 	EXPECT_NE(access((apps + "/kanso-fbtest").c_str(), F_OK), 0);
 	EXPECT_NE(access((apps + "/Deskbar").c_str(), F_OK), 0);
-	EXPECT_NE(access((menu + "/Applications/Deskbar").c_str(), F_OK), 0);
+	EXPECT_NE(access((menu + "/System/Deskbar").c_str(), F_OK), 0);
 }

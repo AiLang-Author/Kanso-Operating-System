@@ -424,10 +424,10 @@ import os, sys
 os.setxattr(sys.argv[1], "user.kanso.BEOS:APP_SIG", b"SMIMapplication/x-vnd.Test-Alpha\0")
 os.setxattr(sys.argv[1], "user.kanso.BEOS:ICON", b"NCIVncif\x00\x01\x02\t\n\xff")
 PY
-    printf 'Applications\tAlpha\t%s\nApplications\tBeta\t%s\nPreferences\tAlpha prefs\t%s\n' \
+    printf 'Productivity\tAlpha\t%s\nProductivity\tBeta\t%s\nPreferences\tAlpha prefs\t%s\n' \
         "$WORKDIR/apps/alpha" "$WORKDIR/apps/beta" "$WORKDIR/apps/alpha" >"$WORKDIR/applications.tab"
     psql -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" -d kanso -qAtc \
-        "INSERT INTO applications (section, name, path, origin) VALUES ('Applications', 'Zed', '/opt/zed', 'zedpkg'), ('Demos', 'Stale', '/gone', 'system')" \
+        "INSERT INTO applications (section, name, path, origin) VALUES ('Productivity', 'Zed', '/opt/zed', 'zedpkg'), ('Demos', 'Stale', '/gone', 'system')" \
         || fail "application rows"
     KANSO_APPLIST=$WORKDIR/applications.tab KANSO_FTSRV_NAME=$SOCKNAME "$SOCKSERVER" >"$WORKDIR/sock.log" 2>&1 &
     SOCKPID=$!
@@ -515,9 +515,9 @@ while body:
     rows.append((section, name, path, sig, icon))
 d = sys.argv[2]
 want = [
-    ("Applications", "Alpha", d + "/alpha", "application/x-vnd.Test-Alpha", b"ncif\x00\x01\x02\t\n\xff"),
-    ("Applications", "Beta", d + "/beta", "", b""),
-    ("Applications", "Zed", "/opt/zed", "", b""),
+    ("Productivity", "Alpha", d + "/alpha", "application/x-vnd.Test-Alpha", b"ncif\x00\x01\x02\t\n\xff"),
+    ("Productivity", "Beta", d + "/beta", "", b""),
+    ("Productivity", "Zed", "/opt/zed", "", b""),
     ("Preferences", "Alpha prefs", d + "/alpha", "application/x-vnd.Test-Alpha", b"ncif\x00\x01\x02\t\n\xff"),
 ]
 assert rows == want, rows

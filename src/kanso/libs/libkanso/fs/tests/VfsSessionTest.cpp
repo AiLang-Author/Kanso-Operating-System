@@ -792,7 +792,7 @@ TEST(VfsSession, AppListIsOneKeptAnswer)
 
 	FakeTree tree;
 	const std::string icon("ncif\t\n\0\xff", 8);
-	tree.apps = "Applications\tStyledEdit\t/usr/bin/StyledEdit\tapplication/x-vnd.Kanso-StyledEdit\t"
+	tree.apps = "Productivity\tStyledEdit\t/usr/bin/StyledEdit\tapplication/x-vnd.Kanso-StyledEdit\t"
 		+ std::to_string(icon.size()) + "\n" + icon
 		+ "Preferences\tTime zone\t/usr/bin/Time\t\t0\n";
 	ASSERT_TRUE(tree.Start());
@@ -800,7 +800,7 @@ TEST(VfsSession, AppListIsOneKeptAnswer)
 	std::vector<kanso::fs::AppListEntry> entries;
 	ASSERT_EQ(kanso::fs::app_list(&entries), B_OK);
 	ASSERT_EQ(entries.size(), 2u);
-	EXPECT_EQ(entries[0].section, "Applications");
+	EXPECT_EQ(entries[0].section, "Productivity");
 	EXPECT_EQ(entries[0].name, "StyledEdit");
 	EXPECT_EQ(entries[0].path, "/usr/bin/StyledEdit");
 	EXPECT_EQ(entries[0].signature, "application/x-vnd.Kanso-StyledEdit");
@@ -815,7 +815,7 @@ TEST(VfsSession, AppListIsOneKeptAnswer)
 	EXPECT_EQ(entries.size(), 2u);
 
 	// A body cut short is an error, with no entries.
-	tree.apps = "Applications\tBroken\t/usr/bin/x\t\t99\nshort";
+	tree.apps = "Productivity\tBroken\t/usr/bin/x\t\t99\nshort";
 	uint64_t moved = 1;
 	ASSERT_EQ(pwrite(gen, &moved, sizeof(moved), 0), static_cast<ssize_t>(sizeof(moved)));
 	EXPECT_NE(kanso::fs::app_list(&entries), B_OK);

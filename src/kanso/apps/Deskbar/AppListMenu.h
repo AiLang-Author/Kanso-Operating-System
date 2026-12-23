@@ -1,5 +1,6 @@
-// The Deskbar menu's program sections (Applications, Preferences, Demos,
-// Desktop applets) from one FileTree answer: PG's applications table,
+// The Deskbar menu's program sections (Internet & Networking, Graphics &
+// Media, Productivity, System, Preferences, Desktop applets, Demos) from
+// one FileTree answer: PG's applications table,
 // which AOS Init loads at boot (init/AppList.ailang). Each entry comes
 // with its signature and vector icon, so showing the menus reads no menu
 // folder, link, MIME file or icon file.

@@ -18,7 +18,7 @@ namespace kanso {
 namespace fs {
 
 struct AppListEntry {
-	// The menu: "Applications", "Preferences", "Demos", "Desktop applets".
+	// The menu section, for example "Productivity" or "Preferences".
 	std::string section;
 	// The name the menu shows.
 	std::string name;

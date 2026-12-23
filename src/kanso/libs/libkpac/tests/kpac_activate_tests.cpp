@@ -304,7 +304,7 @@ styledit_pkg(const std::string &work)
 	meta += "summary StyledEdit\n";
 	meta += "provides stylededit = 1.0.0\n";
 	meta += "requires kanso_base >= 2026.4\n";
-	meta += "applet\tApplications\tStyledEdit\t/usr/bin/StyledEdit\n";
+	meta += "applet\tProductivity\tStyledEdit\t/usr/bin/StyledEdit\n";
 	meta += "attr\tusr/bin/StyledEdit\tBEOS:APP_SIG\t4d494d53\t";
 	meta += "6170706c69636174696f6e2f782d766e642e4b616e736f2d5374796c656445646974\n";
 	std::string meta_path = work + "/styledit.meta";
@@ -409,7 +409,7 @@ run_pg(const char *conninfo)
 	if (setenv("KANSO_CLI_DIR", clidir.c_str(), 1) != 0)
 		die("cli dir");
 	std::string tab = work + "/applications.tab";
-	write_text(tab, "Applications\tStyledEdit\t/usr/bin/StyledEdit\n");
+	write_text(tab, "Productivity\tStyledEdit\t/usr/bin/StyledEdit\n");
 	if (setenv("KANSO_APPLIST", tab.c_str(), 1) != 0)
 		die("setenv");
 	if (setenv("KANSO_PROG_ROOT", work.c_str(), 1) != 0)
@@ -468,7 +468,7 @@ run_pg(const char *conninfo)
 		"activated_at");
 	check(q1(conn, "SELECT path FROM applets WHERE package='stylededit' AND name='StyledEdit'") == "/usr/bin/StyledEdit",
 		"applet");
-	check(q1(conn, "SELECT count(*)::text FROM applications WHERE section='Applications' AND name='StyledEdit'") == "0",
+	check(q1(conn, "SELECT count(*)::text FROM applications WHERE section='Productivity' AND name='StyledEdit'") == "0",
 		"no tab overwrite");
 	check(read_text(work + "/usr/bin/StyledEdit") == "stylededit\n", "disk bin");
 	{
@@ -477,11 +477,11 @@ run_pg(const char *conninfo)
 			&& S_ISREG(dst.st_mode), "disk module");
 		check(lstat((work + "/usr/share/kanso/apps/StyledEdit").c_str(), &dst) == 0
 			&& S_ISLNK(dst.st_mode), "disk menu link");
-		check(lstat((work + "/usr/share/kanso/deskbar/menu/Applications/StyledEdit").c_str(), &dst) == 0
+		check(lstat((work + "/usr/share/kanso/deskbar/menu/Productivity/StyledEdit").c_str(), &dst) == 0
 			&& S_ISLNK(dst.st_mode), "disk deskbar link");
 		check((dst.st_mode & 07000) == 0, "disk not setuid");
 	}
-	check(q1(conn, "SELECT link_target FROM package_manifest WHERE package_name='stylededit' AND path='/usr/share/kanso/deskbar/menu/Applications/StyledEdit'") == "../../../apps/StyledEdit",
+	check(q1(conn, "SELECT link_target FROM package_manifest WHERE package_name='stylededit' AND path='/usr/share/kanso/deskbar/menu/Productivity/StyledEdit'") == "../../../apps/StyledEdit",
 		"deskbar manifest link");
 	check(q1(conn, "SELECT count(*)::text FROM package_resolvables WHERE package_name='stylededit'") == "2",
 		"resolvable count");
@@ -495,11 +495,11 @@ run_pg(const char *conninfo)
 		"no kanso_base provider");
 
 	kpac *side = simple_pkg(work, "sidetool", "SideTool", "SideTool", "side\n",
-		"applet\tApplications\tSideTool\t/usr/bin/SideTool\n");
+		"applet\tProductivity\tSideTool\t/usr/bin/SideTool\n");
 	expect_st(kpac_activate(conn, side, &opt), KPAC_OK, "sidetool");
-	check(q1(conn, "SELECT origin FROM applications WHERE section='Applications' AND name='SideTool'") == "sidetool",
+	check(q1(conn, "SELECT origin FROM applications WHERE section='Productivity' AND name='SideTool'") == "sidetool",
 		"origin");
-	check(q1(conn, "SELECT path FROM applications WHERE section='Applications' AND name='SideTool'") == "/usr/bin/SideTool",
+	check(q1(conn, "SELECT path FROM applications WHERE section='Productivity' AND name='SideTool'") == "/usr/bin/SideTool",
 		"app path");
 	check(list_names(pkgbin).empty(), "sidetool has no path link");
 
@@ -511,9 +511,9 @@ run_pg(const char *conninfo)
 		struct stat dst;
 		check(lstat((work + "/usr/bin/StyledEdit").c_str(), &dst) != 0,
 			"disk bin gone");
-		check(lstat((work + "/usr/share/kanso/deskbar/menu/Applications/StyledEdit").c_str(), &dst) != 0,
+		check(lstat((work + "/usr/share/kanso/deskbar/menu/Productivity/StyledEdit").c_str(), &dst) != 0,
 			"deskbar link gone");
-		check(lstat((work + "/usr/share/kanso/deskbar/menu/Applications/SideTool").c_str(), &dst) == 0
+		check(lstat((work + "/usr/share/kanso/deskbar/menu/Productivity/SideTool").c_str(), &dst) == 0
 			&& S_ISLNK(dst.st_mode), "sidetool deskbar stayed");
 		check(read_text(work + "/usr/bin/SideTool") == "side\n", "sidetool stayed");
 	}
@@ -651,9 +651,9 @@ run_pg(const char *conninfo)
 	write_text(work + "/usr/bin/Tracker", "tracker\n");
 	must_chmod(work + "/usr/bin/Tracker", 0755);
 	write_text(tab,
-		"Applications\tWorkspaces\t/usr/bin/Workspaces\n"
-		"Applications\tTracker\t/usr/bin/Tracker\n"
-		"Applications\tApp Store\t/usr/bin/Depot\n");
+		"Productivity\tWorkspaces\t/usr/bin/Workspaces\n"
+		"Productivity\tTracker\t/usr/bin/Tracker\n"
+		"Productivity\tApp Store\t/usr/bin/Depot\n");
 	expect_st(kpac_seed_image_apps(conn), KPAC_OK, "seed");
 	check(q1(conn, "SELECT installed::text FROM packages WHERE name='workspaces'") == "t"
 		|| q1(conn, "SELECT installed::text FROM packages WHERE name='workspaces'") == "true",
@@ -697,7 +697,7 @@ run_pg(const char *conninfo)
 	eng_meta += "name iceweasel\nversion 153.5.1\narchitecture x86_64\nsummary Iceweasel\n";
 	eng_meta += "provides iceweasel = 153.5.1\nrequires kanso_base >= 2026.4\n";
 	eng_meta += "net yes\n";
-	eng_meta += "applet\tApplications\tIceweasel\t/usr/bin/Iceweasel\n";
+	eng_meta += "applet\tProductivity\tIceweasel\t/usr/bin/Iceweasel\n";
 	kpac *iw = make_pkg(work, "engine", eng_meta);
 	expect_st(kpac_activate(conn, iw, &opt), KPAC_OK, "iceweasel");
 	check(read_text(work + "/usr/lib/iceweasel/iceweasel") == "engine\n", "engine file");

@@ -198,7 +198,7 @@ function(kanso_applet)
 		message(FATAL_ERROR
 			"kanso_applet: PACKAGE, SECTION, MENU_NAME, and EXEC are required")
 	endif()
-	set(sections "Applications" "Internet & Networking" "Graphics & Media"
+	set(sections "Internet & Networking" "Graphics & Media"
 		"Productivity" "System" "Preferences" "Desktop applets" "Demos")
 	if(NOT ARG_SECTION IN_LIST sections)
 		message(FATAL_ERROR
@@ -398,8 +398,6 @@ function(_kanso_deskbar_lookup binary out_section out_menu out_skip)
 			endif()
 			if(cat STREQUAL "skip")
 				set(skip TRUE)
-			elseif(cat STREQUAL "applications")
-				set(section "Applications")
 			elseif(cat STREQUAL "internet")
 				set(section "Internet & Networking")
 			elseif(cat STREQUAL "media")
@@ -438,7 +436,9 @@ function(kanso_package_program target)
 		return()
 	endif()
 	if(section STREQUAL "")
-		set(section "Applications")
+		message(FATAL_ERROR
+			"kanso_package_program(${ARG_OUTPUT}): add it to "
+			"src/kanso/data/deskbar/categories or skip it")
 	endif()
 	if(menu STREQUAL "")
 		set(menu "${ARG_OUTPUT}")

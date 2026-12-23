@@ -12,7 +12,7 @@
 #
 # It also writes $SHARE/deskbar/applications.tab, one line per menu entry:
 #   <section>\t<menu name>\t/usr/bin/<binary>
-# section is the menu folder (Applications, Preferences, ...). AOS Init
+# section is the menu folder (Productivity, Preferences, ...). AOS Init
 # loads it into PG's applications table at boot, with each binary's
 # signature and icon, and Deskbar builds those menus from one FileTree
 # request (APPS) instead of reading every entry.

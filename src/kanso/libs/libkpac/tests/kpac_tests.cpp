@@ -302,7 +302,7 @@ styledit_meta(void)
 	s += "summary StyledEdit\n";
 	s += "provides stylededit = 1.0.0\n";
 	s += "requires kanso_base >= 2026.4\n";
-	s += "applet\tApplications\tStyledEdit\t/usr/bin/StyledEdit\n";
+	s += "applet\tProductivity\tStyledEdit\t/usr/bin/StyledEdit\n";
 	s += "attr\tusr/bin/StyledEdit\tBEOS:APP_SIG\t4d494d53\t";
 	s += kSigHex;
 	s += "\n";
@@ -429,7 +429,7 @@ test_styledit(void)
 	info += "attr\tusr/bin/StyledEdit\tBEOS:APP_SIG\t4d494d53\t";
 	info += kSig;
 	info += "\n";
-	info += "applet\tApplications\tStyledEdit\t/usr/bin/StyledEdit\n";
+	info += "applet\tProductivity\tStyledEdit\t/usr/bin/StyledEdit\n";
 	info += "signature\tabsent\n";
 
 	kpac *pkg = nullptr;
@@ -525,7 +525,7 @@ test_styledit(void)
 
 	kpac_applet a;
 	expect_st(kpac_applet_at(pkg, 0, &a), KPAC_OK, "applet");
-	check(strcmp(a.section, "Applications") == 0, "section");
+	check(strcmp(a.section, "Productivity") == 0, "section");
 	check(strcmp(a.menu_name, "StyledEdit") == 0, "menu");
 	check(strcmp(a.exec_path, "/usr/bin/StyledEdit") == 0, "exec");
 
@@ -972,7 +972,7 @@ test_meta(void)
 	write_text(cli_meta,
 		"name clitool\nversion 1.0.0\narchitecture x86_64\nsummary A command\n"
 		"provides clitool = 1.0.0\nrequires kanso_base >= 2026.4\n"
-		"kind cli\napplet\tApplications\tclitool\t/usr/bin/clitool\n");
+		"kind cli\napplet\tProductivity\tclitool\t/usr/bin/clitool\n");
 	expect_st(kpac_create(cli_stage.c_str(), cli_meta.c_str(), cli_out.c_str()),
 		KPAC_ERR_META, "cli applet");
 
@@ -1035,7 +1035,7 @@ test_lib(void)
 	write_text(meta,
 		"name qt6-base\nversion 6.8.0\narchitecture x86_64\nsummary Qt 6 base\n"
 		"provides qt6-base = 6.8.0\nrequires kanso_base >= 2026.4\n"
-		"kind lib\napplet\tApplications\tQt\t/usr/bin/qt\n");
+		"kind lib\napplet\tProductivity\tQt\t/usr/bin/qt\n");
 	expect_st(kpac_create(stage.c_str(), meta.c_str(), out.c_str()),
 		KPAC_ERR_META, "lib applet");
 
