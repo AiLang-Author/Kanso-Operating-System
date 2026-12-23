@@ -5,7 +5,7 @@
 #
 # - Builds the committed HEAD, never the working tree. Kanso's source is a
 #   detached worktree at HEAD, so uncommitted work in a shared tree stays
-#   out. config/ and scripts/ (the board files and this script) come from
+#   out. config/ and the release scripts come from
 #   this checkout and must match HEAD.
 # - HEAD must be on origin/main.
 # - No SSH key in the image.
@@ -33,8 +33,12 @@ IMAGES=$OUT/images
 
 commit=$(git -C "$ROOT" rev-parse HEAD)
 short=$(git -C "$ROOT" rev-parse --short=12 HEAD)
-[ -z "$(git -C "$ROOT" status --porcelain -- config scripts)" ] \
-	|| die "config/ or scripts/ have uncommitted or untracked files; commit them first"
+# The image's Kanso comes from the worktree. These come from this checkout.
+from_here="config scripts/kanso-release.sh scripts/kanso-buildroot.sh
+	scripts/kanso-release-check.sh scripts/kanso-release-check.py"
+# shellcheck disable=SC2086
+[ -z "$(git -C "$ROOT" status --porcelain -- $from_here)" ] \
+	|| die "uncommitted or untracked files in: $from_here"
 git -C "$ROOT" fetch -q origin main
 git -C "$ROOT" merge-base --is-ancestor "$commit" origin/main \
 	|| die "HEAD $short is not on origin/main; push it first"
