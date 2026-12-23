@@ -53,8 +53,9 @@ Rules:
     -device VGA,vgamem_mb=32 -display gtk \
     -netdev user,id=n0 -device e1000e,netdev=n0
   ```
-- Real hardware: what has been tested and how to report a machine is at
-  https://kansoos.com/hardware.
+- Real hardware: the hardware database at https://kansoos.com/hardware
+  lists PCs and peripherals and how they work. Search it, and add each
+  machine you test.
 - One QEMU window at a time. Check `pgrep -af qemu-system` before starting
   one. Other agents' VMs use other SSH ports; leave them alone.
 
