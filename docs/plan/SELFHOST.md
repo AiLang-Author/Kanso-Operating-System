@@ -42,7 +42,7 @@ packages under `config/buildroot/package/`:
 | kanso-bison | 3.8.2 | bison, built with `make -j1` |
 | kanso-flex | 2.6.4 | `/usr/bin/flex`. Buildroot's flex package is `--disable-program` |
 | kanso-ninja | 1.11.1 Kitware jobserver fork | ninja |
-| kanso-rust | 1.74.1 official tarball | rustc and cargo |
+| kanso-rust | 1.90.0 official tarball | rustc and cargo |
 | kanso-sdk | — | headers, CMake package, wrappers |
 
 ## Native gcc
@@ -81,29 +81,44 @@ and `libLLVM-15.so`, which stay on the target. The clang wrapper and
 symlink to the wrapper; `exec -a` keeps argv0 so the language mode
 stays C++.
 
-Rust is the official `rust-1.74.1-x86_64-unknown-linux-gnu` tarball
-(the same version Buildroot uses for host rustc). There is no target
-rustc package in Buildroot 2024.02. `install.sh` is run with
+Rust is the official `rust-1.90.0-x86_64-unknown-linux-gnu` tarball.
+Firefox 153.5.1 requires at least 1.90.0. There is no target rustc
+package in Buildroot 2024.02. `install.sh` is run with
 `--prefix=/usr --destdir=TARGET --disable-ldconfig
 --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu`. The
-`rustc` driver, `libstd`, and `librustc_driver` have no
-`GNU_PROPERTY_X86_ISA_1_NEEDED` note, so the dynamic loader does not
-demand x86-64-v2. Wrappers set `RUSTFLAGS=-C target-cpu=x86-64` when
-the variable is unset, so programs this rustc builds stay on the
+`rustc` driver, `libstd`, `librustc_driver`, and
+`libLLVM.so.20.1-rust-1.90.0-stable` have no
+`GNU_PROPERTY_X86_ISA_1_NEEDED` note above the x86-64 baseline, and
+`rustc --version` runs on SSE2. Wrappers set `RUSTFLAGS=-C target-cpu=x86-64`
+when the variable is unset, so programs this rustc builds stay on the
 baseline too. Docs and the rustlib src tree are not installed.
 
-The tarball's `libLLVM-17-rust-1.74.1-stable.so` is rewritten by
-llvm-bolt. The new `.text`, `.text.cold`, `.eh_frame`, and `.rodata`
-sit 0x5418 bytes before the file offset of the executable `PT_LOAD`
-that covers their virtual addresses. That gap is not a multiple of
-the page size, so the program header cannot be moved and stay
-mmap-congruent. glibc calls `DT_INIT` at the recorded address and
-executes those wrong bytes, and `rustc` SIGSEGVs before `main`.
-`fix-llvm-init.py` copies each of those sections onto the file offset
-the segment maps. It runs from `kanso-rust.mk` after `install.sh`.
-A second run sees that the start of `.text` already matches the mapped
-bytes and does nothing. `DT_INIT_ARRAY` is left alone. Only this
-BOLTed libLLVM is rewritten; `librustc_driver` is not.
+`fix-llvm-init.py` still runs after `install.sh`. The 1.74.1 tarball's
+`libLLVM-17-rust-1.74.1-stable.so` was rewritten by llvm-bolt: the new
+`.text` sat 0x5418 bytes before the file offset of the executable
+`PT_LOAD`, glibc executed the wrong bytes, and `rustc` SIGSEGVed in
+`DT_INIT`. The 1.90.0 library's section file offsets already match
+that segment, so the script prints `no bolted shift` and does not
+rewrite it. The same tarball ships an ld script named
+`libLLVM-20-rust-1.90.0-stable.so`; the script skips non-ELF files.
+`DT_INIT_ARRAY` is left alone.
+
+## Firefox 153 host tools
+
+Firefox 153.5.1 reads its minimums from the tree: rustc 1.90.0,
+clang 19.0, cbindgen 0.29.4, Node 12.22.12, Python 3.9. Perl is
+not in that list, and this root did not have it. The Rust build
+needs it. These are installed on this dev root. They are not new
+Buildroot packages. `kanso-rust` is the recipe that changed.
+
+| Tool | Version | What was installed |
+| --- | --- | --- |
+| rustc, cargo | 1.90.0 | Official tarball. No ISA note above the baseline, and `rustc --version` runs here. Wrappers still force `-C target-cpu=x86-64`. |
+| clang, clang++ | 21.1.8 | Official `LLVM-21.1.8-Linux-X64` build. The driver is one binary and does not use a separate libLLVM. The wrapper passes `-march=x86-64 -mtune=generic` and `--gcc-install-dir` for Kanso GCC 12.3.0 (`x86_64-buildroot-linux-gnu`). `libclang.so.21.1` is in `/usr/lib` for bindgen. `/usr/lib/libLLVM.so` still points at LLVM 15. |
+| node | 22.24.0 | Official `linux-x64` tarball. Above the 12.22.12 floor. |
+| cbindgen | 0.29.4 | `cargo install` with this rustc, so the binary is `target-cpu=x86-64`. |
+| perl | 5.42.2 | Built here with `-march=x86-64 -mtune=generic` and `prefix=/usr`. `readelf -n` says `x86-64-baseline`. |
+| python3 | 3.11.8 | Already on the root. Mach wants 3.9 or newer. |
 
 ## SDK
 
@@ -258,6 +273,8 @@ because a later copy must not leave the previous wrapper in place.
 ## Sizes
 
 Measured on the dev output `~/kanso-br-dev` after the image build.
+The rust rows are that 1.74.1 image. The recipe is now 1.90.0, and
+this image has not been rebuilt.
 `du` reports disk use. The rootfs is an 8G sparse ext2; `stat` block
 count times 512 is the allocated size.
 

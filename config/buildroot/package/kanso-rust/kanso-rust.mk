@@ -4,17 +4,20 @@
 #
 # Buildroot 2024.02 builds host-rustc (1.74.1) and a target libstd for
 # cross-compiling Rust programs. It does not install rustc on the target.
-# The official x86_64-unknown-linux-gnu tarball of that same version is
-# built for the x86-64 baseline (SSE2). llvm-bolt leaves its new .text
-# 0x5418 bytes before the file offset the executable PT_LOAD maps at
-# that virtual address, so glibc executes the wrong bytes and rustc
-# SIGSEGVs in DT_INIT. fix-llvm-init.py copies those sections onto the
-# mapped offsets. Wrappers force -C target-cpu=x86-64 so programs it
-# compiles stay on that baseline too.
+# Firefox 153.5.1 wants rustc 1.90.0. The official
+# x86_64-unknown-linux-gnu tarball of 1.90.0 has no
+# GNU_PROPERTY_X86_ISA_1_NEEDED note above the x86-64 baseline, and
+# rustc --version runs on SSE2. libLLVM.so.20.1-rust-1.90.0-stable is
+# not the BOLTed 1.74.1 library: its .text file offset already matches
+# the executable PT_LOAD, so fix-llvm-init.py finds no shift and
+# leaves it alone. The 1.90 package also ships an ld script named
+# libLLVM-20-rust-1.90.0-stable.so; the fixer skips non-ELF files.
+# Wrappers force -C target-cpu=x86-64 so programs it compiles stay on
+# that baseline too.
 #
 ################################################################################
 
-KANSO_RUST_VERSION = 1.74.1
+KANSO_RUST_VERSION = 1.90.0
 KANSO_RUST_SOURCE = rust-$(KANSO_RUST_VERSION)-x86_64-unknown-linux-gnu.tar.gz
 KANSO_RUST_SITE = https://static.rust-lang.org/dist
 KANSO_RUST_LICENSE = Apache-2.0 or MIT

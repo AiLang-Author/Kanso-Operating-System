@@ -1,7 +1,7 @@
 config BR2_PACKAGE_KANSO_RUST
 	bool "rustc and cargo (target)"
 	help
-	  Official Rust 1.74.1 (same version Buildroot builds for the host)
+	  Official Rust 1.90.0. The tarball runs on the x86-64 baseline.
 	  installed on Kanso. rustc and cargo default to -C target-cpu=x86-64.
 	  Buildroot 2024.02 has host rustc only; it does not install a
 	  compiler that runs on the target.

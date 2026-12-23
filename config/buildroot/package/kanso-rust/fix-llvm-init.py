@@ -64,8 +64,10 @@ def patch(path):
     with open(path, "r+b") as f:
         data = f.read()
         if data[:4] != b"\x7fELF" or data[4] != 2:
-            print(f"not ELF64 {path}")
-            return 1
+            # 1.90 ships a GNU ld script named libLLVM-*-rust-*.so next to
+            # the real libLLVM.so.*-rust-* library. Skip it.
+            print(f"skip non-ELF {path}")
+            return 0
         phdr = phdrs(data)
         hdrs, names = shdrs(data)
         moved = []
@@ -116,7 +118,9 @@ def main(argv):
         if not paths:
             for dirpath, _dirs, files in os.walk(root):
                 for name in files:
-                    if name.startswith("libLLVM-") and "rust" in name and name.endswith(".so"):
+                    # 1.74: libLLVM-17-rust-1.74.1-stable.so
+                    # 1.90: libLLVM.so.20.1-rust-1.90.0-stable
+                    if "libLLVM" in name and "rust" in name:
                         paths.append(os.path.join(dirpath, name))
         for path in paths:
             st = os.stat(path)
