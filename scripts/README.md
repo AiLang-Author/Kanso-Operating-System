@@ -38,9 +38,23 @@ Rules:
   (`KANSO_QEMU_DISK=12G` for more). SSH: `ssh -p 2223 root@127.0.0.1`.
 - That boot skips the live session, so the Installer and DriveSetup don't
   start on their own. To test first start, boot a USB image the way a PC
-  does, in one window: put `kanso-usb.img` in a folder (for a release,
+  does: put `kanso-usb.img` in a folder (for a release,
   `xz -dc <name>-usb.img.xz`) and run
-  `run-qemu.sh --pc --firmware uefi --bus usb <folder>`.
+  `run-qemu.sh --pc --firmware uefi --bus usb <folder>`. `--pc` has no
+  window (serial, SSH on 2272, monitor socket), so it suits scripted checks.
+  To look at the desktop, run QEMU with the same disk and a window:
+  ```
+  cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
+  qemu-system-x86_64 -enable-kvm -cpu host -m 4G -smp 2 \
+    -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+    -drive if=pflash,format=raw,file=vars.fd \
+    -device qemu-xhci,id=xhci -drive if=none,id=disk,format=raw,file=kanso-usb.img \
+    -device usb-storage,bus=xhci.0,drive=disk -device usb-tablet,bus=xhci.0 \
+    -device VGA,vgamem_mb=32 -display gtk \
+    -netdev user,id=n0 -device e1000e,netdev=n0
+  ```
+- Real hardware: what has been tested and how to report a machine is at
+  https://kansoos.com/hardware.
 - One QEMU window at a time. Check `pgrep -af qemu-system` before starting
   one. Other agents' VMs use other SSH ports; leave them alone.
 

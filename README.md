@@ -19,6 +19,7 @@ Kanso carries no distro middleware. No systemd, no udev, no D-Bus system bus, no
 ## Current Status
 
 - Boots on bare-metal hardware (AMD Phenom II x86-64, Radeon R9 290X).
+  Tested machines and how to report yours: https://kansoos.com/hardware
 - Post-POST boot completes in roughly 10 seconds.
 - DRM/KMS owns desktop scanout; `fbdev` remains the bring-up fallback.
 - `input_server` reads `evdev` directly; `app_server` owns the display.
