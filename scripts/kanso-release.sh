@@ -49,6 +49,9 @@ cleanup() {
 }
 trap cleanup EXIT
 git -C "$ROOT" worktree add -q --detach "$SRC" "$commit"
+# The kits build Haiku's sources from this submodule. The Linux one is
+# not built (kanso.mk leaves it out).
+git -C "$SRC" submodule update -q --init src/haiku-upstream
 
 start=$(date +%s)
 echo "kanso-release: building $name from $short"

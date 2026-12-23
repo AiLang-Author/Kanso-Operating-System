@@ -13,9 +13,6 @@
 //   SYMLINK parent size name + target -> ID n
 //   READ id offset max           -> DATA n + bytes
 //   WRITE id size + bytes        -> OK     (replaces the whole blob)
-//   OPENFD id r|rw               -> OK + blob fd (SCM_RIGHTS),
-//                                  ERR permission, ERR missing, or ERR openfd
-//   CLOSED id                    -> OK     (fstat the blob, store that size)
 //   CREATE parent size name + bytes -> ID n
 //   MKDIR parent name            -> ID n
 //   GETATTR id name              -> ATTR type n + bytes
@@ -37,15 +34,7 @@
 // Every change also goes to the kernel view as a notice (FileTreeNotice),
 // so `cat` in /users sees what a Kanso app saved at once.
 // ID 0 is "no row". ERR is a failure. Names are the rest of the line
-// and may contain spaces. READ, WRITE, and CREATE still stop at 1 MiB.
-// OPENFD is how a document past that size is read and written: FileTree
-// runs the same gate as READ or WRITE, opens /data/blobs/<uuid>.blob,
-// and the fd is the permission. A gate refusal is ERR permission. A
-// missing id, or a row with no blob, is ERR missing. A bad line, a
-// failed open, or a failed send is ERR openfd. FileTree does not see
-// the bytes after that. CLOSED is the writer saying it dropped the fd.
-// FileTree fstats
-// the blob and stores that size. It does not trust a size from the client.
+// and may contain spaces. A blob or attribute above 1 MiB is ERR.
 // A directory listing stops at 4096 children.
 //
 // Who may ask is FtGate_Who (FileTreeGate.ailang), the gate the kernel
@@ -1701,174 +1690,8 @@ Function.FtSrv_Changes {
         IfCondition EqualTo(Rk_StrEq(verb, "RENAME"), 1) ThenBlock: { hit = 1 }
         IfCondition EqualTo(Rk_StrEq(verb, "SYMLINK"), 1) ThenBlock: { hit = 1 }
         IfCondition EqualTo(Rk_StrEq(verb, "SETTIME"), 1) ThenBlock: { hit = 1 }
-        IfCondition EqualTo(Rk_StrEq(verb, "CLOSED"), 1) ThenBlock: { hit = 1 }
         IfCondition EqualTo(Rk_StrEq(verb, "CHANGED"), 1) ThenBlock: { hit = 1 }
         ReturnValue(hit)
-    }
-}
-
-// "OK\n" and one fd. sendmsg is 46, MSG_NOSIGNAL is 16384. The cmsg
-// layout matches DeviceBroker's Dev_SendFd (one int, x86_64).
-Function.FtSrv_SendOkFd {
-    Input: client: Integer
-    Input: blob: Integer
-    Output: Integer
-    Body: {
-        byte = Allocate(8)
-        MemorySet(byte, 0, 8)
-        WRMEM_8(byte, 0, 79)
-        WRMEM_8(byte, 1, 75)
-        WRMEM_8(byte, 2, 10)
-        iov = Allocate(16)
-        WRMEM_64(iov, 0, byte)
-        WRMEM_64(iov, 8, 3)
-        cm = Allocate(24)
-        MemorySet(cm, 0, 24)
-        WRMEM_64(cm, 0, 20)
-        WRMEM_32(cm, 8, 1)
-        WRMEM_32(cm, 12, 1)
-        WRMEM_32(cm, 16, blob)
-        msg = Allocate(56)
-        MemorySet(msg, 0, 56)
-        WRMEM_64(msg, 16, iov)
-        WRMEM_64(msg, 24, 1)
-        WRMEM_64(msg, 32, cm)
-        WRMEM_64(msg, 40, 24)
-        rc = SystemCall(RkSys.SYS_SENDMSG, client, msg, 16384)
-        Deallocate(msg, 56)
-        Deallocate(cm, 24)
-        Deallocate(iov, 16)
-        Deallocate(byte, 8)
-        ReturnValue(rc)
-    }
-}
-
-Function.FtSrv_DoOpenFd {
-    Input: fd: Integer
-    Input: conn: Integer
-    Input: line: Address
-    Input: at: Integer
-    Body: {
-        slot = Allocate(8)
-        MemorySet(slot, 0, 8)
-        nxt = FtSrv_Num(line, at, slot)
-        id = RDMEM_64(slot, 0)
-        Deallocate(slot, 8)
-        mode = Allocate(8)
-        MemorySet(mode, 0, 8)
-        IfCondition GreaterEqual(nxt, 0) ThenBlock: {
-            nxt = FtSrv_Token(line, nxt, mode, 8)
-        }
-        IfCondition LessThan(nxt, 0) ThenBlock: {
-            Deallocate(mode, 8)
-            FtSrv_Write(fd, "ERR openfd\n")
-            ReturnValue(0)
-        }
-        IfCondition LessEqual(id, 0) ThenBlock: {
-            Deallocate(mode, 8)
-            FtSrv_Write(fd, "ERR openfd\n")
-            ReturnValue(0)
-        }
-        rw = Rk_StrEq(mode, "rw")
-        rd = Rk_StrEq(mode, "r")
-        Deallocate(mode, 8)
-        IfCondition EqualTo(Add(rw, rd), 0) ThenBlock: {
-            FtSrv_Write(fd, "ERR openfd\n")
-            ReturnValue(0)
-        }
-        verb = "read"
-        flags = Add(RkConst.O_RDONLY, RkConst.O_CLOEXEC)
-        IfCondition EqualTo(rw, 1) ThenBlock: {
-            verb = "write"
-            flags = Add(RkConst.O_RDWR, RkConst.O_CLOEXEC)
-        }
-        slot = Allocate(8)
-        MemorySet(slot, 0, 8)
-        why = FileTree_BlobOpen(conn, id, verb, slot)
-        path = RDMEM_64(slot, 0)
-        Deallocate(slot, 8)
-        IfCondition EqualTo(why, 0) ThenBlock: {
-            FtSrv_Write(fd, "ERR missing\n")
-            ReturnValue(0)
-        }
-        IfCondition EqualTo(why, -1) ThenBlock: {
-            FtSrv_Write(fd, "ERR permission\n")
-            ReturnValue(0)
-        }
-        IfCondition NotEqual(why, 1) ThenBlock: {
-            FtSrv_Write(fd, "ERR openfd\n")
-            ReturnValue(0)
-        }
-        blob = SystemCall(RkSys.SYS_OPEN, path, flags, 0)
-        Deallocate(path, 128)
-        IfCondition LessThan(blob, 0) ThenBlock: {
-            FtSrv_Write(fd, "ERR openfd\n")
-            ReturnValue(0)
-        }
-        sent = FtSrv_SendOkFd(fd, blob)
-        SystemCall(RkSys.SYS_CLOSE, blob, 0, 0)
-        IfCondition LessThan(sent, 3) ThenBlock: {
-            FtSrv_Write(fd, "ERR openfd\n")
-        }
-        ReturnValue(0)
-    }
-}
-
-// fstat the open blob. st_size is the kernel stat field at byte 48
-// (x86_64). The stored size is that number, never one the client sent.
-Function.FtSrv_DoClosed {
-    Input: fd: Integer
-    Input: conn: Integer
-    Input: line: Address
-    Input: at: Integer
-    Body: {
-        slot = Allocate(8)
-        MemorySet(slot, 0, 8)
-        nxt = FtSrv_Num(line, at, slot)
-        id = RDMEM_64(slot, 0)
-        Deallocate(slot, 8)
-        IfCondition LessThan(nxt, 0) ThenBlock: {
-            FtSrv_Write(fd, "ERR\n")
-            ReturnValue(0)
-        }
-        IfCondition LessEqual(id, 0) ThenBlock: {
-            FtSrv_Write(fd, "ERR\n")
-            ReturnValue(0)
-        }
-        path = FileTree_BlobPath(conn, id, "write")
-        IfCondition EqualTo(path, 0) ThenBlock: {
-            FtSrv_Write(fd, "ERR\n")
-            ReturnValue(0)
-        }
-        flags = Add(RkConst.O_RDONLY, RkConst.O_CLOEXEC)
-        blob = SystemCall(RkSys.SYS_OPEN, path, flags, 0)
-        Deallocate(path, 128)
-        IfCondition LessThan(blob, 0) ThenBlock: {
-            FtSrv_Write(fd, "ERR\n")
-            ReturnValue(0)
-        }
-        st = Allocate(256)
-        MemorySet(st, 0, 256)
-        rc = SystemCall(RkSys.SYS_FSTAT, blob, st, 0)
-        sz = RDMEM_64(st, 48)
-        Deallocate(st, 256)
-        SystemCall(RkSys.SYS_CLOSE, blob, 0, 0)
-        IfCondition LessThan(rc, 0) ThenBlock: {
-            FtSrv_Write(fd, "ERR\n")
-            ReturnValue(0)
-        }
-        IfCondition LessThan(sz, 0) ThenBlock: {
-            FtSrv_Write(fd, "ERR\n")
-            ReturnValue(0)
-        }
-        noted = FileTree_NoteSize(conn, id, sz)
-        IfCondition NotEqual(noted, 0) ThenBlock: {
-            FtSrv_Write(fd, "ERR\n")
-            ReturnValue(0)
-        }
-        FtN_Inode(id)
-        FtSrv_Write(fd, "OK\n")
-        ReturnValue(0)
     }
 }
 
@@ -1915,18 +1738,6 @@ Function.FtSrv_Dispatch {
         IfCondition EqualTo(hit, 1) ThenBlock: {
             Deallocate(verb, 32)
             FtSrv_DoWrite(fd, conn, line, at)
-            ReturnValue(0)
-        }
-        hit = Rk_StrEq(verb, "OPENFD")
-        IfCondition EqualTo(hit, 1) ThenBlock: {
-            Deallocate(verb, 32)
-            FtSrv_DoOpenFd(fd, conn, line, at)
-            ReturnValue(0)
-        }
-        hit = Rk_StrEq(verb, "CLOSED")
-        IfCondition EqualTo(hit, 1) ThenBlock: {
-            Deallocate(verb, 32)
-            FtSrv_DoClosed(fd, conn, line, at)
             ReturnValue(0)
         }
         hit = Rk_StrEq(verb, "SETTIME")
