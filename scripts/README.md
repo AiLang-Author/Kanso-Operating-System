@@ -54,8 +54,8 @@ Rules:
     -netdev user,id=n0 -device e1000e,netdev=n0
   ```
 - Real hardware: the hardware database at https://kansoos.com/hardware
-  lists PCs and peripherals and how they work. Search it, and add each
-  machine you test.
+  lists PCs and peripherals and how they work. Anyone can search it; adding
+  takes an account. Add each machine you test.
 - One QEMU window at a time. Check `pgrep -af qemu-system` before starting
   one. Other agents' VMs use other SSH ports; leave them alone.
 
