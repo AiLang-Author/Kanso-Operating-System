@@ -30,6 +30,7 @@
 #include <IconView.h>
 #include <LayoutBuilder.h>
 #include <LocaleRoster.h>
+#include <MessageFilter.h>
 #include <MessageRunner.h>
 #include <OutlineListView.h>
 #include <RosterPrivate.h>
