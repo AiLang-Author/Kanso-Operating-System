@@ -57,7 +57,10 @@ if [ "$dev" = 0 ] && [ -f "$marker" ] && [ ! -L "$marker" ] \
 fi
 if [ "$dev" = 1 ]; then
 	echo "kanso-home-setup: DEV MODE ($why): $home links agent state into $data; those links bypass FileTree" >&2
-	mkdir -p "$data/.local/bin" "$data/.local/share"
+	# The Grok and Claude installers put their programs in .grok and
+	# .local/share/claude, not .local/bin: those must be on ext4 too.
+	mkdir -p "$data/.local/bin" "$data/.local/share" "$data/.grok" \
+		"$data/.claude" "$data/.local/share/claude"
 fi
 
 # unlink_data FOLDER: removes the links in FOLDER that point into $data,
