@@ -14,7 +14,10 @@ lib64, usr/lib). Anything else is reported and the exit code is 1.
 package (a path that does not exist in the package), package libraries a
 file needs but its RUNPATH does not reach, base libraries that lack a
 symbol version a file needs (GLIBCXX_3.4.31 from GCC 12's libstdc++),
-and NEEDED names nothing provides.
+NEEDED names nothing provides, and ELF files built by a compiler other
+than the Kanso toolchain (buildroot's gcc, the same as the SDK; $KANSO_CC,
+default ~/kanso-br/host/bin/x86_64-buildroot-linux-gnu-gcc). A stripped
+file with no .comment is judged by its symbol versions alone.
 
 Needs patchelf (default ~/kanso-br/host/bin/patchelf, or $PATCHELF) and
 readelf.
@@ -102,6 +105,34 @@ def version_defs(path):
     return _DEFINED[path]
 
 
+def compilers(path):
+    """Compiler lines of one ELF file's .comment section."""
+    out = subprocess.run(["readelf", "-p", ".comment", path],
+                         capture_output=True, text=True).stdout
+    found = set()
+    for line in out.splitlines():
+        if "]" not in line:
+            continue
+        text = line.split("]", 1)[1].strip()
+        if text.startswith("GCC:") or "clang" in text:
+            found.add(text)
+    return found
+
+
+def toolchain_compiler(cc):
+    """The .comment line the Kanso toolchain writes: compile an empty unit."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        obj = os.path.join(tmp, "probe.o")
+        made = subprocess.run([cc, "-c", "-x", "c", "-", "-o", obj],
+                              input="int kpac_probe;\n", text=True,
+                              capture_output=True)
+        if made.returncode != 0:
+            return None
+        lines = sorted(c for c in compilers(obj) if c.startswith("GCC:"))
+    return lines[0] if lines else None
+
+
 def base_path(root, name):
     for sub in BASE_DIRS:
         full = os.path.join(root, sub, name)
@@ -150,6 +181,12 @@ def main(argv):
                               os.path.expanduser("~/kanso-br/host/bin/patchelf"))
     names = library_names(stage)
     base = base_names(root)
+    cc = os.environ.get("KANSO_CC", os.path.expanduser(
+        "~/kanso-br/host/bin/x86_64-buildroot-linux-gnu-gcc"))
+    toolchain = toolchain_compiler(cc) if check else None
+    if check and toolchain is None:
+        print("cannot run the Kanso toolchain %s" % cc, file=sys.stderr)
+        return 2
     problems = 0
     changed = 0
     for top, _dirs, files in os.walk(stage):
@@ -164,6 +201,10 @@ def main(argv):
                     print("missing  %s needs %s" % (rel, lib))
                     problems += 1
             if check:
+                for other in sorted(compilers(path) - {toolchain}):
+                    print("compiler %s built by %s, not %s"
+                          % (rel, other, toolchain))
+                    problems += 1
                 reach = set()
                 for entry in runpath:
                     if not entry:

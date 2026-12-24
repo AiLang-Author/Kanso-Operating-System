@@ -94,7 +94,9 @@ if [ -n "$need" ]; then
 		set -- "$@" "$f"
 	done
 	IFS=$oldifs
-	"$kpac" sign --key "$key" "$@"
+	# kpac-sign.sh checks each package (Kanso toolchain, own libraries,
+	# base symbol versions) and signs none if one fails.
+	KPAC=$kpac "$root/scripts/kpac-sign.sh" --key "$key" --pub "$pub" "$@"
 	set --
 	IFS='
 '

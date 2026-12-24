@@ -55,6 +55,12 @@ Never commit changes inside them. Read from them, write to `src/kanso/`.
 ### Fixed architectural decisions — do not revisit
 - Linux kernel, not Kanso kernel
 - glibc, not musl, not libroot
+- One toolchain: buildroot's gcc (`~/kanso-br/host/bin/x86_64-buildroot-linux-gnu-*`,
+  the same compiler the SDK ships) builds the image and every package. Never
+  build a package with the host's gcc/clang, and never ship a second
+  libstdc++ or libgcc_s. `scripts/kpac-sign.sh` refuses to sign an ELF from
+  any other compiler. Changing the compiler version means rebuilding the
+  image, the SDK and every package together
 - Native ELF, standard dynamic linker
 - x86-64 only (ARM64 is deferred, out of scope)
 - Linux syscalls for the performance spine (see below), glibc for everything else
