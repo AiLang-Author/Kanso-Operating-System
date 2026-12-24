@@ -2,8 +2,8 @@
 # Check, sign and verify KPac files.
 #   scripts/kpac-sign.sh <kpac>... [--key <pem>] [--pub <raw public key>]
 # Each unsigned package is unpacked and checked with kpac-self-contained.py
-# --check before anything is signed: every ELF is built by the Kanso
-# toolchain (buildroot's gcc, the SDK), finds its own libraries, and needs
+# --check before anything is signed: every ELF is built by the Kanso GCC
+# major version (13, buildroot's and the SDK's), finds its own libraries, and needs
 # no symbol version the base system lacks. One failing package stops the
 # run, and nothing is signed. A package that already has a signature is
 # verified only.

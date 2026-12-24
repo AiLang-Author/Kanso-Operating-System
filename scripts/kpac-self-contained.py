@@ -13,11 +13,12 @@ lib64, usr/lib). Anything else is reported and the exit code is 1.
 --check changes nothing: it reports files whose RUNPATH escapes the
 package (a path that does not exist in the package), package libraries a
 file needs but its RUNPATH does not reach, base libraries that lack a
-symbol version a file needs (GLIBCXX_3.4.31 from GCC 12's libstdc++),
+symbol version a file needs (GLIBCXX_3.4.33 from GCC 13's libstdc++),
 NEEDED names nothing provides, and ELF files built by a compiler other
-than the Kanso toolchain (buildroot's gcc, the same as the SDK; $KANSO_CC,
-default ~/kanso-br/host/bin/x86_64-buildroot-linux-gnu-gcc). A stripped
-file with no .comment is judged by its symbol versions alone.
+than the Kanso GCC major version (13 for 2027: the toolchain, read from
+$KANSO_CC, default ~/kanso-br/host/bin/x86_64-buildroot-linux-gnu-gcc).
+Any GCC of that major version passes; clang and other GCC versions do not.
+A stripped file with no .comment is judged by its symbol versions alone.
 
 Needs patchelf (default ~/kanso-br/host/bin/patchelf, or $PATCHELF) and
 readelf.
@@ -119,6 +120,15 @@ def compilers(path):
     return found
 
 
+def gcc_major(line):
+    """13 from 'GCC: (Buildroot 2024.02) 13.2.0'; None for other compilers."""
+    if not line.startswith("GCC:"):
+        return None
+    import re
+    found = re.search(r"(\d+)\.\d+(?:\.\d+)?", line.rsplit(")", 1)[-1])
+    return found.group(1) if found else None
+
+
 def toolchain_compiler(cc):
     """The .comment line the Kanso toolchain writes: compile an empty unit."""
     import tempfile
@@ -201,10 +211,12 @@ def main(argv):
                     print("missing  %s needs %s" % (rel, lib))
                     problems += 1
             if check:
-                for other in sorted(compilers(path) - {toolchain}):
-                    print("compiler %s built by %s, not %s"
-                          % (rel, other, toolchain))
-                    problems += 1
+                major = gcc_major(toolchain)
+                for other in sorted(compilers(path)):
+                    if gcc_major(other) != major:
+                        print("compiler %s built by %s, not GCC %s"
+                              % (rel, other, major))
+                        problems += 1
                 reach = set()
                 for entry in runpath:
                     if not entry:
@@ -225,7 +237,7 @@ def main(argv):
                         print("unreached %s needs %s" % (rel, lib))
                         problems += 1
                 # A base library must define every version asked of it
-                # (GLIBCXX_3.4.31 from a GCC 12 libstdc++ fails at load).
+                # (GLIBCXX_3.4.33 from a GCC 13 libstdc++ fails at load).
                 if from_base:
                     needs = version_needs(path)
                     for lib in from_base:

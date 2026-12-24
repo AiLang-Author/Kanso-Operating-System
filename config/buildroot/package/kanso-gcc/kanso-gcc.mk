@@ -3,8 +3,8 @@
 # kanso-gcc
 #
 # Buildroot 2024.02 has no BR2_PACKAGE_GCC_TARGET (the gcc package is the
-# cross compiler only: gcc-initial and gcc-final). This builds GCC 12.3.0,
-# the same version as the cross compiler, so the binaries run on Kanso.
+# cross compiler only: gcc-initial and gcc-final). This builds BR2_GCC_VERSION
+# (13.2.0), the same version as the cross compiler, so the binaries run on Kanso.
 #
 # build != host == target. `make all-gcc` cross-compiles the driver and
 # cc1. It does not rebuild libgcc or libstdc++; those are already on the

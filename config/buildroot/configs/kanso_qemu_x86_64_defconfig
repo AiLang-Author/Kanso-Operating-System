@@ -2,8 +2,8 @@
 # Build: scripts/kanso-buildroot.sh   (out-of-tree in ~/kanso-br)
 # Run:   config/buildroot/board/kanso/qemu-x86_64/run-qemu.sh
 #
-# Versions match the AILang OS build in ~/buildroot (GCC 12.3, glibc 2.38,
-# Linux 6.6.18), so the sources come from the shared ~/buildroot/dl cache.
+# Sources come from the shared ~/buildroot/dl cache (glibc 2.38, Linux
+# 6.6.18 headers, as in the AILang OS build). GCC is 13.2, not AOS's 12.3.
 
 # Architecture. Plain x86-64 (MMX, SSE, SSE2). Not x86-64-v2: that
 # requires SSSE3 and SSE4.2, which the Phenom II does not have.
@@ -14,7 +14,10 @@ BR2_x86_x86_64=y
 # AOS's own target libraries). ccache makes rebuilds cheap.
 BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
 BR2_TOOLCHAIN_BUILDROOT_CXX=y
-BR2_GCC_VERSION_12_X=y
+# GCC 13 for 2027: the image, the SDK and every package. Its libstdc++
+# (GLIBCXX_3.4.32) loads every store app. A compiler change rebuilds the
+# image, the SDK and every package together.
+BR2_GCC_VERSION_13_X=y
 BR2_KERNEL_HEADERS_6_6=y
 BR2_CCACHE=y
 
