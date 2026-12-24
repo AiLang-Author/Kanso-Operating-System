@@ -38,12 +38,12 @@ Import.Control
 // Restarts. A service that exits is not started again at once: it waits
 // 0.5 s, doubling to 30 s, and until every depends_on service is up. An
 // exit less than 500 ms after started is an early death. EXIT_RUNAS and
-// EXIT_EXEC are logged, and the same backoff applies. Ten restarts without
-// a minute of uptime between them is a give-up, logged. A minute of uptime
-// clears the count. Without the backoff and the depends_on wait,
-// input_server killed together with app_server was relaunched before
-// app_server listened, died at once, and was never tried again: no
-// keyboard or mouse.
+// EXIT_EXEC are logged, and the same backoff applies. After ten restarts
+// without a minute of uptime between them, each further try waits five
+// minutes, logged. A minute of uptime clears the count. Without the
+// backoff and the depends_on wait, input_server killed together with
+// app_server was relaunched before app_server listened, died at once,
+// and was never tried again: no keyboard or mouse.
 FixedPool.SvcState {
     "conn":       Initialize=0, CanChange=True
     "table":      Initialize=0, CanChange=True
@@ -874,9 +874,14 @@ Function.Svc_Schedule {
         restarts = Add(restarts, 1)
         WRMEM_64(e, 48, restarts)
         WRMEM_64(e, 0, 0)
+        // Past ten, try again every five minutes. A service that cannot
+        // start now (Deskbar while a second Deskbar holds its signature)
+        // comes back once the cause is gone.
         IfCondition GreaterThan(restarts, 10) ThenBlock: {
-            WRMEM_64(e, 72, 0)
-            msg = StringConcat("giving up ", name)
+            now = Rk_NowMs()
+            retry_at = Add(now, 300000)
+            WRMEM_64(e, 72, retry_at)
+            msg = StringConcat("still failing, next try in 300000 ms: ", name)
             Svc_Note(msg)
         }
         IfCondition LessEqual(restarts, 10) ThenBlock: {

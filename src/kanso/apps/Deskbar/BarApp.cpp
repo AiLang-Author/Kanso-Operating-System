@@ -1173,7 +1173,13 @@ TBarApp::_CacheTeamIcon(BarTeamInfo* barInfo, int32 size)
 
 	int32 composed = be_control_look->ComposeIconSize(size).IntegerWidth() + 1;
 	BRect iconRect = BRect(0, 0, composed - 1, composed - 1);
-	BBitmap* icon = new BBitmap(iconRect, B_RGBA32);
+	BBitmap* icon = new(std::nothrow) BBitmap(iconRect, B_RGBA32);
+	// A bitmap app_server could not back has no bits. Leave the team
+	// without an icon; filling it below would write through null.
+	if (icon == NULL || icon->InitCheck() != B_OK || icon->Bits() == NULL) {
+		delete icon;
+		return B_NO_MEMORY;
+	}
 
 	// icon wasn't in cache, get it from be_roster and cache it
 	app_info appInfo;
