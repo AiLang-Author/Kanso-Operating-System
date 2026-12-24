@@ -28,6 +28,7 @@ Kanso carries no distro middleware. No systemd, no udev, no D-Bus system bus, no
 - PostgreSQL-backed VFS handles transactional metadata, attributes, and indexes.
 - Firefox/Iceweasel runs with Kanso-native widget integration and streams HD YouTube.
 - Live desktop footprint stays under 1 GB RAM: `app_server` ~65 MB, entire base OS plus desktop ~250 MB.
+- `kanso-tools on` lets programs in `.local/bin`, `.cargo`, `go`, and the other tool folders run outside FileTree's permissions.
 
 ## Architecture at a Glance
 

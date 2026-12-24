@@ -1,0 +1,20 @@
+# Pinned 2026-12-23 from
+# https://downloads.claude.ai/claude-code-releases/2.1.357/manifest.json
+# platforms.linux-x64: checksum
+# 13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62
+# size 326443696, binary name claude.
+# cpu x86-64-v2: this Bun build needs SSE4.2. The Phenom II does not run it.
+# A Node package for that CPU is a separate package, not this one.
+# DISABLE_AUTOUPDATER keeps it from writing a new program into the state folder.
+name kanso-cli-claude
+version 2.1.357
+architecture x86_64
+summary Claude Code command-line agent
+provides kanso-cli-claude = 2.1.357
+requires kanso_base >= 2026.4
+kind cli
+net yes
+cpu x86-64-v2
+fetch	usr/libexec/kanso-cli/kanso-cli-claude/claude	0755	13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62	326443696	https://downloads.claude.ai/claude-code-releases/2.1.357/linux-x64/claude
+cli	claude	/usr/libexec/kanso-cli/kanso-cli-claude/claude	.claude
+env	DISABLE_AUTOUPDATER=1

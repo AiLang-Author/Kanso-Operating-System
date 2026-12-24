@@ -325,3 +325,119 @@ PasswordWindow::_Change()
 	fTarget.SendMessage(&done);
 	Quit();
 }
+
+
+// #pragma mark - ToolsPasswordWindow
+
+
+namespace {
+
+static const uint32 kMsgAllowTools = 'utal';
+
+}  // namespace
+
+
+ToolsPasswordWindow::ToolsPasswordWindow(BMessenger target, const char* name,
+	bool enable)
+	:
+	BWindow(BRect(0, 0, 380, 160), "Command-line tools", B_TITLED_WINDOW_LOOK,
+		B_MODAL_APP_WINDOW_FEEL, DialogFlags()),
+	fTarget(target),
+	fName(name != nullptr ? name : ""),
+	fEnable(enable),
+	fApplied(false),
+	fPassword(nullptr),
+	fProblem(nullptr)
+{
+	BString intro;
+	if (fEnable) {
+		SetTitle("Allow command-line tools");
+		intro << "Type your password. Programs in the tool folders then "
+			"run outside FileTree's permissions.";
+	} else {
+		SetTitle("Turn off command-line tools");
+		intro << "Type your password. The links go away. The data stays.";
+	}
+
+	fPassword = new BTextControl("password", "Password:", "", nullptr);
+	AccountHideTyping(fPassword);
+	fProblem = new BStringView("problem", "");
+
+	BButton* cancel = new BButton("cancel", "Cancel",
+		new BMessage(B_QUIT_REQUESTED));
+	BButton* apply = new BButton("apply", fEnable ? "Allow" : "Turn Off",
+		new BMessage(kMsgAllowTools));
+
+	BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_SMALL_SPACING)
+		.SetInsets(B_USE_WINDOW_INSETS)
+		.Add(new BStringView("intro", intro.String()))
+		.AddGrid(B_USE_SMALL_SPACING, B_USE_SMALL_SPACING)
+			.AddTextControl(fPassword, 0, 0)
+		.End()
+		.Add(fProblem)
+		.AddGroup(B_HORIZONTAL)
+			.AddGlue()
+			.Add(cancel)
+			.Add(apply)
+		.End();
+
+	apply->MakeDefault(true);
+	fPassword->MakeFocus(true);
+	CenterOnScreen();
+}
+
+
+void
+ToolsPasswordWindow::MessageReceived(BMessage* message)
+{
+	if (message->what == kMsgAllowTools) {
+		_Apply();
+		return;
+	}
+	BWindow::MessageReceived(message);
+}
+
+
+bool
+ToolsPasswordWindow::QuitRequested()
+{
+	if (!fApplied) {
+		BMessage cancel(kMsgToolsCancelled);
+		fTarget.SendMessage(&cancel);
+	}
+	return true;
+}
+
+
+void
+ToolsPasswordWindow::_Apply()
+{
+	if (Blank(fPassword->Text())) {
+		fProblem->SetText("Type your password.");
+		return;
+	}
+	fProblem->SetText("Checking the password…");
+	UpdateIfNeeded();
+	const char* mode = fEnable ? "on" : "off";
+	bool changed = Accounts::SetTools(mode, fPassword->Text());
+	Clear(fPassword);
+	if (!changed) {
+		fProblem->SetText("That password was not accepted. Nothing changed.");
+		fPassword->MakeFocus(true);
+		return;
+	}
+
+	BMessage done(kMsgToolsApplied);
+	if (fEnable) {
+		done.AddString("status",
+			"Command-line tools are on. Programs in the tool folders "
+			"run outside FileTree's permissions.");
+	} else {
+		done.AddString("status",
+			"Command-line tools are off. The links are gone. "
+			"The data stays in place.");
+	}
+	fApplied = true;
+	fTarget.SendMessage(&done);
+	Quit();
+}

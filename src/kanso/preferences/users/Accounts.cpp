@@ -307,6 +307,13 @@ Accounts::SetOwn(const char* current, const char* password)
 
 
 bool
+Accounts::SetTools(const char* mode, const char* password)
+{
+	return Call(Three("tools", mode, password)).ok;
+}
+
+
+bool
 Accounts::Finish(const char* name, const char* password)
 {
 	return Call(Three("setup", name, password)).ok;

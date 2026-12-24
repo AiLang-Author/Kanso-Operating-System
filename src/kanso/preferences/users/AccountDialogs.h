@@ -23,6 +23,11 @@ class BTextControl;
 // Sent to the Users window. "status" holds the sentence to show.
 static const uint32 kMsgAccountsChanged = 'uchg';
 
+// The tools switch. Applied carries "status". Cancelled puts the
+// checkbox back.
+static const uint32 kMsgToolsApplied = 'utok';
+static const uint32 kMsgToolsCancelled = 'utno';
+
 
 // Why a new account name cannot be used, or nullptr when it can.
 const char*	AccountNameProblem(const char* name,
@@ -70,6 +75,27 @@ private:
 			BTextControl*		fCurrent;
 			BTextControl*		fPassword;
 			BTextControl*		fAgain;
+			BStringView*		fProblem;
+};
+
+
+// One password, then the same account gate `kanso-tools` uses.
+class ToolsPasswordWindow : public BWindow {
+public:
+								ToolsPasswordWindow(BMessenger target,
+									const char* name, bool enable);
+
+	virtual	void				MessageReceived(BMessage* message);
+	virtual	bool				QuitRequested();
+
+private:
+			void				_Apply();
+
+			BMessenger			fTarget;
+			BString				fName;
+			bool				fEnable;
+			bool				fApplied;
+			BTextControl*		fPassword;
 			BStringView*		fProblem;
 };
 

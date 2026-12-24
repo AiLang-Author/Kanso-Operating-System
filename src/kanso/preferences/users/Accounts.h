@@ -32,6 +32,7 @@ bool				Add(const char* name, const char* password);
 bool				Remove(const char* name);
 bool				SetLower(const char* name, const char* password);
 bool				SetOwn(const char* current, const char* password);
+bool				SetTools(const char* mode, const char* password);
 bool				Finish(const char* name, const char* password);
 
 }

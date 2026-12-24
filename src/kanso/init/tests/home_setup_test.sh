@@ -12,6 +12,9 @@ pass() { echo "PASS: $*"; }
 
 export KANSO_HOME_DATA=$WORK/data KANSO_HOME_ROOT=$WORK/users
 export KANSO_CMDLINE=$WORK/cmdline
+# An empty tools dir: the host's /data/kanso/tools cannot turn the switch on.
+export KANSO_TOOLS_DIR=$WORK/tools
+mkdir -p "$KANSO_TOOLS_DIR"
 mkdir -p "$WORK/users/tester" "$WORK/data/tester/.grok" "$WORK/data/tester/.local/state"
 echo token >"$WORK/data/tester/.grok/auth.json"
 home=$WORK/users/tester
@@ -61,3 +64,63 @@ rm "$KANSO_DEV_DIR/tester"
 err=$(KANSO_DEV_OWNER=$(id -u) sh "$SCRIPT" tester 2>&1 >/dev/null) || fail "off run: $err"
 echo "$err" | grep -q "DEV MODE" && fail "dev mode stays after the marker went: $err"
 pass "only root's marker counts; without it dev mode is off"
+
+# `kanso-tools on`: the same kind of marker, a shorter list. .local and
+# .local/share stay folders. `go` is a tool tree and is not copied into
+# FileTree. A document still is.
+mkdir -p "$WORK/data/tester/go" "$WORK/data/tester/Notes"
+echo keep >"$WORK/data/tester/go/keep"
+echo hi >"$WORK/data/tester/Notes/a"
+echo on >"$KANSO_TOOLS_DIR/tester"
+err=$(KANSO_TOOLS_OWNER=$(id -u) sh "$SCRIPT" tester 2>&1 >/dev/null) || fail "tools run: $err"
+echo "$err" | grep -q "DEV MODE" && fail "tools mode claims dev mode: $err"
+echo "$err" | grep -q "command-line tools on" || fail "tools mode is not announced: $err"
+echo "$err" | grep -q "outside FileTree" || fail "tools mode does not say what the links do: $err"
+[ -L "$home/.grok" ] || fail "tools: no .grok link"
+[ -L "$home/.cargo" ] || fail "tools: no .cargo link"
+[ -L "$home/go" ] || fail "tools: no go link"
+[ "$(cat "$home/go/keep")" = keep ] || fail "tools: go link does not reach the data"
+[ -L "$home/.local/bin" ] || fail "tools: no .local/bin link"
+[ -L "$home/.local/share/claude" ] || fail "tools: no .local/share/claude link"
+[ -d "$home/.local" ] && [ ! -L "$home/.local" ] || fail "tools: .local is not a folder"
+[ -d "$home/.local/share" ] && [ ! -L "$home/.local/share" ] || fail "tools: .local/share is not a folder"
+[ ! -L "$home/.local/state" ] || fail "tools linked .local/state"
+[ -d "$home/Notes" ] && [ ! -L "$home/Notes" ] || fail "tools: a document was not copied into the home"
+[ "$(cat "$home/Notes/a")" = hi ] || fail "tools: the document copy is empty"
+[ ! -e "$WORK/data/tester/Notes" ] && [ ! -L "$WORK/data/tester/Notes" ] || fail "tools: the document stayed in /data"
+[ -f "$WORK/data/tester/go/keep" ] || fail "tools: go was moved out of /data"
+pass "kanso-tools links the fixed list and leaves documents in FileTree"
+
+# Dev mode wins when both markers are present: the larger list, including
+# .local/state, and no tools-only announcement as the reason.
+echo on >"$KANSO_DEV_DIR/tester"
+err=$(KANSO_DEV_OWNER=$(id -u) KANSO_TOOLS_OWNER=$(id -u) sh "$SCRIPT" tester 2>&1 >/dev/null) || fail "both run: $err"
+echo "$err" | grep -q "DEV MODE (kanso-dev on)" || fail "both markers are not dev mode: $err"
+[ -L "$home/.local/state" ] || fail "dev mode with tools on dropped .local/state"
+rm "$KANSO_DEV_DIR/tester"
+err=$(KANSO_TOOLS_OWNER=$(id -u) sh "$SCRIPT" tester 2>&1 >/dev/null) || fail "tools after dev: $err"
+echo "$err" | grep -q "DEV MODE" && fail "dev mode stays after its marker went: $err"
+[ ! -L "$home/.local/state" ] || fail "tools kept the dev-only .local/state link"
+[ -L "$home/.grok" ] || fail "tools did not put .grok back after dev mode"
+pass "dev mode keeps its larger list; tools returns to the fixed list"
+
+# A marker root did not make does not count. Off removes the links and
+# leaves the tool data, including go.
+err=$(KANSO_TOOLS_OWNER=0 sh "$SCRIPT" tester 2>&1 >/dev/null) || fail "foreign tools run: $err"
+echo "$err" | grep -q "command-line tools on" && fail "a tools marker root did not make counts: $err"
+[ ! -L "$home/.grok" ] || fail "foreign tools marker kept the .grok link"
+echo on >"$KANSO_TOOLS_DIR/tester"
+mv "$KANSO_TOOLS_DIR/tester" "$KANSO_TOOLS_DIR/elsewhere"
+ln -s elsewhere "$KANSO_TOOLS_DIR/tester"
+err=$(KANSO_TOOLS_OWNER=$(id -u) sh "$SCRIPT" tester 2>&1 >/dev/null) || fail "linked tools marker: $err"
+echo "$err" | grep -q "command-line tools on" && fail "a linked tools marker counts: $err"
+rm "$KANSO_TOOLS_DIR/tester"
+err=$(KANSO_TOOLS_OWNER=$(id -u) sh "$SCRIPT" tester 2>&1 >/dev/null) || fail "tools off: $err"
+echo "$err" | grep -q "command-line tools on" && fail "tools stays on after the marker went: $err"
+[ ! -e "$home/.grok" ] && [ ! -L "$home/.grok" ] || fail "tools off kept the .grok link"
+[ ! -L "$home/go" ] || fail "tools off kept the go link"
+[ ! -L "$home/.local/bin" ] || fail "tools off kept the .local/bin link"
+[ "$(cat "$WORK/data/tester/go/keep")" = keep ] || fail "tools off lost the go tree"
+[ "$(cat "$WORK/data/tester/.grok/auth.json")" = token ] || fail "tools off lost the agent data"
+find "$home" -type l -exec readlink {} \; | grep -q "^$WORK/data" && fail "a link into /data is left after tools off"
+pass "only root's tools marker counts; off removes the links and leaves the data"

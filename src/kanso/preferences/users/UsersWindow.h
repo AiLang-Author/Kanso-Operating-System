@@ -17,6 +17,7 @@
 
 class AccountItem;
 class BButton;
+class BCheckBox;
 class BListView;
 class BStringView;
 class BTextControl;
@@ -33,6 +34,7 @@ static const uint32 kMsgPassword = 'upwd';
 static const uint32 kMsgDelete = 'udel';
 static const uint32 kMsgSelect = 'usel';
 static const uint32 kMsgSetFactory = 'ufac';
+static const uint32 kMsgTools = 'utls';
 
 
 class UsersWindow : public BWindow {
@@ -59,15 +61,20 @@ private:
 			void				_OnPassword();
 			void				_OnDelete();
 			void				_OnSetFactory();
+			void				_OnTools();
+			void				_OnToolsApplied(BMessage* message);
+			void				_OnToolsCancelled();
 
 			account_mode		fMode;
 			BString				fSession;
 			bool				fHandingOff;
+			bool				fToolsQuiet;
 			std::vector<std::string> fAllNames;
 			BListView*			fList;
 			BButton*			fNewUser;
 			BButton*			fPassword;
 			BButton*			fDelete;
+			BCheckBox*			fTools;
 			BTextControl*		fFactoryPass;
 			BTextControl*		fFactoryAgain;
 			BStringView*		fStatus;

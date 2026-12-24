@@ -32,6 +32,9 @@ scripts/kanso-release-check.sh ~/kanso-br/images/kanso-live.iso
 Both must exit 0 with no PROBLEM lines. If either fails, fix the
 problem and go back to step 2.
 
+`kanso-tools on` lets programs in `.local/bin`, `.cargo`, `go`, and the
+other tool folders run outside FileTree's permissions.
+
 ## 4. Test
 
 Follow `docs/plan/TEST_IMAGES.md`:

@@ -1,0 +1,18 @@
+# Pinned 2026-12-23 from the vendor checksum file
+# https://x.ai/cli/unified/agent-host-2.0.25-linux-x86_64.sha256
+# which contains:
+# beab55874d800d0c12946f349f2508e83c64cf4773c03f377611dafcf30e6f6f  agent-host-2.0.25-linux-x86_64
+# The ELF at the URL below answered Content-Length 339821208.
+# No cpu line: level 0, the static binary runs on the Phenom II.
+# GROK_DISABLE_AUTOUPDATER keeps the jail from replacing the program.
+name kanso-cli-grok
+version 2.0.25
+architecture x86_64
+summary Grok command-line agent
+provides kanso-cli-grok = 2.0.25
+requires kanso_base >= 2026.4
+kind cli
+net yes
+fetch	usr/libexec/kanso-cli/kanso-cli-grok/grok	0755	beab55874d800d0c12946f349f2508e83c64cf4773c03f377611dafcf30e6f6f	339821208	https://x.ai/cli/unified/agent-host-2.0.25-linux-x86_64
+cli	grok	/usr/libexec/kanso-cli/kanso-cli-grok/grok	.grok
+env	GROK_DISABLE_AUTOUPDATER=1

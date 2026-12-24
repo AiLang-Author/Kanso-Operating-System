@@ -15,6 +15,7 @@ SOCKSERVER=${2:-}
 SHARECHECK=${3:-}
 ACCOUNTS=${4:-}
 DEVCMD=${5:-}
+TOOLSCMD=${6:-}
 PGDIR=""
 WORKDIR=""
 MNT=""
@@ -547,7 +548,7 @@ while True:
 PY
         GATE="kanso/accounts-test-$$"
         KANSO_SESSION_FILE=$WORKDIR/session-user KANSO_PG_HOST=127.0.0.1 KANSO_PG_PORT=$PORT \
-            KANSO_PG_DB=kanso KANSO_DEV_DIR=$WORKDIR/devdir \
+            KANSO_PG_DB=kanso KANSO_DEV_DIR=$WORKDIR/devdir KANSO_TOOLS_DIR=$WORKDIR/toolsdir \
             python3 -I "$WORKDIR/gate.py" "$GATE" "$ACCOUNTS" >"$WORKDIR/gate.log" 2>&1 &
         GATEPID=$!
         for _ in $(seq 1 50); do grep -q ready "$WORKDIR/gate.log" && break; sleep 0.1; done
@@ -576,6 +577,29 @@ PY
         echo devguest >"$WORKDIR/session-user"
         echo guestpass | dev on >/dev/null 2>&1 && fail "kanso-dev on for an account that is not the admin"
         [ ! -e "$WORKDIR/devdir/devguest" ] || fail "the guest got a marker"
+        # kanso-tools uses the same gate and the same chair check.
+        if [ -n "$TOOLSCMD" ]; then
+            echo devtester >"$WORKDIR/session-user"
+            : >"$WORKDIR/setup-ran"
+            tools() {
+                KANSO_ACCOUNTS_SOCKET=$GATE KANSO_HOME_SETUP=$WORKDIR/setup.sh \
+                    KANSO_CMDLINE=$WORKDIR/devcmdline KANSO_TOOLS_DIR=$WORKDIR/toolsdir \
+                    $T "$TOOLSCMD" "$@"
+            }
+            echo wrong | tools on >/dev/null 2>&1 && fail "kanso-tools on with a wrong password"
+            [ ! -e "$WORKDIR/toolsdir/devtester" ] || fail "a wrong password left the tools marker"
+            [ ! -s "$WORKDIR/setup-ran" ] || fail "a refused tools switch ran home setup"
+            echo devpass | tools on >"$WORKDIR/tools.out" 2>&1 || { cat "$WORKDIR/tools.out" "$WORKDIR/gate.log" >&2; fail "kanso-tools on"; }
+            [ "$(cat "$WORKDIR/toolsdir/devtester")" = on ] || fail "kanso-tools on left no marker"
+            [ "$(cat "$WORKDIR/setup-ran")" = "$me" ] || fail "kanso-tools on did not run home setup"
+            grep -q "outside FileTree" "$WORKDIR/tools.out" || fail "kanso-tools on does not say what it does"
+            echo devpass | tools off >/dev/null 2>&1 || fail "kanso-tools off"
+            [ ! -e "$WORKDIR/toolsdir/devtester" ] || fail "kanso-tools off left the marker"
+            echo devguest >"$WORKDIR/session-user"
+            echo guestpass | tools on >/dev/null 2>&1 && fail "kanso-tools on for an account that is not the admin"
+            [ ! -e "$WORKDIR/toolsdir/devguest" ] || fail "the guest got a tools marker"
+            pass "kanso-tools: the admin's password switches the marker both ways; wrong password and other accounts refused"
+        fi
         kill "$GATEPID" 2>/dev/null; wait "$GATEPID" 2>/dev/null
         pass "kanso-dev: the admin's password switches the marker both ways; wrong password and other accounts refused"
     fi

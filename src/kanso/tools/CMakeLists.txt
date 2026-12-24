@@ -29,7 +29,8 @@ endif()
 
 # JAIL-001: the jail launcher, the hostile probe, and a load_image runner.
 # The launcher and the probe use glibc only.
-add_executable(kanso-jaild kanso-jaild.cpp jail_share.cpp jail_nonet.cpp)
+add_executable(kanso-jaild kanso-jaild.cpp kanso-jaild-cli.cpp jail_share.cpp
+	jail_nonet.cpp)
 target_compile_features(kanso-jaild PRIVATE cxx_std_17)
 target_compile_options(kanso-jaild PRIVATE -Wall -Wextra)
 target_include_directories(kanso-jaild PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -68,8 +69,28 @@ target_compile_options(kanso-jailprobe PRIVATE -Wall -Wextra)
 
 # DEV MODE's switch: asks PID 1's account gate with the account's password.
 add_executable(kanso-dev kanso-dev.cpp)
+
+# The per-account switch for self-installed command-line tools.
+add_executable(kanso-tools kanso-tools.cpp)
+
+# Store command-line packages. argv[0] is the command name. The program
+# runs in jaild's CLI profile; this process only relays the terminal.
+add_executable(kpac-cli kpac-cli.cpp)
+target_compile_features(kpac-cli PRIVATE cxx_std_17)
+target_compile_options(kpac-cli PRIVATE -Wall -Wextra)
+
+if(KANSO_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
+	add_executable(kanso-cli-jail-check kanso-cli-jail-check.cpp
+		kanso-jaild-cli.cpp jail_share.cpp jail_nonet.cpp)
+	target_compile_features(kanso-cli-jail-check PRIVATE cxx_std_17)
+	target_compile_options(kanso-cli-jail-check PRIVATE -Wall -Wextra)
+	target_include_directories(kanso-cli-jail-check PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR})
+endif()
 target_compile_features(kanso-dev PRIVATE cxx_std_17)
 target_compile_options(kanso-dev PRIVATE -Wall -Wextra)
+target_compile_features(kanso-tools PRIVATE cxx_std_17)
+target_compile_options(kanso-tools PRIVATE -Wall -Wextra)
 
 add_executable(kanso-jailrun kanso-jailrun.cpp)
 target_link_libraries(kanso-jailrun PRIVATE kanso)

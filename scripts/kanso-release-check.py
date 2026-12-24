@@ -299,6 +299,25 @@ class Ext4(object):
                 out.append((name.decode("utf-8", "replace"), self.isize(child), mode == 0x8000))
         return out
 
+    def list_typed(self, path):
+        """(name, type nibble) for each child. 0x4000 dir, 0x8000 file, 0xA000 symlink."""
+        found = self.walk(path)
+        if found is None:
+            return None
+        _ino, raw = found
+        if (u16(raw, 0) & 0xF000) != 0x4000:
+            return None
+        out = []
+        for logical in self.dir_leaves(raw):
+            data = self.read_logical(raw, logical)
+            for name, ino in self.iter_dirents(data):
+                if name in (b".", b".."):
+                    continue
+                child = self.read_inode(ino)
+                mode = u16(child, 0) & 0xF000
+                out.append((name.decode("utf-8", "replace"), mode))
+        return out
+
 
 class Fat(object):
     def __init__(self, path, base):
@@ -480,6 +499,61 @@ def root_password_field(text):
     return None
 
 
+# Account state does not belong in an image. config.toml is a common
+# name and is not on this list.
+_CRED_DIRS = (".grok", ".claude")
+_CRED_FILES = (".credentials.json", "auth.json")
+_CRED_DEPTH = 32
+
+
+def credential_problems(ext):
+    problems = []
+
+    def visit(path, depth):
+        entries = ext.list_typed(path)
+        if entries is None:
+            if path == "/":
+                problems.append("cannot list / for account folders")
+            return
+        for name, mode in entries:
+            shown = (path.rstrip("/") + "/" + name) if path != "/" else "/" + name
+            if name in _CRED_DIRS and mode in (0x4000, 0xA000):
+                problems.append("%s is an account folder" % shown)
+            if name in _CRED_FILES and mode == 0x8000:
+                problems.append("%s is an account credential" % shown)
+            if mode != 0x4000:
+                continue
+            if depth >= _CRED_DEPTH:
+                problems.append("credential walk stopped at %s" % shown)
+            else:
+                visit(shown, depth + 1)
+
+    visit("/", 0)
+    return problems
+
+
+def squash_credential_problems(listing):
+    """listing is unsquashfs -ll text. A symlink named .grok or .claude counts."""
+    problems = []
+    if listing is None:
+        return ["unsquashfs did not list the live root"]
+    for line in listing.splitlines():
+        if "squashfs-root" not in line:
+            continue
+        path = line.split("squashfs-root", 1)[1]
+        path = path.split(" -> ", 1)[0].strip()
+        if not path.startswith("/"):
+            continue
+        base = path.rsplit("/", 1)[-1]
+        kind = line[:1]
+        shown = path
+        if base in _CRED_DIRS and kind in ("d", "l"):
+            problems.append("%s is an account folder" % shown)
+        if base in _CRED_FILES and kind == "-":
+            problems.append("%s is an account credential" % shown)
+    return problems
+
+
 def collect_root_problems(kind_text, shadow_text, auth_text, dropbear, expect_kind, landed):
     """dropbear is a list of (name, size, is_regular) or None if the dir is missing."""
     problems = []
@@ -517,7 +591,10 @@ def check_ext4(path, base, expect_kind, landed):
         kind_s = None if kind is None else kind.decode("utf-8", "replace")
         shadow_s = None if shadow is None else shadow.decode("utf-8", "replace")
         auth_s = None if auth is None else auth.decode("utf-8", "replace")
-        return collect_root_problems(kind_s, shadow_s, auth_s, listed, expect_kind, landed)
+        problems, warnings = collect_root_problems(
+            kind_s, shadow_s, auth_s, listed, expect_kind, landed)
+        problems.extend(credential_problems(ext))
+        return problems, warnings
     finally:
         ext.close()
 
@@ -555,7 +632,7 @@ def check_squashfs(path, expect_kind, landed):
             out.append((base, size, parts[0].startswith("-")))
         return out
 
-    return collect_root_problems(
+    problems, warnings = collect_root_problems(
         cat("/etc/kanso/image-kind"),
         cat("/etc/shadow"),
         cat("/root/.ssh/authorized_keys"),
@@ -563,6 +640,12 @@ def check_squashfs(path, expect_kind, landed):
         expect_kind,
         landed,
     )
+    listed = subprocess.run(
+        ["unsquashfs", "-ll", path],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    text = listed.stdout.decode("utf-8", "replace") if listed.returncode == 0 else None
+    problems.extend(squash_credential_problems(text))
+    return problems, warnings
 
 
 def boot_names(path):
@@ -954,6 +1037,24 @@ def self_test():
         expect(any("host key" in p for p in problems), "Dropbear host key is refused")
         expect(warnings == [], "a $5$ password is not a warning")
 
+        secret = os.path.join(tmp, "secret.ext4")
+        make_ext4(secret, "^64bit", "usb", "!", "", None)
+        auth_file = os.path.join(tmp, "auth.json")
+        _write(auth_file, "{}\n")
+        _debugfs(secret, [
+            "mkdir /.claude",
+            "symlink /.grok /etc",
+            "write %s /auth.json" % auth_file,
+        ])
+        with open(secret, "rb") as fh:
+            secret_blob = fh.read()
+        simg = os.path.join(tmp, "secret.img")
+        gpt_image(simg, [(EFI_GUID, fat_blob), (LINUX_GUID, secret_blob)])
+        problems, _warnings = check_image(simg, landed=False)
+        expect(any("/.claude" in p for p in problems), ".claude folder is refused")
+        expect(any("/.grok" in p for p in problems), ".grok symlink is refused")
+        expect(any("auth.json" in p for p in problems), "auth.json is refused")
+
         empty = os.path.join(tmp, "empty.ext4")
         make_ext4(empty, "^64bit", "usb", "", "", None)
         with open(empty, "rb") as fh:
@@ -990,6 +1091,16 @@ def self_test():
         _run(["mksquashfs", sqdir, sq2, "-comp", "gzip", "-noappend", "-no-progress"])
         problems, _warnings = check_squashfs(sq2, "live", False)
         expect(any("host key" in p for p in problems), "squashfs host key is refused")
+
+        os.makedirs(os.path.join(sqdir, ".claude"))
+        _write(os.path.join(sqdir, "home-auth.json"), "{}\n")
+        # auth.json has to be a regular file; the name is the whole point.
+        os.rename(os.path.join(sqdir, "home-auth.json"), os.path.join(sqdir, "auth.json"))
+        sq3 = os.path.join(tmp, "secret.squashfs")
+        _run(["mksquashfs", sqdir, sq3, "-comp", "gzip", "-noappend", "-no-progress"])
+        problems, _warnings = check_squashfs(sq3, "live", False)
+        expect(any(".claude" in p for p in problems), "squashfs .claude folder is refused")
+        expect(any("auth.json" in p for p in problems), "squashfs auth.json is refused")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
