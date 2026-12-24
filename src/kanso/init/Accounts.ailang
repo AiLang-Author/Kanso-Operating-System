@@ -11,13 +11,14 @@
 //   setup \n admin-name \n password
 //   dev \n on|off \n password
 //   clock \n seconds-since-1970
+//   zone \n tzdata-name
 //
 // status prints: ok, session name, 1 when that session is the chair, 1 when
 // setup is finished. list prints one "name 0" or "name 1" line per account.
 // dev switches DEV MODE for the session account (kanso-home-setup.sh):
 // the chair only, with its own password, every time.
-// clock sets the system and hardware clocks (ClockSet.ailang): the chair
-// only.
+// clock sets the system and hardware clocks, zone the system time zone
+// (ClockSet.ailang): the chair only.
 // own runs on the {session}_user connection. The other commands run on the
 // system role and require the session to be the chair before they start.
 // Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
@@ -309,6 +310,25 @@ Function.Acct_Clock {
     }
 }
 
+Function.Acct_Zone {
+    Input: conn: Integer
+    Input: name: Address
+    Body: {
+        chair = Acct_Chair(conn)
+        IfCondition EqualTo(chair, 0) ThenBlock: {
+            Acct_No()
+            ReturnValue(0)
+        }
+        set = Clk_SetZone(name)
+        IfCondition EqualTo(set, 1) ThenBlock: {
+            PrintMessage("ok\n")
+            ReturnValue(1)
+        }
+        Acct_No()
+        ReturnValue(0)
+    }
+}
+
 Function.Acct_Lower {
     Input: conn: Integer
     Input: name: Address
@@ -531,8 +551,11 @@ Function.Acct_Run {
         IfCondition EqualTo(is_tools, 1) ThenBlock: { Acct_Tools(conn, a, b) }
         is_clock = Rk_StrEq(cmd, "clock")
         IfCondition EqualTo(is_clock, 1) ThenBlock: { Acct_Clock(conn, a) }
+        is_zone = Rk_StrEq(cmd, "zone")
+        IfCondition EqualTo(is_zone, 1) ThenBlock: { Acct_Zone(conn, a) }
         known = BitwiseOr(is_status, BitwiseOr(is_list, BitwiseOr(is_add, BitwiseOr(is_remove, BitwiseOr(is_lower, BitwiseOr(is_setup, BitwiseOr(is_dev, is_tools)))))))
         known = BitwiseOr(known, is_clock)
+        known = BitwiseOr(known, is_zone)
         IfCondition EqualTo(known, 0) ThenBlock: { Acct_No() }
         PG_Disconnect(conn)
         ReturnValue(0)

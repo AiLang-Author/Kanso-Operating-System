@@ -22,5 +22,9 @@
 // B_ERROR: PID 1 is not listening.
 status_t	set_clock_through_gate(time_t seconds);
 
+// Sets the system time zone (/etc/localtime) to a tzdata name such as
+// "Europe/Paris". Same rules and results as set_clock_through_gate().
+status_t	set_zone_through_gate(const char* zoneID);
+
 
 #endif	// CLOCK_GATE_H

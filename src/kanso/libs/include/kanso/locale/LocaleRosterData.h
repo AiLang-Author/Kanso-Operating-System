@@ -16,6 +16,7 @@
 #include <Locker.h>
 #include <Message.h>
 #include <Resources.h>
+#include <String.h>
 #include <TimeZone.h>
 
 
@@ -75,6 +76,7 @@ private:
 			status_t			_SetDefaultFormattingConventions(
 									const BFormattingConventions& conventions);
 			status_t			_SetDefaultTimeZone(const BTimeZone& zone);
+			BString				_SystemTimeZoneID() const;
 			status_t			_SetPreferredLanguages(const BMessage* msg);
 			void				_SetFilesystemTranslationPreferred(
 									bool preferred);

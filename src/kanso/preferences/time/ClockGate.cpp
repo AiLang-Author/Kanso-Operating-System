@@ -19,8 +19,9 @@
 static const char kGateName[] = "kanso/init/accounts";
 
 
-status_t
-set_clock_through_gate(time_t seconds)
+// Sends one request to the account helper and reads its answer.
+static status_t
+call_gate(const char* request)
 {
 	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (fd < 0)
@@ -40,11 +41,8 @@ set_clock_through_gate(time_t seconds)
 	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
 	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof(wait));
 
-	char request[48];
-	int size = snprintf(request, sizeof(request), "clock\n%lld\n",
-		(long long)seconds);
 	const char* data = request;
-	size_t left = (size_t)size;
+	size_t left = strlen(request);
 	while (left > 0) {
 		ssize_t wrote = send(fd, data, left, MSG_NOSIGNAL);
 		if (wrote < 0) {
@@ -75,4 +73,24 @@ set_clock_through_gate(time_t seconds)
 	if (strncmp(reply, "ok\n", 3) == 0)
 		return B_OK;
 	return B_PERMISSION_DENIED;
+}
+
+
+status_t
+set_clock_through_gate(time_t seconds)
+{
+	char request[48];
+	snprintf(request, sizeof(request), "clock\n%lld\n", (long long)seconds);
+	return call_gate(request);
+}
+
+
+status_t
+set_zone_through_gate(const char* zoneID)
+{
+	if (zoneID == NULL || strlen(zoneID) == 0 || strlen(zoneID) > 64)
+		return B_BAD_VALUE;
+	char request[80];
+	snprintf(request, sizeof(request), "zone\n%s\n", zoneID);
+	return call_gate(request);
 }

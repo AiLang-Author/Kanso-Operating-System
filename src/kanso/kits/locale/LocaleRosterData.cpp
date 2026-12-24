@@ -28,6 +28,9 @@
 #include <PathFinder.h>
 #include <Roster.h>
 #include <String.h>
+
+#include <stdio.h>
+#include <string.h>
 #include <StringList.h>
 #include <TimeZone.h>
 
@@ -502,16 +505,36 @@ LocaleRosterData::_LoadTimeSettings()
 		if (settings.FindString(kTimezoneField, &timeZoneID) == B_OK)
 			_SetDefaultTimeZone(BTimeZone(timeZoneID.String()));
 		else
-			_SetDefaultTimeZone(BTimeZone(BTimeZone::kNameOfGmtZone));
+			_SetDefaultTimeZone(BTimeZone(_SystemTimeZoneID().String()));
 
 		return B_OK;
 	}
 
-	// Something went wrong (no settings file or invalid BMessage), so we
-	// set everything to default values
-	_SetDefaultTimeZone(BTimeZone(BTimeZone::kNameOfGmtZone));
+	// The account has no zone of its own: use the system zone.
+	_SetDefaultTimeZone(BTimeZone(_SystemTimeZoneID().String()));
 
 	return status;
+}
+
+
+// The system zone is the tzdata name in /etc/timezone, the file the Time
+// window's admin request writes next to /etc/localtime. GMT when it is
+// missing.
+BString
+LocaleRosterData::_SystemTimeZoneID() const
+{
+	BString zone(BTimeZone::kNameOfGmtZone);
+	FILE* file = fopen("/etc/timezone", "r");
+	if (file == NULL)
+		return zone;
+	char line[128];
+	if (fgets(line, sizeof(line), file) != NULL) {
+		line[strcspn(line, "\r\n")] = '\0';
+		if (line[0] != '\0')
+			zone = line;
+	}
+	fclose(file);
+	return zone;
 }
 
 

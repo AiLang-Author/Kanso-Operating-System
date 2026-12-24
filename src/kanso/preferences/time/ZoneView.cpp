@@ -15,6 +15,7 @@
 
 #include <unicode/uversion.h>
 #include "ZoneView.h"
+#include "ClockGate.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -523,10 +524,11 @@ TimeZoneView::_UpdateCurrent()
 void
 TimeZoneView::_SetSystemTimeZone()
 {
-	// The zone is the signed-in account's own setting: the locale roster
-	// saves it in the account's "Time settings" and tells running apps.
-	// The Linux kernel keeps no zone that programs read, so there is
-	// nothing to set there.
+	// The admin sets the system zone (/etc/localtime, read by glibc and
+	// ICU) through PID 1's account helper. Every account also keeps the
+	// zone in its own "Time settings"; the locale roster saves it there
+	// and tells running apps. An account that is not the admin changes
+	// only its own setting.
 	int32 selection = fZoneList->CurrentSelection();
 	if (selection < 0)
 		return;
@@ -535,6 +537,8 @@ TimeZoneView::_SetSystemTimeZone()
 		= static_cast<TimeZoneListItem*>(fZoneList->ItemAt(selection));
 	if (item == NULL || !item->HasTimeZone())
 		return;
+
+	set_zone_through_gate(item->TimeZone().ID().String());
 
 	if (MutableLocaleRoster::Default()->SetDefaultTimeZone(item->TimeZone())
 			!= B_OK)

@@ -1,13 +1,15 @@
 // ClockSet.ailang
-// The clock command of the account helper. The Time window sends the new
+// The clock and zone commands of the account helper. The Time window sends the new
 // time as seconds since 1970 (UTC). The helper runs as root, so it sets
 // CLOCK_REALTIME and writes the same instant to /dev/rtc0 in UTC, the
-// way Linux keeps the hardware clock.
+// way Linux keeps the hardware clock. The zone command points
+// /etc/localtime at a tzdata file.
 // Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
 
 LibraryImport.Arena
 
 Import.Syscalls
+Import.Util
 
 // 1 when s is 1 to 11 decimal digits and nothing else.
 Function.Clk_Digits {
@@ -137,6 +139,85 @@ Function.Clk_Set {
         rc = Clk_SetSystem(sec)
         IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(0) }
         Clk_SetRtc(sec)
+        ReturnValue(1)
+    }
+}
+
+// 1 when s is a tzdata name: 1 to 64 characters of letters, digits, '/',
+// '_', '+' and '-', starting with a letter. No dot, so no "..".
+Function.Clk_ZoneName {
+    Input: s: Address
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(s, 0) ThenBlock: { ReturnValue(0) }
+        n = StringLength(s)
+        IfCondition LessThan(n, 1) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterThan(n, 64) ThenBlock: { ReturnValue(0) }
+        first = RDMEM_8(s, 0)
+        upper = BitwiseAnd(first, 223)
+        IfCondition LessThan(upper, 65) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterThan(upper, 90) ThenBlock: { ReturnValue(0) }
+        i = 0
+        WhileLoop LessThan(i, n) {
+            c = RDMEM_8(s, i)
+            good = 0
+            IfCondition And(GreaterEqual(c, 48), LessEqual(c, 57)) ThenBlock: { good = 1 }
+            IfCondition And(GreaterEqual(c, 65), LessEqual(c, 90)) ThenBlock: { good = 1 }
+            IfCondition And(GreaterEqual(c, 97), LessEqual(c, 122)) ThenBlock: { good = 1 }
+            IfCondition EqualTo(c, 47) ThenBlock: { good = 1 }
+            IfCondition EqualTo(c, 95) ThenBlock: { good = 1 }
+            IfCondition EqualTo(c, 43) ThenBlock: { good = 1 }
+            IfCondition EqualTo(c, 45) ThenBlock: { good = 1 }
+            IfCondition EqualTo(good, 0) ThenBlock: { ReturnValue(0) }
+            i = Add(i, 1)
+        }
+        ReturnValue(1)
+    }
+}
+
+// 1 when path is a regular file. struct stat: st_mode is 32 bits at 24.
+Function.Clk_IsFile {
+    Input: path: Address
+    Output: Integer
+    Body: {
+        st = Allocate(144)
+        MemorySet(st, 0, 144)
+        rc = SystemCall(RkSys.SYS_STAT, path, st, 0)
+        mode = RDMEM_32(st, 24)
+        Deallocate(st, 144)
+        IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(0) }
+        kind = BitwiseAnd(mode, 61440)
+        // S_IFREG
+        IfCondition EqualTo(kind, 32768) ThenBlock: { ReturnValue(1) }
+        ReturnValue(0)
+    }
+}
+
+// Point /etc/localtime at the zone and write /etc/timezone, the files
+// glibc and ICU read for the system zone. The link is replaced with a
+// rename, so a reader sees the old zone or the new one.
+Function.Clk_SetZone {
+    Input: name: Address
+    Output: Integer
+    Body: {
+        ok = Clk_ZoneName(name)
+        IfCondition EqualTo(ok, 0) ThenBlock: { ReturnValue(0) }
+        file = StringConcat("/usr/share/zoneinfo/", name)
+        there = Clk_IsFile(file)
+        IfCondition EqualTo(there, 0) ThenBlock: { ReturnValue(0) }
+        target = StringConcat("../usr/share/zoneinfo/", name)
+        fresh = "/etc/localtime.kanso-new"
+        SystemCall(RkSys.SYS_UNLINK, fresh, 0, 0)
+        rc = SystemCall(RkSys.SYS_SYMLINK, target, fresh, 0)
+        IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(0) }
+        // rename(2)
+        rc = SystemCall(82, fresh, "/etc/localtime", 0)
+        IfCondition LessThan(rc, 0) ThenBlock: {
+            SystemCall(RkSys.SYS_UNLINK, fresh, 0, 0)
+            ReturnValue(0)
+        }
+        line = StringConcat(name, "\n")
+        Rk_WriteFile("/etc/timezone", line)
         ReturnValue(1)
     }
 }
