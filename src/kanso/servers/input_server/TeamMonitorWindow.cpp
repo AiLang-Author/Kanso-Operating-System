@@ -419,6 +419,11 @@ TeamMonitorWindow::TeamMonitorWindow()
 			B_ANY_SOURCE, B_LOCALE_CHANGED, filter_locale_changed));
 		be_app->Unlock();
 	}
+
+	// The window stays hidden while its message loop runs. Callers post
+	// kMsgCtrlAltDelPressed or a crash check, and those messages wait in
+	// the queue until the loop runs. _ShowNow() shows the window.
+	Run();
 }
 
 
