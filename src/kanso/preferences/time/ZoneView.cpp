@@ -253,9 +253,6 @@ TimeZoneView::_InitView()
 				.Add(fCurrent)
 				.Add(fPreview)
 			.End()
-			.Add(new BStringView("zoneReadOnly", B_TRANSLATE(
-				"Changing the time zone needs a privileged helper, which is "
-				"not installed.")))
 			.Add(fSetZone)
 		.End()
 		.SetInsets(B_USE_WINDOW_SPACING, B_USE_WINDOW_SPACING,
@@ -507,7 +504,7 @@ TimeZoneView::_UpdatePreview()
 	fPreview->SetText(item->Text());
 	fPreview->SetTime(timeString.String());
 
-	fSetZone->SetEnabled(false);
+	fSetZone->SetEnabled(strcmp(fCurrent->Text(), item->Text()) != 0);
 }
 
 
@@ -526,8 +523,27 @@ TimeZoneView::_UpdateCurrent()
 void
 TimeZoneView::_SetSystemTimeZone()
 {
-	// No privileged helper is installed. Leave the locale roster and the
-	// kernel timezone alone, and do not mark another zone as current.
+	// The zone is the signed-in account's own setting: the locale roster
+	// saves it in the account's "Time settings" and tells running apps.
+	// The Linux kernel keeps no zone that programs read, so there is
+	// nothing to set there.
+	int32 selection = fZoneList->CurrentSelection();
+	if (selection < 0)
+		return;
+
+	TimeZoneListItem* item
+		= static_cast<TimeZoneListItem*>(fZoneList->ItemAt(selection));
+	if (item == NULL || !item->HasTimeZone())
+		return;
+
+	if (MutableLocaleRoster::Default()->SetDefaultTimeZone(item->TimeZone())
+			!= B_OK)
+		return;
+
+	fCurrentZoneItem = item;
+	fSetZone->SetEnabled(false);
+	fLastUpdateMinute = -1;
+		// update the clocks at once
 }
 
 
