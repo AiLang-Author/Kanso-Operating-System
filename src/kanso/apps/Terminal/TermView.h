@@ -8,6 +8,7 @@
 
 #include <vterm.h>
 
+class BBitmap;
 class BMessageRunner;
 class BScrollBar;
 
@@ -39,6 +40,7 @@ public:
 
 			void				Copy();
 			void				Paste();
+			void				PasteImage();
 			void				SelectAll();
 			void				Clear();
 			bool				Find(const char* query, bool forward);
@@ -63,13 +65,14 @@ private:
 			};
 
 			CellStyle			_StyleOf(const VTermScreenCell* cell, int abs,
-									int col, bool cursorHere) const;
+									int col, bool cursorHere,
+									bool markSelection) const;
 	static	bool				_SameStyle(const CellStyle& a, const CellStyle& b);
 			void				_DrawRow(int row, int col0, int col1,
 									VTermPos cursor);
-			void				_DrawRun(int row, int col, int cols,
+			void				_DrawRun(BView* view, int row, int col, int cols,
 									const CellStyle& style, const char* text,
-									bool blank);
+									bool blank, uint16* face) const;
 			void				_DrawCursorMark(int row, int col);
 			void				_DrawMargins(BRect updateRect);
 			void				_InvalidateCursor();
@@ -92,6 +95,21 @@ private:
 			void				_SelectLine(int abs);
 			bool				_Selected(int abs, int col) const;
 			void				_CopySelection();
+			void				_SelectionBounds(int* abs1, int* col1, int* abs2,
+									int* col2) const;
+			void				_ShowContextMenu(BPoint where);
+			void				_ClipboardKinds(bool* hasText, bool* hasImage) const;
+			bool				_ClipboardText(BString* text) const;
+			void				_CommitText(const BString& text);
+			void				_PasteText(const BString& text);
+			bool				_PasteClipboardImage();
+			BBitmap*			_SelectionBitmap() const;
+			void				_PaintSelection(BView* view, int abs1, int col1,
+									int abs2, int col2, int lines) const;
+			void				_Drop(BMessage* message);
+			int					_SelectionSet(VTermSelectionMask mask,
+									VTermStringFragment frag);
+			int					_SelectionQuery(VTermSelectionMask mask);
 			VTermModifier		_Modifier(int32 mods) const;
 			void				_PostTitle();
 			void				_Damage(VTermRect rect);
@@ -114,6 +132,10 @@ private:
 	static	int					_PopLineThunk(int cols, VTermScreenCell* cells,
 									void* user);
 	static	int					_ClearThunk(void* user);
+	static	int					_SelectionSetThunk(VTermSelectionMask mask,
+									VTermStringFragment frag, void* user);
+	static	int					_SelectionQueryThunk(VTermSelectionMask mask,
+									void* user);
 
 private:
 			VTerm*				fTerm;
@@ -151,6 +173,17 @@ private:
 			int					fSelCol1;
 			int					fSelAbs2;
 			int					fSelCol2;
+			// Set for a local select gesture. Mouse-up copies only then,
+			// so a right-click menu does not replace the clipboard.
+			bool				fCopyOnUp;
+			// Mouse button the program was told is down. 0 when the
+			// gesture belongs to this view.
+			int					fAppButton;
+			BString				fOscClip;
+			bool				fOscOverflow;
+			// libvterm decodes OSC 52 into this. It is a scratch buffer,
+			// not the clipboard itself.
+			char				fSelectionBuf[4096];
 
 			static const int	kScrollbackLimit = 10000;
 			static constexpr float	kMinFont = 8.0f;

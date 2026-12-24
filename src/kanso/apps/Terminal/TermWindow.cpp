@@ -182,6 +182,7 @@ TermWindow::_BuildMenu()
 		B_CONTROL_KEY | B_SHIFT_KEY));
 	edit->AddItem(new BMenuItem("Paste", new BMessage(kMsgPaste), 'V',
 		B_CONTROL_KEY | B_SHIFT_KEY));
+	edit->AddItem(new BMenuItem("Paste image", new BMessage(kMsgPasteImage)));
 	edit->AddItem(new BMenuItem("Select all", new BMessage(kMsgSelectAll), 'A',
 		B_CONTROL_KEY | B_SHIFT_KEY));
 	edit->AddSeparatorItem();
@@ -380,6 +381,10 @@ TermWindow::MessageReceived(BMessage* message)
 		case kMsgPaste:
 			if (_ActiveTerm() != NULL)
 				_ActiveTerm()->Paste();
+			break;
+		case kMsgPasteImage:
+			if (_ActiveTerm() != NULL)
+				_ActiveTerm()->PasteImage();
 			break;
 		case kMsgSelectAll:
 			if (_ActiveTerm() != NULL)

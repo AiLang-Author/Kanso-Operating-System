@@ -3,12 +3,19 @@
 #include "TermMessages.h"
 
 #include <Beep.h>
+#include <Bitmap.h>
 #include <Clipboard.h>
+#include <Entry.h>
+#include <MenuItem.h>
 #include <MessageRunner.h>
+#include <Path.h>
+#include <PopUpMenu.h>
 #include <ScrollBar.h>
 #include <Window.h>
 
 #include <algorithm>
+#include <stdint.h>
+#include <vector>
 
 #include <ctype.h>
 #include <errno.h>
@@ -104,6 +111,298 @@ IsWord(uint32_t cp)
 }
 
 
+// A program may copy a screen of text through OSC 52. Larger than this is
+// refused so one sequence cannot fill memory.
+static const int kOscLimit = 1 << 20;
+// Select all still copies every word. The picture is only the first lines,
+// so a long scrollback does not become a huge bitmap.
+static const int kMaxClipLines = 200;
+static const int64 kMaxClipPixels = 8 * 1024 * 1024;
+
+
+static BString
+ShellQuote(const char* path)
+{
+	if (path == NULL || path[0] == '\0')
+		return BString();
+	bool safe = true;
+	for (const unsigned char* scan = (const unsigned char*)path; *scan != 0; scan++) {
+		unsigned char c = *scan;
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+			|| (c >= '0' && c <= '9') || c == '/' || c == '.'
+			|| c == '_' || c == '-' || c == '+' || c == '@')
+			continue;
+		safe = false;
+		break;
+	}
+	if (safe)
+		return BString(path);
+	BString out("'");
+	for (const char* scan = path; *scan != 0; scan++) {
+		if (*scan == '\n' || *scan == '\r')
+			out.Append("_", 1);
+		else if (*scan == '\'')
+			out.Append("'\\''", 4);
+		else
+			out.Append(scan, 1);
+	}
+	out.Append("'", 1);
+	return out;
+}
+
+
+static uint32_t
+Crc32(const uint8_t* data, size_t length)
+{
+	uint32_t crc = 0xFFFFFFFF;
+	for (size_t i = 0; i < length; i++) {
+		crc ^= data[i];
+		for (int bit = 0; bit < 8; bit++) {
+			uint32_t mask = -(crc & 1u);
+			crc = (crc >> 1) ^ (0xEDB88320u & mask);
+		}
+	}
+	return ~crc;
+}
+
+
+static uint32_t
+Adler32(const uint8_t* data, size_t length)
+{
+	uint32_t a = 1;
+	uint32_t b = 0;
+	for (size_t i = 0; i < length; i++) {
+		a = (a + data[i]) % 65521;
+		b = (b + a) % 65521;
+	}
+	return (b << 16) | a;
+}
+
+
+static void
+AppendU32(std::vector<uint8_t>* out, uint32_t value)
+{
+	out->push_back((uint8_t)(value >> 24));
+	out->push_back((uint8_t)(value >> 16));
+	out->push_back((uint8_t)(value >> 8));
+	out->push_back((uint8_t)value);
+}
+
+
+static void
+AppendChunk(std::vector<uint8_t>* out, const char* type, const uint8_t* data,
+	size_t length)
+{
+	AppendU32(out, (uint32_t)length);
+	size_t start = out->size();
+	out->push_back((uint8_t)type[0]);
+	out->push_back((uint8_t)type[1]);
+	out->push_back((uint8_t)type[2]);
+	out->push_back((uint8_t)type[3]);
+	if (length > 0)
+		out->insert(out->end(), data, data + length);
+	AppendU32(out, Crc32(out->data() + start, 4 + length));
+}
+
+
+// Stored-block zlib, so a pasted picture does not need libpng. The file is
+// larger than a compressed PNG and every reader still opens it.
+static void
+AppendStoredZlib(std::vector<uint8_t>* out, const uint8_t* data, size_t length)
+{
+	out->push_back(0x78);
+	out->push_back(0x01);
+	size_t offset = 0;
+	do {
+		size_t chunk = length - offset;
+		if (chunk > 65535)
+			chunk = 65535;
+		bool last = offset + chunk == length;
+		out->push_back(last ? 0x01 : 0x00);
+		out->push_back((uint8_t)(chunk & 0xFF));
+		out->push_back((uint8_t)((chunk >> 8) & 0xFF));
+		uint16_t complement = (uint16_t)~(uint16_t)chunk;
+		out->push_back((uint8_t)(complement & 0xFF));
+		out->push_back((uint8_t)((complement >> 8) & 0xFF));
+		if (chunk > 0)
+			out->insert(out->end(), data + offset, data + offset + chunk);
+		offset += chunk;
+	} while (offset < length);
+	uint32_t sum = Adler32(data, length);
+	out->push_back((uint8_t)(sum >> 24));
+	out->push_back((uint8_t)(sum >> 16));
+	out->push_back((uint8_t)(sum >> 8));
+	out->push_back((uint8_t)sum);
+}
+
+
+static bool
+EncodePng(const BBitmap* bitmap, std::vector<uint8_t>* png)
+{
+	if (bitmap == NULL || bitmap->Bits() == NULL)
+		return false;
+	color_space space = bitmap->ColorSpace();
+	if (space != B_RGB32 && space != B_RGBA32)
+		return false;
+	int width = (int)bitmap->Bounds().IntegerWidth() + 1;
+	int height = (int)bitmap->Bounds().IntegerHeight() + 1;
+	if (width < 1 || height < 1)
+		return false;
+	int32 rowBytes = bitmap->BytesPerRow();
+	if (rowBytes < width * 4)
+		return false;
+	const uint8_t* bits = (const uint8_t*)bitmap->Bits();
+	std::vector<uint8_t> raw((size_t)height * (size_t)(1 + width * 3));
+	for (int row = 0; row < height; row++) {
+		uint8_t* dest = raw.data() + (size_t)row * (size_t)(1 + width * 3);
+		dest[0] = 0;
+		const uint8_t* src = bits + (size_t)row * (size_t)rowBytes;
+		for (int col = 0; col < width; col++) {
+			dest[1 + col * 3] = src[col * 4 + 2];
+			dest[2 + col * 3] = src[col * 4 + 1];
+			dest[3 + col * 3] = src[col * 4 + 0];
+		}
+	}
+	uint8_t header[13];
+	header[0] = (uint8_t)((width >> 24) & 0xFF);
+	header[1] = (uint8_t)((width >> 16) & 0xFF);
+	header[2] = (uint8_t)((width >> 8) & 0xFF);
+	header[3] = (uint8_t)(width & 0xFF);
+	header[4] = (uint8_t)((height >> 24) & 0xFF);
+	header[5] = (uint8_t)((height >> 16) & 0xFF);
+	header[6] = (uint8_t)((height >> 8) & 0xFF);
+	header[7] = (uint8_t)(height & 0xFF);
+	header[8] = 8;
+	header[9] = 2;
+	header[10] = 0;
+	header[11] = 0;
+	header[12] = 0;
+	png->clear();
+	static const uint8_t kSignature[8] = {
+		137, 80, 78, 71, 13, 10, 26, 10
+	};
+	png->insert(png->end(), kSignature, kSignature + 8);
+	AppendChunk(png, "IHDR", header, sizeof(header));
+	std::vector<uint8_t> zlib;
+	AppendStoredZlib(&zlib, raw.data(), raw.size());
+	AppendChunk(png, "IDAT", zlib.data(), zlib.size());
+	AppendChunk(png, "IEND", NULL, 0);
+	return true;
+}
+
+
+static bool
+WriteTempFile(const uint8_t* bytes, size_t length, const char* extension,
+	BString* path)
+{
+	char name[] = "/tmp/kanso-term-XXXXXX";
+	int fd = mkstemp(name);
+	if (fd < 0)
+		return false;
+	close(fd);
+	unlink(name);
+	BString final(name);
+	final.Append(extension);
+	fd = open(final.String(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0)
+		return false;
+	size_t offset = 0;
+	while (offset < length) {
+		ssize_t wrote = write(fd, bytes + offset, length - offset);
+		if (wrote < 0) {
+			if (errno == EINTR)
+				continue;
+			close(fd);
+			unlink(final.String());
+			return false;
+		}
+		offset += (size_t)wrote;
+	}
+	if (close(fd) != 0) {
+		unlink(final.String());
+		return false;
+	}
+	*path = final;
+	return true;
+}
+
+
+static bool
+ClipHasImage(const BMessage* clip)
+{
+	if (clip == NULL)
+		return false;
+	const char* names[] = {
+		"image/bitmap",
+		"image/x-be-bitmap",
+		"image/x-vnd.Be-bitmap",
+		NULL
+	};
+	for (int i = 0; names[i] != NULL; i++) {
+		if (clip->HasMessage(names[i]))
+			return true;
+		const void* data = NULL;
+		ssize_t size = 0;
+		if (clip->FindData(names[i], B_MESSAGE_TYPE, &data, &size) == B_OK
+			&& size > 0)
+			return true;
+	}
+	const void* png = NULL;
+	ssize_t pngSize = 0;
+	if (clip->FindData("image/png", B_MIME_TYPE, &png, &pngSize) == B_OK
+		&& pngSize > 0)
+		return true;
+	return false;
+}
+
+
+static BBitmap*
+BitmapFromMessage(BMessage* archived)
+{
+	if (archived == NULL)
+		return NULL;
+	BBitmap* bitmap = new BBitmap(archived);
+	if (bitmap->InitCheck() == B_OK && bitmap->Bits() != NULL)
+		return bitmap;
+	delete bitmap;
+	return NULL;
+}
+
+
+static BBitmap*
+BitmapFromClip(const BMessage* clip)
+{
+	if (clip == NULL)
+		return NULL;
+	const char* names[] = {
+		"image/bitmap",
+		"image/x-be-bitmap",
+		"image/x-vnd.Be-bitmap",
+		NULL
+	};
+	for (int i = 0; names[i] != NULL; i++) {
+		BMessage archived;
+		if (clip->FindMessage(names[i], &archived) == B_OK) {
+			BBitmap* bitmap = BitmapFromMessage(&archived);
+			if (bitmap != NULL)
+				return bitmap;
+		}
+		const void* data = NULL;
+		ssize_t size = 0;
+		if (clip->FindData(names[i], B_MESSAGE_TYPE, &data, &size) != B_OK
+			|| data == NULL || size <= 0)
+			continue;
+		BMessage flat;
+		if (flat.Unflatten(data, (size_t)size) != B_OK)
+			continue;
+		BBitmap* bitmap = BitmapFromMessage(&flat);
+		if (bitmap != NULL)
+			return bitmap;
+	}
+	return NULL;
+}
+
+
 static rgb_color
 MakeRgb(uint8 red, uint8 green, uint8 blue)
 {
@@ -149,7 +448,10 @@ TermView::TermView()
 	fSelAbs1(0),
 	fSelCol1(0),
 	fSelAbs2(0),
-	fSelCol2(0)
+	fSelCol2(0),
+	fCopyOnUp(false),
+	fAppButton(0),
+	fOscOverflow(false)
 {
 	VTERM_CHECK_VERSION;
 	// Draw() paints every pixel itself. A view colour would make app_server
@@ -187,6 +489,13 @@ TermView::TermView()
 	vterm_color_rgb(&fg, fFg.red, fFg.green, fFg.blue);
 	vterm_color_rgb(&bg, fBg.red, fBg.green, fBg.blue);
 	vterm_screen_set_default_colors(fScreen, &fg, &bg);
+
+	static const VTermSelectionCallbacks kSelectionCallbacks = {
+		&TermView::_SelectionSetThunk,
+		&TermView::_SelectionQueryThunk
+	};
+	vterm_state_set_selection_callbacks(vterm_obtain_state(fTerm),
+		&kSelectionCallbacks, this, fSelectionBuf, sizeof(fSelectionBuf));
 }
 
 
@@ -768,7 +1077,7 @@ TermView::Draw(BRect updateRect)
 
 TermView::CellStyle
 TermView::_StyleOf(const VTermScreenCell* cell, int abs, int col,
-	bool cursorHere) const
+	bool cursorHere, bool markSelection) const
 {
 	CellStyle style;
 	style.fg = cell != NULL ? CellRgb(fScreen, cell->fg, fFg) : fFg;
@@ -787,7 +1096,7 @@ TermView::_StyleOf(const VTermScreenCell* cell, int abs, int col,
 		style.conceal = cell->attrs.conceal;
 	}
 	bool swap = cell != NULL && cell->attrs.reverse;
-	if (_Selected(abs, col))
+	if (markSelection && _Selected(abs, col))
 		swap = !swap;
 	if (cursorHere && fCursorShape == VTERM_PROP_CURSORSHAPE_BLOCK)
 		swap = !swap;
@@ -843,11 +1152,12 @@ TermView::_DrawRow(int row, int col0, int col1, VTermPos cursor)
 		CellStyle style;
 		if (!end) {
 			style = _StyleOf(have ? &cell : NULL, abs, col,
-				cursorRow && col == cursor.col);
+				cursorRow && col == cursor.col, true);
 		}
 
 		if (runStart >= 0 && (!simple || !_SameStyle(style, runStyle))) {
-			_DrawRun(row, runStart, run.Length(), runStyle, run.String(), runBlank);
+			_DrawRun(this, row, runStart, run.Length(), runStyle, run.String(),
+				runBlank, &fDrawFace);
 			runStart = -1;
 		}
 		if (end)
@@ -856,7 +1166,8 @@ TermView::_DrawRow(int row, int col0, int col1, VTermPos cursor)
 			BString text;
 			for (int i = 0; i < VTERM_MAX_CHARS_PER_CELL && cell.chars[i] != 0; i++)
 				AppendCodepoint(&text, cell.chars[i]);
-			_DrawRun(row, col, width, style, text.String(), text.Length() == 0);
+			_DrawRun(this, row, col, width, style, text.String(),
+				text.Length() == 0, &fDrawFace);
 			col += width;
 			continue;
 		}
@@ -879,34 +1190,34 @@ TermView::_DrawRow(int row, int col0, int col1, VTermPos cursor)
 
 
 void
-TermView::_DrawRun(int row, int col, int cols, const CellStyle& style,
-	const char* text, bool blank)
+TermView::_DrawRun(BView* view, int row, int col, int cols, const CellStyle& style,
+	const char* text, bool blank, uint16* face) const
 {
 	float x = col * fCellWidth;
 	float y = row * fCellHeight;
 	float right = x + cols * fCellWidth - 1;
-	SetLowColor(style.bg);
-	FillRect(BRect(x, y, right, y + fCellHeight - 1), B_SOLID_LOW);
-	SetHighColor(style.fg);
+	view->SetLowColor(style.bg);
+	view->FillRect(BRect(x, y, right, y + fCellHeight - 1), B_SOLID_LOW);
+	view->SetHighColor(style.fg);
 	if (!blank && !style.conceal) {
-		if (style.face != fDrawFace) {
+		if (style.face != *face) {
 			BFont font;
 			font.SetFace(style.face);
-			SetFont(&font, B_FONT_FACE);
-			fDrawFace = style.face;
+			view->SetFont(&font, B_FONT_FACE);
+			*face = style.face;
 		}
-		SetLowColor(style.bg);
-		DrawString(text, BPoint(x, y + fAscent));
+		view->SetLowColor(style.bg);
+		view->DrawString(text, BPoint(x, y + fAscent));
 	}
 	if (style.underline != 0) {
 		float base = y + fCellHeight - 2;
-		StrokeLine(BPoint(x, base), BPoint(right, base));
+		view->StrokeLine(BPoint(x, base), BPoint(right, base));
 		if (style.underline == VTERM_UNDERLINE_DOUBLE)
-			StrokeLine(BPoint(x, base - 2), BPoint(right, base - 2));
+			view->StrokeLine(BPoint(x, base - 2), BPoint(right, base - 2));
 	}
 	if (style.strike) {
 		float mid = y + fCellHeight / 2;
-		StrokeLine(BPoint(x, mid), BPoint(right, mid));
+		view->StrokeLine(BPoint(x, mid), BPoint(right, mid));
 	}
 }
 
@@ -1315,28 +1626,43 @@ TermView::MouseDown(BPoint where)
 		current->FindInt32("clicks", &clicks);
 		current->FindInt32("modifiers", &mods);
 	}
-	int abs = 0;
-	int col = 0;
-	if (!_CellAt(where, &abs, &col))
+	bool shift = (mods & B_SHIFT_KEY) != 0;
+	bool right = (buttons & B_SECONDARY_MOUSE_BUTTON) != 0;
+	bool mouse = fMouseMode != VTERM_PROP_MOUSE_NONE;
+	// Right-click is the menu, including while a program tracks the mouse.
+	// Shift+right-click is the one gesture that still goes to the program.
+	if (right && !(mouse && shift)) {
+		_ShowContextMenu(where);
 		return;
-
-	if (fMouseMode != VTERM_PROP_MOUSE_NONE) {
+	}
+	// Shift+drag and Shift+middle stay here. Every other click is the program's.
+	if (mouse && (!shift || right)) {
+		int abs = 0;
+		int col = 0;
+		if (!_CellAt(where, &abs, &col))
+			return;
 		int button = 1;
-		if ((buttons & B_SECONDARY_MOUSE_BUTTON) != 0)
+		if (right)
 			button = 3;
 		else if ((buttons & B_TERTIARY_MOUSE_BUTTON) != 0)
 			button = 2;
 		vterm_mouse_move(fTerm, abs - ((int)fScrollback.size() - fScroll), col,
 			_Modifier(mods));
 		vterm_mouse_button(fTerm, button, true, _Modifier(mods));
+		fAppButton = button;
 		SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
 		return;
 	}
 
+	int abs = 0;
+	int col = 0;
+	if (!_CellAt(where, &abs, &col))
+		return;
 	if ((buttons & B_TERTIARY_MOUSE_BUTTON) != 0) {
 		Paste();
 		return;
 	}
+	fCopyOnUp = true;
 	if (clicks >= 3)
 		_SelectLine(abs);
 	else if (clicks == 2)
@@ -1357,25 +1683,28 @@ TermView::MouseMoved(BPoint where, uint32, const BMessage*)
 {
 	int abs = 0;
 	int col = 0;
+	if (fSelecting) {
+		if (!_CellAt(where, &abs, &col))
+			return;
+		fSelAbs2 = abs;
+		fSelCol2 = col;
+		fSelActive = fSelAbs1 != fSelAbs2 || fSelCol1 != fSelCol2;
+		Invalidate();
+		return;
+	}
+	// A word or line click owns the gesture until mouse-up. Do not also
+	// report that move to the program.
+	if (fCopyOnUp)
+		return;
 	if (!_CellAt(where, &abs, &col))
 		return;
-	int32 buttons = 0;
 	int32 mods = 0;
-	if (Window() != NULL && Window()->CurrentMessage() != NULL) {
-		Window()->CurrentMessage()->FindInt32("buttons", &buttons);
+	if (Window() != NULL && Window()->CurrentMessage() != NULL)
 		Window()->CurrentMessage()->FindInt32("modifiers", &mods);
-	}
-	if (fMouseMode != VTERM_PROP_MOUSE_NONE) {
+	if (fMouseMode != VTERM_PROP_MOUSE_NONE && fTerm != NULL) {
 		int row = abs - ((int)fScrollback.size() - fScroll);
 		vterm_mouse_move(fTerm, row, col, _Modifier(mods));
-		return;
 	}
-	if (!fSelecting)
-		return;
-	fSelAbs2 = abs;
-	fSelCol2 = col;
-	fSelActive = fSelAbs1 != fSelAbs2 || fSelCol1 != fSelCol2;
-	Invalidate();
 }
 
 
@@ -1385,18 +1714,27 @@ TermView::MouseUp(BPoint where)
 	int32 mods = 0;
 	if (Window() != NULL && Window()->CurrentMessage() != NULL)
 		Window()->CurrentMessage()->FindInt32("modifiers", &mods);
-	if (fMouseMode != VTERM_PROP_MOUSE_NONE) {
+	if (fAppButton != 0) {
+		int button = fAppButton;
+		fAppButton = 0;
+		if (fTerm == NULL || fCellWidth < 1.0f || fCellHeight < 1.0f)
+			return;
 		int abs = 0;
 		int col = 0;
-		if (_CellAt(where, &abs, &col)) {
-			int row = abs - ((int)fScrollback.size() - fScroll);
-			vterm_mouse_move(fTerm, row, col, _Modifier(mods));
-			vterm_mouse_button(fTerm, 1, false, _Modifier(mods));
+		if (!_CellAt(where, &abs, &col)) {
+			int row = Clamp((int)(where.y / fCellHeight), 0, fRows - 1);
+			col = Clamp((int)(where.x / fCellWidth), 0, fCols - 1);
+			abs = (int)fScrollback.size() - fScroll + row;
 		}
+		int row = abs - ((int)fScrollback.size() - fScroll);
+		vterm_mouse_move(fTerm, row, col, _Modifier(mods));
+		vterm_mouse_button(fTerm, button, false, _Modifier(mods));
 		return;
 	}
+	bool copy = fCopyOnUp;
 	fSelecting = false;
-	if (fSelActive)
+	fCopyOnUp = false;
+	if (copy && fSelActive)
 		_CopySelection();
 }
 
@@ -1435,6 +1773,11 @@ TermView::MessageReceived(BMessage* message)
 				_InvalidateCursor();
 			}
 			break;
+		case B_SIMPLE_DATA:
+		case B_REFS_RECEIVED:
+		case B_MIME_DATA:
+			_Drop(message);
+			break;
 		default:
 			BView::MessageReceived(message);
 			break;
@@ -1458,22 +1801,33 @@ TermView::WindowActivated(bool active)
 
 
 void
+TermView::_SelectionBounds(int* abs1, int* col1, int* abs2, int* col2) const
+{
+	*abs1 = fSelAbs1;
+	*col1 = fSelCol1;
+	*abs2 = fSelAbs2;
+	*col2 = fSelCol2;
+	if (*abs1 > *abs2 || (*abs1 == *abs2 && *col1 > *col2)) {
+		int swap = *abs1;
+		*abs1 = *abs2;
+		*abs2 = swap;
+		swap = *col1;
+		*col1 = *col2;
+		*col2 = swap;
+	}
+}
+
+
+void
 TermView::_CopySelection()
 {
-	if (!fSelActive)
+	if (!fSelActive || be_clipboard == NULL)
 		return;
-	int abs1 = fSelAbs1;
-	int col1 = fSelCol1;
-	int abs2 = fSelAbs2;
-	int col2 = fSelCol2;
-	if (abs1 > abs2 || (abs1 == abs2 && col1 > col2)) {
-		int swap = abs1;
-		abs1 = abs2;
-		abs2 = swap;
-		swap = col1;
-		col1 = col2;
-		col2 = swap;
-	}
+	int abs1 = 0;
+	int col1 = 0;
+	int abs2 = 0;
+	int col2 = 0;
+	_SelectionBounds(&abs1, &col1, &abs2, &col2);
 	BString text;
 	for (int abs = abs1; abs <= abs2; abs++) {
 		BString line;
@@ -1506,14 +1860,29 @@ TermView::_CopySelection()
 		if (abs != abs2)
 			text.Append("\n", 1);
 	}
-	if (!be_clipboard->Lock())
+	// Draw before taking the clipboard lock. The offscreen view talks to
+	// the app server, and the clipboard lock must stay short.
+	BBitmap* bitmap = _SelectionBitmap();
+	if (!be_clipboard->Lock()) {
+		delete bitmap;
 		return;
+	}
 	be_clipboard->Clear();
 	BMessage* clip = be_clipboard->Data();
-	if (clip != NULL)
+	if (clip != NULL) {
 		clip->AddData("text/plain", B_MIME_TYPE, text.String(), text.Length());
+		if (bitmap != NULL) {
+			BMessage archive;
+			if (bitmap->Archive(&archive) == B_OK) {
+				clip->AddMessage("image/bitmap", &archive);
+				clip->AddMessage("image/x-be-bitmap", &archive);
+				clip->AddMessage("image/x-vnd.Be-bitmap", &archive);
+			}
+		}
+	}
 	be_clipboard->Commit();
 	be_clipboard->Unlock();
+	delete bitmap;
 }
 
 
@@ -1525,21 +1894,10 @@ TermView::Copy()
 
 
 void
-TermView::Paste()
+TermView::_PasteText(const BString& text)
 {
-	if (fTerm == NULL || !be_clipboard->Lock())
+	if (fTerm == NULL || text.Length() <= 0)
 		return;
-	BMessage* clip = be_clipboard->Data();
-	const void* data = NULL;
-	ssize_t size = 0;
-	if (clip == NULL
-		|| clip->FindData("text/plain", B_MIME_TYPE, &data, &size) != B_OK) {
-		be_clipboard->Unlock();
-		return;
-	}
-	BString text((const char*)data, (int32)size);
-	be_clipboard->Unlock();
-
 	vterm_keyboard_start_paste(fTerm);
 	int32 offset = 0;
 	while (offset < text.Length()) {
@@ -1554,6 +1912,368 @@ TermView::Paste()
 		offset += used;
 	}
 	vterm_keyboard_end_paste(fTerm);
+}
+
+
+void
+TermView::Paste()
+{
+	BString text;
+	if (_ClipboardText(&text)) {
+		_PasteText(text);
+		return;
+	}
+	_PasteClipboardImage();
+}
+
+
+void
+TermView::PasteImage()
+{
+	_PasteClipboardImage();
+}
+
+
+void
+TermView::_ShowContextMenu(BPoint where)
+{
+	if (Window() == NULL)
+		return;
+	bool hasText = false;
+	bool hasImage = false;
+	_ClipboardKinds(&hasText, &hasImage);
+
+	BPopUpMenu menu("Terminal", false, false);
+	BMenuItem* copy = new BMenuItem("Copy", new BMessage(kMsgCopy));
+	copy->SetEnabled(fSelActive);
+	menu.AddItem(copy);
+	if (hasText) {
+		menu.AddItem(new BMenuItem("Paste", new BMessage(kMsgPaste)));
+		if (hasImage) {
+			menu.AddItem(new BMenuItem("Paste image",
+				new BMessage(kMsgPasteImage)));
+		}
+	} else if (hasImage) {
+		menu.AddItem(new BMenuItem("Paste image", new BMessage(kMsgPaste)));
+	} else {
+		BMenuItem* paste = new BMenuItem("Paste", new BMessage(kMsgPaste));
+		paste->SetEnabled(false);
+		menu.AddItem(paste);
+	}
+	menu.AddItem(new BMenuItem("Select all", new BMessage(kMsgSelectAll)));
+	menu.SetTargetForItems(Window());
+	menu.Go(ConvertToScreen(where), true, false, false);
+}
+
+
+void
+TermView::_ClipboardKinds(bool* hasText, bool* hasImage) const
+{
+	*hasText = false;
+	*hasImage = false;
+	if (be_clipboard == NULL || !be_clipboard->Lock())
+		return;
+	BMessage* clip = be_clipboard->Data();
+	if (clip != NULL) {
+		const void* data = NULL;
+		ssize_t size = 0;
+		*hasText = clip->FindData("text/plain", B_MIME_TYPE, &data, &size) == B_OK
+			&& data != NULL && size > 0;
+		*hasImage = ClipHasImage(clip);
+	}
+	be_clipboard->Unlock();
+}
+
+
+bool
+TermView::_ClipboardText(BString* text) const
+{
+	text->SetTo("");
+	if (be_clipboard == NULL || !be_clipboard->Lock())
+		return false;
+	BMessage* clip = be_clipboard->Data();
+	const void* data = NULL;
+	ssize_t size = 0;
+	bool ok = clip != NULL
+		&& clip->FindData("text/plain", B_MIME_TYPE, &data, &size) == B_OK
+		&& data != NULL && size > 0;
+	if (ok)
+		text->SetTo((const char*)data, (int32)size);
+	be_clipboard->Unlock();
+	return ok;
+}
+
+
+void
+TermView::_CommitText(const BString& text)
+{
+	if (be_clipboard == NULL || !be_clipboard->Lock())
+		return;
+	be_clipboard->Clear();
+	BMessage* clip = be_clipboard->Data();
+	if (clip != NULL && text.Length() > 0) {
+		clip->AddData("text/plain", B_MIME_TYPE, text.String(), text.Length());
+	}
+	be_clipboard->Commit();
+	be_clipboard->Unlock();
+}
+
+
+bool
+TermView::_PasteClipboardImage()
+{
+	if (be_clipboard == NULL || !be_clipboard->Lock())
+		return false;
+	BMessage* clip = be_clipboard->Data();
+	BMessage copy;
+	bool have = clip != NULL;
+	if (have)
+		copy = *clip;
+	be_clipboard->Unlock();
+	if (!have)
+		return false;
+
+	const void* png = NULL;
+	ssize_t pngSize = 0;
+	BString path;
+	bool wrote = false;
+	if (copy.FindData("image/png", B_MIME_TYPE, &png, &pngSize) == B_OK
+		&& png != NULL && pngSize > 0) {
+		wrote = WriteTempFile((const uint8_t*)png, (size_t)pngSize, ".png", &path);
+	} else {
+		BBitmap* bitmap = BitmapFromClip(&copy);
+		if (bitmap != NULL) {
+			std::vector<uint8_t> encoded;
+			if (EncodePng(bitmap, &encoded)) {
+				wrote = WriteTempFile(encoded.data(), encoded.size(), ".png",
+					&path);
+			}
+			delete bitmap;
+		}
+	}
+	if (!wrote)
+		return false;
+	_PasteText(path);
+	return true;
+}
+
+
+BBitmap*
+TermView::_SelectionBitmap() const
+{
+	if (!fSelActive || fCellWidth < 1.0f || fCellHeight < 1.0f)
+		return NULL;
+	int abs1 = 0;
+	int col1 = 0;
+	int abs2 = 0;
+	int col2 = 0;
+	_SelectionBounds(&abs1, &col1, &abs2, &col2);
+	int lines = abs2 - abs1 + 1;
+	if (lines > kMaxClipLines)
+		lines = kMaxClipLines;
+	if (lines < 1)
+		return NULL;
+	int cells = 1;
+	for (int i = 0; i < lines; i++) {
+		int abs = abs1 + i;
+		int from = abs == abs1 ? col1 : 0;
+		int to = abs == abs2 ? col2 : _LineCols(abs) - 1;
+		int span = to - from + 1;
+		if (span > cells)
+			cells = span;
+	}
+	int pixelW = (int)(cells * fCellWidth + 0.999f);
+	int pixelH = (int)(lines * fCellHeight + 0.999f);
+	if (pixelW < 1 || pixelH < 1)
+		return NULL;
+	if ((int64)pixelW * (int64)pixelH > kMaxClipPixels)
+		return NULL;
+
+	BRect bounds(0, 0, pixelW - 1, pixelH - 1);
+	BBitmap* bitmap = new BBitmap(bounds, B_BITMAP_ACCEPTS_VIEWS, B_RGB32);
+	if (bitmap->InitCheck() != B_OK) {
+		delete bitmap;
+		return NULL;
+	}
+	BView* view = new BView(bounds, "clip", B_FOLLOW_NONE, B_WILL_DRAW);
+	bitmap->AddChild(view);
+	if (!bitmap->Lock()) {
+		delete bitmap;
+		return NULL;
+	}
+	view->SetLowColor(fBg);
+	view->FillRect(bounds, B_SOLID_LOW);
+	BFont font(be_fixed_font);
+	font.SetSize(fFontSize);
+	view->SetFont(&font);
+	_PaintSelection(view, abs1, col1, abs2, col2, lines);
+	view->Sync();
+	view->RemoveSelf();
+	delete view;
+	bitmap->Unlock();
+	return bitmap;
+}
+
+
+void
+TermView::_PaintSelection(BView* view, int abs1, int col1, int abs2, int col2,
+	int lines) const
+{
+	uint16 face = B_REGULAR_FACE;
+	for (int i = 0; i < lines; i++) {
+		int abs = abs1 + i;
+		int from = abs == abs1 ? col1 : 0;
+		int to = abs == abs2 ? col2 : _LineCols(abs) - 1;
+		if (to < from)
+			continue;
+
+		BString run;
+		CellStyle runStyle;
+		int runStart = -1;
+		bool runBlank = true;
+		int col = from;
+		while (col <= to + 1) {
+			VTermScreenCell cell;
+			bool have = col <= to && _GetCell(abs, col, &cell);
+			bool end = col > to;
+			if (have && (cell.width == 0 || cell.chars[0] == (uint32_t)-1)) {
+				col++;
+				continue;
+			}
+			int width = have && cell.width > 1 ? cell.width : 1;
+			uint32_t cp = have ? cell.chars[0] : 0;
+			bool simple = !end && width == 1
+				&& (cp == 0 || (cp >= 0x20 && cp < 0x7f))
+				&& (!have || cell.chars[1] == 0);
+			CellStyle style;
+			if (!end)
+				style = _StyleOf(have ? &cell : NULL, abs, col, false, false);
+			if (runStart >= 0 && (!simple || !_SameStyle(style, runStyle))) {
+				_DrawRun(view, i, runStart - from, run.Length(), runStyle,
+					run.String(), runBlank, &face);
+				runStart = -1;
+			}
+			if (end)
+				break;
+			if (!simple) {
+				BString text;
+				for (int n = 0; n < VTERM_MAX_CHARS_PER_CELL && cell.chars[n] != 0; n++)
+					AppendCodepoint(&text, cell.chars[n]);
+				_DrawRun(view, i, col - from, width, style, text.String(),
+					text.Length() == 0, &face);
+				col += width;
+				continue;
+			}
+			if (runStart < 0) {
+				runStart = col;
+				runStyle = style;
+				run = "";
+				runBlank = true;
+			}
+			char ch = cp == 0 ? ' ' : (char)cp;
+			run += ch;
+			if (ch != ' ')
+				runBlank = false;
+			col++;
+		}
+	}
+}
+
+
+void
+TermView::_Drop(BMessage* message)
+{
+	if (message == NULL)
+		return;
+	BString text;
+	entry_ref ref;
+	bool any = false;
+	for (int32 i = 0; message->FindRef("refs", i, &ref) == B_OK; i++) {
+		BPath path;
+		if (path.SetTo(&ref) != B_OK || path.Path() == NULL)
+			continue;
+		BString quoted = ShellQuote(path.Path());
+		if (quoted.Length() == 0)
+			continue;
+		if (any)
+			text.Append(" ", 1);
+		text.Append(quoted);
+		any = true;
+	}
+	if (any) {
+		_PasteText(text);
+		return;
+	}
+	const void* data = NULL;
+	ssize_t size = 0;
+	if (message->FindData("text/plain", B_MIME_TYPE, &data, &size) != B_OK)
+		message->FindData("text/plain", B_MIME_DATA, &data, &size);
+	if (data != NULL && size > 0)
+		_PasteText(BString((const char*)data, (int32)size));
+}
+
+
+int
+TermView::_SelectionSet(VTermSelectionMask, VTermStringFragment frag)
+{
+	if (frag.initial) {
+		fOscClip.SetTo("");
+		fOscOverflow = false;
+	}
+	if (!fOscOverflow && frag.str != NULL && frag.len > 0) {
+		if (fOscClip.Length() > kOscLimit
+			|| (int32)frag.len > kOscLimit - fOscClip.Length()) {
+			fOscOverflow = true;
+			fOscClip.SetTo("");
+		} else
+			fOscClip.Append(frag.str, (int32)frag.len);
+	}
+	if (frag.final && !fOscOverflow)
+		_CommitText(fOscClip);
+	if (frag.final)
+		fOscClip.SetTo("");
+	return 1;
+}
+
+
+int
+TermView::_SelectionQuery(VTermSelectionMask mask)
+{
+	if (fTerm == NULL)
+		return 1;
+	BString text;
+	_ClipboardText(&text);
+	if (text.Length() > kOscLimit)
+		text.Truncate(kOscLimit);
+	VTermSelectionMask reply = VTERM_SELECTION_CLIPBOARD;
+	for (int bit = 0; bit < 4; bit++) {
+		if ((mask & (1 << bit)) != 0) {
+			reply = (VTermSelectionMask)(1 << bit);
+			break;
+		}
+	}
+	VTermStringFragment frag;
+	frag.str = text.String();
+	frag.len = (size_t)text.Length();
+	frag.initial = true;
+	frag.final = true;
+	vterm_state_send_selection(vterm_obtain_state(fTerm), reply, frag);
+	return 1;
+}
+
+
+int
+TermView::_SelectionSetThunk(VTermSelectionMask mask, VTermStringFragment frag,
+	void* user)
+{
+	return static_cast<TermView*>(user)->_SelectionSet(mask, frag);
+}
+
+
+int
+TermView::_SelectionQueryThunk(VTermSelectionMask mask, void* user)
+{
+	return static_cast<TermView*>(user)->_SelectionQuery(mask);
 }
 
 

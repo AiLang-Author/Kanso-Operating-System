@@ -9,6 +9,7 @@ enum {
 	kMsgNewWindow	= 'nwin',
 	kMsgCopy		= 'copy',
 	kMsgPaste		= 'past',
+	kMsgPasteImage	= 'pimg',
 	kMsgSelectAll	= 'sall',
 	kMsgFind		= 'find',
 	kMsgFindNext	= 'fndn',
