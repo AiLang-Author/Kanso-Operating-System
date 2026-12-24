@@ -1,0 +1,8 @@
+name libreoffice
+version 24.8.7.2.1
+architecture x86_64
+summary Office suite with Writer, Calc, Impress, Draw, Math, and Base
+provides libreoffice = 24.8.7.2.1
+requires kanso_base >= 2026.4
+kind app
+applet	Productivity	LibreOffice	/usr/bin/LibreOffice
