@@ -82,7 +82,8 @@ fetch	<relative TOC path>	<octal mode>	<sha256 hex>	<size bytes>	<https URL>
 - the environment the program gets in its jail. Claude Code: set
   `DISABLE_AUTOUPDATER=1`. Find Grok's equivalent in its `--help` or
   docs. If there is none, its update attempt fails harmlessly because
-  the state folder cannot run programs. Say which in the report.
+  the state folder is granted without exec (below). Say which in the
+  report.
 
 CPU level: native Claude Code is a Bun binary, and on the owner's PC
 (AMD Phenom II, no SSE4.2) it dies with SIGILL. Claude runs there as
@@ -135,7 +136,8 @@ launcher:
   (`setsid` + `TIOCSCTTY`) inside the jail, as fds 0, 1 and 2.
 - Program bytes come from the blob into a sealed memfd and start with
   `fexecve`, as KPAC_LAUNCH.md describes.
-- Granted folders, through `jail_share` (the copies cannot run programs):
+- Granted folders, through `jail_share` (which of them run programs: see
+  "Granted folders run programs" below):
   - the `CWD` folder, read-write, if it is inside the account's home or
     another folder the account owns. Refuse the home itself, `/`, and
     anything the account does not own. Then the program starts in `/`
@@ -159,10 +161,41 @@ launcher:
   and the other image tools on the granted folder. Network per `net`.
 - `EXIT` when the program ends; closing the connection kills the jail.
 
-Known limit to state in the report: a granted folder cannot run
-programs, so an agent can build in a project folder but cannot run the
-built binary there. That follows from the owner's rule and is not to be
-worked around.
+### Granted folders run programs (owner requirement, 2026-12-23)
+
+An agent must be able to build in a granted folder and run what it
+built, and run scripts and tools there. A folder-only jail that cannot
+do that is not acceptable.
+
+- `/users` stays mounted `nosuid,nodev,noexec` on the host. Tracker,
+  the browser and anything else outside a CLI jail still cannot run a
+  file from a home.
+- In the CLI profile only, jaild's copies of the `CWD` folder, and of
+  the whole home in dev mode, are exec-capable: `nosuid` and `nodev`
+  stay, `noexec` is cleared. The state folder (`~/.grok`, `~/.claude`)
+  is granted without exec when it is a separate grant, so a vendor
+  self-updater cannot swap in an unpinned program; in dev mode it is
+  part of the home and the person has chosen that. Give
+  `jail_share`'s clone function an `exec` argument; it sets
+  `MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV`, and adds
+  `MOUNT_ATTR_NOEXEC` only when `exec` is false. The browser and other
+  jails keep calling it with `exec` false. jaild runs as root in the
+  initial user namespace, so `mount_setattr` can clear `noexec` on a
+  copy it made; check that it does and that the host mount is
+  unchanged.
+- FileTree must keep the execute bit. With `default_permissions` off,
+  the kernel's FUSE driver runs a file only when its attributes show an
+  execute bit. Check that `chmod +x` on a file under `/users` is stored
+  in FileTree, survives a reboot, comes back in `GETATTR`, and that a
+  file `cc` or `cargo build` writes with mode 0755 keeps it. Fix
+  whatever is missing in FileTree's FUSE server (`SETATTR` mode,
+  `CREATE` mode, `GETATTR` mode). The gate still decides who may open
+  the file; the bit only says it is a program.
+- `execve` of a program on the FUSE mount pages it in through FileTree.
+  Measure: start time of a 10 MB and a 100 MB binary from a granted
+  folder against the same file on `/data`. Report both. If FileTree's
+  read path is the bottleneck, report that; do not copy programs out of
+  FileTree to make them run.
 
 ## Part 4: the per-account "command-line tools" switch
 
@@ -218,6 +251,10 @@ programs in those folders run outside FileTree's permissions.
    Terminal in a project folder, run `grok --version` and
    `claude --version`, resize the window, Ctrl-C a running command.
    From inside each agent's shell tool, `ls ~/Documents` must fail.
+   In the project folder, from the agent's shell tool:
+   `printf 'int main(){return 7;}' > t.c && cc t.c -o t && ./t; echo $?`
+   prints 7, and `chmod +x run.sh && ./run.sh` runs a script. On the
+   host, outside the jail, `./t` in the same folder is still refused.
    Then `kanso-dev on`: the next launch prints the dev-mode line and
    `ls ~/Documents` works and a file written there shows in Tracker;
    `kanso-dev off`: the next launch is folder-only again.
