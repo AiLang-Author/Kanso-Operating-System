@@ -7,6 +7,7 @@
 
 #include <openssl/evp.h>
 
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
 
@@ -483,7 +484,7 @@ check_fetches(kpac *pkg)
 kpac_status
 parse_package(kpac *pkg, uint16_t max_version)
 {
-	const std::vector<uint8_t> &b = pkg->bytes;
+	const KpacBytes &b = pkg->bytes;
 	if (b.size() < 8)
 		return KPAC_ERR_IO;
 	uint16_t ver = kpac_load_u16(b.data() + kOffVersion);
@@ -691,11 +692,34 @@ decode_file(kpac *pkg, const KpacMember &m, std::vector<uint8_t> &out)
 	return kpac_zstd_decode(src, (size_t)m.payload_size, m.raw_size, out);
 }
 
+/* Decode member i and check it against its sha256. */
+static kpac_status
+check_member(kpac *pkg, size_t i, std::vector<uint8_t> &raw)
+{
+	kpac_status st = decode_file(pkg, pkg->members[i], raw);
+	if (st == KPAC_ERR_CHECKSUM)
+		return fail_sum(pkg, "zstd", pkg->members[i].path);
+	if (st != KPAC_OK)
+		return st;
+	uint8_t dig[32];
+	if (!kpac_sha256(raw.data(), raw.size(), dig))
+		return KPAC_ERR_IO;
+	if (memcmp(dig, pkg->members[i].sha256, 32) != 0)
+		return fail_sum(pkg, "member", pkg->members[i].path);
+	return KPAC_OK;
+}
+
+/* Check the header, the body and the file members (all, or only the one
+   at index only). One member is decoded at a time and dropped after its
+   check, so a package never sits in memory decoded. keep, when given,
+   receives the decoded bytes of member only; it needs only >= 0. */
 kpac_status
 check_files(kpac *pkg, int only, std::vector<std::vector<uint8_t> > *keep)
 {
 	pkg->fail_kind.clear();
 	pkg->fail_path.clear();
+	if (keep != nullptr && only < 0)
+		return KPAC_ERR_USAGE;
 	kpac_status st = check_header_sha(pkg);
 	if (st != KPAC_OK)
 		return st;
@@ -703,31 +727,20 @@ check_files(kpac *pkg, int only, std::vector<std::vector<uint8_t> > *keep)
 	if (st != KPAC_OK)
 		return st;
 
-	std::vector<std::vector<uint8_t> > decoded(pkg->members.size());
+	if (keep != nullptr)
+		keep->assign(pkg->members.size(), std::vector<uint8_t>());
+	std::vector<uint8_t> raw;
 	for (size_t i = 0; i < pkg->members.size(); i++) {
 		if (only >= 0 && (int)i != only)
 			continue;
 		if (pkg->members[i].kind != 2)
 			continue;
-		st = decode_file(pkg, pkg->members[i], decoded[i]);
-		if (st == KPAC_ERR_CHECKSUM)
-			return fail_sum(pkg, "zstd", pkg->members[i].path);
+		st = check_member(pkg, i, raw);
 		if (st != KPAC_OK)
 			return st;
+		if (keep != nullptr)
+			(*keep)[i].swap(raw);
 	}
-	for (size_t i = 0; i < pkg->members.size(); i++) {
-		if (only >= 0 && (int)i != only)
-			continue;
-		if (pkg->members[i].kind != 2)
-			continue;
-		uint8_t dig[32];
-		if (!kpac_sha256(decoded[i].data(), decoded[i].size(), dig))
-			return KPAC_ERR_IO;
-		if (memcmp(dig, pkg->members[i].sha256, 32) != 0)
-			return fail_sum(pkg, "member", pkg->members[i].path);
-	}
-	if (keep != nullptr)
-		keep->swap(decoded);
 	return KPAC_OK;
 }
 
@@ -960,19 +973,113 @@ member_kind_word(uint8_t kind)
 
 }
 
+void
+KpacBytes::swap(std::vector<uint8_t> &bytes)
+{
+	reset();
+	fOwned.swap(bytes);
+}
+
+bool
+KpacBytes::map_fd(int fd, size_t size)
+{
+	reset();
+	if (size == 0)
+		return true;
+	void *p = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+	if (p == MAP_FAILED)
+		return false;
+	// Members are read front to back; read-ahead helps, and pages behind
+	// are cheap to drop.
+	madvise(p, size, MADV_SEQUENTIAL);
+	fMap = p;
+	fMapSize = size;
+	return true;
+}
+
+void
+KpacBytes::reset()
+{
+	if (fMap != nullptr)
+		munmap(fMap, fMapSize);
+	fMap = nullptr;
+	fMapSize = 0;
+	std::vector<uint8_t>().swap(fOwned);
+}
+
+static kpac *
+new_package()
+{
+	kpac *pkg = new kpac();
+	pkg->flags = 0;
+	pkg->format_version = 0;
+	pkg->compression = 0;
+	pkg->net = 0;
+	pkg->cpu_level = 0;
+	pkg->signature_offset = 0;
+	memset(&pkg->identity, 0, sizeof(pkg->identity));
+	return pkg;
+}
+
+/* Parse a package whose bytes are in place. Takes pkg. */
+static kpac_status
+finish_open(kpac *pkg, uint16_t max_version, kpac **out)
+{
+	try {
+		kpac_status st = parse_package(pkg, max_version);
+		if (st != KPAC_OK) {
+			delete pkg;
+			return st;
+		}
+		*out = pkg;
+		return KPAC_OK;
+	} catch (const std::bad_alloc &) {
+		delete pkg;
+		return KPAC_ERR_IO;
+	}
+}
+
+/* Map fd, which no other process can write (see kpac_open_fd), and parse
+   it. The caller keeps fd. */
+static kpac_status
+open_mapped(int fd, uint16_t max_version, kpac **out)
+{
+	struct stat st;
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0)
+		return KPAC_ERR_IO;
+	if ((uint64_t)st.st_size > kKpacMaxFile)
+		return KPAC_ERR_FORMAT;
+	kpac *pkg = nullptr;
+	try {
+		pkg = new_package();
+	} catch (const std::bad_alloc &) {
+		return KPAC_ERR_IO;
+	}
+	if (!pkg->bytes.map_fd(fd, (size_t)st.st_size)) {
+		delete pkg;
+		return KPAC_ERR_IO;
+	}
+	return finish_open(pkg, max_version, out);
+}
+
+/* Open path read-only and map it. */
+static kpac_status
+open_path_mapped(const char *path, uint16_t max_version, kpac **out)
+{
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return KPAC_ERR_IO;
+	kpac_status st = open_mapped(fd, max_version, out);
+	close(fd);
+	return st;
+}
+
 static kpac_status
 open_parsed(std::vector<uint8_t> &bytes, uint16_t max_version, kpac **out)
 {
 	kpac *pkg = nullptr;
 	try {
-		pkg = new kpac();
-		pkg->flags = 0;
-		pkg->format_version = 0;
-		pkg->compression = 0;
-		pkg->net = 0;
-		pkg->cpu_level = 0;
-		pkg->signature_offset = 0;
-		memset(&pkg->identity, 0, sizeof(pkg->identity));
+		pkg = new_package();
 		pkg->bytes.swap(bytes);
 		kpac_status st = parse_package(pkg, max_version);
 		if (st != KPAC_OK) {
@@ -994,12 +1101,7 @@ kpac_open(const char *path, kpac **out)
 		*out = nullptr;
 	if (path == nullptr || out == nullptr)
 		return KPAC_ERR_USAGE;
-	std::vector<uint8_t> bytes;
-	kpac_status st = kpac_read_whole(path, bytes, kKpacMaxFile,
-		KPAC_ERR_FORMAT);
-	if (st != KPAC_OK)
-		return st;
-	return open_parsed(bytes, 2, out);
+	return open_path_mapped(path, 2, out);
 }
 
 kpac_status
@@ -1011,27 +1113,43 @@ kpac_open_max(const char *path, uint16_t max_version, kpac **out)
 		return KPAC_ERR_USAGE;
 	if (max_version < 1 || max_version > 2)
 		return KPAC_ERR_USAGE;
-	std::vector<uint8_t> bytes;
-	kpac_status st = kpac_read_whole(path, bytes, kKpacMaxFile,
-		KPAC_ERR_FORMAT);
-	if (st != KPAC_OK)
-		return st;
-	return open_parsed(bytes, max_version, out);
+	return open_path_mapped(path, max_version, out);
 }
 
-extern "C" kpac_status
-kpac_open_fd(int fd, kpac **out)
+/* The folder for private copies of packages handed in by descriptor. */
+static const char kSpoolDir[] = "/var/cache/kpac";
+
+/* Copy all of fd into an unlinked file only this process can reach, on
+   disk, with copy_file_range so the bytes stay in the kernel. Returns the
+   new descriptor, or -1 when there is no spool folder (not root, tests). */
+static int
+private_copy(int fd, uint64_t size)
 {
-	if (out != nullptr)
-		*out = nullptr;
-	if (fd < 0 || out == nullptr)
-		return KPAC_ERR_USAGE;
-	struct stat st;
-	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0)
-		return KPAC_ERR_IO;
-	uint64_t sz = (uint64_t)st.st_size;
-	if (sz > kKpacMaxFile)
-		return KPAC_ERR_FORMAT;
+	mkdir("/var/cache", 0755);
+	mkdir(kSpoolDir, 0700);
+	int copy = open(kSpoolDir, O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+	if (copy < 0)
+		return -1;
+	loff_t in = 0;
+	uint64_t left = size;
+	while (left > 0) {
+		size_t chunk = left > (64u << 20) ? (64u << 20) : (size_t)left;
+		ssize_t n = copy_file_range(fd, &in, copy, nullptr, chunk, 0);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			close(copy);
+			return -1;
+		}
+		left -= (uint64_t)n;
+	}
+	return copy;
+}
+
+/* Read all of fd into memory: the fallback when there is no spool. */
+static kpac_status
+open_fd_in_memory(int fd, uint64_t sz, kpac **out)
+{
 	std::vector<uint8_t> bytes;
 	try {
 		bytes.resize((size_t)sz);
@@ -1052,6 +1170,31 @@ kpac_open_fd(int fd, kpac **out)
 		off += (size_t)n;
 	}
 	return open_parsed(bytes, 2, out);
+}
+
+/* fd may belong to another process, which could rewrite the file after
+   the checks and before the members are read. The package is read from a
+   private copy on disk, mapped, so the checked bytes are the installed
+   bytes and the package does not sit in this process's memory. */
+extern "C" kpac_status
+kpac_open_fd(int fd, kpac **out)
+{
+	if (out != nullptr)
+		*out = nullptr;
+	if (fd < 0 || out == nullptr)
+		return KPAC_ERR_USAGE;
+	struct stat st;
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0)
+		return KPAC_ERR_IO;
+	uint64_t sz = (uint64_t)st.st_size;
+	if (sz > kKpacMaxFile)
+		return KPAC_ERR_FORMAT;
+	int copy = private_copy(fd, sz);
+	if (copy < 0)
+		return open_fd_in_memory(fd, sz, out);
+	kpac_status opened = open_mapped(copy, 2, out);
+	close(copy);
+	return opened;
 }
 
 extern "C" void
@@ -1129,15 +1272,30 @@ kpac_extract_tree(kpac *pkg, const char *dest_dir)
 	if (pkg == nullptr || dest_dir == nullptr)
 		return KPAC_ERR_USAGE;
 	try {
-		std::vector<std::vector<uint8_t> > decoded;
-		kpac_status st = check_files(pkg, -1, &decoded);
+		// The header and body sums cover every payload byte. Each file
+		// member is then decoded, checked and written before the next.
+		pkg->fail_kind.clear();
+		pkg->fail_path.clear();
+		kpac_status st = check_header_sha(pkg);
+		if (st != KPAC_OK)
+			return st;
+		st = check_body_sha(pkg);
 		if (st != KPAC_OK)
 			return st;
 		int root = open(dest_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 		if (root < 0)
 			return KPAC_ERR_IO;
+		std::vector<uint8_t> raw;
 		for (size_t i = 0; i < pkg->members.size(); i++) {
-			st = extract_one_at(root, pkg->members[i], decoded[i]);
+			raw.clear();
+			if (pkg->members[i].kind == 2) {
+				st = check_member(pkg, i, raw);
+				if (st != KPAC_OK) {
+					close(root);
+					return st;
+				}
+			}
+			st = extract_one_at(root, pkg->members[i], raw);
 			if (st != KPAC_OK) {
 				close(root);
 				return st;

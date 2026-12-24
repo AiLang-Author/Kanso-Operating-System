@@ -19,6 +19,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <malloc.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -467,6 +468,10 @@ helper_main(void)
 		}
 		serve(conn);
 		close(conn);
+		// A request holds the whole package and its decoded members.
+		// glibc keeps freed heap pages in the process, so this long-lived
+		// helper would stay at its largest install. Hand them back.
+		malloc_trim(0);
 	}
 }
 

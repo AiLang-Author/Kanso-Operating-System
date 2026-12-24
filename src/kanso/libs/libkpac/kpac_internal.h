@@ -106,8 +106,37 @@ struct KpacLaunch {
 	std::string state;
 };
 
+/* The package file. kpac_open and kpac_open_fd map it read-only from disk,
+   so the pages are the file's: the kernel drops them under pressure and
+   the process holds no copy. A package built in memory keeps its buffer. */
+class KpacBytes {
+public:
+	KpacBytes() : fMap(nullptr), fMapSize(0) {}
+	~KpacBytes() { reset(); }
+	KpacBytes(const KpacBytes &) = delete;
+	KpacBytes &operator=(const KpacBytes &) = delete;
+
+	const uint8_t *data() const
+	{
+		return fMap != nullptr ? static_cast<const uint8_t *>(fMap)
+			: fOwned.data();
+	}
+	size_t size() const { return fMap != nullptr ? fMapSize : fOwned.size(); }
+
+	/* Take a buffer that is already in memory. */
+	void swap(std::vector<uint8_t> &bytes);
+	/* Map size bytes of fd read-only. The caller keeps fd. */
+	bool map_fd(int fd, size_t size);
+	void reset();
+
+private:
+	void *fMap;
+	size_t fMapSize;
+	std::vector<uint8_t> fOwned;
+};
+
 struct kpac {
-	std::vector<uint8_t> bytes;
+	KpacBytes bytes;
 	uint32_t flags;
 	uint16_t format_version;
 	uint16_t compression;

@@ -81,7 +81,7 @@ curl_get(void *ctx, const char *url, uint64_t size, std::vector<uint8_t> *out)
 	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
 	curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, curl_header);
 	curl_easy_setopt(curl, CURLOPT_HEADERDATA, &body);
-	curl_easy_setopt(curl, CURLOPT_USERAGENT, "kanso-kpac-activate");
+	curl_easy_setopt(curl, CURLOPT_USERAGENT, "Kanso-Depot-kpac-activate");
 	CURLcode rc = curl_easy_perform(curl);
 	long http = 0;
 	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);

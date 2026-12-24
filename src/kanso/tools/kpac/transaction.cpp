@@ -733,7 +733,8 @@ https_get(const char *url, uint64_t max_bytes, int fd, std::string *body)
 		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
 		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
 		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
-		curl_easy_setopt(curl, CURLOPT_USERAGENT, "kpac");
+		// The depot serves package files to agents named Kanso-Depot*.
+		curl_easy_setopt(curl, CURLOPT_USERAGENT, "Kanso-Depot-kpac");
 		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 20L);
 		curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_cb);
 		curl_easy_setopt(curl, CURLOPT_HEADERDATA, &sink);
@@ -1217,7 +1218,8 @@ download_one(const char *channel, const kpac_install_download *row, int *fd)
 	url.append(channel);
 	url.append("/x86_64/");
 	url.append(row->filename);
-	char path[] = "/tmp/kpac-dl-XXXXXX";
+	// /tmp is tmpfs, which holds a download in RAM. /var/tmp is on disk.
+	char path[] = "/var/tmp/kpac-dl-XXXXXX";
 	int out = mkstemp(path);
 	if (out < 0)
 		return say("could not store a download");

@@ -117,7 +117,8 @@ kpac_sign(const char *path, const uint8_t seed[32])
 	explicit_bzero(sig, sizeof(sig));
 	explicit_bzero(pub, sizeof(pub));
 	try {
-		std::vector<uint8_t> file = pkg->bytes;
+		std::vector<uint8_t> file(pkg->bytes.data(),
+			pkg->bytes.data() + pkg->bytes.size());
 		uint64_t off = file.size();
 		uint32_t flags = kpac_load_u32(file.data() + kOffFlags);
 		flags |= kKpacFlagSignature;
