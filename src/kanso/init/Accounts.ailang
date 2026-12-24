@@ -10,11 +10,14 @@
 //   lower \n name \n password
 //   setup \n admin-name \n password
 //   dev \n on|off \n password
+//   clock \n seconds-since-1970
 //
 // status prints: ok, session name, 1 when that session is the chair, 1 when
 // setup is finished. list prints one "name 0" or "name 1" line per account.
 // dev switches DEV MODE for the session account (kanso-home-setup.sh):
 // the chair only, with its own password, every time.
+// clock sets the system and hardware clocks (ClockSet.ailang): the chair
+// only.
 // own runs on the {session}_user connection. The other commands run on the
 // system role and require the session to be the chair before they start.
 // Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
@@ -33,6 +36,7 @@ Import.Setup
 Import.Login
 Import.OS.Schema
 Import.OS.Capabilities
+Import.ClockSet
 
 FixedPool.Acct {
     "session": Initialize=0, CanChange=True
@@ -286,6 +290,25 @@ Function.Acct_Remove {
     }
 }
 
+Function.Acct_Clock {
+    Input: conn: Integer
+    Input: text: Address
+    Body: {
+        chair = Acct_Chair(conn)
+        IfCondition EqualTo(chair, 0) ThenBlock: {
+            Acct_No()
+            ReturnValue(0)
+        }
+        set = Clk_Set(text)
+        IfCondition EqualTo(set, 1) ThenBlock: {
+            PrintMessage("ok\n")
+            ReturnValue(1)
+        }
+        Acct_No()
+        ReturnValue(0)
+    }
+}
+
 Function.Acct_Lower {
     Input: conn: Integer
     Input: name: Address
@@ -506,7 +529,10 @@ Function.Acct_Run {
         IfCondition EqualTo(is_dev, 1) ThenBlock: { Acct_Dev(conn, a, b) }
         is_tools = Rk_StrEq(cmd, "tools")
         IfCondition EqualTo(is_tools, 1) ThenBlock: { Acct_Tools(conn, a, b) }
+        is_clock = Rk_StrEq(cmd, "clock")
+        IfCondition EqualTo(is_clock, 1) ThenBlock: { Acct_Clock(conn, a) }
         known = BitwiseOr(is_status, BitwiseOr(is_list, BitwiseOr(is_add, BitwiseOr(is_remove, BitwiseOr(is_lower, BitwiseOr(is_setup, BitwiseOr(is_dev, is_tools)))))))
+        known = BitwiseOr(known, is_clock)
         IfCondition EqualTo(known, 0) ThenBlock: { Acct_No() }
         PG_Disconnect(conn)
         ReturnValue(0)

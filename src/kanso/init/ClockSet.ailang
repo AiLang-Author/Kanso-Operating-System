@@ -1,0 +1,142 @@
+// ClockSet.ailang
+// The clock command of the account helper. The Time window sends the new
+// time as seconds since 1970 (UTC). The helper runs as root, so it sets
+// CLOCK_REALTIME and writes the same instant to /dev/rtc0 in UTC, the
+// way Linux keeps the hardware clock.
+// Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
+
+LibraryImport.Arena
+
+Import.Syscalls
+
+// 1 when s is 1 to 11 decimal digits and nothing else.
+Function.Clk_Digits {
+    Input: s: Address
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(s, 0) ThenBlock: { ReturnValue(0) }
+        n = StringLength(s)
+        IfCondition LessThan(n, 1) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterThan(n, 11) ThenBlock: { ReturnValue(0) }
+        i = 0
+        WhileLoop LessThan(i, n) {
+            c = RDMEM_8(s, i)
+            IfCondition LessThan(c, 48) ThenBlock: { ReturnValue(0) }
+            IfCondition GreaterThan(c, 57) ThenBlock: { ReturnValue(0) }
+            i = Add(i, 1)
+        }
+        ReturnValue(1)
+    }
+}
+
+// clock_settime(CLOCK_REALTIME). Returns the syscall result.
+Function.Clk_SetSystem {
+    Input: sec: Integer
+    Output: Integer
+    Body: {
+        ts = Allocate(16)
+        MemorySet(ts, 0, 16)
+        WRMEM_64(ts, 0, sec)
+        rc = SystemCall(227, 0, ts, 0)
+        Deallocate(ts, 16)
+        ReturnValue(rc)
+    }
+}
+
+// struct rtc_time for sec, filled in UTC: tm_sec, tm_min, tm_hour,
+// tm_mday, tm_mon (0-11), tm_year (from 1900), tm_wday, tm_yday,
+// tm_isdst, nine 32-bit fields. Days to date is Hinnant's civil_from_days.
+Function.Clk_FillRtc {
+    Input: buf: Address
+    Input: sec: Integer
+    Body: {
+        days = Divide(sec, 86400)
+        rest = Modulo(sec, 86400)
+        hour = Divide(rest, 3600)
+        rest = Modulo(rest, 3600)
+        minute = Divide(rest, 60)
+        second = Modulo(rest, 60)
+        z = Add(days, 719468)
+        era = Divide(z, 146097)
+        eraDays = Multiply(era, 146097)
+        doe = Subtract(z, eraDays)
+        q1 = Divide(doe, 1460)
+        q2 = Divide(doe, 36524)
+        q3 = Divide(doe, 146096)
+        t = Subtract(doe, q1)
+        t = Add(t, q2)
+        t = Subtract(t, q3)
+        yoe = Divide(t, 365)
+        eraYears = Multiply(era, 400)
+        year = Add(yoe, eraYears)
+        y365 = Multiply(yoe, 365)
+        y4 = Divide(yoe, 4)
+        y100 = Divide(yoe, 100)
+        base = Add(y365, y4)
+        base = Subtract(base, y100)
+        doy = Subtract(doe, base)
+        mp5 = Multiply(doy, 5)
+        mp5 = Add(mp5, 2)
+        mp = Divide(mp5, 153)
+        m153 = Multiply(mp, 153)
+        m153 = Add(m153, 2)
+        mstart = Divide(m153, 5)
+        mday = Subtract(doy, mstart)
+        mday = Add(mday, 1)
+        month = Add(mp, 3)
+        IfCondition GreaterEqual(mp, 10) ThenBlock: { month = Subtract(mp, 9) }
+        IfCondition LessEqual(month, 2) ThenBlock: { year = Add(year, 1) }
+        wday = Add(days, 4)
+        wday = Modulo(wday, 7)
+        mon0 = Subtract(month, 1)
+        year0 = Subtract(year, 1900)
+        MemorySet(buf, 0, 36)
+        WRMEM_32(buf, 0, second)
+        WRMEM_32(buf, 4, minute)
+        WRMEM_32(buf, 8, hour)
+        WRMEM_32(buf, 12, mday)
+        WRMEM_32(buf, 16, mon0)
+        WRMEM_32(buf, 20, year0)
+        WRMEM_32(buf, 24, wday)
+    }
+}
+
+// RTC_SET_TIME on /dev/rtc0. Returns 1 when the hardware clock took it.
+Function.Clk_SetRtc {
+    Input: sec: Integer
+    Output: Integer
+    Body: {
+        // O_RDONLY | O_CLOEXEC
+        fd = SystemCall(RkSys.SYS_OPEN, "/dev/rtc0", 524288, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        buf = Allocate(36)
+        Clk_FillRtc(buf, sec)
+        // RTC_SET_TIME = _IOW('p', 0x0a, struct rtc_time)
+        rc = SystemCall(16, fd, 1076129802, buf)
+        Deallocate(buf, 36)
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        IfCondition EqualTo(rc, 0) ThenBlock: { ReturnValue(1) }
+        ReturnValue(0)
+    }
+}
+
+// Set both clocks. 1 when the system clock moved; the hardware clock is
+// best effort (a machine without /dev/rtc0 still gets the new time).
+// The time must lie between 2024-01-01 and 2100-01-01.
+Function.Clk_Set {
+    Input: text: Address
+    Output: Integer
+    Body: {
+        ok = Clk_Digits(text)
+        IfCondition EqualTo(ok, 0) ThenBlock: { ReturnValue(0) }
+        sec = StringToNumber(text)
+        IfCondition LessThan(sec, 1704067200) ThenBlock: { ReturnValue(0) }
+        // 4102444800, built from two immediates that fit in 32 bits.
+        top = Add(2000000000, 2102444800)
+        IfCondition GreaterEqual(sec, top) ThenBlock: { ReturnValue(0) }
+        rc = Clk_SetSystem(sec)
+        IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(0) }
+        Clk_SetRtc(sec)
+        ReturnValue(1)
+    }
+}

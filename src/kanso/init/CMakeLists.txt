@@ -112,6 +112,7 @@ if(EXISTS "${AILANG_COMPILER}")
         DEPENDS
             "${KANSO_LOGIN_BIN}"
             Accounts.ailang
+            ClockSet.ailang
             Setup.ailang
             Login.ailang
             OS/Schema.ailang

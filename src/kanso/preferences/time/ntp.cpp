@@ -5,6 +5,7 @@
  */
 
 #include "ntp.h"
+#include "ClockGate.h"
 
 #include <errno.h>
 #include <netdb.h>
@@ -218,10 +219,14 @@ ntp_update_time(const char* hostname, const char** errorString,
 	bigtime_t offset = ((serverReceiveTime - clientTransmitTime)
 		+ (serverTransmitTime - clientReceiveTime)) / 2;
 
-	(void)offset;
-	// The offset is real. Applying it needs a privileged helper.
-	// set_real_time_clock() would drop EPERM and look like success.
-	*errorString = B_TRANSLATE("Setting the clock needs a privileged helper, "
-		"which is not installed.");
-	return B_PERMISSION_DENIED;
+	// The helper takes whole seconds; round the offset to the nearest one.
+	bigtime_t now = real_time_clock_usecs() + offset + 500000;
+	status_t set = set_clock_through_gate((time_t)(now / 1000000));
+	if (set == B_OK)
+		return B_OK;
+	if (set == B_PERMISSION_DENIED)
+		*errorString = B_TRANSLATE("Only the admin account can set the clock.");
+	else
+		*errorString = B_TRANSLATE("The clock service is not running.");
+	return set;
 }

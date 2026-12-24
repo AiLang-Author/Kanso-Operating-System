@@ -32,6 +32,7 @@
 #include <Window.h>
 
 #include "AnalogClock.h"
+#include "ClockGate.h"
 #include "TimeMessages.h"
 #include "TimeWindow.h"
 
@@ -132,14 +133,36 @@ DateTimeView::MessageReceived(BMessage* message)
 bool
 DateTimeView::CheckCanRevert()
 {
-	// The clock cannot be changed from this panel.
-	return false;
+	// check for changed time
+	time_t unchangedNow = fTimeAtStart + _PrefletUptime();
+	time_t changedNow;
+	time(&changedNow);
+
+	return changedNow != unchangedNow;
 }
 
 
 void
 DateTimeView::_Revert()
 {
+	// Set the clock and calendar as they were at launch time +
+	// time elapsed since application launch.
+
+	time_t timeNow = fTimeAtStart + _PrefletUptime();
+	struct tm result;
+	struct tm* timeInfo;
+	timeInfo = localtime_r(&timeNow, &result);
+
+	BDateTime dateTime = BDateTime::CurrentDateTime(B_LOCAL_TIME);
+	BTime time = dateTime.Time();
+	BDate date = dateTime.Date();
+	time.SetTime(timeInfo->tm_hour, timeInfo->tm_min, timeInfo->tm_sec % 60);
+	date.SetDate(timeInfo->tm_year + 1900, timeInfo->tm_mon + 1,
+		timeInfo->tm_mday);
+	dateTime.SetTime(time);
+	dateTime.SetDate(date);
+
+	set_clock_through_gate(dateTime.Time_t());
 }
 
 
@@ -155,12 +178,12 @@ DateTimeView::_InitView()
 {
 	fCalendarView = new BCalendarView("calendar");
 	fCalendarView->SetWeekNumberHeaderVisible(false);
+	fCalendarView->SetSelectionMessage(new BMessage(kDayChanged));
+	fCalendarView->SetInvocationMessage(new BMessage(kDayChanged));
 
-	fDateEdit = new DateEdit("dateEdit", 3, NULL);
-	fTimeEdit = new TimeEdit("timeEdit", 5, NULL);
-	fDateEdit->SetEnabled(false);
-	fTimeEdit->SetEnabled(false);
-	fClock = new TAnalogClock("analogClock", true, false);
+	fDateEdit = new DateEdit("dateEdit", 3, new BMessage(H_USER_CHANGE));
+	fTimeEdit = new TimeEdit("timeEdit", 5, new BMessage(H_USER_CHANGE));
+	fClock = new TAnalogClock("analogClock");
 
 	BTime time(BTime::CurrentTime(B_LOCAL_TIME));
 	fClock->SetTime(time.Hour(), time.Minute(), time.Second());
@@ -170,20 +193,15 @@ DateTimeView::_InitView()
 		B_WILL_DRAW | B_FRAME_EVENTS, B_FANCY_BORDER);
 	divider->SetExplicitMaxSize(BSize(1, B_SIZE_UNLIMITED));
 
-	BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_DEFAULT_SPACING)
-		.Add(new BStringView("clockReadOnly", B_TRANSLATE(
-			"The clock is read-only. Setting it needs a privileged helper, "
-			"which is not installed.")))
-		.AddGroup(B_HORIZONTAL, B_USE_DEFAULT_SPACING)
-			.AddGroup(B_VERTICAL, B_USE_DEFAULT_SPACING)
-				.Add(fDateEdit)
-				.Add(fCalendarView)
-			.End()
-			.Add(divider)
-			.AddGroup(B_VERTICAL)
-				.Add(fTimeEdit)
-				.Add(fClock)
-			.End()
+	BLayoutBuilder::Group<>(this, B_HORIZONTAL, B_USE_DEFAULT_SPACING)
+		.AddGroup(B_VERTICAL, B_USE_DEFAULT_SPACING)
+			.Add(fDateEdit)
+			.Add(fCalendarView)
+		.End()
+		.Add(divider)
+		.AddGroup(B_VERTICAL)
+			.Add(fTimeEdit)
+			.Add(fClock)
 		.End()
 		.SetInsets(B_USE_WINDOW_SPACING, B_USE_WINDOW_SPACING,
 			B_USE_WINDOW_SPACING, B_USE_DEFAULT_SPACING);
