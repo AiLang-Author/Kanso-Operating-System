@@ -79,6 +79,33 @@ ifeq ($(BR2_PACKAGE_LIBSOLV),y)
 KANSO_DEPENDENCIES += libsolv
 endif
 
+# Each library the Kanso CMake finds must be built first. On a clean
+# build nothing else orders them (GCC 13 rebuild: Cortex lacked expat).
+ifeq ($(BR2_PACKAGE_EXPAT),y)
+KANSO_DEPENDENCIES += expat
+endif
+
+ifeq ($(BR2_PACKAGE_UTIL_LINUX_LIBBLKID),y)
+KANSO_DEPENDENCIES += util-linux
+endif
+
+ifeq ($(BR2_PACKAGE_LIBDRM),y)
+KANSO_DEPENDENCIES += libdrm
+endif
+
+ifeq ($(BR2_PACKAGE_FFMPEG),y)
+KANSO_DEPENDENCIES += ffmpeg
+endif
+
+# The OpenGL kit also reads Mesa's extracted source (build/mesa3d-*).
+ifeq ($(BR2_PACKAGE_MESA3D),y)
+KANSO_DEPENDENCIES += mesa3d
+endif
+
+ifeq ($(BR2_PACKAGE_LIBUSB),y)
+KANSO_DEPENDENCIES += libusb
+endif
+
 # kpac links zstd and libcrypto, which the kits already require.
 # kpac-activate also links libpq.
 ifeq ($(BR2_PACKAGE_POSTGRESQL),y)
