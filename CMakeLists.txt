@@ -61,6 +61,10 @@ if(KANSO_BUILD_KITS)
     # --- Interface Kit (depends on app) ---
     add_subdirectory(src/kanso/kits/interface)
 
+    # Ozone platform client. Chromium links it with libbe. The SDK kit
+    # does not install this target; that package is updated separately.
+    add_subdirectory(src/kanso/kits/ozone)
+
     # --- Media Kit (depends on interface) ---
     add_subdirectory(src/kanso/kits/media)
 
@@ -220,6 +224,10 @@ endif()
 # itself is configured earlier, before that target exists.
 if(KANSO_BUILD_TESTS AND KANSO_BUILD_KITS AND TARGET kanso_network AND TARGET GTest::gtest_main)
     add_subdirectory(src/kanso/kits/network/tests)
+endif()
+
+if(KANSO_BUILD_TESTS AND KANSO_BUILD_KITS AND TARGET kanso_ozone)
+    add_subdirectory(src/kanso/kits/ozone/tests)
 endif()
 
 # libkanso: libroot replacement. Builds and links without the kits.

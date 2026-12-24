@@ -1444,25 +1444,25 @@ BView::DragMessage(BMessage* message, BRect dragRect, BHandler* replyTo)
 	uint32 bytesPerRow = bitmap->BytesPerRow();
 	uint32 width = dragRect.IntegerWidth() + 1;
 	uint32 height = dragRect.IntegerHeight() + 1;
-	uint32 lastRow = (height - 1) * width;
+	uint32 stride = bytesPerRow / 4;
 
 	memset(bits, 0x00, height * bytesPerRow);
 
-	// top
-	for (uint32 i = 0; i < width; i += 2)
-		bits[i] = 0xff000000;
-
-	// bottom
-	for (uint32 i = (height % 2 == 0 ? 1 : 0); i < width; i += 2)
-		bits[lastRow + i] = 0xff000000;
-
-	// left
-	for (uint32 i = 0; i < lastRow; i += width * 2)
-		bits[i] = 0xff000000;
-
-	// right
-	for (uint32 i = (width % 2 == 0 ? width : 0); i < lastRow; i += width * 2)
-		bits[width - 1 + i] = 0xff000000;
+	// A one-pixel checker lives in bitmap space. Moving the outline by one
+	// pixel inverts every dot, so a replicant frame strobes as it moves.
+	// A solid edge slides instead.
+	if (stride >= width && width > 0 && height > 0) {
+		for (uint32 x = 0; x < width; x++) {
+			bits[x] = 0xff000000;
+			if (height > 1)
+				bits[(height - 1) * stride + x] = 0xff000000;
+		}
+		for (uint32 y = 0; y < height; y++) {
+			bits[y * stride] = 0xff000000;
+			if (width > 1)
+				bits[y * stride + width - 1] = 0xff000000;
+		}
+	}
 
 	DragMessage(message, bitmap, B_OP_BLEND, offset, replyTo);
 }

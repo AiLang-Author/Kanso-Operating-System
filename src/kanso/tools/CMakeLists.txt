@@ -35,6 +35,53 @@ target_compile_features(kanso-jaild PRIVATE cxx_std_17)
 target_compile_options(kanso-jaild PRIVATE -Wall -Wextra)
 target_include_directories(kanso-jaild PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
+# GMP plugins are downloaded into the Iceweasel home, which stays noexec.
+# Preloaded into that jail only. Not a browser patch. The installed
+# library uses the prefix in gmp_fence.h. Tests include a header so the
+# prefix is a string literal; a -D of a path is not, because the shell
+# eats the quotes.
+add_library(kanso-gmp-fence SHARED gmp_fence.c gmp_fence_preload.c gmp_fence_fstatat.c)
+target_compile_options(kanso-gmp-fence PRIVATE -Wall -Wextra -fvisibility=hidden)
+target_link_libraries(kanso-gmp-fence PRIVATE ${CMAKE_DL_LIBS})
+target_link_options(kanso-gmp-fence PRIVATE
+	"-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/gmp_fence.map")
+set_target_properties(kanso-gmp-fence PROPERTIES
+	LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+if(KANSO_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
+	set(KANSO_GMP_FENCE_TEST_PREFIX
+		"${CMAKE_CURRENT_BINARY_DIR}/fence-home/.config/mozilla/firefox")
+	file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gmp_fence_test_prefix.h"
+		"#define KANSO_GMP_FENCE_PREFIX \"${KANSO_GMP_FENCE_TEST_PREFIX}\"\n")
+	set(KANSO_GMP_FENCE_TEST_INCLUDE
+		"-include${CMAKE_CURRENT_BINARY_DIR}/gmp_fence_test_prefix.h")
+
+	add_executable(kanso-gmp-fence-test gmp_fence_test.c gmp_fence.c)
+	target_compile_options(kanso-gmp-fence-test PRIVATE -Wall -Wextra
+		${KANSO_GMP_FENCE_TEST_INCLUDE})
+	target_link_libraries(kanso-gmp-fence-test PRIVATE ${CMAKE_DL_LIBS})
+
+	add_library(kanso-gmp-fence-testpreload SHARED gmp_fence.c gmp_fence_preload.c
+		gmp_fence_fstatat.c)
+	target_compile_options(kanso-gmp-fence-testpreload PRIVATE -Wall -Wextra
+		-fvisibility=hidden ${KANSO_GMP_FENCE_TEST_INCLUDE})
+	target_link_libraries(kanso-gmp-fence-testpreload PRIVATE ${CMAKE_DL_LIBS})
+	target_link_options(kanso-gmp-fence-testpreload PRIVATE
+		"-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/gmp_fence.map")
+
+	add_executable(kanso-gmp-fence-preload-test gmp_fence_preload_test.c)
+	target_compile_options(kanso-gmp-fence-preload-test PRIVATE -Wall -Wextra
+		${KANSO_GMP_FENCE_TEST_INCLUDE})
+	target_link_libraries(kanso-gmp-fence-preload-test PRIVATE ${CMAKE_DL_LIBS})
+
+	# sh, not an exec of the script: the source tree lives on a noexec mount.
+	add_test(NAME gmp_fence
+		COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/gmp_fence_test.sh
+			$<TARGET_FILE:kanso-gmp-fence-test>
+			$<TARGET_FILE:kanso-gmp-fence-preload-test>
+			$<TARGET_FILE:kanso-gmp-fence-testpreload>)
+endif()
+
 add_executable(kanso-nonet-check kanso-nonet-check.cpp jail_nonet.cpp)
 add_executable(kanso-cli-run kanso-cli-run.cpp jail_nonet.cpp)
 target_compile_features(kanso-cli-run PRIVATE cxx_std_17)

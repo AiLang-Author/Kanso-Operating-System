@@ -917,7 +917,7 @@ InstallSeccomp()
 std::vector<std::string>
 ProgramEnv(const Plan& plan)
 {
-	return {
+	std::vector<std::string> env = {
 		"HOME=/root",
 		"TMPDIR=/tmp",
 		"XDG_RUNTIME_DIR=/tmp",
@@ -929,6 +929,27 @@ ProgramEnv(const Plan& plan)
 		"KANSO_SANDBOX_ID=" + plan.row.id,
 		std::string("KANSO_GATE=") + kGateInJail,
 	};
+	// Plugins downloaded into a noexec home. The fence copies a named
+	// shared object into a sealed memfd. Every other home file stays
+	// unexecutable. A catalog flag cannot add a program: the list is
+	// here, and the plugin names are in the fence. A missing library
+	// does not stop the program.
+	static constexpr const char* kClients[] = {
+		"/usr/lib/iceweasel/iceweasel",
+	};
+	static constexpr char kFence[] = "/usr/lib/libkanso-gmp-fence.so";
+	bool client = false;
+	for (const char* binary : kClients) {
+		if (plan.row.binary == binary)
+			client = true;
+	}
+	if (client && access(kFence, R_OK) == 0) {
+		env.emplace_back(std::string("LD_PRELOAD=") + kFence);
+		Log("gmp fence for %s", plan.row.id.c_str());
+	} else if (client) {
+		Log("gmp fence missing");
+	}
+	return env;
 }
 
 // The program: descriptors closed, privileges gone, filter on, exec.

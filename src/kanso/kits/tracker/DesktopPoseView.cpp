@@ -166,7 +166,10 @@ DesktopPoseView::AdoptSystemColors()
 	BScreen screen(Window());
 	rgb_color background = screen.DesktopColor();
 	SetLowColor(background);
-	SetViewColor(background);
+	// The server clears a view to its view color before Draw(). Dragging a
+	// replicant presents that clear, so desktop icons flash under the outline.
+	// LowColor keeps the desktop color; Draw() paints it in one blit.
+	SetViewColor(B_TRANSPARENT_COLOR);
 
 	AdaptToBackgroundColorChange();
 }

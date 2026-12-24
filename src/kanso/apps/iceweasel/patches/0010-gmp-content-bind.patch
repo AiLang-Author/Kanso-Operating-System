@@ -1,0 +1,123 @@
+diff --git a/ipc/ipdl/sync-messages.ini b/ipc/ipdl/sync-messages.ini
+--- a/ipc/ipdl/sync-messages.ini
++++ b/ipc/ipdl/sync-messages.ini
+@@ -162,6 +162,8 @@ description = for bug 1487212 - layout requires hyphenation data from a given o
+ description = for bug 1487212 - layout requires hyphenation data from a given omnijar resource - only called once per locale by a given content process
+ [PGMP::StartPlugin]
+ description = legacy sync IPC - please add detailed description
++[PGMP::InitGMPContentChild]
++description = The parent must wait until the child has bound the GMP content endpoint. Sending PChromiumCDMConstructor before that bind shuts the plugin down before CreateCdmInstance.
+ [PRemoteMediaManager::Readback]
+ description = legacy sync IPC - please add detailed description
+ [PBackgroundStorage::Preload]
+diff --git a/dom/media/gmp/GMPChild.cpp b/dom/media/gmp/GMPChild.cpp
+--- a/dom/media/gmp/GMPChild.cpp
++++ b/dom/media/gmp/GMPChild.cpp
+@@ -4,6 +4,8 @@
+ 
+ #include "GMPChild.h"
+ 
++#include <cstdio>
++
+ #include <algorithm>
+ 
+ #include "ChildProfilerController.h"
+@@ -668,10 +670,19 @@
+ }
+ 
+ mozilla::ipc::IPCResult GMPChild::RecvInitGMPContentChild(
+-    Endpoint<PGMPContentChild>&& aEndpoint) {
++    Endpoint<PGMPContentChild>&& aEndpoint, bool* aOk) {
+   GMPContentChild* child =
+       mGMPContentChildren.AppendElement(new GMPContentChild(this))->get();
+-  aEndpoint.Bind(child);
++  // The parent used to send this async and ignore Bind. It then sent
++  // PChromiumCDMConstructor on a port the child had not opened, and shut
++  // the plugin down before CreateCdmInstance.
++  *aOk = aEndpoint.Bind(child);
++  fprintf(stderr, "kanso-gmp: InitGMPContentChild bind=%d\n", *aOk ? 1 : 0);
++  fflush(stderr);
++  if (!*aOk) {
++    NS_WARNING("GMP content endpoint Bind failed");
++    mGMPContentChildren.RemoveElementAt(mGMPContentChildren.Length() - 1);
++  }
+   return IPC_OK();
+ }
+ 
+diff --git a/dom/media/gmp/GMPChild.h b/dom/media/gmp/GMPChild.h
+--- a/dom/media/gmp/GMPChild.h
++++ b/dom/media/gmp/GMPChild.h
+@@ -61,7 +61,7 @@
+   mozilla::ipc::IPCResult RecvCloseActive();
+ 
+   mozilla::ipc::IPCResult RecvInitGMPContentChild(
+-      Endpoint<PGMPContentChild>&& aEndpoint);
++      Endpoint<PGMPContentChild>&& aEndpoint, bool* aOk);
+ 
+   mozilla::ipc::IPCResult RecvFlushFOGData(FlushFOGDataResolver&& aResolver);
+ 
+diff --git a/dom/media/gmp/GMPParent.cpp b/dom/media/gmp/GMPParent.cpp
+--- a/dom/media/gmp/GMPParent.cpp
++++ b/dom/media/gmp/GMPParent.cpp
+@@ -4,6 +4,8 @@
+ 
+ #include "GMPParent.h"
+ 
++#include <cstdio>
++
+ #include "CDMStorageIdProvider.h"
+ #include "ChromiumCDMAdapter.h"
+ #include "GMPContentParent.h"
+@@ -1355,7 +1357,12 @@
+     return false;
+   }
+ 
+-  if (!SendInitGMPContentChild(std::move(child))) {
++  bool bound = false;
++  bool sent = SendInitGMPContentChild(std::move(child), &bound);
++  if (!sent || !bound) {
++    fprintf(stderr, "kanso-gmp: OpenPGMPContent sent=%d bound=%d\n",
++            sent ? 1 : 0, bound ? 1 : 0);
++    fflush(stderr);
+     return false;
+   }
+ 
+diff --git a/dom/media/gmp/GMPServiceParent.cpp b/dom/media/gmp/GMPServiceParent.cpp
+--- a/dom/media/gmp/GMPServiceParent.cpp
++++ b/dom/media/gmp/GMPServiceParent.cpp
+@@ -4,6 +4,8 @@
+ 
+ #include "GMPServiceParent.h"
+ 
++#include <cstdio>
++
+ #include "GMPDecoderModule.h"
+ #include "GMPLog.h"
+ #include "GMPParent.h"
+@@ -2003,7 +2005,12 @@
+     return IPC_OK();
+   }
+ 
+-  if (!gmp->SendInitGMPContentChild(std::move(child))) {
++  bool bound = false;
++  bool sent = gmp->SendInitGMPContentChild(std::move(child), &bound);
++  if (!sent || !bound) {
++    fprintf(stderr, "kanso-gmp: RecvGetGMPContentParent sent=%d bound=%d\n",
++            sent ? 1 : 0, bound ? 1 : 0);
++    fflush(stderr);
+     result.result() = NS_ERROR_FAILURE;
+     result.errorDescription() = "SendInitGMPContentChild failed."_ns;
+     return IPC_OK();
+diff --git a/dom/media/gmp/PGMP.ipdl b/dom/media/gmp/PGMP.ipdl
+--- a/dom/media/gmp/PGMP.ipdl
++++ b/dom/media/gmp/PGMP.ipdl
+@@ -54,7 +54,8 @@
+   async ProvideStorageId(nsCString storageId);
+   async PreloadLibs(nsCString libs);
+   async CloseActive();
+-  async InitGMPContentChild(Endpoint<PGMPContentChild> endpoint);
++  [Nested=inside_sync] sync InitGMPContentChild(Endpoint<PGMPContentChild> endpoint)
++      returns (bool ok);
+   async InitProfiler(Endpoint<PProfilerChild> endpoint);
+   async PreferenceUpdate(Pref pref);
+ 

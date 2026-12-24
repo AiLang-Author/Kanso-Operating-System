@@ -37,6 +37,8 @@ All rights reserved.
 #include "KansoNodeWire.h"
 #include "Thumbnails.h"
 
+#include <Bitmap.h>
+
 #include <algorithm>
 #include <functional>
 #include <map>
@@ -7677,7 +7679,7 @@ BPoseView::MouseDown(BPoint where)
 		BScreen screen(Window());
 		rgb_color color = screen.DesktopColor();
 		SetLowColor(color);
-		SetViewColor(color);
+		SetViewColor(B_TRANSPARENT_COLOR);
 	}
 
 	MakeFocus();
@@ -9470,7 +9472,65 @@ BPoseView::DrawPose(BPose* pose, int32 index, bool fullDraw)
 void
 BPoseView::Draw(BRect updateRect)
 {
-	DrawViewCommon(updateRect);
+	// Desktop icons are drawn into this view, not child views. The server
+	// used to clear the damaged rect first; a moving replicant presents that
+	// clear, so the icons blink. Paint the rect offscreen and blit it once.
+	// The view color stays transparent so the server does not clear first.
+	if (IsDesktopView() && updateRect.IsValid()
+		&& updateRect.IntegerWidth() >= 0 && updateRect.IntegerHeight() >= 0) {
+		BRect bitmapFrame(0, 0, updateRect.IntegerWidth(),
+			updateRect.IntegerHeight());
+		static BBitmap* bits = NULL;
+		if (bits == NULL || bits->Bounds() != bitmapFrame) {
+			delete bits;
+			bits = new(std::nothrow) BBitmap(bitmapFrame, B_RGB32, true);
+			if (bits != NULL && bits->Lock()) {
+				bits->AddChild(new BView(bitmapFrame, "desktop-off",
+					B_FOLLOW_NONE, 0));
+				bits->Unlock();
+			}
+		}
+
+		BView* off = NULL;
+		if (bits != NULL && bits->Lock()) {
+			off = bits->ChildAt(0);
+			if (off == NULL)
+				bits->Unlock();
+		}
+		if (off != NULL) {
+			off->SetLowColor(LowColor());
+			off->SetHighColor(HighColor());
+			BFont font;
+			GetFont(&font);
+			off->SetFont(&font);
+			off->SetDrawingMode(B_OP_COPY);
+			off->FillRect(off->Bounds(), B_SOLID_LOW);
+
+			BPoint offset(-updateRect.left, -updateRect.top);
+			const PoseList* poseList = CurrentPoseList();
+			int32 poseCount = poseList != NULL ? poseList->CountItems() : 0;
+			for (int32 index = 0; index < poseCount; index++) {
+				BPose* pose = poseList->ItemAt(index);
+				if (pose == NULL)
+					break;
+
+				BRect poseRect = pose->CalcRect(this);
+				if (updateRect.Intersects(poseRect)) {
+					pose->Draw(poseRect, updateRect, this, off, true, offset,
+						pose->IsSelected());
+				}
+				if (pose->Location(this).y > updateRect.bottom)
+					break;
+			}
+
+			off->Sync();
+			SetDrawingMode(B_OP_COPY);
+			DrawBitmap(bits, bitmapFrame, updateRect);
+			bits->Unlock();
+		} else
+			DrawViewCommon(updateRect);
+	} else
+		DrawViewCommon(updateRect);
 
 	if ((Flags() & B_DRAW_ON_CHILDREN) == 0)
 		DrawAfterChildren(updateRect);
@@ -9581,7 +9641,7 @@ BPoseView::ColumnRedraw(BRect updateRect)
 		BScreen screen(Window());
 		rgb_color d = screen.DesktopColor();
 		SetLowColor(d);
-		SetViewColor(d);
+		SetViewColor(B_TRANSPARENT_COLOR);
 	}
 #endif
 

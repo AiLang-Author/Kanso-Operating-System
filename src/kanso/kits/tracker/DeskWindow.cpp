@@ -468,8 +468,8 @@ BDeskWindow::CreatePoseView(Model* model)
 #endif
 	}
 
-	fPoseView->SetViewColor(desktopColor);
 	fPoseView->SetLowColor(desktopColor);
+	fPoseView->SetViewColor(B_TRANSPARENT_COLOR);
 
 	fPoseView->SetResizingMode(B_FOLLOW_ALL);
 	fPoseView->ResizeTo(Bounds().Size());
@@ -555,8 +555,9 @@ BDeskWindow::MessageReceived(BMessage* message)
 		if (message->FindData("RGBColor", 'RGBC',
 			(const void**)&color, &size) == B_OK) {
 			BScreen(this).SetDesktopColor(*color);
-			PoseView()->SetViewColor(*color);
 			PoseView()->SetLowColor(*color);
+			PoseView()->SetViewColor(B_TRANSPARENT_COLOR);
+			PoseView()->Invalidate();
 
 			// Notify the backgrounds app that the background changed
 			status_t initStatus;

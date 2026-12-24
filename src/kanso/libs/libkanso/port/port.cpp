@@ -222,12 +222,47 @@ struct Registry {
 	kanso::IdTable<Port> ports;
 };
 
+// fork() copies this registry, including a mutex locked by a thread that
+// does not exist in the child and a map that thread may have been
+// updating. delete_port then walks a non-canonical node: general
+// protection fault, error 0. The child installs an empty registry and
+// does not delete the inherited one.
+std::atomic<Registry*> gPorts{nullptr};
+
+void
+AbandonPortsInChild()
+{
+	Registry* fresh = new (std::nothrow) Registry();
+	if (fresh == nullptr)
+		return;
+	gPorts.store(fresh, std::memory_order_release);
+}
+
+void
+EnsurePorts()
+{
+	if (gPorts.load(std::memory_order_acquire) != nullptr)
+		return;
+	static std::mutex initMu;
+	std::lock_guard<std::mutex> lock(initMu);
+	if (gPorts.load(std::memory_order_relaxed) != nullptr)
+		return;
+	// glibc registers its malloc handler first. Child handlers run in
+	// registration order, so this one may allocate.
+	pthread_atfork(nullptr, nullptr, AbandonPortsInChild);
+	gPorts.store(new Registry(), std::memory_order_release);
+}
+
 Registry&
 Reg()
 {
-	static Registry registry;
-	return registry;
+	EnsurePorts();
+	return *gPorts.load(std::memory_order_acquire);
 }
+
+struct PortsEarly {
+	PortsEarly() { EnsurePorts(); }
+} gPortsEarly;
 
 int
 FutexWait(std::atomic<uint32_t>* addr, uint32_t expected, const kanso::Deadline& deadline)
