@@ -2,7 +2,6 @@
 
 #include <Application.h>
 #include <Bitmap.h>
-#include <Region.h>
 #include <Screen.h>
 #include <String.h>
 #include <View.h>
@@ -27,7 +26,6 @@ status_t get_deskbar_frame(BRect* frame);
 #include <vector>
 
 #include <fcntl.h>
-#include <time.h>
 #include <unistd.h>
 
 extern "C" Display* kanso_host_display(int fd, int width, int height);
@@ -82,15 +80,16 @@ public:
 		SetViewColor(32, 32, 36);
 	}
 
-	virtual ~ChromeView();
+	virtual ~ChromeView()
+	{
+		delete fBitmap;
+	}
 
 	void ReplaceBitmap(int width, int height);
 	void Blit(const uint8* src, int src_stride, int src_x, int src_y,
 		int dest_x, int dest_y, int width, int height);
 	void Fill(unsigned long pixel, int x, int y, int width, int height);
 	void SetCaption(const std::string& caption);
-	void NoteDirty(int x, int y, int width, int height);
-	void PresentDirty();
 	void SetMenu(bool menu)
 	{
 		fIsMenu = menu;
@@ -132,9 +131,6 @@ private:
 	uint32 fSeenSerial;
 	bool fExposePending;
 	bool fIsMenu = false;
-	/* Copies since the last present. The screen sees this list once
-	 * per GTK frame, not once per XCopyArea. */
-	std::vector<BRect> fDirty;
 };
 
 class ChromeWindow : public BWindow {
@@ -214,8 +210,6 @@ struct DisplayImpl {
 	thread_id pump;
 	int wake_read = -1;
 	int wake_write = -1;
-	/* Views with a non-empty fDirty. The GTK thread is the only writer. */
-	std::atomic<int> dirty_views{0};
 };
 
 DisplayImpl* gDisplay = NULL;
@@ -232,13 +226,6 @@ DisplayImpl* as_impl(Display* display)
 	if (display == NULL || gDisplay == NULL)
 		return NULL;
 	return gDisplay;
-}
-
-ChromeView::~ChromeView()
-{
-	if (!fDirty.empty() && fDisplay != NULL)
-		fDisplay->dirty_views.fetch_sub(1, std::memory_order_relaxed);
-	delete fBitmap;
 }
 
 void drain_wake(DisplayImpl* impl)
@@ -542,29 +529,6 @@ void post_expose(DisplayImpl* impl, XWindowId id, int x, int y, int w, int h)
 		return;
 	std::lock_guard<std::mutex> guard(impl->mu);
 	queue_expose(impl, find_slot(impl, id), x, y, w, h);
-}
-
-/* GTK freezes a toplevel after XMoveResizeWindow and paints only when
- * the matching ConfigureNotify arrives. Haiku skips FrameResized when
- * the size is unchanged, and FrameMoved drops the event if the slot
- * was already stored, so a saved window size never replies. */
-void post_configure(DisplayImpl* impl, Window id, int x, int y, int w, int h,
-	int override_redirect)
-{
-	if (impl == NULL || w <= 0 || h <= 0)
-		return;
-	XEvent event;
-	stamp_common(&event, impl, id, ConfigureNotify);
-	event.xconfigure.event = id;
-	event.xconfigure.window = id;
-	event.xconfigure.x = x;
-	event.xconfigure.y = y;
-	event.xconfigure.width = w;
-	event.xconfigure.height = h;
-	event.xconfigure.override_redirect = override_redirect;
-	fprintf(stderr, "kanso x11: configure %lu %d,%d %dx%d\n",
-		static_cast<unsigned long>(id), x, y, w, h);
-	post_event(impl, event);
 }
 
 /* Button faces are drawn on the parent. GTK still creates an input-only
@@ -1021,98 +985,6 @@ void ChromeView::SetCaption(const std::string& caption)
 	fCaption = caption;
 }
 
-void ChromeView::NoteDirty(int x, int y, int width, int height)
-{
-	if (width <= 0 || height <= 0)
-		return;
-	BRect neu(x, y, x + width - 1, y + height - 1);
-	neu = neu & Bounds();
-	if (!neu.IsValid())
-		return;
-	/* Invalidate immediately. Holding rects until XFlush left the
-	 * editor's ConfigureNotify unprocessed and the client stayed blank. */
-	Invalidate(neu);
-}
-
-static bool
-rects_share_frame(const BRect& a, const BRect& b)
-{
-	/* Adjacent playhead copies (the line, then the restored waveform)
-	 * are one strip. The clock sits well clear of that strip. */
-	BRect grown = a;
-	grown.InsetBy(-16, -16);
-	return grown.Intersects(b);
-}
-
-void ChromeView::PresentDirty()
-{
-	if (fDirty.empty())
-		return;
-	std::vector<BRect> merged;
-	merged.reserve(fDirty.size());
-	for (size_t i = 0; i < fDirty.size(); ++i) {
-		BRect neu = fDirty[i];
-		size_t j = 0;
-		for (; j < merged.size(); ++j) {
-			if (!rects_share_frame(merged[j], neu))
-				continue;
-			merged[j] = merged[j] | neu;
-			break;
-		}
-		if (j == merged.size())
-			merged.push_back(neu);
-	}
-	bool grew = true;
-	while (grew) {
-		grew = false;
-		for (size_t i = 0; i < merged.size(); ++i) {
-			for (size_t j = i + 1; j < merged.size();) {
-				if (!rects_share_frame(merged[i], merged[j])) {
-					++j;
-					continue;
-				}
-				merged[i] = merged[i] | merged[j];
-				merged.erase(merged.begin()
-					+ static_cast<std::ptrdiff_t>(j));
-				grew = true;
-			}
-		}
-	}
-	fDirty.clear();
-	if (fDisplay != NULL)
-		fDisplay->dirty_views.fetch_sub(1, std::memory_order_relaxed);
-
-	static int needle_log = 0;
-	if (needle_log < 30) {
-		for (size_t i = 0; i < merged.size(); ++i) {
-			int w = static_cast<int>(merged[i].IntegerWidth()) + 1;
-			int h = static_cast<int>(merged[i].IntegerHeight()) + 1;
-			if (h < 200 || w > 80)
-				continue;
-			struct timespec ts;
-			clock_gettime(CLOCK_MONOTONIC, &ts);
-			long ms = static_cast<long>(ts.tv_sec * 1000
-				+ ts.tv_nsec / 1000000);
-			needle_log++;
-			fprintf(stderr, "kanso x11: needle %lu %ldms %d,%d %dx%d\n",
-				static_cast<unsigned long>(fId), ms,
-				static_cast<int>(merged[i].left),
-				static_cast<int>(merged[i].top), w, h);
-			break;
-		}
-	}
-
-	if (merged.size() == 1) {
-		Invalidate(merged[0]);
-		return;
-	}
-	BRegion region;
-	for (size_t i = 0; i < merged.size(); ++i)
-		region.Include(merged[i]);
-	if (region.CountRects() > 0)
-		Invalidate(&region);
-}
-
 void ChromeView::Fill(unsigned long pixel, int x, int y, int width, int height)
 {
 	int bw = 0;
@@ -1133,7 +1005,7 @@ void ChromeView::Fill(unsigned long pixel, int x, int y, int width, int height)
 		return;
 	fill_bits(base, bw, bh, stride, pixel, x, y, width, height);
 	fPaintSerial.fetch_add(1, std::memory_order_release);
-	NoteDirty(x, y, width, height);
+	Invalidate();
 }
 
 void ChromeView::Blit(const uint8* src, int src_stride, int src_x, int src_y,
@@ -1165,10 +1037,7 @@ void ChromeView::Blit(const uint8* src, int src_stride, int src_x, int src_y,
 	blit_bits(base, bw, bh, stride, src, src_stride, src_x, src_y,
 		dest_x, dest_y, width, height);
 	fPaintSerial.fetch_add(1, std::memory_order_release);
-	/* The bitmap is the back buffer. Presenting each copy showed the
-	 * playhead erase and the new line as two frames, so the needle
-	 * stepped. XFlush presents the whole frame at once. */
-	NoteDirty(dest_x, dest_y, width, height);
+	Invalidate();
 }
 
 static int gMenuDrawLog = 0;
@@ -1365,13 +1234,9 @@ void ChromeView::Draw(BRect update)
 		if (src.IsValid()) {
 			/* Menu clients were staying RGB(0,0,0) even when this
 			 * bitmap held the gray menu. Paint the view color first
-			 * so a dropped bitmap blit cannot leave the plate black.
-			 * The editor must not do that: the fill is the flicker
-			 * on every playhead strip. */
-			if (fIsMenu) {
-				SetHighColor(32, 32, 36);
-				FillRect(src);
-			}
+			 * so a dropped bitmap blit cannot leave the plate black. */
+			SetHighColor(32, 32, 36);
+			FillRect(src);
 			DrawBitmap(fBitmap, src, src);
 		}
 		if (fBitmap != NULL) {
@@ -1890,34 +1755,6 @@ int XCloseDisplay(Display* display)
 	return 0;
 }
 
-/* GTK draws a frame as many XCopyAreas, then XFlush from
- * gdk_window_process_all_updates. Presenting inside each copy showed
- * the playhead halfway through that frame. */
-void present_dirty(DisplayImpl* impl)
-{
-	if (impl == NULL
-		|| impl->dirty_views.load(std::memory_order_relaxed) == 0)
-		return;
-	std::vector<ChromeWindow*> windows;
-	{
-		std::lock_guard<std::mutex> guard(impl->mu);
-		windows.reserve(impl->windows.size());
-		for (std::unordered_map<Window, Slot*>::iterator it
-			= impl->windows.begin(); it != impl->windows.end(); ++it) {
-			if (it->second != NULL && it->second->window != NULL)
-				windows.push_back(it->second->window);
-		}
-	}
-	for (size_t i = 0; i < windows.size(); ++i) {
-		ChromeWindow* window = windows[i];
-		if (!lock_window(window))
-			continue;
-		if (window->View() != NULL)
-			window->View()->PresentDirty();
-		window->Unlock();
-	}
-}
-
 int XFlush(Display* display)
 {
 	(void)display;
@@ -2013,9 +1850,6 @@ int XNextEvent(Display* display, XEvent* event)
 	DisplayImpl* impl = as_impl(display);
 	if (impl == NULL || event == NULL)
 		return BadRequest;
-	/* Do not present here. Locking the window during event delivery
-	 * reentered the server and the editor's first ConfigureNotify
-	 * never produced a backing pixmap. XFlush is the frame boundary. */
 	std::unique_lock<std::mutex> guard(impl->mu);
 	while (impl->queue.empty() && !impl->closing)
 		impl->cv.wait(guard);
@@ -2363,9 +2197,6 @@ int kanso_x11_map(Display* display, Window id)
 	window->Unlock();
 	if (window->Thread() < 0 && window->IsLocked())
 		window->Unlock();
-	if (snapshot.kind != kMenu && wants(&snapshot, StructureNotifyMask))
-		post_configure(impl, id, snapshot.x, snapshot.y,
-			snapshot.width, snapshot.height, 0);
 	XEvent expose;
 	stamp_common(&expose, impl, id, Expose);
 	expose.xexpose.width = snapshot.width;
@@ -2492,22 +2323,6 @@ int XMoveResizeWindow(Display* display, Window id, int x, int y,
 	window->MoveTo(x, y);
 	window->ResizeTo(width - 1, height - 1);
 	window->Unlock();
-	bool tell = false;
-	{
-		std::lock_guard<std::mutex> guard(impl->mu);
-		Slot* slot = find_slot(impl, id);
-		tell = slot != NULL && slot->kind != kMenu
-			&& wants(slot, StructureNotifyMask);
-		if (tell) {
-			x = slot->x;
-			y = slot->y;
-			width = static_cast<unsigned>(slot->width);
-			height = static_cast<unsigned>(slot->height);
-		}
-	}
-	if (tell)
-		post_configure(impl, id, x, y, static_cast<int>(width),
-			static_cast<int>(height), 0);
 	return Success;
 }
 

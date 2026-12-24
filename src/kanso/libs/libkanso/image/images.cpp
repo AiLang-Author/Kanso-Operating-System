@@ -14,7 +14,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <link.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <sys/auxv.h>
 #include <sys/stat.h>
@@ -22,7 +21,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -98,50 +96,12 @@ struct State {
 	int32 next_sequence = 1;
 };
 
-// fork() copies this table, including a mutex locked by a thread that
-// does not exist in the child and a map that thread may have been
-// updating. The next walk loads a non-canonical node pointer: general
-// protection fault, error 0. The child installs an empty table and does
-// not delete the inherited one. The next lookup rebuilds it from the
-// objects mapped in the child.
-std::atomic<State*> gState{nullptr};
-
-void
-AbandonImagesInChild()
-{
-	State* fresh = new (std::nothrow) State();
-	if (fresh == nullptr)
-		return;
-	gState.store(fresh, std::memory_order_release);
-}
-
-void
-EnsureState()
-{
-	if (gState.load(std::memory_order_acquire) != nullptr)
-		return;
-	// Unlocked once published. The child replaces the pointer before
-	// any later call, and does not lock this mutex.
-	static std::mutex initMu;
-	std::lock_guard<std::mutex> lock(initMu);
-	if (gState.load(std::memory_order_relaxed) != nullptr)
-		return;
-	// glibc registers its malloc handler first. Child handlers run in
-	// registration order, so this one may allocate.
-	pthread_atfork(nullptr, nullptr, AbandonImagesInChild);
-	gState.store(new State(), std::memory_order_release);
-}
-
 State&
 state()
 {
-	EnsureState();
-	return *gState.load(std::memory_order_acquire);
+	static State s;
+	return s;
 }
-
-struct ImagesEarly {
-	ImagesEarly() { EnsureState(); }
-} gImagesEarly;
 
 status_t
 posix_error()

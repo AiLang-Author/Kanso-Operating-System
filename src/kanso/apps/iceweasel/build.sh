@@ -7,18 +7,8 @@ ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 REPO=$(CDPATH= cd -- "$ROOT/../../../.." && pwd)
 OBJ=${ICEWEASEL_OBJ:-$HOME/kanso-wt/BROWSER-kanso}
 SRC=$OBJ/src/firefox-153.5.1
-# The cross tree is ~/kanso-br on the build host. On the machine itself
-# that directory is absent and gcc's sysroot is /.
-if [ -x "$HOME/kanso-br/host/bin/pkg-config" ]; then
-	SYSROOT=$HOME/kanso-br/host/x86_64-buildroot-linux-gnu/sysroot
-	BR=$HOME/kanso-br/host
-	TARGET_LIB=$HOME/kanso-br/target/usr/lib
-else
-	# Private sysroot so dependency installs do not write over /.
-	SYSROOT=${ICEWEASEL_SYSROOT:-/data/build/iceweasel-sysroot}
-	BR=/usr
-	TARGET_LIB=$SYSROOT/usr/lib
-fi
+SYSROOT=$HOME/kanso-br/host/x86_64-buildroot-linux-gnu/sysroot
+BR=$HOME/kanso-br/host
 DEPS=$OBJ/deps
 TARBALL=$OBJ/dl/firefox-153.5.1esr.source.tar.xz
 SHA=c6888848f90e7ebeacad38725b9bbbfe7c9bea7078098d47a2cf2c1ff3e18b83
@@ -35,16 +25,14 @@ fi
 
 if [ ! -f "$SRC/configure.py" ]; then
 	mkdir -p "$OBJ/src"
-	# busybox tar has no -J/-z/-j. -a picks the compressor from the name.
-	tar -C "$OBJ/src" -xaf "$TARBALL"
+	tar -C "$OBJ/src" -xJf "$TARBALL"
 fi
 
 cd "$SRC"
 # A second run must not re-apply the series. Re-unpack to take a new series.
-# git apply, not busybox patch: the series is git diffs with new files.
 if [ ! -f "$SRC/intl/locale/linux/OSPreferences_linux.cpp" ]; then
 	for p in $(grep -v '^#' "$ROOT/patches/series"); do
-		git -C "$SRC" apply --verbose "$ROOT/patches/$p" || {
+		patch -p1 --forward --batch --fuzz=0 < "$ROOT/patches/$p" || {
 			echo "patch failed: $p" >&2
 			exit 1
 		}
@@ -53,10 +41,6 @@ fi
 
 # Host gawk. Mach's configure scripts call it; the host only has mawk.
 GAWK_SHA=f8c3486509de705192138b00ef2c00bbbdd0e84c30d5c07d23fc73a9dc4cc9cc
-if [ ! -x "$DEPS/bin/gawk" ] && [ -x /usr/bin/gawk ]; then
-	mkdir -p "$DEPS/bin"
-	ln -s /usr/bin/gawk "$DEPS/bin/gawk"
-fi
 if [ ! -x "$DEPS/bin/gawk" ]; then
 	gawk_tar=$OBJ/dl/gawk-5.3.2.tar.xz
 	if [ ! -f "$gawk_tar" ]; then
@@ -69,7 +53,7 @@ if [ ! -x "$DEPS/bin/gawk" ]; then
 	fi
 	rm -rf "$OBJ/dep-src/gawk-5.3.2"
 	mkdir -p "$OBJ/dep-src"
-	tar -C "$OBJ/dep-src" -xaf "$gawk_tar"
+	tar -C "$OBJ/dep-src" -xJf "$gawk_tar"
 	(
 		cd "$OBJ/dep-src/gawk-5.3.2"
 		./configure --prefix="$DEPS" --disable-nls
@@ -95,7 +79,7 @@ if [ ! -f "$SYSROOT/usr/lib/libfontconfig.so" ]; then
 	fi
 	rm -rf "$OBJ/dep-src/fontconfig-2.15.0"
 	mkdir -p "$OBJ/dep-src"
-	tar -C "$OBJ/dep-src" -xaf "$fc_tar"
+	tar -C "$OBJ/dep-src" -xJf "$fc_tar"
 	(
 		cd "$OBJ/dep-src/fontconfig-2.15.0"
 		export PATH="$BR/bin:/usr/bin:$PATH"
@@ -147,7 +131,7 @@ if [ ! -f "$SYSROOT/usr/lib/pkgconfig/libffi.pc" ]; then
 	fi
 	rm -rf "$OBJ/dep-src/libffi-3.4.6"
 	mkdir -p "$OBJ/dep-src"
-	tar -C "$OBJ/dep-src" -xaf "$ffi_tar"
+	tar -C "$OBJ/dep-src" -xzf "$ffi_tar"
 	(
 		cd "$OBJ/dep-src/libffi-3.4.6"
 		sysroot_cflags
@@ -173,7 +157,7 @@ if [ ! -f "$SYSROOT/usr/lib/pkgconfig/libpcre2-8.pc" ]; then
 	fi
 	rm -rf "$OBJ/dep-src/pcre2-10.44"
 	mkdir -p "$OBJ/dep-src"
-	tar -C "$OBJ/dep-src" -xaf "$pcre_tar"
+	tar -C "$OBJ/dep-src" -xjf "$pcre_tar"
 	(
 		cd "$OBJ/dep-src/pcre2-10.44"
 		sysroot_cflags
@@ -226,7 +210,7 @@ if [ ! -f "$SYSROOT/usr/lib/pkgconfig/glib-2.0.pc" ]; then
 	fi
 	rm -rf "$OBJ/dep-src/glib-2.80.5"
 	mkdir -p "$OBJ/dep-src"
-	tar -C "$OBJ/dep-src" -xaf "$glib_tar"
+	tar -C "$OBJ/dep-src" -xJf "$glib_tar"
 	(
 		cd "$OBJ/dep-src/glib-2.80.5"
 		sysroot_cflags
@@ -260,10 +244,6 @@ done
 
 # /usr/bin before the oss-cad python on PATH. gawk stays first.
 export PATH="$DEPS/bin:$HOME/.cargo/bin:/usr/bin:$PATH"
-# The home directory is a noexec FUSE mount. Mach runs its virtualenv.
-if [ -z "${MOZBUILD_STATE_PATH:-}" ]; then
-	export MOZBUILD_STATE_PATH=$OBJ/mozbuild
-fi
 export MOZCONFIG=$SRC/mozconfig
 export MOZ_OBJDIR=$OBJ/obj
 cp "$ROOT/mozconfig" "$MOZCONFIG"
@@ -276,12 +256,9 @@ EOF
 # linker and the source of libstdc++, so the binary uses the image glibc.
 if [ -z "${CC:-}" ]; then
 	# clang is a symlink to clang-21. find -type f misses it.
-	clang=$(find "$HOME/.mozbuild/clang/bin" -name clang -print -quit 2>/dev/null || true)
+	clang=$(find "$HOME/.mozbuild/clang/bin" -name clang -print -quit)
 	if [ -z "$clang" ]; then
-		clang=/usr/bin/clang
-	fi
-	if [ ! -x "$clang" ]; then
-		echo "no clang in ~/.mozbuild or /usr/bin" >&2
+		echo "no clang in ~/.mozbuild; run: cd $SRC && ./mach bootstrap --application-choice browser --no-system-changes" >&2
 		exit 1
 	fi
 	# The clang default triple is x86_64-unknown-linux-gnu, so it will not
@@ -293,22 +270,7 @@ fi
 
 export CFLAGS="-march=x86-64 -mtune=generic"
 export CXXFLAGS="-march=x86-64 -mtune=generic"
-# glibc 2.34+ ships libresolv.so.2 and leaves the libresolv.so linker
-# name out. Firefox still passes -lresolv, and --sysroot does not see /lib.
-if [ ! -e "$SYSROOT/usr/lib/libresolv.so" ]; then
-	resolv_so=$($BR/bin/x86_64-buildroot-linux-gnu-gcc -print-file-name=libresolv.so.2 2>/dev/null || true)
-	if [ -n "$resolv_so" ] && [ -e "$resolv_so" ] && [ "$resolv_so" != libresolv.so.2 ]; then
-		mkdir -p "$SYSROOT/usr/lib" "$SYSROOT/lib"
-		ln -f "$resolv_so" "$SYSROOT/usr/lib/libresolv.so.2" 2>/dev/null || cp -a "$resolv_so" "$SYSROOT/usr/lib/libresolv.so.2"
-		ln -f "$resolv_so" "$SYSROOT/lib/libresolv.so.2" 2>/dev/null || cp -a "$resolv_so" "$SYSROOT/lib/libresolv.so.2"
-		cat > "$SYSROOT/usr/lib/libresolv.so" << 'EOF'
-/* GNU ld script */
-OUTPUT_FORMAT(elf64-x86-64)
-GROUP ( libresolv.so.2 )
-EOF
-	fi
-fi
-export LDFLAGS="--sysroot=$SYSROOT -L$SYSROOT/usr/lib -L$SYSROOT/usr/lib64 -L$TARGET_LIB -L$DEPS/lib"
+export LDFLAGS="--sysroot=$SYSROOT -L$SYSROOT/usr/lib -L$SYSROOT/usr/lib64 -L$HOME/kanso-br/target/usr/lib -L$DEPS/lib"
 MEDIA=$HOME/kanso-br/build/kanso-custom/src/kanso/kits/media/libkanso_media.a
 if [ -f "$MEDIA" ]; then
 	# cubeb_kanso speaks the mixer socket itself and does not link this

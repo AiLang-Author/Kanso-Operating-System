@@ -1,7 +1,7 @@
 diff --git a/widget/kanso/nsWindow.cpp b/widget/kanso/nsWindow.cpp
 --- a/widget/kanso/nsWindow.cpp
 +++ b/widget/kanso/nsWindow.cpp
-@@ -999,7 +999,18 @@ void nsWindow::OnKansoWheelEvent(float aX, float aY, float aDeltaX, float aDelt
+@@ -999,8 +999,19 @@ void nsWindow::OnKansoWheelEvent(float aX, float aY, float aDeltaX, float aDelt
          event.mDeltaMode = 1;
          event.mWheelTicksX = aDeltaX;
          event.mWheelTicksY = aDeltaY;

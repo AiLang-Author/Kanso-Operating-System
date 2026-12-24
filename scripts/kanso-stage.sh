@@ -90,8 +90,6 @@ sh "$(dirname "$0")/../src/kanso/tools/keymap/build-keymaps.sh" "$DEST"
 # JAIL-001. The probe has its own directory: the launcher checks that
 # every directory above a jailed program is root's.
 put "$BUILD/src/kanso/tools/kanso-jaild" /usr/lib/kanso/kanso-jaild
-# GMP fence. jaild preloads this into the Iceweasel jail only.
-put "$BUILD/src/kanso/tools/libkanso-gmp-fence.so" /usr/lib/libkanso-gmp-fence.so
 put "$BUILD/src/kanso/tools/kanso-jailprobe" /usr/lib/kanso/jailprobe/kanso-jailprobe
 put "$BUILD/src/kanso/tools/kanso-jailrun" /usr/bin/kanso-jailrun
 put "$BUILD/src/kanso/tools/kanso-dev" /usr/bin/kanso-dev

@@ -270,7 +270,9 @@ HWInterface::MoveCursorTo(float x, float y)
 
 		IntRect oldFrame = _CursorFrame();
 		fCursorLocation = p;
-		IntRect damage;
+		IntRect first;
+		IntRect second;
+		int damageCount = 0;
 		if (fCursorVisible) {
 			// _DrawCursor would not draw anything if the cursor is hidden
 			// (invalid cursor frame), but explicitly testing for it here
@@ -280,24 +282,25 @@ HWInterface::MoveCursorTo(float x, float y)
 				_RestoreCursorArea();
 				_DrawCursor(_CursorFrame());
 			}
-			// One present for the whole move. Two presents (the old rect,
-			// then the new one) flip a frame with the drag image erased
-			// before the new one is drawn, so a replicant outline flickers.
 			IntRect newFrame = _CursorFrame();
-			if (oldFrame.IsValid() && newFrame.IsValid())
-				damage = oldFrame | newFrame;
-			else if (newFrame.IsValid())
-				damage = newFrame;
-			else
-				damage = oldFrame;
+			if (newFrame.Intersects(oldFrame)) {
+				first = oldFrame | newFrame;
+				damageCount = 1;
+			} else {
+				first = oldFrame;
+				second = newFrame;
+				damageCount = 2;
+			}
 		}
 
 		// Present takes fPresentLock, then this lock, to copy the cursor
 		// out of the back buffer. Holding this lock across Invalidate
 		// deadlocks with a drawing thread that is already inside Present.
 		fFloatingOverlaysLock.Unlock();
-		if (damage.IsValid())
-			Invalidate(damage);
+		if (damageCount > 0)
+			Invalidate(first);
+		if (damageCount > 1)
+			Invalidate(second);
 		UnlockParallelAccess();
 		return;
 	}

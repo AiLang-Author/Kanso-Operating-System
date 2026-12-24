@@ -11,7 +11,6 @@
 #include <unistd.h>
 
 #include <Application.h>
-#include <Bitmap.h>
 #include <MenuItem.h>
 #include <PopUpMenu.h>
 #include <Roster.h>
@@ -55,8 +54,6 @@ TUserView::AttachedToWindow()
 		AdoptParentColors();
 	else
 		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
-	// Same as the clock: a replicant drag presents the server's pre-Draw clear.
-	SetViewColor(B_TRANSPARENT_COLOR);
 	ResizeToPreferred();
 }
 
@@ -75,44 +72,18 @@ TUserView::GetPreferredSize(float* width, float* height)
 void
 TUserView::Draw(BRect /*updateRect*/)
 {
-	rgb_color bg = Parent() != NULL
-		? Parent()->ViewColor() : ui_color(B_PANEL_BACKGROUND_COLOR);
-	BRect bounds(Bounds());
-	BRect bitmapFrame(0, 0, bounds.IntegerWidth(), bounds.IntegerHeight());
-	static BBitmap* bits = NULL;
-	if (bits == NULL || bits->Bounds() != bitmapFrame) {
-		delete bits;
-		bits = new(std::nothrow) BBitmap(bitmapFrame, B_RGB32, true);
-		if (bits != NULL && bits->Lock()) {
-			bits->AddChild(new BView(bitmapFrame, "user-off", B_FOLLOW_NONE, 0));
-			bits->Unlock();
-		}
-	}
-	if (bits == NULL || !bits->Lock())
-		return;
-
-	BView* off = bits->ChildAt(0);
-	if (off == NULL) {
-		bits->Unlock();
-		return;
-	}
-
-	BFont font;
-	GetFont(&font);
-	off->SetFont(&font);
-	off->SetHighColor(bg);
-	off->SetLowColor(bg);
-	off->FillRect(off->Bounds());
-	off->SetHighUIColor(B_MENU_ITEM_TEXT_COLOR);
+	PushState();
+	SetHighColor(ViewColor());
+	SetLowColor(ViewColor());
+	FillRect(Bounds());
+	SetHighUIColor(B_MENU_ITEM_TEXT_COLOR);
 
 	font_height fh;
-	off->GetFontHeight(&fh);
-	float baseline = floorf((bounds.Height() + 1 - (fh.ascent + fh.descent))
+	GetFontHeight(&fh);
+	float baseline = floorf((Bounds().Height() + 1 - (fh.ascent + fh.descent))
 		/ 2 + fh.ascent);
-	off->DrawString(fName, BPoint(kHMargin, baseline));
-	off->Sync();
-	DrawBitmap(bits, bounds);
-	bits->Unlock();
+	DrawString(fName, BPoint(kHMargin, baseline));
+	PopState();
 }
 
 

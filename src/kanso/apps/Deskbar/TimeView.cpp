@@ -41,7 +41,6 @@ All rights reserved.
 #include <string.h>
 
 #include <Application.h>
-#include <Bitmap.h>
 #include <Catalog.h>
 #include <Debug.h>
 #include <Locale.h>
@@ -157,9 +156,6 @@ TTimeView::AttachedToWindow()
 		AdoptParentColors();
 	} else
 		SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
-	// The server clears this view before Draw(). Dragging the clock presents
-	// that clear, so the time flashes. Draw() paints the finished clock.
-	SetViewColor(B_TRANSPARENT_COLOR);
 
 	ResizeToPreferred();
 	CalculateTextPlacement();
@@ -169,39 +165,16 @@ TTimeView::AttachedToWindow()
 void
 TTimeView::Draw(BRect /*updateRect*/)
 {
-	rgb_color bg = Parent() != NULL
-		? Parent()->ViewColor() : ui_color(B_PANEL_BACKGROUND_COLOR);
-	BRect bounds(Bounds());
-	BRect bitmapFrame(0, 0, bounds.IntegerWidth(), bounds.IntegerHeight());
-	static BBitmap* bits = NULL;
-	if (bits == NULL || bits->Bounds() != bitmapFrame) {
-		delete bits;
-		bits = new(std::nothrow) BBitmap(bitmapFrame, B_RGB32, true);
-		if (bits != NULL && bits->Lock()) {
-			bits->AddChild(new BView(bitmapFrame, "clock-off", B_FOLLOW_NONE, 0));
-			bits->Unlock();
-		}
-	}
-	if (bits == NULL || !bits->Lock())
-		return;
+	PushState();
 
-	BView* off = bits->ChildAt(0);
-	if (off == NULL) {
-		bits->Unlock();
-		return;
-	}
+	SetHighColor(ViewColor());
+	SetLowColor(ViewColor());
+	FillRect(Bounds());
+	SetHighUIColor(B_MENU_ITEM_TEXT_COLOR);
 
-	BFont font;
-	GetFont(&font);
-	off->SetFont(&font);
-	off->SetHighColor(bg);
-	off->SetLowColor(bg);
-	off->FillRect(off->Bounds());
-	off->SetHighUIColor(B_MENU_ITEM_TEXT_COLOR);
-	off->DrawString(fCurrentTimeStr, fTimeLocation);
-	off->Sync();
-	DrawBitmap(bits, bounds);
-	bits->Unlock();
+	DrawString(fCurrentTimeStr, fTimeLocation);
+
+	PopState();
 }
 
 

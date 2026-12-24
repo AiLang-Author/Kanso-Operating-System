@@ -53,16 +53,6 @@ manager and no policy framework.
 - `noexec` stops `execve` from a mount. It does not stop an
   interpreter reading a script or a JIT making code in memory. The
   jail's seccomp, namespaces and gate are what contain such code.
-- Some programs download a plugin into the noexec home and then map
-  it. `libkanso-gmp-fence.so` is a system library. `kanso-jaild`
-  preloads it for programs on its client list. Iceweasel is the first:
-  Widevine (`libwidevinecdm.so`) and OpenH264
-  (`libgmpopenh264.so`). The fence copies that one named shared object
-  into a sealed memfd, and that is what the process maps. The home
-  file is never mapped executable. The mount flags do not change. Any
-  other file on the home still fails `PROT_EXEC`. A catalog flag
-  cannot add a program or a path. Another browser is a new row in
-  jaild and a new name in the fence.
 
 ## The launcher
 
