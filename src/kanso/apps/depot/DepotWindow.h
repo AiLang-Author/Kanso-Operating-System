@@ -109,6 +109,7 @@ private:
 			std::string			fTier;
 			std::string			fSelected;
 			std::string			fFactName;
+			std::string			fFactHosts;
 			int					fFactNet;
 			int					fFactSigned;
 			bool				fBusy;

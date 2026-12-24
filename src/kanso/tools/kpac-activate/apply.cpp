@@ -7,6 +7,7 @@
  */
 
 #include "activate_req.h"
+#include "kpac_fetch.h"
 
 #include "kpac_solv.h"
 #include "kpac_vfs.h"
@@ -873,7 +874,9 @@ kpac_helper_apply(PGconn *conn, int dry_run, int job, const char *job_name,
 				reply, reply_cap);
 			return 0;
 		}
-		kpac_status st = kpac_activate(conn, pkg, &opt);
+		kpac_status st = kpac_fetch_prepare(pkg);
+		if (st == KPAC_OK)
+			st = kpac_activate(conn, pkg, &opt);
 		if (st != KPAC_OK) {
 			fail_step(conn, blob_dir.c_str(), done, name, (int)st, reply,
 				reply_cap);

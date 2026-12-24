@@ -10,6 +10,7 @@
  */
 
 #include "activate_req.h"
+#include "kpac_fetch.h"
 
 #include "kpac.h"
 #include "kpac_vfs.h"
@@ -405,6 +406,13 @@ serve(int conn)
 		return;
 	}
 
+	kpac_status fetched = kpac_fetch_prepare(pkg);
+	if (fetched != KPAC_OK) {
+		kpac_close(pkg);
+		PQfinish(db);
+		send_status(conn, (int)fetched);
+		return;
+	}
 	kpac_activate_opts opt;
 	opt.scope = "system";
 	opt.blob_dir = "/data/blobs";

@@ -1,6 +1,7 @@
 #include "kpac_vfs.h"
 
 #include "../kpac_internal.h"
+#include "cli_launch.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -201,7 +202,7 @@ member_kind(uint8_t kind)
 {
 	if (kind == 1)
 		return "dir";
-	if (kind == 2)
+	if (kind == 2 || kind == 4)
 		return "file";
 	if (kind == 3)
 		return "symlink";
@@ -361,6 +362,19 @@ put_blob(const std::string &dir, const uint8_t *data, size_t n,
 static kpac_status
 decode_member(const kpac *pkg, const KpacMember &m, std::vector<uint8_t> &raw)
 {
+	if (m.kind == 4) {
+		if (m.raw.empty())
+			return KPAC_ERR_IO;
+		if (m.raw.size() != m.raw_size)
+			return KPAC_ERR_CHECKSUM;
+		raw = m.raw;
+		uint8_t dig[32];
+		if (!kpac_sha256(raw.data(), raw.size(), dig))
+			return KPAC_ERR_IO;
+		if (memcmp(dig, m.sha256, 32) != 0)
+			return KPAC_ERR_CHECKSUM;
+		return KPAC_OK;
+	}
 	if (m.kind != 2)
 		return KPAC_OK;
 	if (m.payload_size == 0) {
@@ -1007,13 +1021,19 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 		warn_signature(pkg, stored);
 	if (vst != KPAC_OK)
 		return vst;
+	if (!kpac_cpu_supports(pkg->cpu_level)) {
+		fprintf(stderr, "this CPU cannot run %s\n", pkg->name.c_str());
+		return KPAC_ERR_META;
+	}
 	if (pkg->cli) {
 		if (!pkg->applets.empty())
 			return KPAC_ERR_META;
-		std::vector<CliCommand> probe;
-		st = cli_collect(pkg, &probe);
-		if (st != KPAC_OK)
-			return st;
+		if (pkg->launches.empty()) {
+			std::vector<CliCommand> probe;
+			st = cli_collect(pkg, &probe);
+			if (st != KPAC_OK)
+				return st;
+		}
 	}
 	if (core_package(pkg->name))
 		return KPAC_ERR_META;
@@ -1054,7 +1074,7 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 		bool shared = m.kind == 1 && shared_prefix(m.path);
 		if (!shared)
 			owned++;
-		if (m.kind == 2 && (m.mode & 0111) != 0)
+		if ((m.kind == 2 || m.kind == 4) && (m.mode & 0111) != 0)
 			has_binary = true;
 	}
 
@@ -1064,7 +1084,7 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 	std::vector<ProgFile> programs;
 	for (size_t i = 0; i < pkg->members.size(); i++) {
 		const KpacMember &m = pkg->members[i];
-		if (m.kind != 2)
+		if (m.kind != 2 && m.kind != 4)
 			continue;
 		std::vector<uint8_t> raw;
 		st = decode_member(pkg, m, raw);
@@ -1136,10 +1156,18 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 	}
 
 	CliStage cli;
-	if (pkg->cli) {
+	KpacLaunchStage launch;
+	if (pkg->cli && pkg->launches.empty()) {
 		st = cli_stage(pkg, attempt, &cli);
 		if (st != KPAC_OK)
 			return st;
+	}
+	if (!pkg->launches.empty()) {
+		st = kpac_launch_stage(pkg, uuids, &launch);
+		if (st != KPAC_OK)
+			return st;
+		for (size_t i = 0; i < launch.temps.size(); i++)
+			attempt.blobs.push_back(launch.temps[i]);
 	}
 
 	PGresult *began = PQexec(conn, "BEGIN");
@@ -1233,7 +1261,7 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 		std::string sha;
 		const char *link = "";
 		const char *raw_text = "0";
-		if (m.kind == 2) {
+		if (m.kind == 2 || m.kind == 4) {
 			kpac_hex_encode(m.sha256, 32, sha);
 			snprintf(raw_buf, sizeof(raw_buf), "%llu",
 				(unsigned long long)m.raw_size);
@@ -1398,7 +1426,7 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 			}
 		} else if (found) {
 			return KPAC_ERR_META;
-		} else if (m.kind == 2) {
+		} else if (m.kind == 2 || m.kind == 4) {
 			if (uuids[i].empty())
 				return KPAC_ERR_IO;
 			struct stat stbuf;
@@ -1541,6 +1569,11 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 	attempt.keep();
 	if (pkg->cli || !cli.retired.empty()) {
 		st = cli_publish(&cli);
+		if (st != KPAC_OK)
+			return st;
+	}
+	if (!launch.renames.empty() || !launch.retire.empty()) {
+		st = kpac_launch_publish(&launch);
 		if (st != KPAC_OK)
 			return st;
 	}
@@ -2207,6 +2240,9 @@ deactivate_impl(PGconn *conn, const char *package_name, const char *blob_dir)
 		if (st != KPAC_OK)
 			return st;
 	}
+	st = kpac_launch_retire(package_name);
+	if (st != KPAC_OK)
+		return st;
 	return unlink_unreferenced(conn, dir, uuids);
 }
 

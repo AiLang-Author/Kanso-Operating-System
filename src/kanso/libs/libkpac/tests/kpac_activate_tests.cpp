@@ -1,4 +1,5 @@
 #include "kpac_vfs.h"
+#include "kpac_internal.h"
 
 #include <openssl/evp.h>
 
@@ -106,6 +107,18 @@ sha256(const uint8_t *data, size_t n, uint8_t out[32])
 		|| EVP_DigestFinal_ex(ctx, out, nullptr) != 1)
 		die("sha256");
 	EVP_MD_CTX_free(ctx);
+}
+
+static std::string
+hex32(const uint8_t dig[32])
+{
+	static const char kHex[] = "0123456789abcdef";
+	std::string s(64, '0');
+	for (int i = 0; i < 32; i++) {
+		s[(size_t)i * 2] = kHex[dig[i] >> 4];
+		s[(size_t)i * 2 + 1] = kHex[dig[i] & 0xf];
+	}
+	return s;
 }
 
 static void
@@ -408,6 +421,14 @@ run_pg(const char *conninfo)
 		die("pkg bin");
 	if (setenv("KANSO_CLI_DIR", clidir.c_str(), 1) != 0)
 		die("cli dir");
+	std::string clibin = work + "/clibin";
+	std::string launchdir = work + "/launch";
+	mkdir1(clibin);
+	mkdir1(launchdir);
+	if (setenv("KANSO_CLI_BIN", clibin.c_str(), 1) != 0)
+		die("cli bin");
+	if (setenv("KANSO_CLI_LAUNCH", launchdir.c_str(), 1) != 0)
+		die("cli launch");
 	std::string tab = work + "/applications.tab";
 	write_text(tab, "Productivity\tStyledEdit\t/usr/bin/StyledEdit\n");
 	if (setenv("KANSO_APPLIST", tab.c_str(), 1) != 0)
@@ -645,6 +666,99 @@ run_pg(const char *conninfo)
 	kpac_close(cli2);
 	kpac_close(other);
 	kpac_close(cli);
+
+	const char *fetch_body = "vendor-elf\n";
+	uint8_t fetch_dig[32];
+	sha256(reinterpret_cast<const uint8_t *>(fetch_body), strlen(fetch_body),
+		fetch_dig);
+	std::string fetch_meta;
+	fetch_meta += "name fetchcli\nversion 1.0.0\narchitecture x86_64\nsummary Fetch cli\n";
+	fetch_meta += "provides fetchcli = 1.0.0\nrequires kanso_base >= 2026.4\n";
+	fetch_meta += "kind cli\nnet yes\n";
+	fetch_meta += "fetch\tusr/libexec/kanso-cli/fetchcli/fetchcli\t0755\t";
+	fetch_meta += hex32(fetch_dig);
+	fetch_meta += "\t";
+	fetch_meta += std::to_string(strlen(fetch_body));
+	fetch_meta += "\thttps://example.com/fetchcli\n";
+	fetch_meta += "cli\tfetchcli\t/usr/libexec/kanso-cli/fetchcli/fetchcli\t.grok\n";
+	fetch_meta += "env\tDISABLE_AUTOUPDATER=1\n";
+	kpac *fetch = make_pkg(work, "fetchcli", fetch_meta);
+	uint32_t fetch_index = 0;
+	bool fetch_found = false;
+	uint32_t fetch_n = kpac_member_count(fetch);
+	for (uint32_t i = 0; i < fetch_n; i++) {
+		kpac_member m;
+		expect_st(kpac_member_at(fetch, i, &m), KPAC_OK, "fetch member");
+		if (m.kind != 4)
+			continue;
+		fetch_index = i;
+		fetch_found = true;
+	}
+	check(fetch_found, "fetch member index");
+	std::vector<std::string> fetch_before = list_names(blobs);
+	expect_st(kpac_activate(conn, fetch, &opt), KPAC_ERR_IO, "fetch empty");
+	check(list_names(blobs) == fetch_before, "fetch empty blobs");
+	check(q1(conn, "SELECT count(*)::text FROM packages WHERE name='fetchcli'") == "0",
+		"fetch empty package");
+	check(q1(conn, "SELECT count(*)::text FROM package_files WHERE package_name='fetchcli'") == "0",
+		"fetch empty rows");
+	std::string fetch_long = std::string(fetch_body) + "x";
+	expect_st(kpac_fetch_set(fetch, fetch_index,
+		reinterpret_cast<const uint8_t *>(fetch_long.data()),
+		fetch_long.size()), KPAC_OK, "fetch set long");
+	expect_st(kpac_activate(conn, fetch, &opt), KPAC_ERR_CHECKSUM, "fetch size");
+	check(list_names(blobs) == fetch_before, "fetch size blobs");
+	check(q1(conn, "SELECT count(*)::text FROM packages WHERE name='fetchcli'") == "0",
+		"fetch size package");
+	std::string fetch_bad = fetch_body;
+	fetch_bad[0] = 'V';
+	expect_st(kpac_fetch_set(fetch, fetch_index,
+		reinterpret_cast<const uint8_t *>(fetch_bad.data()),
+		fetch_bad.size()), KPAC_OK, "fetch set bad");
+	expect_st(kpac_activate(conn, fetch, &opt), KPAC_ERR_CHECKSUM, "fetch hash");
+	check(list_names(blobs) == fetch_before, "fetch hash blobs");
+	check(q1(conn, "SELECT count(*)::text FROM package_files WHERE package_name='fetchcli'") == "0",
+		"fetch hash rows");
+	expect_st(kpac_fetch_set(fetch, fetch_index,
+		reinterpret_cast<const uint8_t *>(fetch_body),
+		strlen(fetch_body)), KPAC_OK, "fetch set good");
+	expect_st(kpac_activate(conn, fetch, &opt), KPAC_OK, "fetch");
+	check_blob(conn, fetch, "fetchcli",
+		"/usr/libexec/kanso-cli/fetchcli/fetchcli",
+		"usr/libexec/kanso-cli/fetchcli/fetchcli", fetch_body, blobs);
+	std::string fetch_link = clibin + "/fetchcli";
+	struct stat fetch_st;
+	if (lstat(fetch_link.c_str(), &fetch_st) != 0)
+		die(fetch_link.c_str());
+	check(S_ISLNK(fetch_st.st_mode), "fetch symlink");
+	char fetch_lbuf[64];
+	ssize_t fetch_ln = readlink(fetch_link.c_str(), fetch_lbuf, sizeof(fetch_lbuf));
+	check(fetch_ln == (ssize_t)strlen("/usr/bin/kpac-cli"), "fetch runner len");
+	check(fetch_ln > 0 && memcmp(fetch_lbuf, "/usr/bin/kpac-cli",
+		(size_t)fetch_ln) == 0, "fetch runner");
+	std::string fetch_index_text = read_text(launchdir + "/fetchcli");
+	check(fetch_index_text.find("package fetchcli\n") == 0, "fetch index package");
+	check(fetch_index_text.find(
+		"exec usr/libexec/kanso-cli/fetchcli/fetchcli\n") != std::string::npos,
+		"fetch index exec");
+	check(fetch_index_text.find("state .grok\n") != std::string::npos,
+		"fetch index state");
+	check(fetch_index_text.find("net yes\n") != std::string::npos, "fetch index net");
+	check(fetch_index_text.find("cpu 0\n") != std::string::npos, "fetch index cpu");
+	check(fetch_index_text.find("env DISABLE_AUTOUPDATER=1\n") != std::string::npos,
+		"fetch index env");
+	check(fetch_index_text.find("blob ") != std::string::npos, "fetch index blob");
+	check(lstat((clidir + "/fetchcli").c_str(), &fetch_st) != 0,
+		"fetch elf stays off ext4");
+	expect_st(kpac_deactivate(conn, "fetchcli", blobs.c_str()), KPAC_OK,
+		"fetch off");
+	check(lstat(fetch_link.c_str(), &fetch_st) != 0 && errno == ENOENT,
+		"fetch link removed");
+	check(lstat((launchdir + "/fetchcli").c_str(), &fetch_st) != 0,
+		"fetch index removed");
+	check(q1(conn, "SELECT count(*)::text FROM package_files WHERE package_name='fetchcli'") == "0",
+		"fetch rows gone");
+	kpac_close(fetch);
 
 	write_text(work + "/usr/bin/Workspaces", "spaces\n");
 	must_chmod(work + "/usr/bin/Workspaces", 0755);

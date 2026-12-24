@@ -3,10 +3,14 @@
 #include "Http.h"
 #include "Inspect.h"
 
+#include "kpac.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#include <sys/stat.h>
 
 static int g_fails = 0;
 
@@ -302,6 +306,11 @@ main()
 	header[106] = 2;
 	Expect(NetFromHeader(header, sizeof(header)) == -1, "net other");
 	Expect(NetFromHeader(header, 10) == -1, "short header");
+	header[4] = 2;
+	header[106] = 0;
+	Expect(NetFromHeader(header, sizeof(header)) == 0, "net v2");
+	header[4] = 3;
+	Expect(NetFromHeader(header, sizeof(header)) == -1, "net v3");
 
 	char dir[] = "/tmp/depot-catalog-XXXXXX";
 	if (mkdtemp(dir) == nullptr) {
@@ -337,6 +346,33 @@ main()
 	std::string stamp;
 	Expect(CacheStamp(dir, &stamp) && stamp.find("Last updated ") == 0,
 		"stamp");
+	std::string stage = std::string(dir) + "/stage";
+	std::string meta_path = std::string(dir) + "/fetch.meta";
+	std::string kpac_path = std::string(dir) + "/fetch.kpac";
+	Expect(mkdir(stage.c_str(), 0755) == 0, "fetch stage");
+	fp = fopen(meta_path.c_str(), "wb");
+	Expect(fp != nullptr, "fetch meta");
+	if (fp != nullptr) {
+		fputs("name fetchcli\nversion 1.0.0\narchitecture x86_64\n"
+			"summary Fetch\nprovides fetchcli = 1.0.0\n"
+			"requires kanso_base >= 2026.4\nkind cli\nnet yes\n"
+			"fetch\tusr/libexec/kanso-cli/fetchcli/fetchcli\t0755\t"
+			"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			"\t11\thttps://x.ai/cli/unified/agent\n"
+			"cli\tfetchcli\t/usr/libexec/kanso-cli/fetchcli/fetchcli\t.grok\n",
+			fp);
+		fclose(fp);
+	}
+	Expect(kpac_create(stage.c_str(), meta_path.c_str(), kpac_path.c_str())
+		== KPAC_OK, "create fetch");
+	std::string hosts;
+	Expect(FetchHosts(kpac_path.c_str(), &hosts) == 0, "fetch hosts rc");
+	Expect(hosts == "x.ai", "fetch host x.ai");
+	Expect(PackageCpuOk(kpac_path.c_str()) == 1, "cpu level 0");
+	Expect(FetchHosts(path.c_str(), &hosts) == -1, "hosts of a text file");
+	unlink(kpac_path.c_str());
+	unlink(meta_path.c_str());
+	rmdir(stage.c_str());
 	unlink(path.c_str());
 	std::string json = std::string(dir) + "/catalog.json";
 	std::string etag_path = std::string(dir) + "/catalog.etag";

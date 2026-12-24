@@ -544,6 +544,21 @@ ActionThread(void* arg)
 	}
 	int net = -1;
 	ReadNet(path.c_str(), &net);
+	int cpu = PackageCpuOk(path.c_str());
+	if (cpu != 1) {
+		close(fd);
+		unlink(path.c_str());
+		explicit_bzero(job->pass, sizeof(job->pass));
+		if (cpu == 0) {
+			std::string why = std::string("this CPU cannot run ") + job->name;
+			PostDone(job, -1, why.c_str());
+		} else
+			PostDone(job, -1, "Not a Kanso package");
+		delete job;
+		return 0;
+	}
+	std::string hosts;
+	FetchHosts(path.c_str(), &hosts);
 	int signed_ok = SignedByKanso(path.c_str());
 	if (signed_ok != 1) {
 		close(fd);
@@ -561,6 +576,7 @@ ActionThread(void* arg)
 	facts.AddString("name", job->name.c_str());
 	facts.AddInt32("net", net);
 	facts.AddInt32("signed", signed_ok);
+	facts.AddString("hosts", hosts.c_str());
 	job->messenger.SendMessage(&facts);
 	// The password is asked only after the file checks out, then wiped
 	// as soon as the helper has read this fd.
@@ -1176,12 +1192,18 @@ DepotWindow::ShowSelected()
 	else
 		SetLine(fSize, "");
 	SetLine(fCommand, std::string("kpac install ") + fSelected);
+	std::string netLine;
 	if (fFactName == fSelected && fFactNet == 0)
-		SetLine(fNetwork, "Uses the network");
+		netLine = "Uses the network";
 	else if (fFactName == fSelected && fFactNet == 1)
-		SetLine(fNetwork, "Does not use the network");
-	else
-		SetLine(fNetwork, "");
+		netLine = "Does not use the network";
+	if (fFactName == fSelected && !fFactHosts.empty()) {
+		if (!netLine.empty())
+			netLine += ", ";
+		netLine += "downloads from ";
+		netLine += fFactHosts;
+	}
+	SetLine(fNetwork, netLine);
 	if (fFactName == fSelected && fFactSigned == 1)
 		SetLine(fSigned, "Signed by Kanso");
 	else if (fFactName == fSelected && fFactSigned == 0)
@@ -1321,6 +1343,10 @@ DepotWindow::StartAction()
 	// A .kpac opened from the file is installed as that file. The helper
 	// still checks the signature. The user's file is not deleted.
 	if (fHaveOpened && fSelected == fOpened.name && !fOpenedPath.empty()) {
+		if (PackageCpuOk(fOpenedPath.c_str()) == 0) {
+			SetStatus((std::string("this CPU cannot run ") + fSelected).c_str());
+			return;
+		}
 		int fd = open(fOpenedPath.c_str(), O_RDONLY | O_CLOEXEC);
 		if (fd < 0) {
 			SetStatus("Not a file");
@@ -1437,6 +1463,8 @@ DepotWindow::OpenPackage(const std::string& path)
 	fOpenedPath = path;
 	fSelected = pkg.name;
 	fFactName = pkg.name;
+	fFactHosts.clear();
+	FetchHosts(path.c_str(), &fFactHosts);
 	fFactNet = net;
 	fFactSigned = signed_ok;
 	Refill();
@@ -1599,11 +1627,14 @@ DepotWindow::MessageReceived(BMessage* message)
 		const char* name = nullptr;
 		int32 net = -1;
 		int32 signed_ok = 0;
+		const char* hosts = nullptr;
 		message->FindString("name", &name);
 		message->FindInt32("net", &net);
 		message->FindInt32("signed", &signed_ok);
+		message->FindString("hosts", &hosts);
 		if (name != nullptr)
 			fFactName = name;
+		fFactHosts = hosts == nullptr ? "" : hosts;
 		fFactNet = net;
 		fFactSigned = signed_ok;
 		ShowSelected();

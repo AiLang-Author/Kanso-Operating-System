@@ -1,6 +1,7 @@
 #include "Inspect.h"
 
 #include "kpac.h"
+#include "kpac_internal.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -66,12 +67,90 @@ NetFromHeader(const uint8_t *header, size_t n)
 		return -1;
 	unsigned version = (unsigned)header[4] | ((unsigned)header[5] << 8);
 	unsigned header_size = (unsigned)header[6] | ((unsigned)header[7] << 8);
-	if (version != 1 || header_size != 176)
+	if ((version != 1 && version != 2) || header_size != 176)
 		return -1;
 	unsigned net = (unsigned)header[106] | ((unsigned)header[107] << 8);
 	if (net == 0 || net == 1)
 		return (int)net;
 	return -1;
+}
+
+static bool
+HostListed(const std::string &list, const std::string &host)
+{
+	size_t at = 0;
+	while (at <= list.size()) {
+		size_t comma = list.find(", ", at);
+		size_t end = comma == std::string::npos ? list.size() : comma;
+		if (list.compare(at, end - at, host) == 0)
+			return true;
+		if (comma == std::string::npos)
+			break;
+		at = comma + 2;
+	}
+	return false;
+}
+
+static std::string
+HostOf(const char *url)
+{
+	if (url == nullptr)
+		return std::string();
+	const char *scheme = strstr(url, "://");
+	if (scheme == nullptr)
+		return std::string();
+	const char *host = scheme + 3;
+	const char *end = host;
+	while (*end != '\0' && *end != '/' && *end != ':' && *end != '?'
+		&& *end != '#')
+		end++;
+	if (end == host)
+		return std::string();
+	return std::string(host, end);
+}
+
+int
+FetchHosts(const char *path, std::string *hosts)
+{
+	if (hosts == nullptr)
+		return -1;
+	hosts->clear();
+	if (path == nullptr)
+		return -1;
+	kpac *pkg = nullptr;
+	if (kpac_open(path, &pkg) != KPAC_OK || pkg == nullptr)
+		return -1;
+	uint32_t n = kpac_member_count(pkg);
+	for (uint32_t i = 0; i < n; i++) {
+		kpac_member m;
+		if (kpac_member_at(pkg, i, &m) != KPAC_OK)
+			continue;
+		if (m.kind != 4 || m.link_target == nullptr)
+			continue;
+		std::string host = HostOf(m.link_target);
+		if (host.empty())
+			continue;
+		if (HostListed(*hosts, host))
+			continue;
+		if (!hosts->empty())
+			*hosts += ", ";
+		*hosts += host;
+	}
+	kpac_close(pkg);
+	return 0;
+}
+
+int
+PackageCpuOk(const char *path)
+{
+	if (path == nullptr)
+		return -1;
+	kpac *pkg = nullptr;
+	if (kpac_open(path, &pkg) != KPAC_OK || pkg == nullptr)
+		return -1;
+	int ok = kpac_cpu_supports(pkg->cpu_level) ? 1 : 0;
+	kpac_close(pkg);
+	return ok;
 }
 
 int

@@ -14,9 +14,20 @@ target_compile_features(libkpac PUBLIC cxx_std_17)
 target_compile_options(libkpac PRIVATE -Wall -Wextra)
 target_link_libraries(libkpac PUBLIC zstd crypto)
 
+if(KANSO_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
+	add_executable(kpac-format-tests tests/kpac_tests.cpp)
+	target_link_libraries(kpac-format-tests PRIVATE libkpac)
+	add_test(NAME kpac_format COMMAND kpac-format-tests)
+	add_executable(kpac-fetch-tests tests/kpac_fetch_tests.cpp)
+	target_include_directories(kpac-fetch-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+	target_link_libraries(kpac-fetch-tests PRIVATE libkpac)
+	add_test(NAME kpac_fetch COMMAND kpac-fetch-tests)
+endif()
+
 # Activation writes PostgreSQL. The kpac executable does not link this.
 add_library(libkpac_vfs STATIC
 	vfs/activate.cpp
+	vfs/cli_launch.cpp
 )
 set_target_properties(libkpac_vfs PROPERTIES OUTPUT_NAME kpac_vfs)
 target_include_directories(libkpac_vfs PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

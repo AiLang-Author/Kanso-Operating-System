@@ -11,6 +11,7 @@ endif()
 set(depot_includes
 	${CMAKE_CURRENT_SOURCE_DIR}
 	${CMAKE_SOURCE_DIR}/src/kanso/libs/libkpac/include
+	${CMAKE_SOURCE_DIR}/src/kanso/libs/libkpac
 	${DEPOT_SOLV_INCLUDE})
 if(TARGET kanso_port_Depot)
 	target_include_directories(kanso_port_Depot PRIVATE ${depot_includes})
