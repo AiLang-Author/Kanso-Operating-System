@@ -10,10 +10,13 @@ namespace kanso::jail {
 
 // Clones the mount of the folder at path (relative to dirfd), without
 // following a final symlink and without the mounts below it. The copy is
-// no-exec, no-setuid and no-devices, and read-only when readonly is set.
+// no-setuid and no-devices. It is no-exec unless exec is set, and then
+// no-exec is cleared on the copy only. Read-only when readonly is set.
+// There is no default: every caller says whether the copy may run programs.
 // Returns the descriptor, or -1 with errno set. EACCES when the folder
 // is not a directory owned by owner.
-int OpenShare(int dirfd, const char* path, uid_t owner, bool readonly);
+int OpenShare(int dirfd, const char* path, uid_t owner, bool readonly,
+	bool exec);
 
 // Places the copy at target, an existing directory of the calling
 // process's mount namespace. Returns 0, or -1 with errno set.

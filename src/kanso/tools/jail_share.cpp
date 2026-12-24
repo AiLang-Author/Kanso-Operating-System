@@ -11,7 +11,7 @@
 namespace kanso::jail {
 
 int
-OpenShare(int dirfd, const char* path, uid_t owner, bool readonly)
+OpenShare(int dirfd, const char* path, uid_t owner, bool readonly, bool exec)
 {
 	int fd = open_tree(dirfd, path,
 		OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_SYMLINK_NOFOLLOW);
@@ -25,7 +25,11 @@ OpenShare(int dirfd, const char* path, uid_t owner, bool readonly)
 	}
 	struct mount_attr attr;
 	memset(&attr, 0, sizeof(attr));
-	attr.attr_set = MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC;
+	attr.attr_set = MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV;
+	if (!exec)
+		attr.attr_set |= MOUNT_ATTR_NOEXEC;
+	else
+		attr.attr_clr = MOUNT_ATTR_NOEXEC;
 	if (readonly)
 		attr.attr_set |= MOUNT_ATTR_RDONLY;
 	if (mount_setattr(fd, "", AT_EMPTY_PATH, &attr, sizeof(attr)) != 0) {

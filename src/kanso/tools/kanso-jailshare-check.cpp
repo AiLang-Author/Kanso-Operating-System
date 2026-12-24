@@ -39,10 +39,11 @@ main(int argc, char** argv)
 		fprintf(stderr, "usage: %s <root> <command> [args...]\n", argv[0]);
 		return 2;
 	}
-	int other = kanso::jail::OpenShare(AT_FDCWD, ".", getuid() + 1, false);
+	int other = kanso::jail::OpenShare(AT_FDCWD, ".", getuid() + 1, false,
+		false);
 	if (other >= 0 || errno != EACCES)
 		Fail(90, "a folder of another owner was shared");
-	int fd = kanso::jail::OpenShare(AT_FDCWD, ".", getuid(), false);
+	int fd = kanso::jail::OpenShare(AT_FDCWD, ".", getuid(), false, false);
 	if (fd < 0)
 		Fail(91, "clone the folder's mount");
 	if (unshare(CLONE_NEWNS) != 0)

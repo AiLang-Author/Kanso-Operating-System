@@ -7,7 +7,10 @@
 // A worker:
 //   1. checks the peer: the active session's uid, a process of that
 //      session's apps cgroup, in the host mount namespace;
-//   2. reads LAUNCH <id>, ARG <text>..., END and finds the catalog row;
+//   2. reads LAUNCH <id>, ARG <text>..., END and finds the catalog row.
+//      A CLI <package>, ARG, CWD, ENV, CMD, END request is a command-line
+//      package: the pty slave arrives with the bytes, and the program is
+//      the package blob, not the catalog binary;
 //   3. makes the jail cgroup beside the session's apps cgroup;
 //   4. unshares PID, IPC and UTS namespaces and forks the reaper.
 // The reaper is PID 1 of the jail. It unshares its own mount namespace,
@@ -29,6 +32,7 @@
 
 #include "jail_nonet.h"
 #include "jail_share.h"
+#include "kanso-jaild-cli.h"
 
 #include <fcntl.h>
 #include <grp.h>
@@ -318,9 +322,10 @@ PeerAllowed(const Peer& peer, std::string* why)
 }
 
 bool
-ReadRequest(int conn, Request* request, std::string* why)
+ReadRequest(int conn, Request* request, std::string* why,
+	const std::string& already)
 {
-	std::string text;
+	std::string text = already;
 	char buf[4096];
 	while (text.find("\nEND\n") == std::string::npos
 		&& text.compare(0, 4, "END\n") != 0) {
@@ -515,7 +520,7 @@ PrepareTree(Plan* plan, std::string* why)
 	}
 	for (Share& share : plan->row.shares) {
 		share.fd = kanso::jail::OpenShare(AT_FDCWD, share.source.c_str(),
-			plan->account.uid, !share.write);
+			plan->account.uid, !share.write, false);
 		if (share.fd < 0) {
 			*why = "share is not the account's folder";
 			return false;
@@ -1335,18 +1340,23 @@ Worker(int conn)
 		Refuse(conn, EACCES, why);
 		_exit(1);
 	}
+	Account account;
+	if (!AccountOf(peer.uid, &account)) {
+		Refuse(conn, EACCES, "no account record");
+		_exit(1);
+	}
+	std::string already;
+	if (kanso_cli_claim(conn, account.uid, account.gid, &already))
+		_exit(0);
 	Request request;
-	if (!ReadRequest(conn, &request, &why) || !ArgsAllowed(request.args, &why)
-		|| !IdAllowed(request.id)) {
+	if (!ReadRequest(conn, &request, &why, already)
+		|| !ArgsAllowed(request.args, &why) || !IdAllowed(request.id)) {
 		Refuse(conn, EINVAL, why.empty() ? "bad catalog id" : why);
 		_exit(1);
 	}
 	Plan plan;
 	plan.args = request.args;
-	if (!AccountOf(peer.uid, &plan.account)) {
-		Refuse(conn, EACCES, "no account record");
-		_exit(1);
-	}
+	plan.account = account;
 	if (!FindRow(request.id, plan.account, &plan.row, &why)
 		|| !ProgramTrusted(plan.row.binary, &why)
 		|| (!plan.row.no_net && !PrepareTree(&plan, &why))) {
