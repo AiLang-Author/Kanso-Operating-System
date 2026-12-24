@@ -1,7 +1,8 @@
 // Sounds preference. The window matches the Haiku preflet: an event
 // list, a sound-file menu, and play and stop. Assignments are the
-// lines in /var/kanso/audio/sounds. media_server reads that file and
+// lines in /var/kanso/audio/<uid>/sounds. media_server reads that file and
 // plays a wav path or a tone: frequency. A missing file plays a tone.
+#include <KansoSessionPaths.h>
 #include <Application.h>
 #include <Button.h>
 #include <ColumnListView.h>
@@ -33,7 +34,6 @@
 
 namespace {
 
-const char* kSoundsFile = "/var/kanso/audio/sounds";
 const char* kPlayLabel = "\xE2\x96\xB6";
 const char* kStopLabel = "\xE2\x96\xA0";
 const int32 kBeepPlay = 0x40;
@@ -268,7 +268,7 @@ private:
 		for (uint32 i = 0; i < sizeof(kEvents) / sizeof(kEvents[0]); i++)
 			fList->AddRow(new EventRow(kEvents[i], ""));
 
-		FILE* file = fopen(kSoundsFile, "r");
+		FILE* file = fopen(kanso_session::AudioFile("sounds").c_str(), "r");
 		if (file == NULL)
 			return;
 		char line[640];
@@ -304,9 +304,9 @@ private:
 
 	void Save()
 	{
-		mkdir("/var/kanso", 0755);
-		mkdir("/var/kanso/audio", 0755);
-		char tmp[] = "/var/kanso/audio/sounds.kanso-new";
+		mkdir(kanso_session::AudioDir().c_str(), 0700);
+		std::string tmpPath = kanso_session::AudioFile("sounds.kanso-new");
+		const char* tmp = tmpPath.c_str();
 		FILE* file = fopen(tmp, "w");
 		if (file == NULL)
 			return;
@@ -318,7 +318,7 @@ private:
 				continue;
 			fprintf(file, "%s=%s\n", row->Name(), row->Path());
 		}
-		if (fclose(file) != 0 || rename(tmp, kSoundsFile) != 0)
+		if (fclose(file) != 0 || rename(tmp, kanso_session::AudioFile("sounds").c_str()) != 0)
 			unlink(tmp);
 	}
 

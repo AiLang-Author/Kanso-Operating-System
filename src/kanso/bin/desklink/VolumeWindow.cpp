@@ -10,6 +10,7 @@
  */
 
 
+#include <KansoSessionPaths.h>
 #include "VolumeWindow.h"
 
 #include "AudioRoute.h"
@@ -117,12 +118,12 @@ void
 VolumeWindow::WriteOutputVolume(const char* id, int percent)
 {
 	char existing[16384];
-	read_whole("/var/kanso/audio/volumes", existing, sizeof(existing));
+	read_whole(kanso_session::AudioFile("volumes").c_str(), existing, sizeof(existing));
 	char next[16384];
 	if (kanso::media::route_upsert_volume(existing, id, percent, next,
 		sizeof(next)) < 0)
 		return;
-	write_file("/var/kanso/audio/volumes", next);
+	write_file(kanso_session::AudioFile("volumes").c_str(), next);
 }
 
 
@@ -130,12 +131,12 @@ void
 VolumeWindow::LoadOutputs()
 {
 	char text[65536];
-	read_whole("/var/kanso/audio/outputs", text, sizeof(text));
+	read_whole(kanso_session::AudioFile("outputs").c_str(), text, sizeof(text));
 	kanso::media::RouteCatalog catalog;
 	if (kanso::media::route_read_catalog(text, &catalog) < 0)
 		memset(&catalog, 0, sizeof(catalog));
 	char volumes[16384];
-	read_whole("/var/kanso/audio/volumes", volumes, sizeof(volumes));
+	read_whole(kanso_session::AudioFile("volumes").c_str(), volumes, sizeof(volumes));
 	kanso::media::RouteVolume items[64];
 	int itemCount = kanso::media::route_read_volumes(volumes, items, 64);
 	if (itemCount < 0)

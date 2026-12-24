@@ -3,6 +3,7 @@
 // does not depend on whether the socket is up at this moment: PipeWire starts
 // and restarts during boot, and an exclusive ALSA open in that gap would keep
 // it down for the whole session.
+#include <KansoSessionPaths.h>
 #include "DeviceTimeSource.h"
 #include "Engine.h"
 #include "MixerNode.h"
@@ -35,7 +36,7 @@ void
 read_sink(char* device, size_t size)
 {
 	snprintf(device, size, "hw:0,0");
-	FILE* file = fopen("/var/kanso/audio/sink", "r");
+	FILE* file = fopen(kanso_session::AudioFile("sink").c_str(), "r");
 	if (file == NULL)
 		return;
 	if (fgets(device, (int)size, file) == NULL)
@@ -51,9 +52,8 @@ read_sink(char* device, size_t size)
 void
 write_ready(const char* backend)
 {
-	mkdir("/var/kanso", 0755);
-	mkdir("/var/kanso/audio", 0755);
-	FILE* file = fopen("/var/kanso/audio/ready", "w");
+	mkdir(kanso_session::AudioDir().c_str(), 0700);
+	FILE* file = fopen(kanso_session::AudioFile("ready").c_str(), "w");
 	if (file == NULL)
 		return;
 	fprintf(file, "%s\n", backend);
@@ -73,8 +73,7 @@ public:
 
 	void ReadyToRun() override
 	{
-		if (getenv("XDG_RUNTIME_DIR") == NULL)
-			setenv("XDG_RUNTIME_DIR", "/run/user/0", 0);
+		kanso_session::EnsureRuntimeEnv();
 
 		for (int i = 0; i < 100; i++) {
 			if (find_port(MEDIA_SERVER_PORT_NAME) >= 0)

@@ -72,6 +72,7 @@ if(EXISTS "${AILANG_COMPILER}")
             Seed.ailang
             Login.ailang
             Sessions.ailang
+            DeviceBroker.ailang
             "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/Login.ailang"
         VERBATIM
     )

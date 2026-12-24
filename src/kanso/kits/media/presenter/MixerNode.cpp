@@ -1,3 +1,4 @@
+#include <KansoSessionPaths.h>
 #include "MixerNode.h"
 #include "PipeWireBackend.h"
 
@@ -50,8 +51,7 @@ InputSlot gInputs[8];
 void
 ensure_audio_dir()
 {
-	mkdir("/var/kanso", 0755);
-	mkdir("/var/kanso/audio", 0755);
+	mkdir(kanso_session::AudioDir().c_str(), 0700);
 }
 
 
@@ -425,7 +425,7 @@ MixerNode::WriteVolumeFile(uint32_t q16)
 		percent = 0;
 	if (percent > 100)
 		percent = 100;
-	FILE* file = fopen("/var/kanso/audio/volume", "w");
+	FILE* file = fopen(kanso_session::AudioFile("volume").c_str(), "w");
 	if (file == NULL)
 		return;
 	fprintf(file, "%d\nq16 %u\n", percent, q16);

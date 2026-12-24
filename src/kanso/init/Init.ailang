@@ -990,7 +990,9 @@ Function.Init_FileSession {
 }
 
 // The files that name the account on the glass: the active-uid file the
-// port layer reads and the account's runtime directory.
+// port layer reads, the account's runtime directory, its saved audio
+// settings (/var/kanso/audio/<uid>), and the session devices (render
+// nodes, sound, cameras).
 Function.Init_SessionFiles {
     Input: uid: Integer
     Body: {
@@ -1005,6 +1007,13 @@ Function.Init_SessionFiles {
         Rk_Mkdir(rdir)
         SystemCall(RkSys.SYS_CHOWN, rdir, uid, uid)
         SystemCall(RkSys.SYS_CHMOD, rdir, 448, 0)
+        Rk_Mkdir("/var/kanso")
+        Rk_Mkdir("/var/kanso/audio")
+        adir = StringConcat("/var/kanso/audio/", us)
+        Rk_Mkdir(adir)
+        SystemCall(RkSys.SYS_CHOWN, adir, uid, uid)
+        SystemCall(RkSys.SYS_CHMOD, adir, 448, 0)
+        Dev_GiveSession(uid)
     }
 }
 
@@ -1699,6 +1708,7 @@ Function.Init_EndActiveSession {
         }
         Sess_Drop(i)
         Rk_WriteFile("/run/kanso/active-uid", "")
+        Dev_GiveSession(0)
         InitRun.session = 0
         InitRun.session_uid = -1
         PrintMessage("[INIT] signed out ")

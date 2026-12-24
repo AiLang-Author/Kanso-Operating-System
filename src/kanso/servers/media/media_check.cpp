@@ -1,6 +1,7 @@
 // Guest check. Left channel is a 440 Hz tone through BSoundPlayer.
 // Right channel is an 880 Hz tone through the ALSA default device, which
 // pipewire-alsa sends into the same graph. Do not run this on the host.
+#include <KansoSessionPaths.h>
 #include <Application.h>
 #include <MediaDefs.h>
 #include <OS.h>
@@ -47,8 +48,7 @@ fill_tone(void* cookie, void* buffer, size_t size,
 void*
 alsa_right(void*)
 {
-	if (getenv("XDG_RUNTIME_DIR") == NULL)
-		setenv("XDG_RUNTIME_DIR", "/run/user/0", 0);
+	kanso_session::EnsureRuntimeEnv();
 	snd_pcm_t* pcm = NULL;
 	int err = snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0);
 	if (err < 0) {
@@ -106,8 +106,7 @@ public:
 
 	void ReadyToRun() override
 	{
-		if (getenv("XDG_RUNTIME_DIR") == NULL)
-			setenv("XDG_RUNTIME_DIR", "/run/user/0", 0);
+		kanso_session::EnsureRuntimeEnv();
 		pthread_t thread;
 		pthread_create(&thread, NULL, alsa_right, NULL);
 

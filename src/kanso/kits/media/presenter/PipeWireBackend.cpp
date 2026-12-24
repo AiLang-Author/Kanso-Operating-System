@@ -1,3 +1,4 @@
+#include <KansoSessionPaths.h>
 #include "PipeWireBackend.h"
 
 #include <stdio.h>
@@ -183,8 +184,7 @@ pw_backend_open(PwBackend** out, PwFill fill, PwClock clock, void* cookie)
 	if (out == NULL)
 		return B_BAD_VALUE;
 	*out = NULL;
-	if (getenv("XDG_RUNTIME_DIR") == NULL)
-		setenv("XDG_RUNTIME_DIR", "/run/user/0", 0);
+	kanso_session::EnsureRuntimeEnv();
 	pw_init(NULL, NULL);
 	PwBackend* backend = new PwBackend();
 	memset(backend, 0, sizeof(*backend));

@@ -3,6 +3,7 @@
 // sequencer plugin, so the open falls through to the ALSA sequencer. Kernel
 // MIDI drivers stay in Linux. There is no midi_server.
 
+#include <KansoSessionPaths.h>
 #include <MidiConsumer.h>
 #include <MidiProducer.h>
 #include <MidiRoster.h>
@@ -79,12 +80,7 @@ endpoint_reaping(BMidiEndpoint* endp)
 bool
 pipewire_socket_up()
 {
-	const char* dir = getenv("XDG_RUNTIME_DIR");
-	if (dir == NULL || dir[0] == '\0')
-		dir = "/run/user/0";
-	char path[256];
-	snprintf(path, sizeof(path), "%s/pipewire-0", dir);
-	return access(path, F_OK) == 0;
+	return access(kanso_session::RuntimeFile("pipewire-0").c_str(), F_OK) == 0;
 }
 
 

@@ -347,3 +347,129 @@ Function.Dev_Poll3 {
         ReturnValue(bits)
     }
 }
+
+// Session-owned nodes. Mesa, alsa-lib and V4L2 open render nodes, sound
+// devices and cameras by path, so they can't come through the fd broker
+// above. They stay 0600 and belong to the account on the glass: the
+// account's own media stack and GL programs open them. Switching accounts
+// moves them to the next account; signing out gives them back to root.
+
+// Length of a NUL-terminated string.
+Function.Dev_CLen {
+    Input: s: Address
+    Output: Integer
+    Body: {
+        n = 0
+        WhileLoop NotEqual(RDMEM_8(s, n), 0) {
+            n = Add(n, 1)
+        }
+        ReturnValue(n)
+    }
+}
+
+// 1 when the name at buf+off starts with prefix (plen bytes).
+Function.Dev_HasPrefix {
+    Input: buf: Address
+    Input: off: Integer
+    Input: prefix: Address
+    Input: plen: Integer
+    Output: Integer
+    Body: {
+        i = 0
+        WhileLoop LessThan(i, plen) {
+            IfCondition NotEqual(RDMEM_8(buf, Add(off, i)), RDMEM_8(prefix, i)) ThenBlock: {
+                ReturnValue(0)
+            }
+            i = Add(i, 1)
+        }
+        ReturnValue(1)
+    }
+}
+
+// out = dir + the NUL-terminated name at buf+off, at most 127 bytes.
+Function.Dev_JoinPath {
+    Input: out: Address
+    Input: dir: Address
+    Input: dlen: Integer
+    Input: buf: Address
+    Input: off: Integer
+    Body: {
+        i = 0
+        WhileLoop LessThan(i, dlen) {
+            WRMEM_8(out, i, RDMEM_8(dir, i))
+            i = Add(i, 1)
+        }
+        j = 0
+        c = RDMEM_8(buf, off)
+        WhileLoop And(NotEqual(c, 0), LessThan(i, 127)) {
+            WRMEM_8(out, i, c)
+            i = Add(i, 1)
+            j = Add(j, 1)
+            c = RDMEM_8(buf, Add(off, j))
+        }
+        WRMEM_8(out, i, 0)
+    }
+}
+
+// Give every character device in dir whose name starts with prefix to
+// uid, mode 0600. dir ends in '/'. Returns how many nodes it changed.
+Function.Dev_OwnMatching {
+    Input: dir: Address
+    Input: prefix: Address
+    Input: uid: Integer
+    Output: Integer
+    Body: {
+        fd = SystemCall(RkSys.SYS_OPEN, dir, 65536, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        dents = Allocate(4096)
+        path = Allocate(128)
+        dlen = Dev_CLen(dir)
+        plen = Dev_CLen(prefix)
+        owned = 0
+        more = 1
+        WhileLoop EqualTo(more, 1) {
+            nbytes = SystemCall(RkSys.SYS_GETDENTS64, fd, dents, 4096)
+            IfCondition LessEqual(nbytes, 0) ThenBlock: { more = 0 }
+            pos = 0
+            WhileLoop LessThan(pos, nbytes) {
+                reclen = Add(RDMEM_8(dents, Add(pos, 16)), Multiply(RDMEM_8(dents, Add(pos, 17)), 256))
+                kind = RDMEM_8(dents, Add(pos, 18))
+                name = Add(pos, 19)
+                IfCondition EqualTo(kind, 2) ThenBlock: {
+                    hit = Dev_HasPrefix(dents, name, prefix, plen)
+                    IfCondition EqualTo(hit, 1) ThenBlock: {
+                        Dev_JoinPath(path, dir, dlen, dents, name)
+                        SystemCall(RkSys.SYS_CHOWN, path, uid, uid)
+                        SystemCall(RkSys.SYS_CHMOD, path, 384, 0)
+                        owned = Add(owned, 1)
+                    }
+                }
+                IfCondition LessEqual(reclen, 0) ThenBlock: { pos = nbytes }
+                pos = Add(pos, reclen)
+            }
+        }
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        Deallocate(dents, 4096)
+        Deallocate(path, 128)
+        ReturnValue(owned)
+    }
+}
+
+// Render nodes, sound devices and cameras to uid. uid 0 takes them back.
+Function.Dev_GiveSession {
+    Input: uid: Integer
+    Body: {
+        u = uid
+        IfCondition LessThan(u, 0) ThenBlock: { u = 0 }
+        a = Dev_OwnMatching("/dev/dri/", "renderD", u)
+        b = Dev_OwnMatching("/dev/snd/", "", u)
+        c = Dev_OwnMatching("/dev/", "video", u)
+        d = Dev_OwnMatching("/dev/", "media", u)
+        n = Add(Add(a, b), Add(c, d))
+        PrintMessage("[INIT] session devices ")
+        PrintNumber(n)
+        PrintMessage(" to uid ")
+        PrintNumber(u)
+        PrintMessage("\n")
+    }
+}

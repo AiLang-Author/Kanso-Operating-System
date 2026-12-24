@@ -48,7 +48,8 @@ add_executable(kanso-audio-policy
 	AudioGraph.cpp
 	${_media}/AudioRoute.cpp
 )
-target_include_directories(kanso-audio-policy PRIVATE ${_media})
+target_include_directories(kanso-audio-policy PRIVATE ${_media}
+	${KANSO_SOURCE_DIR}/libs/include/flat)
 target_compile_features(kanso-audio-policy PRIVATE cxx_std_17)
 
 add_executable(media_check media_check.cpp)

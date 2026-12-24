@@ -1,3 +1,4 @@
+#include <KansoSessionPaths.h>
 #include "Engine.h"
 
 #include "AlsaPeriod.h"
@@ -155,7 +156,7 @@ on_clock(uint32_t position, uint32_t rate, void* cookie)
 void
 reload_volume()
 {
-	FILE* file = fopen("/var/kanso/audio/volume", "r");
+	FILE* file = fopen(kanso_session::AudioFile("volume").c_str(), "r");
 	if (file == NULL)
 		return;
 	int percent = -1;

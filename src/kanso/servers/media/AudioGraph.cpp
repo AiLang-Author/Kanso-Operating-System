@@ -2,6 +2,7 @@
 // the routing rule. Other nodes stay suspended until something opens them,
 // so a DAW can take ice1712 (or any other card) without the desktop
 // stealing it. Do not run this on the host: it opens the sound card.
+#include <KansoSessionPaths.h>
 #include "AudioGraph.h"
 
 #include <alsa/asoundlib.h>
@@ -77,7 +78,7 @@ int
 cache_channels(int stream, int card, int device)
 {
 	char text[8192];
-	if (read_file("/var/kanso/audio/channels", text, sizeof(text)) < 0)
+	if (read_file(kanso_session::AudioFile("channels").c_str(), text, sizeof(text)) < 0)
 		return 0;
 	char* cursor = text;
 	while (cursor != NULL && *cursor != '\0') {
@@ -188,7 +189,7 @@ enumerate(PcmDev* devs, int maxDevs)
 void
 save_cache(const PcmDev* devs, int count)
 {
-	FILE* file = fopen("/var/kanso/audio/channels", "w");
+	FILE* file = fopen(kanso_session::AudioFile("channels").c_str(), "w");
 	if (file == NULL)
 		return;
 	for (int i = 0; i < count; i++) {
@@ -283,7 +284,7 @@ ensure_volumes(const RouteCatalog* catalog)
 {
 	char text[16384];
 	text[0] = '\0';
-	read_file("/var/kanso/audio/volumes", text, sizeof(text));
+	read_file(kanso_session::AudioFile("volumes").c_str(), text, sizeof(text));
 	bool changed = false;
 	for (int i = 0; i < catalog->count; i++) {
 		RouteVolume items[kRouteMaxOutputs];
@@ -303,7 +304,7 @@ ensure_volumes(const RouteCatalog* catalog)
 		changed = true;
 	}
 	if (changed)
-		write_atomic("/var/kanso/audio/volumes", text);
+		write_atomic(kanso_session::AudioFile("volumes").c_str(), text);
 }
 
 int
@@ -490,7 +491,7 @@ apply_volumes(const RouteCatalog* catalog)
 {
 	char text[16384];
 	text[0] = '\0';
-	read_file("/var/kanso/audio/volumes", text, sizeof(text));
+	read_file(kanso_session::AudioFile("volumes").c_str(), text, sizeof(text));
 	RouteVolume items[kRouteMaxOutputs];
 	int itemCount = route_read_volumes(text, items, kRouteMaxOutputs);
 	if (itemCount < 0)
@@ -580,7 +581,8 @@ write_node(FILE* file, const PcmDev* dev)
 int
 write_conf(const PcmDev* devs, int count)
 {
-	const char* path = "/run/user/0/kanso-pipewire.conf";
+	std::string conf = kanso_session::RuntimeFile("kanso-pipewire.conf");
+	const char* path = conf.c_str();
 	char tmp[128];
 	snprintf(tmp, sizeof(tmp), "%s.kanso-new", path);
 	FILE* file = fopen(tmp, "w");
@@ -675,11 +677,11 @@ maybe_restart(const PcmDev* devs, int count)
 	build_set_id(devs, count, id, sizeof(id));
 	char wanted[4200];
 	snprintf(wanted, sizeof(wanted), "%s\n", id);
-	write_atomic("/run/user/0/kanso-pipewire.wanted", wanted);
+	write_atomic(kanso_session::RuntimeFile("kanso-pipewire.wanted").c_str(), wanted);
 	static char armed[4096];
 	char current[4096];
 	current[0] = '\0';
-	if (read_file("/run/user/0/kanso-pipewire.set", current, sizeof(current))
+	if (read_file(kanso_session::RuntimeFile("kanso-pipewire.set").c_str(), current, sizeof(current))
 		>= 0)
 		current[strcspn(current, "\r\n")] = '\0';
 	if (strcmp(current, id) == 0) {
@@ -987,7 +989,7 @@ link_default(const char* sinkNode)
 		return;
 	char previous[96];
 	previous[0] = '\0';
-	if (read_file("/run/user/0/kanso-default.sink", previous, sizeof(previous))
+	if (read_file(kanso_session::RuntimeFile("kanso-default.sink").c_str(), previous, sizeof(previous))
 		>= 0)
 		previous[strcspn(previous, "\r\n")] = '\0';
 	char* outputs = read_pipe("/usr/bin/pw-link -o");
@@ -1014,7 +1016,7 @@ link_default(const char* sinkNode)
 	}
 	char stored[128];
 	snprintf(stored, sizeof(stored), "%s\n", sinkNode);
-	write_atomic("/run/user/0/kanso-default.sink", stored);
+	write_atomic(kanso_session::RuntimeFile("kanso-default.sink").c_str(), stored);
 	free(outputs);
 	free(inputs);
 	free(linked);
@@ -1058,7 +1060,7 @@ write_catalog_file(const RouteCatalog* catalog, const PcmDev* devs, int count)
 			break;
 		used += (size_t)next;
 	}
-	write_atomic("/var/kanso/audio/outputs", text);
+	write_atomic(kanso_session::AudioFile("outputs").c_str(), text);
 	free(text);
 }
 
@@ -1078,7 +1080,7 @@ write_devices_file(const PcmDev* devs, int count)
 			break;
 		used += (size_t)next;
 	}
-	write_atomic("/var/kanso/audio/devices", text);
+	write_atomic(kanso_session::AudioFile("devices").c_str(), text);
 	free(text);
 }
 
@@ -1104,9 +1106,7 @@ graph_apply(RouteCatalog* catalog, bool hardware)
 {
 	if (catalog == NULL)
 		return;
-	mkdir("/var/kanso", 0755);
-	mkdir("/var/kanso/audio", 0755);
-	mkdir("/run/user/0", 0700);
+	mkdir(kanso_session::AudioDir().c_str(), 0700);
 	PcmDev devs[kMaxPcm];
 	int count = 0;
 	if (hardware)
@@ -1128,7 +1128,7 @@ graph_apply(RouteCatalog* catalog, bool hardware)
 		char sink[32];
 		snprintf(sink, sizeof(sink), "hw:%d,%d\n", catalog->choice.card,
 			catalog->choice.device);
-		write_atomic("/var/kanso/audio/sink", sink);
+		write_atomic(kanso_session::AudioFile("sink").c_str(), sink);
 	}
 	write_devices_file(devs, count);
 	apply_volumes(catalog);

@@ -1,26 +1,28 @@
 #!/bin/sh
-# Init starts this. There is no systemd user unit and no rtkit.
+# kanso-svc starts this in the signed-in session, as the account. There is
+# no systemd user unit and no rtkit. PID 1 gives the account the sound
+# devices and creates its runtime directory and /var/kanso/audio/<uid>.
 # The policy writes a conf with one node per device. Use that file when
-# it is already there. The one-device template is only the first boot,
+# it is already there. The one-device template is only the first start,
 # before the policy has seen the cards.
-mkdir -p /run/user/0
-chmod 700 /run/user/0
-export XDG_RUNTIME_DIR=/run/user/0
+run=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+export XDG_RUNTIME_DIR="$run"
 export SPA_PLUGIN_DIR=/usr/lib/spa-0.2
 export PIPEWIRE_MODULE_DIR=/usr/lib/pipewire-0.3
-conf=/run/user/0/kanso-pipewire.conf
+audio=/var/kanso/audio/$(id -u)
+conf=$run/kanso-pipewire.conf
 if [ ! -s "$conf" ]; then
 	sink=hw:0,0
-	if [ -f /var/kanso/audio/sink ]; then
-		read -r sink < /var/kanso/audio/sink
+	if [ -f "$audio/sink" ]; then
+		read -r sink < "$audio/sink"
 	fi
 	[ -n "$sink" ] || sink=hw:0,0
 	sed "s|@SINK@|$sink|g" /usr/share/kanso/pipewire-kanso.conf > "$conf"
-	printf '%s\n' "$sink" > /run/user/0/kanso-pipewire.path
+	printf '%s\n' "$sink" > "$run/kanso-pipewire.path"
 fi
-if [ -s /run/user/0/kanso-pipewire.wanted ]; then
-	cp /run/user/0/kanso-pipewire.wanted /run/user/0/kanso-pipewire.set
+if [ -s "$run/kanso-pipewire.wanted" ]; then
+	cp "$run/kanso-pipewire.wanted" "$run/kanso-pipewire.set"
 else
-	printf '%s\n' template > /run/user/0/kanso-pipewire.set
+	printf '%s\n' template > "$run/kanso-pipewire.set"
 fi
 exec /usr/bin/pipewire -c "$conf"

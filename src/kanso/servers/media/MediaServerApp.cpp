@@ -1,5 +1,6 @@
 // media_server. The roster and the add-on port share this process.
 // The presenter owns the device, the mixer node, and the clock.
+#include <KansoSessionPaths.h>
 #include "MediaServerApp.h"
 
 #include <Application.h>
@@ -144,7 +145,7 @@ play_named(const char* event)
 		? event : MEDIA_SOUNDS_BEEP;
 	char path[256];
 	snprintf(path, sizeof(path), "tone:440");
-	FILE* file = fopen("/var/kanso/audio/sounds", "r");
+	FILE* file = fopen(kanso_session::AudioFile("sounds").c_str(), "r");
 	if (file != NULL) {
 		char line[512];
 		size_t len = strlen(name);
@@ -536,7 +537,7 @@ public:
 		BApplication(B_MEDIA_SERVER_SIGNATURE),
 		fPort(-1)
 	{
-		ensure_dir("/var/kanso/audio");
+		ensure_dir(kanso_session::AudioDir().c_str());
 		fPort = create_port(256, "media_server");
 		if (fPort < 0) {
 			fprintf(stderr, "media_server: create_port failed\n");

@@ -1,6 +1,7 @@
 // Session policy. PipeWire 0.3.81 is built with no session manager.
 // The routing rule picks the default. Every other device stays available.
 // This is not a BApplication. Do not run it on the host desktop.
+#include <KansoSessionPaths.h>
 #include "AudioGraph.h"
 #include "AudioRoute.h"
 
@@ -23,9 +24,7 @@ constexpr const char* kMarker = "# Written by kanso-audio-route.";
 void
 ensure_dir()
 {
-	mkdir("/var/kanso", 0755);
-	mkdir("/var/kanso/audio", 0755);
-	mkdir("/run/user/0", 0700);
+	mkdir(kanso_session::AudioDir().c_str(), 0700);
 }
 
 int
@@ -78,7 +77,7 @@ int
 read_override(char* out, size_t size)
 {
 	out[0] = '\0';
-	if (read_text("/var/kanso/audio/override", out, size) < 0)
+	if (read_text(kanso_session::AudioFile("override").c_str(), out, size) < 0)
 		return 0;
 	out[strcspn(out, "\r\n")] = '\0';
 	return out[0] != '\0' && strcmp(out, "-") != 0;
@@ -88,8 +87,8 @@ int
 read_volume()
 {
 	char text[32];
-	if (read_text("/var/kanso/audio/volume", text, sizeof(text)) < 0) {
-		write_atomic("/var/kanso/audio/volume", "80\n");
+	if (read_text(kanso_session::AudioFile("volume").c_str(), text, sizeof(text)) < 0) {
+		write_atomic(kanso_session::AudioFile("volume").c_str(), "80\n");
 		return 80;
 	}
 	int percent = atoi(text);
