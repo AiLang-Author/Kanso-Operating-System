@@ -917,7 +917,7 @@ Function.VFS_Schema_SetRowRole {
         params = Array.Create(2)
         Array.Push(params, id_s)
         Array.Push(params, role)
-        r = PG_QueryParamsText(conn, "UPDATE files SET owner_role=$2 WHERE id=$1::bigint", 2, params)
+        r = PG_QueryParamsText(conn, "UPDATE files SET owner_role=$2 WHERE id=$1::bigint AND owner_role IS DISTINCT FROM $2", 2, params)
         Array.Destroy(params)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
         PG_DestroyResult(r)
@@ -925,7 +925,9 @@ Function.VFS_Schema_SetRowRole {
     }
 }
 
-// Set owner_role on a directory and every descendant.
+// Set owner_role on a directory and every descendant. Rows that already
+// carry the role are not written: this runs every boot, and rewriting a
+// large home took 90 s on a SATA SSD.
 Function.VFS_Schema_SetTreeRole {
     Input: conn: Integer
     Input: root_id: Integer
@@ -938,7 +940,7 @@ Function.VFS_Schema_SetTreeRole {
         params = Array.Create(2)
         Array.Push(params, id_s)
         Array.Push(params, role)
-        sql = "WITH RECURSIVE tree AS (SELECT id FROM files WHERE id=$1::bigint UNION ALL SELECT c.id FROM files c JOIN tree t ON c.parent_id=t.id) UPDATE files SET owner_role=$2 FROM tree WHERE files.id=tree.id"
+        sql = "WITH RECURSIVE tree AS (SELECT id FROM files WHERE id=$1::bigint UNION ALL SELECT c.id FROM files c JOIN tree t ON c.parent_id=t.id) UPDATE files SET owner_role=$2 FROM tree WHERE files.id=tree.id AND files.owner_role IS DISTINCT FROM $2"
         r = PG_QueryParamsText(conn, sql, 2, params)
         Array.Destroy(params)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
