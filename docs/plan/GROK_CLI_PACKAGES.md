@@ -34,7 +34,9 @@ it for everyone else.
    of theirs is hosted on kansoos.com.
 2. A store command-line app runs jailed. It sees the folder it was
    started in, its own state folder, and what the jail already provides.
-   It does not see the rest of the home.
+   It does not see the rest of the home, except in dev mode: with the
+   account's dev mode on, the jail grants the whole home (Part 3). The
+   person keeps that choice; it is one deliberate switch.
 3. V4 also gets a per-account switch that lets self-installed tools run
    from a fixed list of folders, outside FileTree.
 
@@ -140,7 +142,18 @@ launcher:
     of its jail with an error line on the pty: no silent widening;
   - the package's state folder (`~/.grok`, `~/.claude`), read-write,
     created if missing;
-  - nothing else of the home.
+  - nothing else of the home, unless the account's dev mode is on.
+- Dev mode grants the home (owner decision, 2026-12-23). When root's
+  dev marker for the signed-in account is present (`kanso-dev on`, the
+  same marker `kanso-home-setup` checks), or the kernel command line
+  has `kanso.dev`, the CLI profile grants the whole home
+  `/users/<name>` read-write in place of the `CWD` folder alone. The
+  check happens in jaild from the marker, never from anything
+  `kpac-cli` sends. The program still runs in the jail, with the same
+  system binds and network rule. `kpac-cli` prints one line on the
+  terminal before the program starts: "dev mode: <command> can read
+  and change your whole home". `kanso-dev off` returns the next launch
+  to the folder-only grant.
 - The read-only system the jail already binds (`/usr`, the kits, CA
   certificates, `/etc/resolv.conf`), so the agent can run `git`, `sh`
   and the other image tools on the granted folder. Network per `net`.
@@ -205,6 +218,9 @@ programs in those folders run outside FileTree's permissions.
    Terminal in a project folder, run `grok --version` and
    `claude --version`, resize the window, Ctrl-C a running command.
    From inside each agent's shell tool, `ls ~/Documents` must fail.
+   Then `kanso-dev on`: the next launch prints the dev-mode line and
+   `ls ~/Documents` works and a file written there shows in Tracker;
+   `kanso-dev off`: the next launch is folder-only again.
 5. `kanso-tools on`, then `pip install --user`, `cargo install` of a
    small crate and `npm install -g` of a small package each run their
    program; `kanso-tools off` removes the links and the programs stop
