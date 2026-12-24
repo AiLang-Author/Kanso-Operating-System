@@ -1,7 +1,7 @@
 // Session policy. PipeWire 0.3.81 is built with no session manager.
 // The routing rule picks the default. Every other device stays available.
 // This is not a BApplication. Do not run it on the host desktop.
-#include <KansoSessionPaths.h>
+#include <kanso/shared/KansoSessionPaths.h>
 #include "AudioGraph.h"
 #include "AudioRoute.h"
 

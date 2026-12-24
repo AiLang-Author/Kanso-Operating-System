@@ -48,8 +48,10 @@ add_executable(kanso-audio-policy
 	AudioGraph.cpp
 	${_media}/AudioRoute.cpp
 )
+# Not libs/include/flat: its dirent.h has the Kanso layout, and this program
+# reads /proc with glibc's readdir.
 target_include_directories(kanso-audio-policy PRIVATE ${_media}
-	${KANSO_SOURCE_DIR}/libs/include/flat)
+	${KANSO_SOURCE_DIR}/libs/include)
 target_compile_features(kanso-audio-policy PRIVATE cxx_std_17)
 
 add_executable(media_check media_check.cpp)

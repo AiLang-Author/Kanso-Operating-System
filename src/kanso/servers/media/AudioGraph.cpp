@@ -2,7 +2,7 @@
 // the routing rule. Other nodes stay suspended until something opens them,
 // so a DAW can take ice1712 (or any other card) without the desktop
 // stealing it. Do not run this on the host: it opens the sound card.
-#include <KansoSessionPaths.h>
+#include <kanso/shared/KansoSessionPaths.h>
 #include "AudioGraph.h"
 
 #include <alsa/asoundlib.h>
@@ -648,12 +648,15 @@ build_set_id(const PcmDev* devs, int count, char* out, size_t size)
 	}
 }
 
-void
+// Returns how many PipeWire daemons took the signal. kill() refuses another
+// account's daemon, so only this session's PipeWire counts.
+int
 kill_pipewire()
 {
+	int signalled = 0;
 	DIR* dir = opendir("/proc");
 	if (dir == NULL)
-		return;
+		return 0;
 	struct dirent* ent;
 	while ((ent = readdir(dir)) != NULL) {
 		if (ent->d_name[0] < '1' || ent->d_name[0] > '9')
@@ -664,10 +667,11 @@ kill_pipewire()
 		if (read_file(path, comm, sizeof(comm)) < 0)
 			continue;
 		comm[strcspn(comm, "\r\n")] = '\0';
-		if (strcmp(comm, "pipewire") == 0)
-			kill(atoi(ent->d_name), SIGTERM);
+		if (strcmp(comm, "pipewire") == 0 && kill(atoi(ent->d_name), SIGTERM) == 0)
+			signalled++;
 	}
 	closedir(dir);
+	return signalled;
 }
 
 void
@@ -690,8 +694,10 @@ maybe_restart(const PcmDev* devs, int count)
 	}
 	if (armed[0] != '\0' && strcmp(armed, id) == 0)
 		return;
-	snprintf(armed, sizeof(armed), "%s", id);
-	kill_pipewire();
+	// Arm only when a daemon took the signal. At session start the policy
+	// can run before kanso-svc has started PipeWire; the next pass retries.
+	if (kill_pipewire() > 0)
+		snprintf(armed, sizeof(armed), "%s", id);
 }
 
 // pw-link blocks forever when the daemon accepts the client and never
