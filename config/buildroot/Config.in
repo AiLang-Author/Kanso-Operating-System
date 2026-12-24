@@ -1,5 +1,6 @@
 source "$BR2_EXTERNAL_KANSO_PATH/package/kanso/Config.in"
 source "$BR2_EXTERNAL_KANSO_PATH/package/kanso-fonts/Config.in"
+source "$BR2_EXTERNAL_KANSO_PATH/package/kanso-tzdata/Config.in"
 source "$BR2_EXTERNAL_KANSO_PATH/package/kanso-dev/Config.in"
 source "$BR2_EXTERNAL_KANSO_PATH/package/kanso-gcc/Config.in"
 source "$BR2_EXTERNAL_KANSO_PATH/package/kanso-m4/Config.in"

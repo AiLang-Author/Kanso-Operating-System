@@ -100,6 +100,7 @@ BR2_PACKAGE_LINUX_FIRMWARE_I915=y
 BR2_PACKAGE_KANSO=y
 BR2_PACKAGE_KANSO_TESTS=y
 BR2_PACKAGE_KANSO_KITS=y
+BR2_PACKAGE_KANSO_TZDATA=y
 
 # PostgreSQL is started by /sbin/init, not by an initscript (BR2_INIT_NONE
 # does not install S50postgresql).
@@ -335,8 +336,6 @@ BR2_PACKAGE_HTOP=y
 # A UTF-8 locale: tmux refuses to start without one, and CLI tools
 # print box drawing and emoji only under UTF-8.
 BR2_GENERATE_LOCALE="C.UTF-8"
-BR2_TARGET_TZ_INFO=y
-BR2_TARGET_LOCALTIME="Etc/UTC"
 # Wine's stack: the Vulkan loader and vulkaninfo, TLS for Wine and Steam,
 # and SDL2 for game controllers (it scans /dev/input itself; no udev).
 BR2_PACKAGE_VULKAN_HEADERS=y

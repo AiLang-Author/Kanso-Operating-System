@@ -1,0 +1,16 @@
+config BR2_PACKAGE_KANSO_TZDATA
+	bool "kanso-tzdata"
+	depends on !BR2_PACKAGE_TZDATA
+	help
+	  The IANA time zone database, compiled with the zic of the same
+	  release, in /usr/share/zoneinfo. /etc/localtime and
+	  /etc/timezone name the zone in BR2_PACKAGE_KANSO_TZDATA_LOCALTIME.
+	  To move to a new release, change KANSO_TZDATA_VERSION and the two
+	  sha256 lines in kanso-tzdata.hash.
+
+	  https://www.iana.org/time-zones
+
+config BR2_PACKAGE_KANSO_TZDATA_LOCALTIME
+	string "system time zone at first boot"
+	default "Etc/UTC"
+	depends on BR2_PACKAGE_KANSO_TZDATA
