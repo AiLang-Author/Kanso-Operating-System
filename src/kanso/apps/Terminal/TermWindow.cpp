@@ -340,13 +340,11 @@ TermWindow::MessageReceived(BMessage* message)
 	switch (message->what) {
 		case kMsgDrain:
 		{
-			for (int32 i = 0; i < fTabs->CountTabs(); i++) {
+			// A tab whose shell exited closes; the last one closes the window.
+			for (int32 i = fTabs->CountTabs() - 1; i >= 0; i--) {
 				TermView* term = _Term(i);
-				if (term != NULL && term->Drain()) {
-					BTab* tab = fTabs->TabAt(i);
-					if (tab != NULL)
-						tab->SetLabel("Finished");
-				}
+				if (term != NULL && term->Drain())
+					_CloseTab(i);
 			}
 			break;
 		}

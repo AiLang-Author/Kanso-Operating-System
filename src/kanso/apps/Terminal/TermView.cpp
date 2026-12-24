@@ -456,7 +456,8 @@ TermView::Drain()
 			PushBytes(buffer, (size_t)got);
 			continue;
 		}
-		if (got == 0) {
+		// Linux reports a hung-up pty master as EIO, not end of file.
+		if (got == 0 || errno == EIO) {
 			close(fFd);
 			fFd = -1;
 			ShellExited();
@@ -509,6 +510,11 @@ TermView::PushBytes(const void* data, size_t length)
 void
 TermView::ShellExited()
 {
+	if (fPid > 0) {
+		int status = 0;
+		waitpid(fPid, &status, 0);
+		fPid = -1;
+	}
 	fError = "The shell exited.";
 	Invalidate();
 }
