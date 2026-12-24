@@ -284,7 +284,7 @@ Function.Pw_AddLine {
         line = StringConcat(line, name)
         line = StringConcat(line, ":/users/")
         line = StringConcat(line, name)
-        line = StringConcat(line, ":/bin/sh\n")
+        line = StringConcat(line, ":/bin/bash\n")
         PwRun.passwd = StringConcat(PwRun.passwd, line)
         gline = StringConcat(name, ":x:")
         gline = StringConcat(gline, uid)
