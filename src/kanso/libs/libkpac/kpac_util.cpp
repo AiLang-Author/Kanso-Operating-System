@@ -1,5 +1,7 @@
 #include "kpac_internal.h"
 
+#include <new>
+
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 #include <zstd_errors.h>
@@ -269,6 +271,214 @@ kpac_cli_pkg_ok(const std::string &name)
 	return true;
 }
 
+static bool
+ascii_host_char(unsigned char c)
+{
+	return c > 0x20 && c < 0x7f && c != '\\' && c != '@';
+}
+
+bool
+kpac_fetch_url_ok(const std::string &url)
+{
+	if (url.size() < 12 || url.size() > kKpacMaxUrl)
+		return false;
+	if (url.compare(0, 8, "https://") != 0)
+		return false;
+	for (size_t i = 0; i < url.size(); i++) {
+		if (!ascii_host_char((unsigned char)url[i]))
+			return false;
+	}
+	size_t host_end = url.find('/', 8);
+	if (host_end == std::string::npos)
+		host_end = url.size();
+	if (host_end == 8)
+		return false;
+	std::string host = url.substr(8, host_end - 8);
+	size_t colon = host.find(':');
+	if (colon != std::string::npos)
+		host = host.substr(0, colon);
+	if (host.empty() || host.front() == '.' || host.back() == '.')
+		return false;
+	if (host.find('.') == std::string::npos)
+		return false;
+	return true;
+}
+
+bool
+kpac_fetch_redirect_ok(const std::string &location)
+{
+	if (location.empty() || location.size() > kKpacMaxUrl)
+		return false;
+	if (location[0] == '/') {
+		if (location.size() >= 2 && location[1] == '/')
+			return false;
+		for (size_t i = 0; i < location.size(); i++) {
+			if (!ascii_host_char((unsigned char)location[i]))
+				return false;
+		}
+		return true;
+	}
+	if (location.compare(0, 7, "http://") == 0)
+		return false;
+	return kpac_fetch_url_ok(location);
+}
+
+bool
+kpac_state_folder_ok(const std::string &name)
+{
+	if (name.empty() || name.size() > kKpacMaxComponent)
+		return false;
+	if (name == "." || name == "..")
+		return false;
+	for (size_t i = 0; i < name.size(); i++) {
+		unsigned char c = (unsigned char)name[i];
+		if (ascii_alnum(c) || c == '.' || c == '_' || c == '+' || c == '-')
+			continue;
+		return false;
+	}
+	return true;
+}
+
+bool
+kpac_env_line_ok(const std::string &line)
+{
+	size_t eq = line.find('=');
+	if (eq == std::string::npos || eq == 0 || eq > 64)
+		return false;
+	if (line.size() > 1024)
+		return false;
+	unsigned char first = (unsigned char)line[0];
+	if (!(first == '_' || (first >= 'A' && first <= 'Z')
+			|| (first >= 'a' && first <= 'z')))
+		return false;
+	for (size_t i = 1; i < eq; i++) {
+		unsigned char c = (unsigned char)line[i];
+		if (ascii_alnum(c) || c == '_')
+			continue;
+		return false;
+	}
+	for (size_t i = eq + 1; i < line.size(); i++) {
+		unsigned char c = (unsigned char)line[i];
+		if (c < 0x20 || c == 0x7f)
+			return false;
+	}
+	return true;
+}
+
+int
+kpac_cpu_parse(const std::string &text)
+{
+	if (text == "x86-64-v2")
+		return 2;
+	if (text == "x86-64-v3")
+		return 3;
+	return 0;
+}
+
+const char *
+kpac_cpu_label(uint8_t level)
+{
+	if (level == 0)
+		return "x86-64";
+	if (level == 2)
+		return "x86-64-v2";
+	if (level == 3)
+		return "x86-64-v3";
+	return "unknown";
+}
+
+static bool
+cpu_flag_present(const std::string &flags, const char *name)
+{
+	std::string needle = std::string(" ") + name + " ";
+	return flags.find(needle) != std::string::npos;
+}
+
+static bool
+read_cpu_flags(std::string &flags)
+{
+	int fd = open("/proc/cpuinfo", O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+	std::string text;
+	char buf[4096];
+	for (;;) {
+		ssize_t n = read(fd, buf, sizeof(buf));
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			close(fd);
+			return false;
+		}
+		if (n == 0)
+			break;
+		text.append(buf, (size_t)n);
+		if (text.size() > 1024 * 1024)
+			break;
+	}
+	close(fd);
+	size_t at = 0;
+	while (at < text.size()) {
+		size_t nl = text.find('\n', at);
+		if (nl == std::string::npos)
+			nl = text.size();
+		std::string line = text.substr(at, nl - at);
+		at = nl + 1;
+		if (line.compare(0, 5, "flags") != 0 && line.compare(0, 8, "Features") != 0)
+			continue;
+		size_t colon = line.find(':');
+		if (colon == std::string::npos)
+			continue;
+		flags = " " + line.substr(colon + 1) + " ";
+		return true;
+	}
+	return false;
+}
+
+static bool
+cpu_has_v2(const std::string &flags)
+{
+	const char *need[] = {
+		"cx16", "lahf_lm", "popcnt", "sse4_1", "sse4_2", "ssse3", nullptr
+	};
+	for (int i = 0; need[i] != nullptr; i++) {
+		if (!cpu_flag_present(flags, need[i]))
+			return false;
+	}
+	return cpu_flag_present(flags, "pni") || cpu_flag_present(flags, "sse3");
+}
+
+static bool
+cpu_has_v3(const std::string &flags)
+{
+	const char *need[] = {
+		"avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "abm", "movbe",
+		"osxsave", nullptr
+	};
+	if (!cpu_has_v2(flags))
+		return false;
+	for (int i = 0; need[i] != nullptr; i++) {
+		if (!cpu_flag_present(flags, need[i]))
+			return false;
+	}
+	return true;
+}
+
+bool
+kpac_cpu_supports(uint8_t level)
+{
+	if (level == 0)
+		return true;
+	if (level != 2 && level != 3)
+		return false;
+	std::string flags;
+	if (!read_cpu_flags(flags))
+		return false;
+	if (level == 2)
+		return cpu_has_v2(flags);
+	return cpu_has_v3(flags);
+}
+
 bool
 kpac_name_ok(const std::string &s)
 {
@@ -517,6 +727,21 @@ kpac_is_exec_member(const std::string &exec, const std::string &path,
 	return exec.compare(1, path.size(), path) == 0;
 }
 
+bool
+kpac_launch_member_ok(const std::string &exec, const std::string &path,
+	uint8_t kind, uint32_t mode)
+{
+	if (kind != 2 && kind != 4)
+		return false;
+	if ((mode & 0111) == 0)
+		return false;
+	if (exec.size() != path.size() + 1)
+		return false;
+	if (exec.empty() || exec[0] != '/')
+		return false;
+	return exec.compare(1, path.size(), path) == 0;
+}
+
 static int
 hex_val(char c)
 {
@@ -581,6 +806,21 @@ kpac_add_u64(uint64_t &acc, uint64_t n)
 		return false;
 	acc += n;
 	return true;
+}
+
+kpac_status
+kpac_fetch_set(kpac *pkg, uint32_t index, const uint8_t *data, size_t n)
+{
+	if (pkg == nullptr || (n > 0 && data == nullptr))
+		return KPAC_ERR_USAGE;
+	if (index >= pkg->members.size() || pkg->members[index].kind != 4)
+		return KPAC_ERR_USAGE;
+	try {
+		pkg->members[index].raw.assign(data, data + n);
+	} catch (const std::bad_alloc &) {
+		return KPAC_ERR_IO;
+	}
+	return KPAC_OK;
 }
 
 kpac_status

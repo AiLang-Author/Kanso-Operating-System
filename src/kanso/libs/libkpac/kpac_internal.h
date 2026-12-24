@@ -13,12 +13,18 @@ static const uint32_t kKpacFlagSignature = 0x1;
 static const uint64_t kKpacHeaderSize = 176;
 static const uint64_t kKpacMaxFile = 1280ull * 1024ull * 1024ull;
 static const uint64_t kKpacMaxRaw = 256ull * 1024ull * 1024ull;
+/* A fetched member is not stored in the archive. The vendor ELFs are
+   about 340 MB, past the archive member cap, and under this one. */
+static const uint64_t kKpacMaxFetch = 512ull * 1024ull * 1024ull;
 static const uint64_t kKpacMaxRawSum = 1024ull * 1024ull * 1024ull;
 /* Iceweasel and Mail Hound are about 8700 TOC entries, directories
    included. 32768 is still a bound on a corrupt count. */
 static const uint32_t kKpacMaxToc = 32768;
 static const uint32_t kKpacMaxResolvable = 256;
 static const uint32_t kKpacMaxApplet = 64;
+static const uint32_t kKpacMaxLaunch = 16;
+static const uint32_t kKpacMaxLaunchEnv = 32;
+static const size_t kKpacMaxUrl = 2048;
 static const uint32_t kKpacMaxAttr = 64;
 static const uint32_t kKpacMaxAttrValue = 1048576;
 static const size_t kKpacMaxPath = 1024;
@@ -92,11 +98,22 @@ struct KpacApplet {
 	std::string exec_path;
 };
 
+/* One `cli` line: the Terminal command, the absolute exec path of a
+   member, and the state folder name under the account's home. */
+struct KpacLaunch {
+	std::string command;
+	std::string exec_path;
+	std::string state;
+};
+
 struct kpac {
 	std::vector<uint8_t> bytes;
 	uint32_t flags;
+	uint16_t format_version;
 	uint16_t compression;
 	uint16_t net;
+	/* 0: any x86-64. 2: x86-64-v2. 3: x86-64-v3. */
+	uint8_t cpu_level;
 	uint64_t signature_offset;
 	std::string name;
 	std::string version;
@@ -112,6 +129,9 @@ struct kpac {
 	std::vector<KpacMember> members;
 	std::vector<KpacResolvable> resolvables;
 	std::vector<KpacApplet> applets;
+	std::vector<KpacLaunch> launches;
+	/* NAME=VALUE lines the jail sets. Not taken from the client. */
+	std::vector<std::string> launch_env;
 	std::string fail_kind;
 	std::string fail_path;
 };
@@ -161,6 +181,10 @@ bool kpac_resolve_link(const std::string &link_path, const std::string &target,
 	std::string &resolved);
 bool kpac_is_exec_member(const std::string &exec, const std::string &path,
 	uint8_t kind, uint32_t mode);
+/* Absolute exec path of a regular file or a fetched member with an
+   execute bit. exec is "/" plus the TOC path. */
+bool kpac_launch_member_ok(const std::string &exec, const std::string &path,
+	uint8_t kind, uint32_t mode);
 
 /* usr/bin/<leaf> or bin/<leaf>, one component. leaf may still be illegal. */
 bool kpac_cli_bindir(const std::string &path, std::string *leaf);
@@ -168,6 +192,19 @@ bool kpac_cli_bindir(const std::string &path, std::string *leaf);
 bool kpac_cli_cmd_ok(const std::string &name);
 /* A directory name under the cli root. No slash and no "..". */
 bool kpac_cli_pkg_ok(const std::string &name);
+/* https URL, no userinfo, host present, no controls. */
+bool kpac_fetch_url_ok(const std::string &url);
+/* A redirect Location. https, or a path on the same host. http is refused. */
+bool kpac_fetch_redirect_ok(const std::string &location);
+/* One path component: .grok, .claude, .cargo. Not "." or "..". */
+bool kpac_state_folder_ok(const std::string &name);
+/* NAME=VALUE. NAME is [A-Za-z_][A-Za-z0-9_]*. Value has no controls. */
+bool kpac_env_line_ok(const std::string &line);
+/* 2 or 3, or 0 when the text is not a level. */
+int kpac_cpu_parse(const std::string &text);
+const char *kpac_cpu_label(uint8_t level);
+/* True when this machine's flags cover the level. Level 0 is always true. */
+bool kpac_cpu_supports(uint8_t level);
 
 bool kpac_parse_hex_u32(const std::string &s, uint32_t &v);
 bool kpac_hex_decode(const std::string &s, std::vector<uint8_t> &out);
@@ -177,6 +214,12 @@ bool kpac_add_u64(uint64_t &acc, uint64_t n);
 
 kpac_status kpac_read_whole(const char *path, std::vector<uint8_t> &out,
 	uint64_t max_size, kpac_status over_status);
+/* max_version 1 is a v1 reader: a v2 archive is KPAC_ERR_FORMAT.
+   kpac_open uses 2. */
+kpac_status kpac_open_max(const char *path, uint16_t max_version, kpac **out);
+/* Copy downloaded bytes onto a fetched member. Activation checks the pin. */
+kpac_status kpac_fetch_set(kpac *pkg, uint32_t index, const uint8_t *data,
+	size_t n);
 kpac_status kpac_write_file(const char *path, const uint8_t *data, size_t n);
 
 bool kpac_zstd_compress(const uint8_t *src, size_t n, std::vector<uint8_t> &out);

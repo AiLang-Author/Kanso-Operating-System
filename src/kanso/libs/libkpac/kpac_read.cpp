@@ -45,6 +45,56 @@ sha_is_zero(const uint8_t sha[32])
 }
 
 kpac_status
+parse_launch_tail(kpac *pkg, KpacSpan &sp)
+{
+	uint8_t cpu = sp.u8();
+	uint16_t nlaunch = sp.u16();
+	uint16_t nenv = sp.u16();
+	if (sp.fail)
+		return KPAC_ERR_FORMAT;
+	if (cpu != 0 && cpu != 2 && cpu != 3)
+		return KPAC_ERR_FORMAT;
+	if (nlaunch < 1 || nlaunch > kKpacMaxLaunch)
+		return KPAC_ERR_FORMAT;
+	if (nenv > kKpacMaxLaunchEnv)
+		return KPAC_ERR_FORMAT;
+	pkg->cpu_level = cpu;
+	for (uint16_t i = 0; i < nlaunch; i++) {
+		uint16_t cmd_len = sp.u16();
+		uint16_t path_len = sp.u16();
+		uint16_t state_len = sp.u16();
+		if (sp.fail)
+			return KPAC_ERR_FORMAT;
+		KpacLaunch launch;
+		launch.command = sp.str(cmd_len);
+		launch.exec_path = sp.str(path_len);
+		launch.state = sp.str(state_len);
+		if (sp.fail)
+			return KPAC_ERR_FORMAT;
+		if (!kpac_cli_cmd_ok(launch.command) || !kpac_state_folder_ok(launch.state))
+			return KPAC_ERR_FORMAT;
+		if (launch.exec_path.size() < 2 || launch.exec_path[0] != '/'
+			|| !kpac_path_ok(launch.exec_path.substr(1)))
+			return KPAC_ERR_FORMAT;
+		for (size_t n = 0; n < pkg->launches.size(); n++) {
+			if (pkg->launches[n].command == launch.command)
+				return KPAC_ERR_FORMAT;
+		}
+		pkg->launches.push_back(launch);
+	}
+	for (uint16_t i = 0; i < nenv; i++) {
+		uint16_t len = sp.u16();
+		if (sp.fail)
+			return KPAC_ERR_FORMAT;
+		std::string line = sp.str(len);
+		if (sp.fail || !kpac_env_line_ok(line))
+			return KPAC_ERR_FORMAT;
+		pkg->launch_env.push_back(line);
+	}
+	return KPAC_OK;
+}
+
+kpac_status
 parse_identity(kpac *pkg, uint64_t off, uint64_t len)
 {
 	KpacSpan sp;
@@ -76,12 +126,15 @@ parse_identity(kpac *pkg, uint64_t off, uint64_t len)
 	pkg->cli = false;
 	pkg->lib = false;
 	pkg->kind_text = "app";
+	pkg->cpu_level = 0;
+	pkg->launches.clear();
+	pkg->launch_env.clear();
 	if (sp.p != sp.end) {
 		uint16_t kind_len = sp.u16();
 		if (sp.fail || kind_len != 3)
 			return KPAC_ERR_FORMAT;
 		std::string kind = sp.str(3);
-		if (sp.fail || sp.p != sp.end)
+		if (sp.fail)
 			return KPAC_ERR_FORMAT;
 		if (kind == "cli") {
 			pkg->cli = true;
@@ -90,6 +143,17 @@ parse_identity(kpac *pkg, uint64_t off, uint64_t len)
 			pkg->lib = true;
 			pkg->kind_text = "lib";
 		} else
+			return KPAC_ERR_FORMAT;
+		if (pkg->format_version >= 2 && sp.p != sp.end) {
+			kpac_status tail = parse_launch_tail(pkg, sp);
+			if (tail != KPAC_OK)
+				return tail;
+		}
+		if (sp.p != sp.end)
+			return KPAC_ERR_FORMAT;
+	}
+	if (pkg->format_version >= 2) {
+		if (!pkg->cli || pkg->launches.empty())
 			return KPAC_ERR_FORMAT;
 	}
 	if (!kpac_name_ok(pkg->name) || !kpac_version_ok(pkg->version)
@@ -159,7 +223,7 @@ parse_member(KpacSpan &sp, KpacMember &m)
 		m.link_target = sp.str(link_len);
 	if (sp.fail)
 		return KPAC_ERR_FORMAT;
-	if (m.kind < 1 || m.kind > 3)
+	if (m.kind < 1 || m.kind > 4)
 		return KPAC_ERR_FORMAT;
 	if (m.entry_compression > 1)
 		return KPAC_ERR_FORMAT;
@@ -169,7 +233,17 @@ parse_member(KpacSpan &sp, KpacMember &m)
 		return KPAC_ERR_FORMAT;
 	if (attr_count > kKpacMaxAttr)
 		return KPAC_ERR_FORMAT;
-	if (m.kind == 3) {
+	if (m.kind == 4) {
+		if (link_len < 1 || link_len > kKpacMaxUrl)
+			return KPAC_ERR_FORMAT;
+		if (m.raw_size == 0 || m.raw_size > kKpacMaxFetch)
+			return KPAC_ERR_FORMAT;
+		if (m.payload_size != 0 || m.payload_offset != 0
+			|| m.entry_compression != 0)
+			return KPAC_ERR_FORMAT;
+		if (sha_is_zero(m.sha256) || !kpac_fetch_url_ok(m.link_target))
+			return KPAC_ERR_FORMAT;
+	} else if (m.kind == 3) {
 		if (link_len < 1 || link_len > kKpacMaxPath)
 			return KPAC_ERR_FORMAT;
 		if (m.raw_size != 0 || m.payload_size != 0 || m.payload_offset != 0)
@@ -379,13 +453,44 @@ check_links_and_applets(kpac *pkg)
 }
 
 kpac_status
-parse_package(kpac *pkg)
+check_fetches(kpac *pkg)
+{
+	uint32_t nfetch = 0;
+	for (size_t i = 0; i < pkg->members.size(); i++) {
+		if (pkg->members[i].kind == 4)
+			nfetch++;
+	}
+	if (pkg->format_version == 1 && nfetch != 0)
+		return KPAC_ERR_FORMAT;
+	if (pkg->format_version == 2 && nfetch == 0)
+		return KPAC_ERR_FORMAT;
+	if (pkg->format_version != 2)
+		return KPAC_OK;
+	for (size_t n = 0; n < pkg->launches.size(); n++) {
+		bool found = false;
+		for (size_t i = 0; i < pkg->members.size(); i++) {
+			if (kpac_launch_member_ok(pkg->launches[n].exec_path,
+					pkg->members[i].path, pkg->members[i].kind,
+					pkg->members[i].mode))
+				found = true;
+		}
+		if (!found)
+			return KPAC_ERR_FORMAT;
+	}
+	return KPAC_OK;
+}
+
+kpac_status
+parse_package(kpac *pkg, uint16_t max_version)
 {
 	const std::vector<uint8_t> &b = pkg->bytes;
 	if (b.size() < 8)
 		return KPAC_ERR_IO;
-	if (memcmp(b.data(), "KPAC", 4) != 0 || kpac_load_u16(b.data() + kOffVersion) != 1)
+	uint16_t ver = kpac_load_u16(b.data() + kOffVersion);
+	if (memcmp(b.data(), "KPAC", 4) != 0 || ver < 1 || ver > 2
+		|| ver > max_version)
 		return KPAC_ERR_FORMAT;
+	pkg->format_version = ver;
 	if (b.size() < kKpacHeaderSize)
 		return KPAC_ERR_IO;
 	if (kpac_load_u16(b.data() + kOffHeaderSize) != kKpacHeaderSize)
@@ -517,6 +622,9 @@ parse_package(kpac *pkg)
 	}
 
 	st = check_links_and_applets(pkg);
+	if (st != KPAC_OK)
+		return st;
+	st = check_fetches(pkg);
 	if (st != KPAC_OK)
 		return st;
 	if ((pkg->cli || pkg->lib) && !pkg->applets.empty())
@@ -717,6 +825,10 @@ extract_one_at(int root, const KpacMember &m, const std::vector<uint8_t> &data)
 	kpac_status st = open_parent(root, m.path, base, parent);
 	if (st != KPAC_OK)
 		return st;
+	if (m.kind == 4) {
+		close(parent);
+		return KPAC_OK;
+	}
 	if (m.kind == 1) {
 		if (mkdirat(parent, base.c_str(), 0755) != 0 && errno != EEXIST) {
 			close(parent);
@@ -800,6 +912,15 @@ write_member_line(FILE *out, const KpacMember &m)
 		fprintf(out, "\t%s\n", m.path.c_str());
 		return;
 	}
+	if (m.kind == 4) {
+		fprintf(out, "member\tfetch\t%04o\t%llu\t", mode,
+			(unsigned long long)m.raw_size);
+		std::string hex;
+		kpac_hex_encode(m.sha256, 32, hex);
+		fputs(hex.c_str(), out);
+		fprintf(out, "\t%s\t%s\n", m.path.c_str(), m.link_target.c_str());
+		return;
+	}
 	fprintf(out, "member\tfile\t%04o\t%llu\t", mode,
 		(unsigned long long)m.raw_size);
 	std::string hex;
@@ -832,24 +953,28 @@ member_kind_word(uint8_t kind)
 		return "dir";
 	if (kind == 2)
 		return "file";
+	if (kind == 4)
+		return "fetch";
 	return "symlink";
 }
 
 }
 
 static kpac_status
-open_parsed(std::vector<uint8_t> &bytes, kpac **out)
+open_parsed(std::vector<uint8_t> &bytes, uint16_t max_version, kpac **out)
 {
 	kpac *pkg = nullptr;
 	try {
 		pkg = new kpac();
 		pkg->flags = 0;
+		pkg->format_version = 0;
 		pkg->compression = 0;
 		pkg->net = 0;
+		pkg->cpu_level = 0;
 		pkg->signature_offset = 0;
 		memset(&pkg->identity, 0, sizeof(pkg->identity));
 		pkg->bytes.swap(bytes);
-		kpac_status st = parse_package(pkg);
+		kpac_status st = parse_package(pkg, max_version);
 		if (st != KPAC_OK) {
 			delete pkg;
 			return st;
@@ -874,7 +999,24 @@ kpac_open(const char *path, kpac **out)
 		KPAC_ERR_FORMAT);
 	if (st != KPAC_OK)
 		return st;
-	return open_parsed(bytes, out);
+	return open_parsed(bytes, 2, out);
+}
+
+kpac_status
+kpac_open_max(const char *path, uint16_t max_version, kpac **out)
+{
+	if (out != nullptr)
+		*out = nullptr;
+	if (path == nullptr || out == nullptr)
+		return KPAC_ERR_USAGE;
+	if (max_version < 1 || max_version > 2)
+		return KPAC_ERR_USAGE;
+	std::vector<uint8_t> bytes;
+	kpac_status st = kpac_read_whole(path, bytes, kKpacMaxFile,
+		KPAC_ERR_FORMAT);
+	if (st != KPAC_OK)
+		return st;
+	return open_parsed(bytes, max_version, out);
 }
 
 extern "C" kpac_status
@@ -909,7 +1051,7 @@ kpac_open_fd(int fd, kpac **out)
 			return KPAC_ERR_IO;
 		off += (size_t)n;
 	}
-	return open_parsed(bytes, out);
+	return open_parsed(bytes, 2, out);
 }
 
 extern "C" void
@@ -946,7 +1088,7 @@ kpac_extract(kpac *pkg, const char *member_path, const char *output_path)
 		if (index < 0)
 			return KPAC_ERR_NOT_FOUND;
 		const KpacMember &m = pkg->members[index];
-		if (m.kind == 1)
+		if (m.kind == 1 || m.kind == 4)
 			return KPAC_ERR_USAGE;
 		std::vector<std::vector<uint8_t> > decoded;
 		kpac_status st = check_files(pkg, index, &decoded);
@@ -1035,8 +1177,9 @@ kpac_member_at(const kpac *pkg, uint32_t index, kpac_member *out)
 	out->kind = m.kind;
 	out->mode = m.mode & 0777;
 	out->raw_size = m.raw_size;
-	out->sha256 = m.kind == 2 ? m.sha256 : nullptr;
-	out->link_target = m.kind == 3 ? m.link_target.c_str() : nullptr;
+	out->sha256 = (m.kind == 2 || m.kind == 4) ? m.sha256 : nullptr;
+	out->link_target = (m.kind == 3 || m.kind == 4)
+		? m.link_target.c_str() : nullptr;
 	out->attr_count = (uint32_t)m.attrs.size();
 	return KPAC_OK;
 }
@@ -1221,7 +1364,8 @@ kpac_write_info(const kpac *pkg, FILE *out)
 {
 	if (pkg == nullptr || out == nullptr)
 		return;
-	fprintf(out, "kpac\t1\t%s\t%s\t%s\t%s\n", pkg->name.c_str(),
+	fprintf(out, "kpac\t%u\t%s\t%s\t%s\t%s\n",
+		(unsigned)pkg->format_version, pkg->name.c_str(),
 		pkg->version.c_str(), pkg->architecture.c_str(),
 		pkg->summary.c_str());
 	for (size_t i = 0; i < pkg->resolvables.size(); i++) {
@@ -1245,6 +1389,15 @@ kpac_write_info(const kpac *pkg, FILE *out)
 		fprintf(out, "kind\tcli\n");
 	else if (pkg->lib)
 		fprintf(out, "kind\tlib\n");
+	for (size_t i = 0; i < pkg->launches.size(); i++) {
+		const KpacLaunch &launch = pkg->launches[i];
+		fprintf(out, "cli\t%s\t%s\t%s\n", launch.command.c_str(),
+			launch.exec_path.c_str(), launch.state.c_str());
+	}
+	if (pkg->cpu_level != 0)
+		fprintf(out, "cpu\t%s\n", kpac_cpu_label(pkg->cpu_level));
+	for (size_t i = 0; i < pkg->launch_env.size(); i++)
+		fprintf(out, "env\t%s\n", pkg->launch_env[i].c_str());
 	fprintf(out, "signature\t%s\n",
 		(pkg->flags & kKpacFlagSignature) ? "present" : "absent");
 }
@@ -1257,7 +1410,7 @@ kpac_write_list_human(const kpac *pkg, FILE *out)
 	fprintf(out, "%u members\n", (unsigned)pkg->members.size());
 	for (size_t i = 0; i < pkg->members.size(); i++) {
 		const KpacMember &m = pkg->members[i];
-		if (m.kind == 3) {
+		if (m.kind == 3 || m.kind == 4) {
 			fprintf(out, "%s %04o %s -> %s\n", member_kind_word(m.kind),
 				(unsigned)(m.mode & 0777), m.path.c_str(),
 				m.link_target.c_str());
@@ -1274,7 +1427,7 @@ kpac_write_info_human(const kpac *pkg, FILE *out)
 {
 	if (pkg == nullptr || out == nullptr)
 		return;
-	fprintf(out, "KPac version 1\n");
+	fprintf(out, "KPac version %u\n", (unsigned)pkg->format_version);
 	fprintf(out, "Name: %s\nVersion: %s\nArchitecture: %s\nSummary: %s\n",
 		pkg->name.c_str(), pkg->version.c_str(), pkg->architecture.c_str(),
 		pkg->summary.c_str());
@@ -1289,10 +1442,10 @@ kpac_write_info_human(const kpac *pkg, FILE *out)
 	fprintf(out, "\nMembers:\n");
 	for (size_t i = 0; i < pkg->members.size(); i++) {
 		const KpacMember &m = pkg->members[i];
-		if (m.kind == 3) {
-			fprintf(out, "  symlink %04o %s -> %s\n",
-				(unsigned)(m.mode & 0777), m.path.c_str(),
-				m.link_target.c_str());
+		if (m.kind == 3 || m.kind == 4) {
+			fprintf(out, "  %s %04o %s -> %s\n",
+				member_kind_word(m.kind), (unsigned)(m.mode & 0777),
+				m.path.c_str(), m.link_target.c_str());
 		} else {
 			fprintf(out, "  %s %04o %llu bytes %s\n",
 				member_kind_word(m.kind), (unsigned)(m.mode & 0777),

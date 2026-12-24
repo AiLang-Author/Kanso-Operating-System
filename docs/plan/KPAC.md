@@ -189,7 +189,7 @@ Implementing any of this in the current change. Converting the Kanso-Ports `.rec
 
 ### Names and versions
 
-- Format version is **1**. Magic must be `KPAC`. Any other `format_version`, any other `header_size`, or a bad magic is `KPAC_ERR_FORMAT` (exit 3). There is no second public error enum. The names `KPAC_E_VERSION`, `KPAC_E_HEADER`, `KPAC_E_FLAGS`, `KPAC_E_FORMAT`, `KPAC_E_CHECKSUM`, and `KPAC_E_META` are not an API. The mapping table in the CLI section is the only exit set.
+- Format version is **1**, or **2** when the archive has a fetched member (TOC kind 4). Magic must be `KPAC`. Any other `format_version`, any other `header_size`, or a bad magic is `KPAC_ERR_FORMAT` (exit 3). `kpac_open` accepts 1 and 2. `kpac_open_max(path, 1, &pkg)` is a v1 reader and refuses version 2 with `KPAC_ERR_FORMAT`. A version 2 archive with no fetched member, or a version 1 archive that contains one, is `KPAC_ERR_FORMAT`. There is no second public error enum. The names `KPAC_E_VERSION`, `KPAC_E_HEADER`, `KPAC_E_FLAGS`, `KPAC_E_FORMAT`, `KPAC_E_CHECKSUM`, and `KPAC_E_META` are not an API. The mapping table in the CLI section is the only exit set.
 - `kanso_base` version for this spec is **`2026.4`** (`YYYY.Q`, fourth quarter of the document date). Every package `kpac create` writes requires `kanso_base >= 2026.4`. The image is the provider. v1 writes the requirement and does not solve it. The later solver PR inserts the matching `provides` row. No KPac provides or replaces `kanso_base`. Create rejects those two records with `KPAC_ERR_META`. A reader rejects them with `KPAC_ERR_FORMAT`. A `requires`, `conflicts`, or `supplements` record that names `kanso_base` is legal. The worked example contains both `provides stylededit = 1.0.0` and `requires kanso_base >= 2026.4`.
 - Identity name, version, architecture, and summary are fields inside the file. They are not inferred from the filename. Renaming `stylededit-1.0.0-x86_64.kpac` does not change `kpac info`.
 - Package file name, when CMake chooses one: `<name>-<version>-<arch>.kpac`, for the example `stylededit-1.0.0-x86_64.kpac`.
@@ -237,12 +237,12 @@ Cursor algorithm, starting at 176:
 
 #### Header
 
-`header_size` for version 1 is exactly 176.
+`header_size` for version 1 and version 2 is exactly 176. Version 2 does not move a header field.
 
 | Offset | Size | Type | Field |
 |---:|---:|---|---|
 | 0 | 4 | bytes | Magic `4B 50 41 43` (`KPAC`) |
-| 4 | 2 | u16 | `format_version` = 1 |
+| 4 | 2 | u16 | `format_version` = 1, or 2 when any TOC kind is 4 |
 | 6 | 2 | u16 | `header_size` = 176 |
 | 8 | 4 | u32 | `flags` |
 | 12 | 4 | u32 | `toc_count` |
@@ -304,7 +304,19 @@ Always present. Not inferred from the filename and not inferred from "the" provi
 | `arch_len` | bytes | architecture |
 | `summary_len` | bytes | summary |
 
-The four lengths plus the four strings consume exactly `identity_bytes`. Trailing bytes inside the section are `KPAC_ERR_FORMAT`.
+A version 1 archive ends at the summary, or, for `kind cli` and `kind lib`, continues with a u16 length of 3 and the bytes `cli` or `lib`. Trailing bytes after that are `KPAC_ERR_FORMAT`.
+
+A version 2 archive is `kind cli` and continues after those three bytes:
+
+| Size | Type | Field |
+|---:|---|---|
+| 1 | u8 | `cpu_level`: 0 any x86-64, 2 x86-64-v2, 3 x86-64-v3. Any other value is `KPAC_ERR_FORMAT` |
+| 2 | u16 | launch count, 1..16 |
+| 2 | u16 | environment-line count, 0..32 |
+| per launch | | u16 command length, u16 exec-path length, u16 state-folder length, then those bytes |
+| per env line | | u16 length, then the `NAME=VALUE` bytes |
+
+The command is 1..64 of letters, digits, `.`, `_`, `+`, `-`. The exec path is absolute: `/` plus a TOC path. The state folder is one component (`.grok`, `.claude`), not `.` or `..`. An environment name matches `[A-Za-z_][A-Za-z0-9_]*` and the value has no control byte. The walk consumes exactly `identity_bytes`. `cli`, `cpu`, and `env` without a fetched member stay out of the file: create returns `KPAC_ERR_META`, so a version 1 identity does not grow this tail.
 
 - Name grammar: `[A-Za-z0-9][A-Za-z0-9_.:/+-]{0,127}`. The names `system` and `kanso_base` are `KPAC_ERR_FORMAT` on read and `KPAC_ERR_META` on create.
 - Version grammar: `[0-9][A-Za-z0-9.+:~_-]{0,63}`. v1 writers use dotted forms (`1.0.0`, `2026.4`).
@@ -322,7 +334,7 @@ Fixed prefix, 70 bytes, then variable tails:
 | Offset in entry | Size | Type | Field |
 |---:|---:|---|---|
 | 0 | 2 | u16 | `path_len` |
-| 2 | 1 | u8 | `kind` (1 directory, 2 regular file, 3 symlink; any other value is `KPAC_ERR_FORMAT`) |
+| 2 | 1 | u8 | `kind` (1 directory, 2 regular file, 3 symlink, 4 fetched file; any other value is `KPAC_ERR_FORMAT`) |
 | 3 | 1 | u8 | `entry_compression` (0 or 1; must be 0 for a directory, a symlink, and an empty regular file) |
 | 4 | 4 | u32 | `mode` |
 | 8 | 8 | u64 | `raw_size` |
@@ -336,6 +348,8 @@ Fixed prefix, 70 bytes, then variable tails:
 | then | `attr_count` times | | attributes |
 
 `payload_sha256` is SHA-256 of the uncompressed payload. Directories and symlinks store 32 zero bytes, `raw_size` 0, `payload_offset` 0, `payload_size` 0, and `link_len` 0 except a symlink, whose `link_len` is the target length.
+
+A fetched member (kind 4) stores no payload. `payload_size` and `payload_offset` are 0, `entry_compression` is 0, and `raw_size` is the declared download size (1 .. 512 MiB). That size is not added to the 1 GiB sum of stored-member `raw_size`, and it is not the archive `payload_bytes`. `payload_sha256` is the pinned SHA-256 of the file the device downloads later. The link tail is the https URL (1..2048 bytes), not a symlink target, and `check_links` does not resolve it. The URL is inside the TOC, so `body_sha256` and the owner's signature cover it. An http URL, a URL with userinfo, a zero digest, or a size above 512 MiB is `KPAC_ERR_FORMAT` on read and `KPAC_ERR_META` on create. `kpac extract --member` on a fetched path is `KPAC_ERR_USAGE`: the bytes are not in the archive. `kpac extract --dest` creates the parent directories and skips the fetched file.
 
 `mode` may set only bits 0..8 (mask `0777`). Any other bit, including setuid, setgid, and sticky, is `KPAC_ERR_FORMAT`. The writer stores `st_mode & 0777` from the stage inode. It does not rewrite a mode to `0755`, `0644`, or `0777`. The recorded mode is what extract applies, and what activation applies to a package-owned node. Blob files on disk are `0600` regardless of `mode`.
 
@@ -509,8 +523,12 @@ A reader rejects the file before allocating the payload when any limit is exceed
 | symlink target | 1024 bytes |
 | attribute name | 255 bytes |
 | attribute value | 1,048,576 bytes |
-| `raw_size` of one member | 256 MiB (268,435,456) |
-| sum of `raw_size` | 1 GiB |
+| `raw_size` of one stored member | 256 MiB (268,435,456) |
+| `raw_size` of one fetched member | 512 MiB (536,870,912), not counted in the sum below |
+| sum of stored-member `raw_size` | 1 GiB |
+| fetched-member URL | 2048 bytes |
+| `cli` lines in one archive | 16 |
+| `env` lines in one archive | 32 |
 | container file size | 1280 MiB |
 
 32768 is the hard cap. The StyledEdit package is 11 TOC entries, 3 of them owned. Iceweasel and Mail Hound are about 8700. The cap is not a description of those packages.
@@ -528,7 +546,7 @@ A reader rejects the file before allocating the payload when any limit is exceed
 
 #### Reader algorithm
 
-1. Read 8 bytes. Magic must be `KPAC` and `format_version` must be 1. Otherwise return `KPAC_ERR_FORMAT` and stop.
+1. Read 8 bytes. Magic must be `KPAC` and `format_version` must be 1 or 2, and not above the reader's maximum (`kpac_open` uses 2; `kpac_open_max(path, 1, &pkg)` uses 1). Otherwise return `KPAC_ERR_FORMAT` and stop. After the TOC, version 2 must contain at least one kind-4 member and version 1 must contain none.
 2. Read the rest of the 176-byte header. `header_size` must be 176. Recompute `header_sha256` with bytes 112..175 treated as zero. Check flags, `compression`, and reserved fields.
 3. Check the cursor rules and the limits. Recompute `body_sha256` over `[176, signature_offset)` or `[176, file_size)` before trusting any path.
 4. Walk the identity, then the TOC, using only the lengths in the records. Stop with `KPAC_ERR_FORMAT` if a walk does not consume exactly the section length, or if a path, mode, kind, attribute, or target breaks a rule above.
@@ -558,7 +576,18 @@ attr	usr/bin/StyledEdit	BEOS:APP_SIG	4d494d53	6170706c69636174696f6e2f782d766e64
 
 `architecture` must be the line `architecture x86_64`. At least one `provides` line must be exactly `provides <name> = <version>` with one space on each side of `=`, matching the `name` and `version` lines. A `requires` line exactly `requires kanso_base >= 2026.4` is required. A `provides` or `replaces` of `kanso_base`, or a name of `system` or `kanso_base`, is `KPAC_ERR_META`. Unknown directives are `KPAC_ERR_META`.
 
-`net` is optional and appears at most once. The line is `net yes` or `net no`. A missing line stores header `net` `0`. `net no` stores `1`. Any other value, or a second `net` line, is `KPAC_ERR_META`. `kpac info` prints `net yes` or `net no`. The store shows that value before install.
+`net` is optional and appears at most once. The line is `net yes` or `net no`. A missing line stores header `net` `0`. `net no` stores `1`. Any other value, or a second `net` line, is `KPAC_ERR_META`. `kpac info --human` prints `Network: yes` or `Network: no`. The store shows that value before install.
+
+`fetch`, `cli`, `cpu`, and `env` describe a command-line package whose program is downloaded at install. They require `kind cli`. A fetched member is not a file in the stage directory. Create adds the TOC entry and any missing parent directories (`0755`). The stage may already contain those directories. A path that already names a member is `KPAC_ERR_META`.
+
+```
+fetch	<relative TOC path>	<octal mode>	<64 lowercase hex>	<size bytes>	<https URL>
+cli	<command>	<absolute exec path>	<state folder>
+cpu x86-64-v2
+env	NAME=VALUE
+```
+
+`fetch` and `cli` and `env` are TAB-separated. `cpu` is one space and then `x86-64-v2` or `x86-64-v3`. A missing `cpu` line stores level 0. The exec path is `/` plus the fetched member's TOC path, and that member's mode has an execute bit. The state folder is one component. Each of these lines without a `fetch` line is `KPAC_ERR_META`. An archive that has a `fetch` line is format version 2. An archive that does not is format version 1, including a `kind cli` package whose program is a file under `usr/bin` or `bin`.
 
 `applet` is four TAB-separated fields and no extra field: the keyword, the section, the menu name, the exec path. The TAB is required so `Desktop applets` is one field.
 
@@ -971,10 +1000,10 @@ Commands, all unprivileged. v1 has no `kpac activate` subcommand.
 
 `info` prints, in this order, and does not decompress and does not recompute hashes. The SHA-256 column is the stored `payload_sha256`, printed as hex. Summary is one field because it cannot contain a TAB.
 
-1. `kpac\t1\t<name>\t<version>\t<architecture>\t<summary>\n` from the identity section.
+1. `kpac\t<format_version>\t<name>\t<version>\t<architecture>\t<summary>\n` from the identity section. `<format_version>` is `1`, or `2` when the archive has a fetched member.
 2. `net\tyes\n` when header `net` is 0, or `net\tno\n` when it is 1.
 3. One line per resolvable, in file order: `provides|requires|conflicts|replaces|supplements \t <name> \t <op symbol> \t <version> \n`. The op symbol is `=`, `>=`, `>`, `<=`, `<`, or `!=`.
-4. One member line per TOC entry. A directory or a regular file is `member \t dir|file \t <exactly 4 octal digits> \t <raw_size decimal> \t <64 lowercase hex> \t <path> \n`. A directory's hex is 64 zero digits. A symlink is `member \t symlink \t <4 octal digits> \t 0 \t - \t <path> \t <target> \n`. The digest column of a symlink is one hyphen, not hex.
+4. One member line per TOC entry. A directory or a regular file is `member \t dir|file \t <exactly 4 octal digits> \t <raw_size decimal> \t <64 lowercase hex> \t <path> \n`. A directory's hex is 64 zero digits. A symlink is `member \t symlink \t <4 octal digits> \t 0 \t - \t <path> \t <target> \n`. The digest column of a symlink is one hyphen, not hex. A fetched member is `member \t fetch \t <4 octal digits> \t <declared size> \t <64 lowercase hex> \t <path> \t <https URL> \n`. `kpac list` prints that line too. After `kind`, version 2 also prints `cli \t <command> \t <exec path> \t <state folder>`, then `cpu \t x86-64-v2` or `cpu \t x86-64-v3` when the level is not 0, then one `env \t NAME=VALUE` line per stored environment line.
 5. Then attribute lines, members in TOC order, attributes in record order: `attr \t <path> \t <name> \t <8 lowercase hex digits of the type code> \t <value> \n`. `info` prints the stored TOC bytes. It does not drop a trailing NUL. When the value is valid UTF-8 and contains no TAB, no newline, and no NUL, `<value>` is those bytes. Otherwise `<value>` is `hex:` plus even-length lowercase hex. A `BEOS:APP_SIG` whose one trailing NUL `rsrc-attrs` already dropped prints as text. A value that still contains a NUL prints as `hex:`. An empty value is an empty field.
 6. Then applet lines: `applet \t <section> \t <menu name> \t <exec path> \n`.
 7. Then `signature \t absent \n` or `signature \t present \n`.

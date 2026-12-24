@@ -21,7 +21,9 @@ struct Meta {
 		have_net(false),
 		cli(false),
 		lib(false),
-		have_kind(false)
+		have_kind(false),
+		cpu_level(0),
+		have_cpu(false)
 	{
 	}
 
@@ -37,8 +39,13 @@ struct Meta {
 	bool cli;
 	bool lib;
 	bool have_kind;
+	uint8_t cpu_level;
+	bool have_cpu;
 	std::vector<KpacResolvable> resolvables;
 	std::vector<KpacApplet> applets;
+	std::vector<KpacMember> fetches;
+	std::vector<KpacLaunch> launches;
+	std::vector<std::string> launch_env;
 	struct Attr {
 		std::string path;
 		KpacAttr attr;
@@ -61,6 +68,43 @@ split_on(const std::string &s, char sep)
 		i = j + 1;
 	}
 	return out;
+}
+
+bool
+parse_octal_mode(const std::string &s, uint32_t &mode)
+{
+	if (s.size() < 3 || s.size() > 4)
+		return false;
+	uint32_t out = 0;
+	for (size_t i = 0; i < s.size(); i++) {
+		if (s[i] < '0' || s[i] > '7')
+			return false;
+		out = (out << 3) | (uint32_t)(s[i] - '0');
+	}
+	if (out & ~0777u)
+		return false;
+	mode = out;
+	return true;
+}
+
+bool
+parse_dec_u64(const std::string &s, uint64_t &out)
+{
+	if (s.empty() || s.size() > 20)
+		return false;
+	if (s[0] == '0')
+		return false;
+	uint64_t n = 0;
+	for (size_t i = 0; i < s.size(); i++) {
+		if (s[i] < '0' || s[i] > '9')
+			return false;
+		uint64_t d = (uint64_t)(s[i] - '0');
+		if (n > (UINT64_MAX - d) / 10)
+			return false;
+		n = n * 10 + d;
+	}
+	out = n;
+	return true;
 }
 
 kpac_status
@@ -177,6 +221,89 @@ parse_meta(const std::vector<uint8_t> &bytes, Meta &meta)
 			meta.applets.push_back(a);
 			continue;
 		}
+		if (line.compare(0, 5, "fetch") == 0) {
+			std::vector<std::string> f = split_on(line, '\t');
+			if (f.size() != 6 || f[0] != "fetch")
+				return KPAC_ERR_META;
+			if (!kpac_path_ok(f[1]) || !kpac_fetch_url_ok(f[5]))
+				return KPAC_ERR_META;
+			uint32_t mode = 0;
+			if (!parse_octal_mode(f[2], mode))
+				return KPAC_ERR_META;
+			if (f[3].size() != 64)
+				return KPAC_ERR_META;
+			std::vector<uint8_t> dig;
+			if (!kpac_hex_decode(f[3], dig) || dig.size() != 32)
+				return KPAC_ERR_META;
+			bool zero = true;
+			for (size_t b = 0; b < dig.size(); b++) {
+				if (dig[b] != 0)
+					zero = false;
+			}
+			if (zero)
+				return KPAC_ERR_META;
+			uint64_t sz = 0;
+			if (!parse_dec_u64(f[4], sz) || sz == 0 || sz > kKpacMaxFetch)
+				return KPAC_ERR_META;
+			for (size_t n = 0; n < meta.fetches.size(); n++) {
+				if (meta.fetches[n].path == f[1])
+					return KPAC_ERR_META;
+			}
+			KpacMember m;
+			memset(m.sha256, 0, sizeof(m.sha256));
+			m.path = f[1];
+			m.kind = 4;
+			m.entry_compression = 0;
+			m.mode = mode;
+			m.raw_size = sz;
+			m.payload_offset = 0;
+			m.payload_size = 0;
+			memcpy(m.sha256, dig.data(), 32);
+			m.link_target = f[5];
+			meta.fetches.push_back(std::move(m));
+			continue;
+		}
+		if (line.compare(0, 3, "cli") == 0 && line.size() > 3
+			&& line[3] == '\t') {
+			std::vector<std::string> f = split_on(line, '\t');
+			if (f.size() != 4 || f[0] != "cli")
+				return KPAC_ERR_META;
+			if (!kpac_cli_cmd_ok(f[1]) || !kpac_state_folder_ok(f[3]))
+				return KPAC_ERR_META;
+			if (f[2].size() < 2 || f[2][0] != '/' || !kpac_path_ok(f[2].substr(1)))
+				return KPAC_ERR_META;
+			if (meta.launches.size() >= kKpacMaxLaunch)
+				return KPAC_ERR_FORMAT;
+			for (size_t n = 0; n < meta.launches.size(); n++) {
+				if (meta.launches[n].command == f[1])
+					return KPAC_ERR_META;
+			}
+			KpacLaunch launch;
+			launch.command = f[1];
+			launch.exec_path = f[2];
+			launch.state = f[3];
+			meta.launches.push_back(launch);
+			continue;
+		}
+		if (line.compare(0, 4, "cpu ") == 0) {
+			if (meta.have_cpu)
+				return KPAC_ERR_META;
+			int level = kpac_cpu_parse(line.substr(4));
+			if (level != 2 && level != 3)
+				return KPAC_ERR_META;
+			meta.cpu_level = (uint8_t)level;
+			meta.have_cpu = true;
+			continue;
+		}
+		if (line.compare(0, 4, "env\t") == 0) {
+			std::string value = line.substr(4);
+			if (!kpac_env_line_ok(value))
+				return KPAC_ERR_META;
+			if (meta.launch_env.size() >= kKpacMaxLaunchEnv)
+				return KPAC_ERR_FORMAT;
+			meta.launch_env.push_back(value);
+			continue;
+		}
 		if (line.compare(0, 4, "attr") == 0) {
 			std::vector<std::string> f = split_on(line, '\t');
 			if (f.size() != 5 || f[0] != "attr")
@@ -242,6 +369,16 @@ parse_meta(const std::vector<uint8_t> &bytes, Meta &meta)
 	if ((meta.cli || meta.lib) && !meta.applets.empty())
 		return KPAC_ERR_META;
 	if (meta.lib && !kpac_cli_pkg_ok(meta.name))
+		return KPAC_ERR_META;
+	if (!meta.fetches.empty() && !meta.cli)
+		return KPAC_ERR_META;
+	if (!meta.launches.empty() && meta.fetches.empty())
+		return KPAC_ERR_META;
+	if (!meta.launch_env.empty() && meta.fetches.empty())
+		return KPAC_ERR_META;
+	if (meta.cpu_level != 0 && meta.fetches.empty())
+		return KPAC_ERR_META;
+	if (!meta.fetches.empty() && meta.launches.empty())
 		return KPAC_ERR_META;
 	bool self = false;
 	bool base = false;
@@ -391,6 +528,51 @@ walk_stage(const std::string &root, const std::string &rel, dev_t dev,
 	return KPAC_OK;
 }
 
+kpac_status
+add_fetch_members(std::vector<KpacMember> &members, const Meta &meta)
+{
+	std::map<std::string, uint8_t> kinds;
+	for (size_t i = 0; i < members.size(); i++)
+		kinds[members[i].path] = members[i].kind;
+	for (size_t f = 0; f < meta.fetches.size(); f++) {
+		const KpacMember &fetch = meta.fetches[f];
+		if (kinds.count(fetch.path))
+			return KPAC_ERR_META;
+		std::string acc;
+		size_t i = 0;
+		while (i < fetch.path.size()) {
+			size_t slash = fetch.path.find('/', i);
+			if (slash == std::string::npos)
+				break;
+			std::string comp = fetch.path.substr(i, slash - i);
+			acc = acc.empty() ? comp : acc + "/" + comp;
+			std::map<std::string, uint8_t>::iterator it = kinds.find(acc);
+			if (it == kinds.end()) {
+				if (members.size() >= kKpacMaxToc)
+					return KPAC_ERR_FORMAT;
+				KpacMember dir;
+				memset(dir.sha256, 0, sizeof(dir.sha256));
+				dir.path = acc;
+				dir.kind = 1;
+				dir.entry_compression = 0;
+				dir.mode = 0755;
+				dir.raw_size = 0;
+				dir.payload_offset = 0;
+				dir.payload_size = 0;
+				members.push_back(dir);
+				kinds[acc] = 1;
+			} else if (it->second != 1)
+				return KPAC_ERR_META;
+			i = slash + 1;
+		}
+		if (members.size() >= kKpacMaxToc)
+			return KPAC_ERR_FORMAT;
+		members.push_back(fetch);
+		kinds[fetch.path] = 4;
+	}
+	return KPAC_OK;
+}
+
 bool
 member_less(const KpacMember &a, const KpacMember &b)
 {
@@ -428,7 +610,7 @@ finish_members(std::vector<KpacMember> &members)
 }
 
 void
-encode_identity(const Meta &meta, std::vector<uint8_t> &out)
+encode_identity(const Meta &meta, bool v2, std::vector<uint8_t> &out)
 {
 	kpac_put_u16(out, (uint16_t)meta.name.size());
 	kpac_put_u16(out, (uint16_t)meta.version.size());
@@ -440,11 +622,31 @@ encode_identity(const Meta &meta, std::vector<uint8_t> &out)
 	kpac_put_bytes(out, meta.summary.data(), meta.summary.size());
 	// Older readers stop at the summary. An app package stays the old
 	// identity. cli and lib are both three bytes, so a reader that
-	// knows one still refuses the other.
-	if (meta.cli || meta.lib) {
+	// knows one still refuses the other. A fetched member adds the
+	// launch tail after the kind word, and the archive version is 2.
+	if (meta.cli || meta.lib || v2) {
 		const char *word = meta.lib ? "lib" : "cli";
 		kpac_put_u16(out, 3);
 		kpac_put_bytes(out, word, 3);
+	}
+	if (!v2)
+		return;
+	out.push_back(meta.cpu_level);
+	kpac_put_u16(out, (uint16_t)meta.launches.size());
+	kpac_put_u16(out, (uint16_t)meta.launch_env.size());
+	for (size_t i = 0; i < meta.launches.size(); i++) {
+		const KpacLaunch &launch = meta.launches[i];
+		kpac_put_u16(out, (uint16_t)launch.command.size());
+		kpac_put_u16(out, (uint16_t)launch.exec_path.size());
+		kpac_put_u16(out, (uint16_t)launch.state.size());
+		kpac_put_bytes(out, launch.command.data(), launch.command.size());
+		kpac_put_bytes(out, launch.exec_path.data(), launch.exec_path.size());
+		kpac_put_bytes(out, launch.state.data(), launch.state.size());
+	}
+	for (size_t i = 0; i < meta.launch_env.size(); i++) {
+		kpac_put_u16(out, (uint16_t)meta.launch_env[i].size());
+		kpac_put_bytes(out, meta.launch_env[i].data(),
+			meta.launch_env[i].size());
 	}
 }
 
@@ -523,9 +725,18 @@ build_archive(const Meta &meta, std::vector<KpacMember> &members,
 	std::vector<uint8_t> &file)
 {
 	bool any_frame = false;
+	bool any_fetch = false;
 	uint64_t payload_bytes = 0;
 	for (size_t i = 0; i < members.size(); i++) {
 		KpacMember &m = members[i];
+		if (m.kind == 4) {
+			any_fetch = true;
+			m.entry_compression = 0;
+			m.payload_size = 0;
+			m.payload_offset = 0;
+			m.payload.clear();
+			continue;
+		}
 		if (m.kind != 2) {
 			m.entry_compression = 0;
 			m.raw_size = 0;
@@ -555,7 +766,7 @@ build_archive(const Meta &meta, std::vector<KpacMember> &members,
 	std::vector<uint8_t> identity;
 	std::vector<uint8_t> resolvables;
 	std::vector<uint8_t> applets;
-	encode_identity(meta, identity);
+	encode_identity(meta, any_fetch, identity);
 	encode_resolvables(meta, resolvables);
 	encode_applets(meta, applets);
 	if (identity.empty())
@@ -632,7 +843,7 @@ build_archive(const Meta &meta, std::vector<KpacMember> &members,
 	uint8_t header[kKpacHeaderSize];
 	memset(header, 0, sizeof(header));
 	memcpy(header + kOffMagic, "KPAC", 4);
-	kpac_store_u16(header + kOffVersion, 1);
+	kpac_store_u16(header + kOffVersion, any_fetch ? 2 : 1);
 	kpac_store_u16(header + kOffHeaderSize, (uint16_t)kKpacHeaderSize);
 	kpac_store_u32(header + kOffFlags, 0);
 	kpac_store_u32(header + kOffTocCount, (uint32_t)members.size());
@@ -689,6 +900,9 @@ kpac_create_impl(const char *stage_dir, const char *meta_path,
 	st = walk_stage(stage_dir, "", root_st.st_dev, members, raw_sum);
 	if (st != KPAC_OK)
 		return st;
+	st = add_fetch_members(members, meta);
+	if (st != KPAC_OK)
+		return st;
 	st = finish_members(members);
 	if (st != KPAC_OK)
 		return st;
@@ -708,24 +922,38 @@ kpac_create_impl(const char *stage_dir, const char *meta_path,
 	if (meta.cli) {
 		if (!kpac_cli_pkg_ok(meta.name))
 			return KPAC_ERR_META;
-		std::vector<std::string> commands;
-		for (size_t i = 0; i < members.size(); i++) {
-			const KpacMember &m = members[i];
-			std::string leaf;
-			if (!kpac_cli_bindir(m.path, &leaf))
-				continue;
-			if (m.kind != 2 || (m.mode & 0111) == 0)
-				continue;
-			if (!kpac_cli_cmd_ok(leaf))
-				return KPAC_ERR_META;
-			for (size_t c = 0; c < commands.size(); c++) {
-				if (commands[c] == leaf)
+		if (!meta.launches.empty()) {
+			for (size_t n = 0; n < meta.launches.size(); n++) {
+				bool found = false;
+				for (size_t i = 0; i < members.size(); i++) {
+					if (kpac_launch_member_ok(meta.launches[n].exec_path,
+							members[i].path, members[i].kind,
+							members[i].mode))
+						found = true;
+				}
+				if (!found)
 					return KPAC_ERR_META;
 			}
-			commands.push_back(leaf);
+		} else {
+			std::vector<std::string> commands;
+			for (size_t i = 0; i < members.size(); i++) {
+				const KpacMember &m = members[i];
+				std::string leaf;
+				if (!kpac_cli_bindir(m.path, &leaf))
+					continue;
+				if (m.kind != 2 || (m.mode & 0111) == 0)
+					continue;
+				if (!kpac_cli_cmd_ok(leaf))
+					return KPAC_ERR_META;
+				for (size_t c = 0; c < commands.size(); c++) {
+					if (commands[c] == leaf)
+						return KPAC_ERR_META;
+				}
+				commands.push_back(leaf);
+			}
+			if (commands.empty())
+				return KPAC_ERR_META;
 		}
-		if (commands.empty())
-			return KPAC_ERR_META;
 	}
 
 	std::map<std::string, size_t> index;
