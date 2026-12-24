@@ -82,6 +82,16 @@ fetch	<relative TOC path>	<octal mode>	<sha256 hex>	<size bytes>	<https URL>
   docs. If there is none, its update attempt fails harmlessly because
   the state folder cannot run programs. Say which in the report.
 
+CPU level: native Claude Code is a Bun binary, and on the owner's PC
+(AMD Phenom II, no SSE4.2) it dies with SIGILL. Claude runs there as
+2.1.112, the last npm release with `cli.js`, on Node. Grok is a static
+binary and runs on that PC. Add a `cpu` directive (`cpu x86-64-v2`,
+`x86-64-v3`) that kpac-activate and the store check against the
+machine's CPU flags before downloading, with a clear "this CPU cannot
+run <package>" refusal. Report what level each vendor binary needs. A
+Node-based Claude package for older CPUs is a separate package, not
+part of V4.
+
 Where the URLs come from: read the vendors' install scripts
 (`https://x.ai/cli/unified/install.sh`,
 `https://claude.ai/install.sh`) to find the versioned download URL and
