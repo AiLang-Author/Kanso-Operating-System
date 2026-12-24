@@ -1,6 +1,8 @@
 #include "EvdevInputDevice.h"
 
 #include <AppDefs.h>
+#include <Application.h>
+#include <InterfaceDefs.h>
 #include <Message.h>
 #include <TypeConstants.h>
 
@@ -11,6 +13,7 @@
 #include <sys/epoll.h>
 
 #include "InputServer.h"
+#include "TeamMonitorWindow.h"
 
 
 EvdevInputDevice::EvdevInputDevice()
@@ -180,12 +183,38 @@ message_from_wire(const kanso_input_event& event)
 }
 
 
+// Kanso key 0x34 is Delete, the same code Haiku's keyboard device uses.
+// Alt is B_COMMAND_KEY. Left and right Ctrl both set B_CONTROL_KEY.
+static bool
+is_ctrl_alt_delete(const kanso_input_event& event)
+{
+	bool key = event.what == B_KEY_DOWN || event.what == B_KEY_UP
+		|| event.what == B_UNMAPPED_KEY_DOWN || event.what == B_UNMAPPED_KEY_UP;
+	if (!key)
+		return false;
+	if (event.key != 0x34)
+		return false;
+	if ((event.modifiers & B_CONTROL_KEY) == 0)
+		return false;
+	if ((event.modifiers & B_COMMAND_KEY) == 0)
+		return false;
+	return true;
+}
+
+
 void
 EvdevInputDevice::Handle(const kanso::InputEvent& event)
 {
 	kanso_input_event wire[2];
 	int count = fTranslator.Translate(event, wire, 2);
 	for (int i = 0; i < count; i++) {
+		if (is_ctrl_alt_delete(wire[i])) {
+			bool down = wire[i].what == B_KEY_DOWN
+				|| wire[i].what == B_UNMAPPED_KEY_DOWN;
+			if (down && wire[i].key_repeat < 2 && be_app != NULL)
+				be_app->PostMessage(kMsgCtrlAltDelPressed);
+			continue;
+		}
 		BMessage* message = message_from_wire(wire[i]);
 		if (EnqueueMessage(message) != B_OK)
 			delete message;

@@ -44,6 +44,11 @@ Import.Control
 // backoff and the depends_on wait, input_server killed together with
 // app_server was relaunched before app_server listened, died at once,
 // and was never tried again: no keyboard or mouse.
+//
+// RESTART <name> on the control socket stops that service, clears its
+// restart count, and starts it now. Only a slot whose run_as was
+// '@session' is accepted. That mark is one byte in SvcState.sess, not a
+// field of the 96-byte record.
 FixedPool.SvcState {
     "conn":       Initialize=0, CanChange=True
     "table":      Initialize=0, CanChange=True
@@ -53,6 +58,7 @@ FixedPool.SvcState {
     "log_path":   Initialize=0, CanChange=True
     "listen_fd":  Initialize=-1, CanChange=True
     "scope":      Initialize=0, CanChange=True
+    "sess":       Initialize=0, CanChange=True
 }
 
 // SvcState.scope values.
@@ -621,6 +627,30 @@ Function.Svc_Insert {
     }
 }
 
+// Byte at index is 1 when this row's run_as was '@session'.
+Function.Svc_MarkSession {
+    Input: index: Integer
+    Input: runas: Address
+    Body: {
+        ok = 1
+        IfCondition EqualTo(SvcState.sess, 0) ThenBlock: {
+            ok = 0
+        }
+        IfCondition LessThan(index, 0) ThenBlock: {
+            ok = 0
+        }
+        IfCondition GreaterEqual(index, 32) ThenBlock: {
+            ok = 0
+        }
+        IfCondition EqualTo(ok, 1) ThenBlock: {
+            hit = Rk_StrEq(runas, "@session")
+            IfCondition EqualTo(hit, 1) ThenBlock: {
+                WRMEM_8(SvcState.sess, index, 1)
+            }
+        }
+    }
+}
+
 Function.Svc_Consider {
     Input: row: Address
     Input: settled: Address
@@ -650,6 +680,7 @@ Function.Svc_Consider {
                     IfCondition GreaterThan(pid, 0) ThenBlock: {
                         Svc_Insert(name, path, uid, gid, pid, pol)
                         last = Subtract(SvcState.count, 1)
+                        Svc_MarkSession(last, runas)
                         e2 = Svc_Entry(last)
                         kept_env = Svc_Copy(envv)
                         WRMEM_64(e2, 56, kept_env)
@@ -664,6 +695,7 @@ Function.Svc_Consider {
                         Svc_Note(msg)
                         Svc_Insert(name, path, uid, gid, 0, pol)
                         last = Subtract(SvcState.count, 1)
+                        Svc_MarkSession(last, runas)
                         e2 = Svc_Entry(last)
                         kept_env = Svc_Copy(envv)
                         WRMEM_64(e2, 56, kept_env)
@@ -734,6 +766,7 @@ Function.Svc_Defer {
             Deallocate(rec, 16)
             Svc_Insert(name, path, uid, gid, 0, pol)
             last = Subtract(SvcState.count, 1)
+            Svc_MarkSession(last, runas)
             e = Svc_Entry(last)
             kept_env = Svc_Copy(envv)
             WRMEM_64(e, 56, kept_env)
@@ -865,6 +898,21 @@ Function.Svc_Backoff {
     }
 }
 
+// Past ten restarts, try again in five minutes. Its own function: both
+// branches of Svc_Schedule storing now and retry_at makes the compiler
+// fail on the next function.
+Function.Svc_ScheduleSlow {
+    Input: e: Address
+    Input: name: Address
+    Body: {
+        now = Rk_NowMs()
+        retry_at = Add(now, 300000)
+        WRMEM_64(e, 72, retry_at)
+        msg = StringConcat("still failing, next try in 300000 ms: ", name)
+        Svc_Note(msg)
+    }
+}
+
 // Count one more restart for entry e and set when it may run, or give up.
 Function.Svc_Schedule {
     Input: e: Address
@@ -874,15 +922,10 @@ Function.Svc_Schedule {
         restarts = Add(restarts, 1)
         WRMEM_64(e, 48, restarts)
         WRMEM_64(e, 0, 0)
-        // Past ten, try again every five minutes. A service that cannot
-        // start now (Deskbar while a second Deskbar holds its signature)
-        // comes back once the cause is gone.
+        // A service that cannot start now (Deskbar while a second Deskbar
+        // holds its signature) comes back once the cause is gone.
         IfCondition GreaterThan(restarts, 10) ThenBlock: {
-            now = Rk_NowMs()
-            retry_at = Add(now, 300000)
-            WRMEM_64(e, 72, retry_at)
-            msg = StringConcat("still failing, next try in 300000 ms: ", name)
-            Svc_Note(msg)
+            Svc_ScheduleSlow(e, name)
         }
         IfCondition LessEqual(restarts, 10) ThenBlock: {
             delay = Svc_Backoff(restarts)
@@ -1015,6 +1058,119 @@ Function.Svc_RetryDue {
     }
 }
 
+// 1 when table slot index was inserted with run_as '@session'.
+Function.Svc_SessionFlag {
+    Input: index: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(SvcState.sess, 0) ThenBlock: {
+            ReturnValue(0)
+        }
+        IfCondition LessThan(index, 0) ThenBlock: {
+            ReturnValue(0)
+        }
+        IfCondition GreaterEqual(index, 32) ThenBlock: {
+            ReturnValue(0)
+        }
+        b = RDMEM_8(SvcState.sess, index)
+        ReturnValue(b)
+    }
+}
+
+// Launch the service in entry e now. Returns the new pid, 0 if the
+// binary is missing, or a negative fork result.
+Function.Svc_StartNow {
+    Input: e: Address
+    Output: Integer
+    Body: {
+        name = RDMEM_64(e, 8)
+        path = RDMEM_64(e, 32)
+        uid = RDMEM_64(e, 16)
+        gid = RDMEM_64(e, 24)
+        envv = RDMEM_64(e, 56)
+        np = Svc_Launch(path, name, uid, gid, envv)
+        IfCondition GreaterThan(np, 0) ThenBlock: {
+            WRMEM_64(e, 0, np)
+            t = Rk_NowMs()
+            WRMEM_64(e, 64, t)
+            msg = StringConcat("start ", name)
+            Svc_Note(msg)
+            ReturnValue(np)
+        }
+        IfCondition EqualTo(np, 0) ThenBlock: {
+            msg = StringConcat("missing ", name)
+            Svc_Note(msg)
+        }
+        IfCondition LessThan(np, 0) ThenBlock: {
+            msg = StringConcat("exec failed ", name)
+            Svc_Note(msg)
+        }
+        ReturnValue(np)
+    }
+}
+
+// 0 unknown service, 1 not a session service, 2 started, 3 start failed.
+// A failed start is scheduled again so the service is not abandoned.
+Function.Svc_DoRestart {
+    Input: name: Address
+    Output: Integer
+    Body: {
+        idx = Svc_FindName(name)
+        IfCondition LessThan(idx, 0) ThenBlock: {
+            ReturnValue(0)
+        }
+        flag = Svc_SessionFlag(idx)
+        IfCondition EqualTo(flag, 0) ThenBlock: {
+            ReturnValue(1)
+        }
+        e = Svc_Entry(idx)
+        pid = RDMEM_64(e, 0)
+        IfCondition GreaterThan(pid, 0) ThenBlock: {
+            Svc_StopOne(pid)
+        }
+        WRMEM_64(e, 0, 0)
+        WRMEM_64(e, 48, 0)
+        WRMEM_64(e, 72, 0)
+        np = Svc_StartNow(e)
+        IfCondition GreaterThan(np, 0) ThenBlock: {
+            ReturnValue(2)
+        }
+        Svc_Schedule(e)
+        ReturnValue(3)
+    }
+}
+
+// Svc_HandleCtl left the client open and the name in SvcReq. Write the
+// reply here, then close.
+Function.Svc_FinishRestart {
+    Body: {
+        name = SvcReq.name
+        fd = SvcReq.fd
+        SvcReq.name = 0
+        SvcReq.fd = -1
+        code = 0
+        IfCondition NotEqual(name, 0) ThenBlock: {
+            code = Svc_DoRestart(name)
+            Deallocate(name, 40)
+        }
+        IfCondition GreaterEqual(fd, 0) ThenBlock: {
+            IfCondition EqualTo(code, 2) ThenBlock: {
+                Ctrl_Write(fd, "OK\n")
+            }
+            IfCondition EqualTo(code, 0) ThenBlock: {
+                Ctrl_Write(fd, "ERR unknown service\n")
+            }
+            IfCondition EqualTo(code, 1) ThenBlock: {
+                Ctrl_Write(fd, "ERR not a session service\n")
+            }
+            IfCondition EqualTo(code, 3) ThenBlock: {
+                Ctrl_Write(fd, "ERR start failed\n")
+            }
+            SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        }
+    }
+}
+
 // Reap every child that has exited, not one per loop.
 Function.Svc_Reap {
     Body: {
@@ -1089,6 +1245,8 @@ Function.Svc_Main {
         SvcState.log_path = Env.Get("KANSO_SVC_LOG")
         SvcState.table = Allocate(3072)
         MemorySet(SvcState.table, 0, 3072)
+        SvcState.sess = Allocate(32)
+        MemorySet(SvcState.sess, 0, 32)
         conn = Svc_Connect()
         IfCondition EqualTo(conn, 0) ThenBlock: {
             Svc_Note("postgres connect failed")
@@ -1114,6 +1272,9 @@ Function.Svc_Main {
                 act = Svc_HandleCtl(fd)
                 IfCondition EqualTo(act, 1) ThenBlock: {
                     Svc_StopAll()
+                }
+                IfCondition EqualTo(act, 2) ThenBlock: {
+                    Svc_FinishRestart()
                 }
             }
             Svc_Reap()

@@ -31,12 +31,14 @@
 #include <Roster.h>
 #include <String.h>
 
+#include <new>
 #include <stdio.h>
 #include <strings.h>
 
 #include "AppServerInput.h"
 #include "EvdevInputDevice.h"
 #include "InputWire.h"
+#include "TeamMonitorWindow.h"
 #include "UsKeymap.h"
 
 using std::nothrow;
@@ -191,13 +193,18 @@ InputServer::InputServer()
 	}
 
 	BMessenger messenger(this);
-	BRoster().StartWatching(messenger, B_REQUEST_LAUNCHED);
+	BRoster().StartWatching(messenger,
+		B_REQUEST_LAUNCHED | B_REQUEST_QUIT);
 }
 
 
 InputServer::~InputServer()
 {
 	CALLED();
+	if (gTeamMonitorWindow != NULL && gTeamMonitorWindow->Lock()) {
+		gTeamMonitorWindow->AllowQuit();
+		gTeamMonitorWindow->Quit();
+	}
 	delete fEvdev;
 	fEvdev = NULL;
 	if (fAddOnManager != NULL && fAddOnManager->Lock())
@@ -615,10 +622,21 @@ InputServer::MessageReceived(BMessage* message)
 			_SaveKeymap();
 			return;
 
-		case B_SOME_APP_LAUNCHED:
+		case kMsgCtrlAltDelPressed:
 		{
-			// The message contains a be:signature with the app signature
-			// TODO: what's this for?
+			if (gTeamMonitorWindow == NULL)
+				new(std::nothrow) TeamMonitorWindow();
+			if (gTeamMonitorWindow != NULL)
+				gTeamMonitorWindow->PostMessage(kMsgCtrlAltDelPressed);
+			return;
+		}
+
+		case B_SOME_APP_LAUNCHED:
+		case B_SOME_APP_QUIT:
+		{
+			const char* signature = NULL;
+			if (message->FindString("be:signature", &signature) == B_OK)
+				TeamMonitorNoteRoster(message->what, signature);
 			return;
 		}
 

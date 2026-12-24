@@ -257,8 +257,99 @@ Function.Ctrl_PgUp {
     }
 }
 
-// Daemon side of \0kanso/init/svcctl. Allows uid 0 or this process's uid
-// so a same-user test can stop the daemon. The only command is STOP.
+// A RESTART request held until the service daemon stops and starts the
+// named service, then writes the reply on fd. name is a 40-byte buffer.
+FixedPool.SvcReq {
+    "fd":   Initialize=-1, CanChange=True
+    "name": Initialize=0, CanChange=True
+}
+
+// 1 when the line is "RESTART <name>".
+Function.Svc_RestartPrefix {
+    Input: line: Address
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(line, 0) ThenBlock: { ReturnValue(0) }
+        n = StringLength(line)
+        IfCondition LessThan(n, 9) ThenBlock: { ReturnValue(0) }
+        b0 = RDMEM_8(line, 0)
+        b1 = RDMEM_8(line, 1)
+        b2 = RDMEM_8(line, 2)
+        b3 = RDMEM_8(line, 3)
+        b4 = RDMEM_8(line, 4)
+        b5 = RDMEM_8(line, 5)
+        b6 = RDMEM_8(line, 6)
+        b7 = RDMEM_8(line, 7)
+        IfCondition NotEqual(b0, 82) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(b1, 69) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(b2, 83) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(b3, 84) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(b4, 65) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(b5, 82) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(b6, 84) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(b7, 32) ThenBlock: { ReturnValue(0) }
+        ReturnValue(1)
+    }
+}
+
+// A service name is letters, digits, '_' or '-'.
+Function.Svc_NameChar {
+    Input: c: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(c, 45) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(c, 95) ThenBlock: { ReturnValue(1) }
+        IfCondition GreaterEqual(c, 48) ThenBlock: {
+            IfCondition LessEqual(c, 57) ThenBlock: { ReturnValue(1) }
+        }
+        IfCondition GreaterEqual(c, 65) ThenBlock: {
+            IfCondition LessEqual(c, 90) ThenBlock: { ReturnValue(1) }
+        }
+        IfCondition GreaterEqual(c, 97) ThenBlock: {
+            IfCondition LessEqual(c, 122) ThenBlock: { ReturnValue(1) }
+        }
+        ReturnValue(0)
+    }
+}
+
+// The name after "RESTART ", or 0. The caller frees a hit with
+// Deallocate(name, 40).
+Function.Svc_RestartName {
+    Input: line: Address
+    Output: Address
+    Body: {
+        hit = Svc_RestartPrefix(line)
+        IfCondition EqualTo(hit, 0) ThenBlock: { ReturnValue(0) }
+        n = StringLength(line)
+        len = Subtract(n, 8)
+        IfCondition GreaterThan(len, 32) ThenBlock: { ReturnValue(0) }
+        i = 0
+        WhileLoop LessThan(i, len) {
+            at = Add(8, i)
+            c = RDMEM_8(line, at)
+            ok = Svc_NameChar(c)
+            IfCondition EqualTo(ok, 0) ThenBlock: { ReturnValue(0) }
+            i = Add(i, 1)
+        }
+        buf = Allocate(40)
+        MemorySet(buf, 0, 40)
+        i = 0
+        WhileLoop LessThan(i, len) {
+            at = Add(8, i)
+            c = RDMEM_8(line, at)
+            WRMEM_8(buf, i, c)
+            i = Add(i, 1)
+        }
+        ReturnValue(buf)
+    }
+}
+
+// Daemon side of \0kanso/init/svcctl. Allows uid 0, this process's uid,
+// or KANSO_SESSION_UID. The session daemon runs as root, so the
+// signed-in user is that third check; another account is refused.
+// STOP returns 1. RESTART <name> stashes the name and returns 2; the
+// daemon finishes it and writes OK or ERR. Anything else is ERR unknown
+// command and returns 0.
 Function.Svc_HandleCtl {
     Input: listen_fd: Integer
     Output: Integer
@@ -270,7 +361,8 @@ Function.Svc_HandleCtl {
         Socket.SetNonBlock(client)
         peer = Ctrl_PeerUid(client)
         me = SystemCall(RkSys.SYS_GETUID, 0, 0, 0)
-        allowed = Ctrl_Allowed(peer, me, 0)
+        session = Rk_EnvInt("KANSO_SESSION_UID", 0)
+        allowed = Ctrl_Allowed(peer, me, session)
         IfCondition EqualTo(allowed, 0) ThenBlock: {
             Ctrl_Write(client, "ERR permission\n")
             SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
@@ -281,6 +373,20 @@ Function.Svc_HandleCtl {
             Ctrl_Write(client, "ERR bad request\n")
             SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
             ReturnValue(0)
+        }
+        is_re = Svc_RestartPrefix(line)
+        IfCondition EqualTo(is_re, 1) ThenBlock: {
+            name = Svc_RestartName(line)
+            IfCondition EqualTo(name, 0) ThenBlock: {
+                Ctrl_Write(client, "ERR bad request\n")
+                Deallocate(line, 64)
+                SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
+                ReturnValue(0)
+            }
+            SvcReq.name = name
+            SvcReq.fd = client
+            Deallocate(line, 64)
+            ReturnValue(2)
         }
         is_stop = Rk_StrEq(line, "STOP")
         IfCondition EqualTo(is_stop, 0) ThenBlock: {
