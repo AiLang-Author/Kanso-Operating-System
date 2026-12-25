@@ -9,17 +9,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "pidfd_compat.h"
 #include <sys/socket.h>
-#include <sys/syscall.h>
 #include <sys/un.h>
 #include <unistd.h>
-
-#ifndef SO_PEERPIDFD
-#define SO_PEERPIDFD 77
-#endif
-#ifndef SYS_pidfd_send_signal
-#define SYS_pidfd_send_signal 424
-#endif
 
 namespace kanso {
 namespace media {
@@ -139,7 +132,7 @@ service_peer_session(int fd, int* pidfd)
 	if (getsockopt(fd, SOL_SOCKET, SO_PEERPIDFD, &peer, &len) != 0 || peer < 0)
 		return -1;
 	// The pidfd still names the process that connected.
-	if (syscall(SYS_pidfd_send_signal, peer, 0, nullptr, 0) != 0) {
+	if (pidfd_send_signal(peer, 0, nullptr, 0) != 0) {
 		close(peer);
 		return -1;
 	}

@@ -866,6 +866,13 @@ Function.VFS_Schema_SeedCapabilities {
         Cap_Grant(conn, "iceweasel", "path_prefix", "/sandboxes/iceweasel/private/", "read")
         Cap_Grant(conn, "iceweasel", "path_prefix", "/sandboxes/iceweasel/private/", "write")
         Cap_Grant(conn, "iceweasel", "path_prefix", "/usr/lib/iceweasel/", "execute")
+        // Separate from the microphone. kanso-camera does not call Cap_Check:
+        // the export lives in the VFS process. The daemon allows the
+        // iceweasel executable. This row is the same decision for a new database.
+        Cap_Grant(conn, "iceweasel", "device", "camera", "capture")
+        // Same decision as the CodyCam path in Identity.cpp. kanso-camera
+        // does not call Cap_Check yet. This row is for a new database.
+        Cap_Grant(conn, "CodyCam", "device", "camera", "capture")
         Cap_Grant(conn, "mailhound", "path_prefix", "/users/admin/Downloads/", "read")
         Cap_Grant(conn, "mailhound", "path_prefix", "/users/admin/Downloads/", "write")
         Cap_Grant(conn, "mailhound", "path_prefix", "/sandboxes/mailhound/private/", "read")

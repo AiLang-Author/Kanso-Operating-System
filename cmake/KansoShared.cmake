@@ -291,6 +291,21 @@ if(TARGET media_check AND KANSO_AUDIO_ALSA_FOUND)
 		kanso_media kanso_be kanso ${KANSO_AUDIO_ALSA_LIBRARIES}
 		m Threads::Threads)
 endif()
+# Not a BApplication, so no catalog stub. Same shape as kanso-audio-policy.
+# The test client stays out of /usr/bin.
+if(TARGET kanso-camera)
+	set_target_properties(kanso-camera PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${KANSO_BIN_DIR}")
+	target_link_options(kanso-camera PRIVATE "-Wl,-z,defs")
+	target_link_libraries(kanso-camera PRIVATE
+		${KANSO_JPEG_LIBRARIES} Threads::Threads)
+endif()
+if(TARGET kanso-camera-test)
+	set_target_properties(kanso-camera-test PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/kanso")
+	target_link_options(kanso-camera-test PRIVATE "-Wl,-z,defs")
+	target_link_libraries(kanso-camera-test PRIVATE Threads::Threads)
+endif()
 if(TARGET kanso-audio-policy AND KANSO_AUDIO_ALSA_FOUND)
 	set_target_properties(kanso-audio-policy PROPERTIES
 		RUNTIME_OUTPUT_DIRECTORY "${KANSO_BIN_DIR}")

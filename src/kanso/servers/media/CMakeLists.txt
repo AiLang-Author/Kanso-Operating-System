@@ -30,11 +30,14 @@ add_executable(media_presenter
 	${_presenter}/MixerNode.cpp
 	${_presenter}/DeviceTimeSource.cpp
 	${_presenter}/PipeWireBackend.cpp
+	${_presenter}/CaptureList.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/camera/UsbIds.cpp
 	${_media}/tools/AlsaPeriod.cpp
 )
 target_include_directories(media_presenter PRIVATE
 	${_presenter}
 	${_media}
+	${CMAKE_CURRENT_SOURCE_DIR}/camera
 	${_media}/tools
 	${KANSO_SOURCE_DIR}/libs/include/flat
 	${KANSO_SOURCE_DIR}/libs/libkanso
@@ -60,6 +63,39 @@ target_include_directories(media_check PRIVATE
 	${KANSO_SOURCE_DIR}/kits/media
 )
 target_compile_features(media_check PRIVATE cxx_std_17)
+
+# kanso-camera is not a BApplication. It does not take the catalog stub.
+# libjpeg is the MJPEG decoder. Without it the service is not built.
+find_package(JPEG QUIET)
+if(JPEG_FOUND)
+	set(KANSO_JPEG_LIBRARIES "${JPEG_LIBRARIES}" CACHE INTERNAL "")
+	add_executable(kanso-camera
+		camera/CameraMain.cpp
+		camera/Capture.cpp
+		camera/Identity.cpp
+		camera/UsbIds.cpp
+		${_media}/ServiceFd.cpp
+	)
+	target_include_directories(kanso-camera PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR}/camera
+		${_media}
+		${JPEG_INCLUDE_DIRS}
+	)
+	target_compile_features(kanso-camera PRIVATE cxx_std_17)
+	target_compile_options(kanso-camera PRIVATE -Wall -Wextra)
+	add_executable(kanso-camera-test
+		camera/CameraTest.cpp
+		${_media}/ServiceFd.cpp
+	)
+	target_include_directories(kanso-camera-test PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR}/camera
+		${_media}
+	)
+	target_compile_features(kanso-camera-test PRIVATE cxx_std_17)
+	target_compile_options(kanso-camera-test PRIVATE -Wall -Wextra)
+else()
+	message(STATUS "kanso-camera: libjpeg not found, camera service not built")
+endif()
 
 unset(_presenter)
 unset(_media)

@@ -10,15 +10,11 @@
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
+#include "pidfd_compat.h"
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <atomic>
-
-#ifndef SYS_pidfd_open
-#define SYS_pidfd_open 434
-#endif
 
 namespace kanso {
 namespace media {
@@ -181,7 +177,7 @@ ring_watch_peer(ConnectionRing* ring, pid_t peer)
 		close(ring->pidfd);
 		ring->pidfd = -1;
 	}
-	int fd = static_cast<int>(syscall(SYS_pidfd_open, peer, 0));
+	int fd = pidfd_open(peer, 0);
 	if (fd < 0)
 		return B_FROM_POSIX_ERROR(errno);
 	fcntl(fd, F_SETFD, FD_CLOEXEC);

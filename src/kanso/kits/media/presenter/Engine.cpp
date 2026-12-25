@@ -2,6 +2,7 @@
 #include "Engine.h"
 
 #include "AlsaPeriod.h"
+#include "CaptureList.h"
 #include "ConnectionRing.h"
 #include "MixPeriod.h"
 #include "MixerNode.h"
@@ -523,6 +524,7 @@ engine_start(EngineBackend backend, DeviceTimeSource* clock,
 	pthread_detach(thread);
 	pthread_create(&thread, NULL, beep_thread, NULL);
 	pthread_detach(thread);
+	capture_list_start();
 
 	if (backend == kEnginePipeWire) {
 		pthread_create(&thread, NULL, pipewire_thread, NULL);

@@ -2160,6 +2160,8 @@ BMediaRosterEx::RegisterNode(BMediaNode* node, media_addon_id addOnID,
 
 	server_register_node_request request;
 	server_register_node_reply reply;
+	// request_data's constructor takes reply_port from the port pool.
+	// output_format starts cleared by media_format's constructor.
 
 	request.add_on_id = addOnID;
 	request.flavor_id = flavorID;
@@ -2168,6 +2170,15 @@ BMediaRosterEx::RegisterNode(BMediaNode* node, media_addon_id addOnID,
 	request.port = node->ControlPort();
 	request.team = BPrivate::current_team();
 	request.timesource_id = node->fTimeSourceID;
+	if ((node->Kinds() & B_BUFFER_PRODUCER) != 0) {
+		if (BBufferProducer* producer = dynamic_cast<BBufferProducer*>(node)) {
+			List<media_output> outputs;
+			media_output* first = NULL;
+			if (GetAllOutputs(producer, &outputs) == B_OK
+				&& outputs.Get(0, &first) && first != NULL)
+				request.output_format = first->format;
+		}
+	}
 
 	TRACE("BMediaRoster::RegisterNode: sending SERVER_REGISTER_NODE: port "
 		"%" B_PRId32 ", kinds 0x%" B_PRIx64 ", team %" B_PRId32 ", name '%s'\n",

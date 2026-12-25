@@ -416,6 +416,10 @@ struct server_register_node_request : request_data {
 	uint64					kinds;
 	port_id					port;
 	team_id					team;
+	// The producer's first output. A physical input whose output type is
+	// B_MEDIA_RAW_VIDEO is the video input. Every other physical input
+	// stays the audio input. The name is not consulted.
+	media_format			output_format;
 };
 
 struct server_register_node_reply : reply_data {

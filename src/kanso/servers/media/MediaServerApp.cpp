@@ -54,6 +54,7 @@ media_node_id gNextId = 2;
 media_node_id gMixer = 0;
 media_node_id gOutput = 0;
 media_node_id gInput = 0;
+media_node_id gVideo = 0;
 media_node_id gClock = 0;
 int32 gNextBuffer = 1;
 port_id gAddonPort = -1;
@@ -94,6 +95,8 @@ forget_role(media_node_id id)
 		gOutput = 0;
 	if (gInput == id)
 		gInput = 0;
+	if (gVideo == id)
+		gVideo = 0;
 	if (gClock == id)
 		gClock = 0;
 }
@@ -199,7 +202,13 @@ register_node(const server_register_node_request* request,
 		gOutput = slot->id;
 	if ((slot->kinds & B_SYSTEM_MIXER) != 0)
 		gOutput = slot->id;
-	if ((slot->kinds & B_PHYSICAL_INPUT) != 0)
+	// A physical input that produces raw video is the video input.
+	// Every other physical input stays the audio input. GetVideoInput
+	// reads gVideo. The node name is not part of the choice.
+	if ((slot->kinds & B_PHYSICAL_INPUT) != 0
+		&& request->output_format.type == B_MEDIA_RAW_VIDEO)
+		gVideo = slot->id;
+	else if ((slot->kinds & B_PHYSICAL_INPUT) != 0)
 		gInput = slot->id;
 	if ((slot->kinds & B_TIME_SOURCE) != 0)
 		gClock = slot->id;
@@ -295,6 +304,8 @@ handle_server(int32 code, void* buffer, ssize_t size)
 				id = gOutput != 0 ? gOutput : gMixer;
 			else if (type == AUDIO_INPUT)
 				id = gInput;
+			else if (type == VIDEO_INPUT)
+				id = gVideo;
 			else if (type == TIME_SOURCE || type == SYSTEM_TIME_SOURCE)
 				id = gClock;
 			NodeRec* rec = find_id(id);

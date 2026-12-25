@@ -90,6 +90,11 @@ Function.Schema_Bootstrap {
         // presenter waits on that socket, then registers the mixer.
         Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('media_server', 'Media server', '/usr/bin/media_server', true, 'always', 'app_server', '@session', 42, true, '') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, env_vars = EXCLUDED.env_vars, depends_on = EXCLUDED.depends_on, priority = EXCLUDED.priority, restart_policy = EXCLUDED.restart_policy, autostart = EXCLUDED.autostart")
         Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('media_presenter', 'Media presenter', '/usr/bin/media_presenter', true, 'always', 'media_server', '@session', 43, true, '') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, env_vars = EXCLUDED.env_vars, depends_on = EXCLUDED.depends_on, priority = EXCLUDED.priority, restart_policy = EXCLUDED.restart_policy, autostart = EXCLUDED.autostart")
+        // The camera's door: Iceweasel and the Camera node open it through
+        // \0kanso/system/service/media_camera. Session scope, as the
+        // signed-in account, like the rest of media (PID 1 gives that
+        // account /dev/video*). It does not wait on the media server.
+        Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('kanso-camera', 'Camera', '/usr/bin/kanso-camera', true, 'always', '', '@session', 44, true, '') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, env_vars = EXCLUDED.env_vars, depends_on = EXCLUDED.depends_on, priority = EXCLUDED.priority, restart_policy = EXCLUDED.restart_policy, autostart = EXCLUDED.autostart, run_as = EXCLUDED.run_as, enabled = EXCLUDED.enabled")
         // mount_server mounts before Tracker (48) so boot volumes exist
         // when the desktop is drawn. Alerts need app_server. The port
         // transport already rejects a uid other than the server's euid.
