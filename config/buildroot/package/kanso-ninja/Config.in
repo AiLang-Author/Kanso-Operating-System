@@ -1,5 +1,0 @@
-config BR2_PACKAGE_KANSO_NINJA
-	bool "ninja (target)"
-	help
-	  Ninja for the Kanso development image. Buildroot 2024.02 ships
-	  ninja as a host tool only.

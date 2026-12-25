@@ -1,0 +1,141 @@
+diff --git a/widget/kanso/KansoApplication.cpp b/widget/kanso/KansoApplication.cpp
+--- a/widget/kanso/KansoApplication.cpp
++++ b/widget/kanso/KansoApplication.cpp
+@@ -6,6 +6,7 @@
+ #include "KansoAlerts.h"
+ #include "nsAppShell.h"
+ 
++#include <cstdio>
+ #include <unistd.h>
+ #include <utility>
+ 
+@@ -160,6 +161,9 @@
+ }
+ 
+ bool KansoApplication::QuitRequested() {
++  fprintf(stderr, "kanso-quit: app QuitRequested parent=%d\n",
++          XRE_IsParentProcess() ? 1 : 0);
++  fflush(stderr);
+   if (!XRE_IsParentProcess()) {
+     return true;
+   }
+diff --git a/widget/kanso/KansoView.cpp b/widget/kanso/KansoView.cpp
+--- a/widget/kanso/KansoView.cpp
++++ b/widget/kanso/KansoView.cpp
+@@ -79,6 +79,11 @@
+ }
+ 
+ void KansoWindow::DispatchMessage(BMessage* aMessage, BHandler* aHandler) {
++  if (aMessage->what == B_QUIT_REQUESTED) {
++    fprintf(stderr, "kanso-quit: B_QUIT_REQUESTED sizeMode=%d\n",
++            mGeckoWindow ? int(mGeckoWindow->SizeMode()) : -1);
++    fflush(stderr);
++  }
+   switch (aMessage->what) {
+     case B_UNMAPPED_KEY_DOWN:
+     case B_UNMAPPED_KEY_UP:
+@@ -117,6 +122,9 @@
+ }
+ 
+ bool KansoWindow::QuitRequested() {
++  fprintf(stderr, "kanso-quit: QuitRequested sizeMode=%d\n",
++          mGeckoWindow ? int(mGeckoWindow->SizeMode()) : -1);
++  fflush(stderr);
+   if (mGeckoWindow) {
+     if (mGeckoWindow->SizeMode() == nsSizeMode_Fullscreen) {
+       mGeckoWindow->OnKansoExitFullscreen();
+@@ -143,6 +151,9 @@
+ }
+ 
+ void KansoWindow::Zoom(BPoint aOrigin, float aWidth, float aHeight) {
++  fprintf(stderr, "kanso-quit: Zoom sizeMode=%d\n",
++          mGeckoWindow ? int(mGeckoWindow->SizeMode()) : -1);
++  fflush(stderr);
+   if (mGeckoWindow && mGeckoWindow->SizeMode() == nsSizeMode_Fullscreen) {
+     mGeckoWindow->OnKansoExitFullscreen();
+     return;
+@@ -423,6 +434,11 @@
+     changedButton = buttons;
+   }
+   mLastButtons = buttons;
++  fprintf(stderr,
++          "kanso-quit: MouseDown x=%.0f y=%.0f button=%d buttons=%d sizeMode=%d\n",
++          aPoint.x, aPoint.y, int(changedButton), int(buttons),
++          int(mGeckoWindow->SizeMode()));
++  fflush(stderr);
+ 
+   if (!mPointerLocked) {
+     SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
+diff --git a/widget/kanso/nsWindow.cpp b/widget/kanso/nsWindow.cpp
+--- a/widget/kanso/nsWindow.cpp
++++ b/widget/kanso/nsWindow.cpp
+@@ -242,6 +242,9 @@
+ }
+ 
+ void nsWindow::Destroy() {
++  fprintf(stderr, "kanso-quit: Destroy sizeMode=%d already=%d\n",
++          int(mSizeMode), mOnDestroyCalled ? 1 : 0);
++  fflush(stderr);
+   if (mOnDestroyCalled) {
+     return;
+   }
+@@ -453,6 +456,9 @@
+ }
+ 
+ nsresult nsWindow::DoMakeFullScreen(bool aFullScreen) {
++  fprintf(stderr, "kanso-quit: DoMakeFullScreen enter=%d sizeMode=%d\n",
++          aFullScreen ? 1 : 0, int(mSizeMode));
++  fflush(stderr);
+   if (!mWindow) {
+     return NS_OK;
+   }
+@@ -829,6 +835,9 @@
+   RefPtr<nsWindow> self(this);
+   NS_DispatchToMainThread(NS_NewRunnableFunction(
+       "nsWindow::OnKansoExitFullscreen", [self]() {
++        fprintf(stderr, "kanso-quit: ExitFullscreen sizeMode=%d\n",
++                int(self->mSizeMode));
++        fflush(stderr);
+         if (self->mOnDestroyCalled || !self->mWindow) {
+           return;
+         }
+@@ -844,6 +853,9 @@
+   RefPtr<nsWindow> self(this);
+   NS_DispatchToMainThread(NS_NewRunnableFunction(
+       "nsWindow::OnKansoQuitRequested", [self]() {
++        fprintf(stderr, "kanso-quit: OnKansoQuitRequested sizeMode=%d\n",
++                int(self->mSizeMode));
++        fflush(stderr);
+         if (self->mOnDestroyCalled || !self->mWidgetListener) {
+           return;
+         }
+diff --git a/xpfe/appshell/AppWindow.cpp b/xpfe/appshell/AppWindow.cpp
+--- a/xpfe/appshell/AppWindow.cpp
++++ b/xpfe/appshell/AppWindow.cpp
+@@ -5,6 +5,8 @@
+ #include "ErrorList.h"
+ #include "mozilla/MathAlgorithms.h"
+ 
++#include <cstdio>
++
+ // Local includes
+ #include "AppWindow.h"
+ #include <algorithm>
+@@ -501,6 +503,8 @@
+ //*****************************************************************************
+ 
+ NS_IMETHODIMP AppWindow::Destroy() {
++  fprintf(stderr, "kanso-quit: AppWindow::Destroy\n");
++  fflush(stderr);
+   nsCOMPtr<nsIAppWindow> kungFuDeathGrip(this);
+ 
+   if (mDocShell) {
+@@ -2647,6 +2651,8 @@
+ }
+ 
+ bool AppWindow::RequestWindowClose(nsIWidget* aWidget) {
++  fprintf(stderr, "kanso-quit: RequestWindowClose\n");
++  fflush(stderr);
+   // Maintain a reference to this as it is about to get destroyed.
+   nsCOMPtr<nsIAppWindow> appWindow(this);
+ 

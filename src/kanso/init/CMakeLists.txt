@@ -20,7 +20,7 @@ if(EXISTS "${AILANG_COMPILER}")
 
     add_custom_command(
         OUTPUT "${KANSO_STUB_BIN}"
-        COMMAND "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" tests/stub_service.ailang -o "${KANSO_STUB_BIN}"
+        COMMAND /bin/sh "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" tests/stub_service.ailang -o "${KANSO_STUB_BIN}"
         WORKING_DIRECTORY "${KANSO_INIT_DIR}"
         DEPENDS
             tests/stub_service.ailang
@@ -31,7 +31,7 @@ if(EXISTS "${AILANG_COMPILER}")
     )
     add_custom_command(
         OUTPUT "${KANSO_SVC_BIN}"
-        COMMAND "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" ServiceDaemonMain.ailang -o "${KANSO_SVC_BIN}"
+        COMMAND /bin/sh "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" ServiceDaemonMain.ailang -o "${KANSO_SVC_BIN}"
         WORKING_DIRECTORY "${KANSO_INIT_DIR}"
         DEPENDS
             "${KANSO_STUB_BIN}"
@@ -44,7 +44,7 @@ if(EXISTS "${AILANG_COMPILER}")
     )
     add_custom_command(
         OUTPUT "${KANSO_INIT_BIN}"
-        COMMAND "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" Init.ailang -o "${KANSO_INIT_BIN}"
+        COMMAND /bin/sh "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" Init.ailang -o "${KANSO_INIT_BIN}"
         WORKING_DIRECTORY "${KANSO_INIT_DIR}"
         DEPENDS
             "${KANSO_SVC_BIN}"
@@ -79,7 +79,7 @@ if(EXISTS "${AILANG_COMPILER}")
     )
     add_custom_command(
         OUTPUT "${KANSO_SCREEN_BIN}"
-        COMMAND "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" Screen.ailang -o "${KANSO_SCREEN_BIN}"
+        COMMAND /bin/sh "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" Screen.ailang -o "${KANSO_SCREEN_BIN}"
         WORKING_DIRECTORY "${KANSO_INIT_DIR}"
         DEPENDS
             Screen.ailang
@@ -89,7 +89,7 @@ if(EXISTS "${AILANG_COMPILER}")
     )
     add_custom_command(
         OUTPUT "${KANSO_BOOTSPLASH_BIN}"
-        COMMAND "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" BootSplash.ailang -o "${KANSO_BOOTSPLASH_BIN}"
+        COMMAND /bin/sh "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" BootSplash.ailang -o "${KANSO_BOOTSPLASH_BIN}"
         WORKING_DIRECTORY "${KANSO_INIT_DIR}"
         DEPENDS
             BootSplash.ailang
@@ -98,7 +98,7 @@ if(EXISTS "${AILANG_COMPILER}")
     )
     add_custom_command(
         OUTPUT "${KANSO_LOGIN_BIN}"
-        COMMAND "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" LoginScreen.ailang -o "${KANSO_LOGIN_BIN}"
+        COMMAND /bin/sh "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" LoginScreen.ailang -o "${KANSO_LOGIN_BIN}"
         WORKING_DIRECTORY "${KANSO_INIT_DIR}"
         DEPENDS
             LoginScreen.ailang
@@ -108,7 +108,7 @@ if(EXISTS "${AILANG_COMPILER}")
     )
     add_custom_command(
         OUTPUT "${KANSO_ACCOUNTS_BIN}"
-        COMMAND "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" Accounts.ailang -o "${KANSO_ACCOUNTS_BIN}"
+        COMMAND /bin/sh "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" Accounts.ailang -o "${KANSO_ACCOUNTS_BIN}"
         WORKING_DIRECTORY "${KANSO_INIT_DIR}"
         DEPENDS
             "${KANSO_LOGIN_BIN}"
@@ -128,7 +128,7 @@ if(EXISTS "${AILANG_COMPILER}")
     )
     add_custom_command(
         OUTPUT "${KANSO_FTK_SERVE_BIN}"
-        COMMAND "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" tests/ftk_serve.ailang -o "${KANSO_FTK_SERVE_BIN}"
+        COMMAND /bin/sh "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" tests/ftk_serve.ailang -o "${KANSO_FTK_SERVE_BIN}"
         WORKING_DIRECTORY "${KANSO_INIT_DIR}"
         DEPENDS
             tests/ftk_serve.ailang
@@ -150,7 +150,7 @@ if(EXISTS "${AILANG_COMPILER}")
     )
     add_custom_command(
         OUTPUT "${KANSO_FTSRV_SERVE_BIN}"
-        COMMAND "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" tests/ftsrv_serve.ailang -o "${KANSO_FTSRV_SERVE_BIN}"
+        COMMAND /bin/sh "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" tests/ftsrv_serve.ailang -o "${KANSO_FTSRV_SERVE_BIN}"
         WORKING_DIRECTORY "${KANSO_INIT_DIR}"
         DEPENDS
             tests/ftsrv_serve.ailang

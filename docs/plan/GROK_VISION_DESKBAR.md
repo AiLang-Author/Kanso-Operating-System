@@ -4,7 +4,7 @@ Two independent items. Do them in order.
 
 ## A. Package Vision as a kpac app
 
-Vision is an IRC client, fully ported in `~/Kanso-Ports/src/kanso/apps/vision/`.
+Vision is an IRC client, fully ported in `~/Kanso-App-Store/Internet-Networking/vision/`.
 It has a CMakeLists.txt and builds against the Kanso kits. It is not in the
 base image and not in the App Store. Ship it as a kpac package.
 

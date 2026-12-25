@@ -1,6 +1,6 @@
 # Grok brief: Wine lane 0 (SDK tools) and lane 2 (GPU grant)
 
-The plan is `Kanso-Ports/docs/plan/WINE_STEAM_LANES.md`. Read its "Security rules" first. This brief is the two lanes that start now, on the PC (10.42.0.240).
+The plan is `~/Kanso-App-Store/docs/plan/WINE_STEAM_LANES.md`. Read its "Security rules" first. This brief is the two lanes that start now, on the PC (10.42.0.240).
 
 Already done by Claude, not part of this brief:
 - The image config turns on Vulkan: lavapipe (`BR2_PACKAGE_MESA3D_VULKAN_DRIVER_SWRAST`) and RADV (added to Mesa's driver list in `config/buildroot/external.mk`), `vulkan-loader`, `vulkan-headers`, `vulkan-tools`, `gnutls`, `sdl2`.

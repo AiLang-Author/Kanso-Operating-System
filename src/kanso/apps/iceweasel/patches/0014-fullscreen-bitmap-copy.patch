@@ -1,0 +1,240 @@
+diff --git a/widget/kanso/KansoWindowBuffer.cpp b/widget/kanso/KansoWindowBuffer.cpp
+--- a/widget/kanso/KansoWindowBuffer.cpp
++++ b/widget/kanso/KansoWindowBuffer.cpp
+@@ -7,12 +7,77 @@
+ #include "nsWindow.h"
+ 
+ #include <algorithm>
++#include <cstdint>
++#include <cstdio>
+ #include <cstring>
+ 
+ using namespace mozilla::gfx;
+ 
+ namespace mozilla::widget {
+ 
++// Bytes of this bitmap that are still mapped. A fullscreen exit can leave the
++// renderer holding a bitmap whose shared mapping was already released, and
++// the following memcpy is what killed the process.
++size_t UsableBitmapBytes(const BBitmap* bitmap) {
++  if (!bitmap || !bitmap->IsValid() || !bitmap->Bits() || bitmap->BitsLength() == 0) {
++    return 0;
++  }
++  area_id id = area_for(const_cast<void*>(bitmap->Bits()));
++  if (id < B_OK) {
++    return 0;
++  }
++  area_info info;
++  if (get_area_info(id, &info) != B_OK || info.address == nullptr || info.size == 0) {
++    return 0;
++  }
++  uintptr_t base = reinterpret_cast<uintptr_t>(info.address);
++  uintptr_t addr = reinterpret_cast<uintptr_t>(bitmap->Bits());
++  if (addr < base || addr - base >= info.size) {
++    return 0;
++  }
++  return std::min(bitmap->BitsLength(), info.size - (addr - base));
++}
++
++// Copy the intersection of the two bitmaps. Returns false when the source
++// mapping cannot be read, which is the signal to throw the bitmaps away.
++bool CopyBitmapRows(uint8_t* dst, int32_t dstStride, size_t dstLength,
++                     const uint8_t* src, int32_t srcStride, size_t srcLength,
++                     int32_t startX, int32_t startY, int32_t endY,
++                     int32_t copyWidth) {
++  if (dst == nullptr || src == nullptr || dstStride <= 0 || srcStride <= 0 ||
++      copyWidth <= 0 || startY < 0 || startY >= endY || startX < 0) {
++    return false;
++  }
++  if (size_t(startX) > (SIZE_MAX / 4)) {
++    return false;
++  }
++  size_t xOff = size_t(startX) * 4;
++  size_t rowBytes = size_t(copyWidth) * 4;
++  if (rowBytes > SIZE_MAX - xOff || xOff + rowBytes > size_t(dstStride) ||
++      xOff + rowBytes > size_t(srcStride)) {
++    return false;
++  }
++  bool copied = false;
++  for (int32_t y = startY; y < endY; ++y) {
++    size_t dstOff = size_t(y) * size_t(dstStride) + xOff;
++    size_t srcOff = size_t(y) * size_t(srcStride) + xOff;
++    if (dstOff > dstLength || srcOff > srcLength || rowBytes > dstLength - dstOff ||
++        rowBytes > srcLength - srcOff) {
++      break;
++    }
++    memmove(dst + dstOff, src + srcOff, rowBytes);
++    copied = true;
++  }
++  return copied;
++}
++
++void DiscardBitmaps(BBitmap*& back, BBitmap*& front) {
++  delete front;
++  front = nullptr;
++  delete back;
++  back = nullptr;
++}
++
+ KansoWindowBuffer::KansoWindowBuffer()
+     : mRenderingLock("KansoWindowBuffer::mRenderingLock"),
+       mBackBitmap(nullptr),
+@@ -42,14 +107,14 @@
+     return nullptr;
+   }
+ 
+-  if (!mBackBitmap ||
+-      int32_t(mBackBitmap->Bounds().Width()) + 1 != width ||
+-      int32_t(mBackBitmap->Bounds().Height()) + 1 != height) {
+-
++  int32_t haveWidth = mBackBitmap ? mBackBitmap->Bounds().IntegerWidth() + 1 : 0;
++  int32_t haveHeight = mBackBitmap ? mBackBitmap->Bounds().IntegerHeight() + 1 : 0;
++  if (!mBackBitmap || haveWidth != width || haveHeight != height) {
+     BBitmap* oldBitmap = mBackBitmap;
+     mBackBitmap = new BBitmap(BRect(0, 0, width - 1, height - 1), 0, B_RGBA32);
+ 
+-    if (!mBackBitmap || mBackBitmap->InitCheck() != B_OK || !mBackBitmap->Bits()) {
++    size_t dstLength = UsableBitmapBytes(mBackBitmap);
++    if (dstLength == 0) {
+       delete mBackBitmap;
+       mBackBitmap = nullptr;
+       delete oldBitmap;
+@@ -59,26 +124,24 @@
+     uint32_t bgPixel = GetKansoPanelColorPixel();
+     uint8_t* dstBits = static_cast<uint8_t*>(mBackBitmap->Bits());
+     int32_t dstStride = mBackBitmap->BytesPerRow();
++    int32_t fillCols = dstStride >= 4 ? std::min(width, dstStride / 4) : 0;
++    int32_t fillRows = dstStride > 0 ? int32_t(std::min(dstLength / size_t(dstStride), size_t(height))) : 0;
+ 
+-    for (int32_t y = 0; y < height; ++y) {
++    for (int32_t y = 0; y < fillRows; ++y) {
+       uint32_t* row = reinterpret_cast<uint32_t*>(dstBits + y * dstStride);
+-      std::fill_n(row, width, bgPixel);
++      std::fill_n(row, fillCols, bgPixel);
+     }
+ 
+     BBitmap* srcBitmap = mFrontBitmap ? mFrontBitmap : oldBitmap;
+-    if (srcBitmap && srcBitmap->IsValid() && srcBitmap->Bits()) {
+-      int32_t srcWidth = int32_t(srcBitmap->Bounds().Width()) + 1;
+-      int32_t srcHeight = int32_t(srcBitmap->Bounds().Height()) + 1;
+-
++    size_t srcLength = UsableBitmapBytes(srcBitmap);
++    if (srcLength > 0) {
++      int32_t srcWidth = srcBitmap->Bounds().IntegerWidth() + 1;
++      int32_t srcHeight = srcBitmap->Bounds().IntegerHeight() + 1;
+       int32_t copyW = std::min(width, srcWidth);
+       int32_t copyH = std::min(height, srcHeight);
+-
+-      uint8_t* srcBits = static_cast<uint8_t*>(srcBitmap->Bits());
+-      int32_t srcStride = srcBitmap->BytesPerRow();
+-
+-      for (int32_t y = 0; y < copyH; ++y) {
+-        memcpy(dstBits + y * dstStride, srcBits + y * srcStride, copyW * 4);
+-      }
++      CopyBitmapRows(dstBits, dstStride, dstLength,
++                      static_cast<uint8_t*>(srcBitmap->Bits()),
++                      srcBitmap->BytesPerRow(), srcLength, 0, 0, copyH, copyW);
+     }
+ 
+     delete oldBitmap;
+@@ -102,6 +165,7 @@
+   int32_t curWidth = 0;
+   int32_t curHeight = 0;
+   LayoutDeviceIntRect dirtyRect;
++  bool dropped = false;
+ 
+   {
+     MutexAutoLock lock(mRenderingLock);
+@@ -109,39 +173,64 @@
+       return;
+     }
+ 
+-    curWidth = int32_t(mBackBitmap->Bounds().Width()) + 1;
+-    curHeight = int32_t(mBackBitmap->Bounds().Height()) + 1;
+-
+-    if (!mFrontBitmap || mFrontBitmap->Bounds() != mBackBitmap->Bounds()) {
+-      delete mFrontBitmap;
+-      mFrontBitmap = new BBitmap(mBackBitmap->Bounds(), 0, B_RGBA32);
+-      if (mFrontBitmap && mFrontBitmap->IsValid()) {
+-        memcpy(mFrontBitmap->Bits(), mBackBitmap->Bits(), mBackBitmap->BitsLength());
+-      }
+-      dirtyRect = LayoutDeviceIntRect(0, 0, curWidth, curHeight);
++    size_t backBytes = UsableBitmapBytes(mBackBitmap);
++    if (backBytes == 0) {
++      DiscardBitmaps(mBackBitmap, mFrontBitmap);
++      dropped = true;
+     } else {
+-      dirtyRect = aInvalidRegion.GetBounds();
+-      BRect bounds = mBackBitmap->Bounds();
+-      int32_t bmpWidth = int32_t(bounds.Width()) + 1;
+-      int32_t bmpHeight = int32_t(bounds.Height()) + 1;
++      curWidth = mBackBitmap->Bounds().IntegerWidth() + 1;
++      curHeight = mBackBitmap->Bounds().IntegerHeight() + 1;
++      bool sameGeometry = mFrontBitmap && mFrontBitmap->Bounds() == mBackBitmap->Bounds() &&
++                          mFrontBitmap->BytesPerRow() == mBackBitmap->BytesPerRow();
+ 
+-      int32_t startY = std::max(0, dirtyRect.y);
+-      int32_t endY = std::min(bmpHeight, dirtyRect.YMost());
+-      int32_t startX = std::max(0, dirtyRect.x);
+-      int32_t copyWidth = std::min(bmpWidth - startX, dirtyRect.width);
+-
+-      if (copyWidth > 0 && startY < endY) {
+-        uint8_t* dst = static_cast<uint8_t*>(mFrontBitmap->Bits());
+-        uint8_t* src = static_cast<uint8_t*>(mBackBitmap->Bits());
+-        int32_t stride = mBackBitmap->BytesPerRow();
+-
+-        for (int32_t y = startY; y < endY; ++y) {
+-          memcpy(dst + y * stride + startX * 4,
+-                 src + y * stride + startX * 4,
+-                 copyWidth * 4);
++      if (!sameGeometry) {
++        delete mFrontBitmap;
++        mFrontBitmap = new BBitmap(mBackBitmap->Bounds(), 0, B_RGBA32);
++        size_t frontBytes = UsableBitmapBytes(mFrontBitmap);
++        if (frontBytes == 0 ||
++            !CopyBitmapRows(static_cast<uint8_t*>(mFrontBitmap->Bits()),
++                            mFrontBitmap->BytesPerRow(), frontBytes,
++                            static_cast<uint8_t*>(mBackBitmap->Bits()),
++                            mBackBitmap->BytesPerRow(), backBytes, 0, 0, curHeight,
++                            curWidth)) {
++          DiscardBitmaps(mBackBitmap, mFrontBitmap);
++          dropped = true;
++        } else {
++          dirtyRect = LayoutDeviceIntRect(0, 0, curWidth, curHeight);
+         }
++      } else {
++        size_t frontBytes = UsableBitmapBytes(mFrontBitmap);
++        if (frontBytes == 0) {
++          DiscardBitmaps(mBackBitmap, mFrontBitmap);
++          dropped = true;
++        } else {
++          dirtyRect = aInvalidRegion.GetBounds();
++          int32_t startY = std::max(0, dirtyRect.y);
++          int32_t endY = std::min(curHeight, dirtyRect.YMost());
++          int32_t startX = std::max(0, dirtyRect.x);
++          int32_t copyWidth = startX < curWidth ? std::min(curWidth - startX, dirtyRect.width) : 0;
++          if (copyWidth > 0 && startY < endY &&
++              !CopyBitmapRows(static_cast<uint8_t*>(mFrontBitmap->Bits()),
++                              mFrontBitmap->BytesPerRow(), frontBytes,
++                              static_cast<uint8_t*>(mBackBitmap->Bits()),
++                              mBackBitmap->BytesPerRow(), backBytes, startX, startY,
++                              endY, copyWidth)) {
++            DiscardBitmaps(mBackBitmap, mFrontBitmap);
++            dropped = true;
++          } else if (copyWidth > 0 && startY < endY) {
++            dirtyRect = LayoutDeviceIntRect(startX, startY, copyWidth, endY - startY);
++          } else {
++            dirtyRect = LayoutDeviceIntRect();
++          }
++        }
+       }
+     }
++  }
++
++  if (dropped) {
++    fprintf(stderr, "kanso-quit: drop bitmap copy\n");
++    fflush(stderr);
++    return;
+   }
+ 
+   if (dirtyRect.IsEmpty()) {

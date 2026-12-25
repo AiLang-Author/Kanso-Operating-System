@@ -1,7 +1,0 @@
-#!/bin/sh
-# argv0 selects the language mode. clang++ is a symlink to this wrapper.
-tool=clang
-case "$(basename "$0")" in
-	clang++) tool=clang++ ;;
-esac
-exec -a "$tool" /usr/bin/clang.kanso -march=x86-64 -mtune=generic "$@"

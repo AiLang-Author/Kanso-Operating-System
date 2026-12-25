@@ -252,7 +252,7 @@ path); see Documents.
 
 In Gecko, `uriloader/exthandler/haiku/nsMIMEInfoHaiku.cpp` (`LaunchSpec`)
 calls `OpenURL`. The patch is `0007-haiku-exthandler.patch` (Iceweasel)
-and `0003-haiku-exthandler.patch` (Mail Hound, in Kanso-Ports).
+and `0003-haiku-exthandler.patch` (Mail Hound, in the App Store repo).
 
 When a link from a jailed app misbehaves:
 

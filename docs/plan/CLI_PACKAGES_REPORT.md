@@ -5,7 +5,7 @@ Work for `docs/plan/GROK_CLI_PACKAGES.md`. Local `main` in
 programs inside a CLI jail). These commits are not pushed. `origin/main`
 also has `39054d9c` (Terminal closes the tab when its shell exits) and
 `72d2880d` (accounts log in with bash), so a push is not a fast-forward.
-Nothing was signed. `scripts/kpac-publish.sh` was not run. Nothing was
+Nothing was signed. `appstore/kpac-publish.sh` was not run. Nothing was
 published to 2026.4. `~/kanso-keys` was not used.
 
 ## Commits

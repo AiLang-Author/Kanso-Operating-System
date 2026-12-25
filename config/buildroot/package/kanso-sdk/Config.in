@@ -1,7 +1,0 @@
-config BR2_PACKAGE_KANSO_SDK
-	bool "Kanso SDK (headers, cmake config, dev files)"
-	select BR2_PACKAGE_KANSO
-	help
-	  Flat Kanso headers, a CMake package config, glibc start files,
-	  and the job-limit wrappers. cmake -B build -S . on Kanso finds
-	  Kanso::be with no extra -I or -L flags.

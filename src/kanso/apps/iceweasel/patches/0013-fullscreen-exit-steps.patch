@@ -1,0 +1,59 @@
+diff --git a/widget/kanso/nsWindow.cpp b/widget/kanso/nsWindow.cpp
+--- a/widget/kanso/nsWindow.cpp
++++ b/widget/kanso/nsWindow.cpp
+@@ -512,31 +512,55 @@
+ 
+     if (mWindow->LockWithTimeout(50000) == B_OK) {
+       if (mFullScreenChromeSaved) {
++        fprintf(stderr, "kanso-quit: exit SetFlags flags=%u look=%d\n",
++                unsigned(mSavedFlags), int(mSavedLook));
++        fflush(stderr);
+         mWindow->SetFlags(mSavedFlags);
++        fprintf(stderr, "kanso-quit: exit SetLook\n");
++        fflush(stderr);
+         mWindow->SetLook(mSavedLook);
+         mFullScreenChromeSaved = false;
+       }
+       if (mRestoredBounds.isSome()) {
++        fprintf(stderr, "kanso-quit: exit restore %d,%d %dx%d\n",
++                mRestoredBounds->x, mRestoredBounds->y, mRestoredBounds->width,
++                mRestoredBounds->height);
++        fflush(stderr);
+         mWindow->MoveTo(mRestoredBounds->x, mRestoredBounds->y);
++        fprintf(stderr, "kanso-quit: exit moved\n");
++        fflush(stderr);
+         mWindow->ResizeTo(mRestoredBounds->width - 1, mRestoredBounds->height - 1);
+         mRestoredBounds = Nothing();
+       } else {
++        fprintf(stderr, "kanso-quit: exit saved-frame\n");
++        fflush(stderr);
+         mWindow->MoveTo(mSavedFrame.left, mSavedFrame.top);
+         mWindow->ResizeTo(mSavedFrame.Width(), mSavedFrame.Height());
+       }
++      fprintf(stderr, "kanso-quit: exit resized\n");
++      fflush(stderr);
+ 
+       mSizeMode = nsSizeMode_Normal;
+       UpdateBounds();
+       mWindow->Activate(true);
+       mWindow->Unlock();
++      fprintf(stderr, "kanso-quit: exit unlocked\n");
++      fflush(stderr);
++    } else {
++      fprintf(stderr, "kanso-quit: exit lock failed\n");
++      fflush(stderr);
+     }
+ 
++    fprintf(stderr, "kanso-quit: exit notify listener\n");
++    fflush(stderr);
+     nsIWidget::InfallibleMakeFullScreen(false);
+ 
+     if (mWidgetListener) {
+       mWidgetListener->WindowResized(this, mClientSize);
+       mWidgetListener->SizeModeChanged(mSizeMode);
+     }
++    fprintf(stderr, "kanso-quit: exit done\n");
++    fflush(stderr);
+ 
+     Invalidate(LayoutDeviceIntRect(0, 0, mClientSize.width, mClientSize.height));
+   }

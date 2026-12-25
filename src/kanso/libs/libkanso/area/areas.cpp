@@ -18,9 +18,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <pthread.h>
+
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <utility>
 #include <vector>
@@ -53,12 +57,47 @@ struct State {
 	kanso::IdTable<Area> ids;
 };
 
+// fork() copies this table, including a mutex locked by a thread that
+// does not exist in the child and a map that thread may have been
+// updating. The next walk loads a non-canonical node pointer: general
+// protection fault, error 0. The child installs an empty table and does
+// not delete the inherited one.
+std::atomic<State*> gAreas{nullptr};
+
+void
+AbandonAreasInChild()
+{
+	State* fresh = new (std::nothrow) State();
+	if (fresh == nullptr)
+		return;
+	gAreas.store(fresh, std::memory_order_release);
+}
+
+void
+EnsureAreas()
+{
+	if (gAreas.load(std::memory_order_acquire) != nullptr)
+		return;
+	static std::mutex initMu;
+	std::lock_guard<std::mutex> lock(initMu);
+	if (gAreas.load(std::memory_order_relaxed) != nullptr)
+		return;
+	// glibc registers its malloc handler first. Child handlers run in
+	// registration order, so this one may allocate.
+	pthread_atfork(nullptr, nullptr, AbandonAreasInChild);
+	gAreas.store(new State(), std::memory_order_release);
+}
+
 State&
 state()
 {
-	static State s;
-	return s;
+	EnsureAreas();
+	return *gAreas.load(std::memory_order_acquire);
 }
+
+struct AreasEarly {
+	AreasEarly() { EnsureAreas(); }
+} gAreasEarly;
 
 status_t
 posix_error()

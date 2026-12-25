@@ -111,7 +111,7 @@ list of archives to sign.
 
 ## Do not
 
-- Sign, publish, or run `scripts/kpac-publish.sh`.
+- Sign, publish, or run `appstore/kpac-publish.sh`.
 - Add `ld.so.conf` entries or `LD_LIBRARY_PATH`.
 - Widen `program_path_ok()`.
 - Touch the 2026.4 channel.

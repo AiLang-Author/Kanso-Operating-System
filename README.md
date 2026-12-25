@@ -12,7 +12,7 @@ Kanso carries no distro middleware. No systemd, no udev, no D-Bus system bus, no
 
 - **Active development.** A capability-based multi-user system and a low-bloat package-management VFS are in final verification, with changes landing continuously.
 - **Performance work.** Bloated system components are being replaced to cut memory use and improve responsiveness.
-- **Application expansion.** Ports are ongoing through [KansoPorts](https://github.com/) (forked from HaikuPorts); redundant packages are pruned. Many Linux applications already run on Kanso.
+- **Application expansion.** Apps and ports live in the [Kanso App Store](https://github.com/AiLang-Author/Kanso-App-Store) repository, one folder per app. Many Linux applications already run on Kanso.
 - **MailHound replaces the legacy mail daemon.** A Thunderbird-based native mail client with modern protocol support (OAuth, IMAP IDLE) replaces Haiku's Mail application.
 - **Small base image.** The base install targets under 2 GB including firmware and drivers — no manual driver installation required. A minimal set of bundled applications grows through the repository over time.
 

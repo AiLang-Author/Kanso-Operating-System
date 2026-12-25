@@ -146,9 +146,9 @@ if [ -e "$TARGET_DIR/usr/bin/gcc" ]; then
 	if [ ! -e "$TARGET_DIR/usr/lib/libstdc++.so" ]; then
 		ln -s libstdc++.so.6 "$TARGET_DIR/usr/lib/libstdc++.so"
 	fi
-	install -m 0644 "$ROOT/config/buildroot/package/kanso-sdk/KansoConfig.cmake" \
+	install -m 0644 "${BR2_EXTERNAL_KANSO_SDK_PATH:?}/package/kanso-sdk/KansoConfig.cmake" \
 		"$TARGET_DIR/usr/lib/cmake/Kanso/KansoConfig.cmake"
-	install -m 0644 "$ROOT/config/buildroot/package/kanso-sdk/kanso-sdk.cmake" \
+	install -m 0644 "${BR2_EXTERNAL_KANSO_SDK_PATH:?}/package/kanso-sdk/kanso-sdk.cmake" \
 		"$TARGET_DIR/usr/share/kanso/kanso-sdk.cmake"
 	install -m 0755 "$ROOT/scripts/kanso-jobs" \
 		"$TARGET_DIR/usr/lib/kanso/kanso-jobs"
@@ -174,7 +174,7 @@ if [ -e "$TARGET_DIR/usr/bin/gcc" ]; then
 		mv "$TARGET_DIR/usr/bin/cmake" "$TARGET_DIR/usr/bin/cmake.kanso"
 	fi
 	if [ -e "$TARGET_DIR/usr/bin/cmake.kanso" ]; then
-		install -m 0755 "$ROOT/config/buildroot/package/kanso-sdk/wrap-cmake" \
+		install -m 0755 "${BR2_EXTERNAL_KANSO_SDK_PATH:?}/package/kanso-sdk/wrap-cmake" \
 			"$TARGET_DIR/usr/bin/cmake"
 	fi
 

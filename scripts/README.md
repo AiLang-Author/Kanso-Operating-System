@@ -83,15 +83,10 @@ Dev loop and tests:
 | `kanso-boot-video.sh` | Record a boot to video |
 | `filetree-bench.sh` | FileTree speed and leak check (piped into a guest) |
 
-Packages (KPac):
-
-| Script | Job |
-|--------|-----|
-| `kpac-port.sh` | Build one Kanso-Ports recipe into an unsigned .kpac. A GUI port sets `section=` |
-| `kpac-pack-lib.py` | Pack the shared libraries as kind-lib packages |
-| `kpac-deps.sh` | Dependency generator every .kpac producer calls |
-| `kpac-deps-check.sh` / `kpac-needed-check.sh` | Check a package set's dependencies and DT_NEEDED |
-| `kpac-publish.sh` | Publish **signed** packages. Only the owner signs; only after the owner reads the report |
+Packages (KPac): the tools that build, check, sign and publish packages are in
+`appstore/` in the Kanso App Store repository. Set `KANSO_APP_STORE_DIR` if the
+checkout is not `~/Kanso-App-Store`. `kpac-activate-helper` stays here because it
+ships in the image.
 
 Code checks:
 

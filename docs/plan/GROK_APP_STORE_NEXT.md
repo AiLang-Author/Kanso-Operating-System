@@ -76,13 +76,13 @@ commits pushed to main. The full design is `GROK_APP_STORE.md` and
 
 > Build two small packages with `kpac`: one GUI app without network
 > access, and one app with the `net` capability. Use apps that already
-> build in the tree, or in Kanso-Ports if it is simpler. Requires only
+> build in the tree, or in the App Store repo if it is simpler. Requires only
 > `kanso_base`.
 >
 > **Do not sign them.** Stop and tell the owner the exact
 > `kpac sign` command and file paths. Only the owner has the signing key
 > and its passphrase, and nobody else asks for them. After the owner
-> signs, run `scripts/kpac-publish.sh` as the owner directs. Then, in
+> signs, run `appstore/kpac-publish.sh` as the owner directs. Then, in
 > QEMU, do install, open, update (publish a version bump), remove, and
 > try installing an unsigned copy, which must be refused (status 11).
 > Put the results in the commit message.

@@ -1,5 +1,0 @@
-config BR2_PACKAGE_KANSO_M4
-	bool "m4 (target)"
-	help
-	  GNU m4 for the Kanso development image. Buildroot 2024.02 ships
-	  m4 as a host tool only.

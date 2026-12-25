@@ -12,10 +12,18 @@
 function(kanso_port_program target)
 	# NO_PACKAGE skips the KPac. PACKAGE_NET is yes or no (default no).
 	# PACKAGE_SUMMARY and PACKAGE_NAME override the Deskbar menu name
-	# and the lowercased target name.
+	# and the lowercased target name. PACKAGE_SECTION is the Deskbar
+	# category word (internet, media, productivity, system, applets,
+	# preferences, demos), or none for a command-line tool, which stays out
+	# of the menu. PACKAGE_MENU is the name shown there.
+	# PACKAGE_CATEGORY is the store category, the folder the app is in.
+	# appstore/app-folder-check.py reads it. The build does not use it.
+	# PACKAGE_DATA lists files and folders of the app's own folder that it
+	# reads while it runs. They are installed, under their own names, in
+	# /usr/share/kanso/<output name>/.
 	cmake_parse_arguments(APP "NO_PACKAGE"
-		"OUTPUT_NAME;PACKAGE_NET;PACKAGE_SUMMARY;PACKAGE_NAME"
-		"LIBS;RDEFS;DEFINES;EXCLUDE" ${ARGN})
+		"OUTPUT_NAME;PACKAGE_NET;PACKAGE_SUMMARY;PACKAGE_NAME;PACKAGE_VERSION;PACKAGE_SECTION;PACKAGE_MENU;PACKAGE_CATEGORY"
+		"LIBS;RDEFS;DEFINES;EXCLUDE;PACKAGE_DATA" ${ARGN})
 	if(APP_UNPARSED_ARGUMENTS)
 		message(FATAL_ERROR
 			"kanso_port_program(${target}): unknown arguments: ${APP_UNPARSED_ARGUMENTS}")
@@ -116,7 +124,11 @@ int main(int argc, char **argv)
 
 	add_executable("kanso_bin_${target}" "${stub}")
 
-	if(NOT APP_RDEFS)
+	# A command-line tool carries no resources. That is how
+	# scripts/kanso-deskbar-links.sh knows to keep it out of the menu.
+	if(APP_PACKAGE_SECTION STREQUAL "none")
+		set(APP_RDEFS)
+	elseif(NOT APP_RDEFS)
 		file(GLOB APP_RDEFS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.rdef")
 	endif()
 	if(APP_RDEFS)
@@ -151,9 +163,21 @@ int main(int argc, char **argv)
 	if(APP_PACKAGE_NAME)
 		list(APPEND pack_args NAME "${APP_PACKAGE_NAME}")
 	endif()
+	if(APP_PACKAGE_VERSION)
+		list(APPEND pack_args VERSION "${APP_PACKAGE_VERSION}")
+	endif()
+	if(APP_PACKAGE_SECTION)
+		list(APPEND pack_args SECTION "${APP_PACKAGE_SECTION}")
+	endif()
+	if(APP_PACKAGE_MENU)
+		list(APPEND pack_args MENU "${APP_PACKAGE_MENU}")
+	endif()
 	if(APP_RDEFS)
 		list(APPEND pack_args RSRC
 			"${CMAKE_BINARY_DIR}/rsrc/kanso_bin_${target}.rsrc")
+	endif()
+	if(APP_PACKAGE_DATA)
+		list(APPEND pack_args DATA ${APP_PACKAGE_DATA})
 	endif()
 	kanso_package_program("${target}" ${pack_args})
 endfunction()

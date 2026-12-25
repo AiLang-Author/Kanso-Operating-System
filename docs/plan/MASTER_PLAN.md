@@ -220,8 +220,8 @@ Login screen, AccountGate, Sessions, and Passwd just landed. Current work:
 
 46 apps and 19 preference panels ported. Ongoing:
 
-- **MailHound** — Thunderbird-based mail client. It lives in Kanso-Ports (`src/kanso/apps/mailhound`) and runs jailed like Iceweasel (JAIL-001)
-- **KansoPorts** — forked from HaikuPorts, pruning redundant packages
+- **MailHound** — Thunderbird-based mail client. It lives in the Kanso App Store repo (`Internet-Networking/mailhound`) and runs jailed like Iceweasel (JAIL-001)
+- **Kanso App Store** (`~/Kanso-App-Store`) — one folder per app, `<Category>/<app>/`, plus the packaging tools in `appstore/`
 - **libnetapi** — network kit exists but not fully ported (kits/network/)
 - Additional app ports from the Haiku catalog
 

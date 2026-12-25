@@ -31,8 +31,6 @@ internet BDirectConnect
 internet friss
 internet FtpPositive
 internet NetPulse
-internet RCClient
-internet RCServer
 internet VNCViewer
 internet VWGet
 
@@ -55,20 +53,14 @@ media Kasen
 media NAMku
 media TeslaViewer
 media WonderBrush
-media Animator
-media app2png
-media BeAE
 media CDPlayer
 media FastTraX
-media HakiDecors
 media ImageToIcon
-media IFF
 media JamMin
 media Melt
 media MIDIKeyboard
 media PhantomLimb
 media ppviewer
-media QScope
 media SIDPlayer
 media Snapshot
 media Toner
@@ -85,20 +77,14 @@ productivity A-Book
 productivity Atomo123
 productivity bdhcalc
 productivity LibreOffice
-productivity MemoChip
-productivity Pad
-productivity people2vcard
 productivity Remember
 productivity TimeTracker
-productivity vcard2people
-productivity BePhoneBook
 productivity BeTeX
 productivity BinaryClock
 productivity CoveredCalc
 productivity DeeperPeople
 productivity Eventual
 productivity Finance
-productivity Lingua
 productivity Organizer
 productivity Samedi
 productivity StyledEditPlus
@@ -126,17 +112,14 @@ system AESAddOn-D
 system BAfx
 system BamKeys
 system BeOSTiLink
-system bookmarkconverter
 system BRIE
 system CopyNameToClipboard
 system DebugMonitor
 system FileCropper
 system GenesisCommander
-system hdialog
 system matching-columns
 system QueryWatcher
 system Randomizer
-system rawaes
 system ReName
 system RunProgram
 system ServicesWatcher
@@ -150,23 +133,17 @@ system Attrify
 system BabyBe
 system Backup
 system BeBuilder
-system BeInterfaceCreator
 system BSAP
 system CommandTimer
 system FilWip
 system FolderShaper
 system FunctionPlotter
-system libtransplus
-system LockWorkstation
 system Microbe
-system MinimizeAll
 system Niue
 system OpenOriginPackage Open Origin Package
 system PecoRename
 system PonpokoDiff
-system Q
 system QuickLaunch
-system Replicat
 system ResourceEdit
 system Resourcer
 system SimpleBackup
@@ -185,9 +162,7 @@ applets PowerStatus
 applets Switcher
 applets 8Dock
 applets BSnow
-applets ClipUp
 applets DeskNotes
-applets KeymapSwitcher
 applets Moe-AI
 applets Assistant
 applets Tipster
@@ -224,7 +199,6 @@ preferences JoystickUtilizer
 preferences KeyCursor
 preferences NightAndDay
 preferences SuperPrefs
-preferences LockWorkstationPreflet
 # Deprecated for now: KansoDepot, SoftwareUpdater, Repositories,
 # ScreenSaver. Package install and the screensaver stay out until
 # that work is asked for again. skip keeps a leftover binary off the menu.
@@ -248,7 +222,6 @@ demos Playground
 demos Pulse
 demos Sudoku
 demos Gradients
-demos 2dPhysicsDemo
 demos 2Pow
 demos BeCheckers
 demos Connect4
@@ -260,7 +233,6 @@ demos RomanNumbers
 demos WordClock
 demos Ai4
 demos BeBattle
-demos BeLife
 demos BeMines
 demos BeNetTris
 demos BeSpider
@@ -269,12 +241,10 @@ demos Bong
 demos BShisen
 demos Butterfly
 demos FlyingTroll
-demos Globe
 demos GoingDown
 demos HexVexed
 demos LightsOff
 demos Minesweeper
-demos NanoDot
 demos Scoundrel
 demos SuperFreeCell
 demos TimeBomb

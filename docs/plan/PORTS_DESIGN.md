@@ -1,5 +1,8 @@
 # PKG-001: KansoPorts, hpkg, static apps, and the AOS VFS
 
+Historical. The HaikuPorts fork described here is gone: apps now live in the
+Kanso App Store repo, one folder per app, with no HaikuPorts remote or history.
+
 The shipping container for first-class native apps is KPac, specified in `docs/plan/KPAC.md`. The hpkg format and the `/var/kanso/packages` layout in this document are historical.
 
 Part A only. No package kit, no converter, no sandbox, no guest.

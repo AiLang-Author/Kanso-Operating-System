@@ -3,13 +3,15 @@
 # that it stays up and opens a window, catch crashes, take a screenshot.
 #
 # usage: scripts/kanso-app-smoke.sh [--port N] [--monitor SOCK] [--wait S]
-#                                   [--out DIR] [APP...]
+#                                   [--out DIR] [--user NAME] [APP...]
 #   APP       program names in the guest's /usr/bin (default: every program
 #             there whose name starts with an upper-case letter, i.e. the apps)
 #   --port    guest SSH port (default 2223)
 #   --monitor QEMU monitor socket for screenshots
 #             (default /tmp/kanso-qemu-monitor.sock, run-qemu.sh --headless)
 #   --wait    seconds to let each app start (default 6)
+#   --user    start the apps as this signed-in user, inside the session, as
+#             Deskbar does (default: as root). Sound only works this way.
 #   --out     result dir (default build-guest/smoke)
 #
 # Result per app:  OK      running with at least one window
@@ -28,13 +30,15 @@ MON=/tmp/kanso-qemu-monitor.sock
 WAIT=6
 OUT=$ROOT/build-guest/smoke
 APPS=""
+RUNAS=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--port) PORT=$2; shift ;;
 		--monitor) MON=$2; shift ;;
 		--wait) WAIT=$2; shift ;;
 		--out) OUT=$2; shift ;;
-		-h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+		--user) RUNAS=$2; shift ;;
+		-h|--help) sed -n '2,25p' "$0"; exit 0 ;;
 		*) APPS="$APPS $1" ;;
 	esac
 	shift
@@ -48,6 +52,18 @@ $SSH 'pidof app_server >/dev/null' || {
 	echo "no app_server in the guest on port $PORT" >&2
 	exit 255
 }
+if [ -n "$RUNAS" ]; then
+	# run-as USER PROGRAM: join the user's session, note the pid, become PROGRAM.
+	$SSH 'cat > /tmp/smoke-run-as.sh' <<'R'
+uid=$(id -u "$1") || exit 1
+echo $$ > /sys/fs/cgroup/kanso/session-$uid/apps/cgroup.procs || exit 1
+rm -f /tmp/smoke-run-as.pid
+: > /tmp/smoke-run-as.pid
+chown "$1" /tmp/smoke-run-as.pid
+export XDG_RUNTIME_DIR=/run/user/$uid KANSO_SESSION_USER=$1
+exec su -s /bin/sh "$1" -c 'cd; echo $$ > /tmp/smoke-run-as.pid; exec "$0"' "$2"
+R
+fi
 [ -n "$APPS" ] || APPS=$($SSH 'ls /usr/bin' | grep '^[A-Z]' | grep -v '^Deskbar$')
 
 shot() {  # shot FILE.png
@@ -79,6 +95,10 @@ for app in $APPS; do
 			setsid sh -c 'echo \$\$ > /sys/fs/cgroup/kanso/session-1000/apps/cgroup.procs; exec su -s /bin/sh admin -c \"kanso-jailrun /usr/bin/Depot\"' </dev/null >/tmp/smoke-Depot.log 2>&1 &
 			sleep 1
 			pid=\$(ps -o pid=,args= | awk '\$2 == \"/usr/bin/Depot\" { print \$1; exit }')
+		elif [ -n \"$RUNAS\" ]; then
+			setsid sh /tmp/smoke-run-as.sh $RUNAS /usr/bin/$app </dev/null >/tmp/smoke-$app.log 2>&1 &
+			sleep 1
+			pid=\$(cat /tmp/smoke-run-as.pid)
 		else
 			( exec /usr/bin/$app >/tmp/smoke-$app.log 2>&1 ) &
 			pid=\$!

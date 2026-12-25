@@ -8,3 +8,8 @@
 0008-tracker-reveal.patch
 0009-cubeb-kanso.patch
 0010-widevine-noexec-LOCKED.patch
+0011-fullscreen-exit-restore.patch
+0012-fullscreen-quit-trace.patch
+0013-fullscreen-exit-steps.patch
+0014-fullscreen-bitmap-copy.patch
+0015-fullscreen-exit-cause.patch

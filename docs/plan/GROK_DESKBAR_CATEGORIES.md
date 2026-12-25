@@ -164,7 +164,7 @@ to get the correct name and exec path, then only change field [1]
 
 ### 6. Do not publish yet
 
-Build the packages but do NOT run `scripts/kpac-publish.sh`.
+Build the packages but do NOT run `appstore/kpac-publish.sh`.
 The packages go to 2026.4 only after the owner reads this report
 and signs off. Leave the built packages in `~/kanso-kpac-out/`.
 

@@ -519,7 +519,7 @@ Function.VFS_Schema_SeedData {
         r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('stylededit', 'StyledEdit', '', false, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
         VFS_Schema_CreateSandbox(conn, "iceweasel", "iceweasel")
-        // Mail Hound (Kanso-Ports): jailed as the browser is, from the
+        // Mail Hound (Kanso App Store): jailed as the browser is, from the
         // /usr/bin/Mailhound launcher.
         r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('mailhound', 'Mail Hound', '/usr/lib/mailhound/mailhound', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }

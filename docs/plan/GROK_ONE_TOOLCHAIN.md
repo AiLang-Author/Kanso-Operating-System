@@ -42,7 +42,7 @@ from the host's Ubuntu PPA. It goes away.
 3. **Retire `gcc14-runtime`.** Drop it from the repack set and from every
    `requires`, and drop the `/usr/lib/kanso/lib/gcc14-runtime` RUNPATH
    entries. DRUMku and NAMku lose their private libstdc++.
-4. **Build with the SDK toolchain** (`scripts/kpac-port.sh` sets `CC`/`CXX`
+4. **Build with the SDK toolchain** (`appstore/kpac-port.sh` sets `CC`/`CXX`
    to `~/kanso-br/host/bin/x86_64-buildroot-linux-gnu-*`). No bundled or
    packaged libstdc++/libgcc_s.
 5. **Qt.** `~/kanso-qt/build-qtbase` used `/usr/bin/c++`. Use the buildroot
@@ -53,9 +53,9 @@ from the host's Ubuntu PPA. It goes away.
 
 ## What signing checks
 
-The owner signs with `scripts/kpac-sign.sh`; `kpac-publish.sh` signs
+The owner signs with `appstore/kpac-sign.sh`; `kpac-publish.sh` signs
 through it. Each unsigned package is unpacked on /dev/shm and checked with
-`scripts/kpac-self-contained.py --check`. If any package fails, none is
+`appstore/kpac-self-contained.py --check`. If any package fails, none is
 signed. The check reports:
 
 - `compiler`: an ELF built by clang or by a GCC major version other than
@@ -68,7 +68,7 @@ signed. The check reports:
 Run it on your stage before you pack. Exit 0 is the bar:
 
 ```
-python3 -I scripts/kpac-self-contained.py STAGE --check
+python3 -I appstore/kpac-self-contained.py STAGE --check
 ```
 
 Without `--check`, the same script sets each ELF's RUNPATH to `$ORIGIN`

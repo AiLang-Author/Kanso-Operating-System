@@ -335,6 +335,17 @@ function(kanso_package_build)
 				"${ARG_RSRC_MEMBER}"
 				"${meta_build}")
 	endif()
+	# An App Store app records its folder and commit, <Category>/<app>.
+	# kpac-sign.sh checks that folder. A program of this repository has none.
+	set(origin_args)
+	if(KANSO_APP_STORE_DIR)
+		file(REAL_PATH "${KANSO_APP_STORE_DIR}" store_root)
+		file(REAL_PATH "${CMAKE_CURRENT_SOURCE_DIR}" caller_dir)
+		file(RELATIVE_PATH app_folder "${store_root}" "${caller_dir}")
+		if(app_folder MATCHES "^([A-Za-z0-9_-]+/[^/]+)")
+			set(origin_args --origin "${store_root}/${CMAKE_MATCH_1}")
+		endif()
+	endif()
 	# Not part of the default all target. See the cross-build branch.
 	add_custom_target("kpac-${ARG_PACKAGE}"
 		${stage_cmds}
@@ -342,9 +353,10 @@ function(kanso_package_build)
 		${rsrc_cmd}
 		# After the stage exists. Reads DT_NEEDED and appends provides.
 		# A missing base-provides fails this command, not configure.
-		COMMAND /bin/sh "${CMAKE_SOURCE_DIR}/scripts/kpac-deps.sh"
+		COMMAND /bin/sh "${KANSO_APP_STORE_DIR}/appstore/kpac-deps.sh"
 			--stage "${stage}"
 			--append "${meta_build}"
+			${origin_args}
 		COMMAND "${kpac_bin}" create
 			--stage "${stage}"
 			--meta "${meta_build}"
@@ -364,6 +376,29 @@ function(_kanso_kpac_group name)
 			COMMENT "Pack every Kanso application")
 	endif()
 	add_dependencies(kpac-apps "kpac-${name}")
+endfunction()
+
+# The Deskbar menu section for a category word.
+function(_kanso_deskbar_section cat binary out)
+	if(cat STREQUAL "internet")
+		set(section "Internet & Networking")
+	elseif(cat STREQUAL "media")
+		set(section "Graphics & Media")
+	elseif(cat STREQUAL "productivity")
+		set(section "Productivity")
+	elseif(cat STREQUAL "system")
+		set(section "System")
+	elseif(cat STREQUAL "applets")
+		set(section "Desktop applets")
+	elseif(cat STREQUAL "preferences")
+		set(section "Preferences")
+	elseif(cat STREQUAL "demos")
+		set(section "Demos")
+	else()
+		message(FATAL_ERROR
+			"kanso package: unknown deskbar category '${cat}' for ${binary}")
+	endif()
+	set("${out}" "${section}" PARENT_SCOPE)
 endfunction()
 
 # Deskbar category file: category, binary, then the menu name.
@@ -398,23 +433,8 @@ function(_kanso_deskbar_lookup binary out_section out_menu out_skip)
 			endif()
 			if(cat STREQUAL "skip")
 				set(skip TRUE)
-			elseif(cat STREQUAL "internet")
-				set(section "Internet & Networking")
-			elseif(cat STREQUAL "media")
-				set(section "Graphics & Media")
-			elseif(cat STREQUAL "productivity")
-				set(section "Productivity")
-			elseif(cat STREQUAL "system")
-				set(section "System")
-			elseif(cat STREQUAL "applets")
-				set(section "Desktop applets")
-			elseif(cat STREQUAL "preferences")
-				set(section "Preferences")
-			elseif(cat STREQUAL "demos")
-				set(section "Demos")
 			else()
-				message(FATAL_ERROR
-					"kanso package: unknown deskbar category '${cat}' for ${binary}")
+				_kanso_deskbar_section("${cat}" "${binary}" section)
 			endif()
 			break()
 		endforeach()
@@ -425,20 +445,31 @@ function(_kanso_deskbar_lookup binary out_section out_menu out_skip)
 endfunction()
 
 # Package one kanso_port_program. The binary, its module, the Deskbar
-# symlink, and the applet row. NET defaults to no.
+# symlink, and the applet row. NET defaults to no. SECTION (a category word
+# from src/kanso/data/deskbar/categories) and MENU come from the app; without
+# SECTION the program is looked up in that file. SECTION none packages a
+# command-line tool: it gets no Deskbar symlink and no applet row.
 function(kanso_package_program target)
-	_kanso_kpac_parse(ARG "OUTPUT;NET;SUMMARY;NAME;VERSION;RSRC" "" ${ARGN})
+	_kanso_kpac_parse(ARG "OUTPUT;NET;SUMMARY;NAME;VERSION;RSRC;SECTION;MENU" "DATA" ${ARGN})
 	if(NOT DEFINED ARG_OUTPUT OR ARG_OUTPUT STREQUAL "")
 		set(ARG_OUTPUT "${target}")
 	endif()
-	_kanso_deskbar_lookup("${ARG_OUTPUT}" section menu skip)
-	if(skip)
-		return()
+	if(ARG_SECTION STREQUAL "none")
+		set(section "none")
+		set(menu "")
+	elseif(ARG_SECTION)
+		_kanso_deskbar_section("${ARG_SECTION}" "${ARG_OUTPUT}" section)
+		set(menu "${ARG_MENU}")
+	else()
+		_kanso_deskbar_lookup("${ARG_OUTPUT}" section menu skip)
+		if(skip)
+			return()
+		endif()
 	endif()
 	if(section STREQUAL "")
 		message(FATAL_ERROR
-			"kanso_package_program(${ARG_OUTPUT}): add it to "
-			"src/kanso/data/deskbar/categories or skip it")
+			"kanso_package_program(${ARG_OUTPUT}): give it a PACKAGE_SECTION, "
+			"or add it to src/kanso/data/deskbar/categories")
 	endif()
 	if(menu STREQUAL "")
 		set(menu "${ARG_OUTPUT}")
@@ -452,6 +483,11 @@ function(kanso_package_program target)
 	endif()
 	if(NOT DEFINED ARG_VERSION OR ARG_VERSION STREQUAL "")
 		set(ARG_VERSION "1.0.0")
+	endif()
+	# A release raises every package's version, or installed systems would
+	# not take the new build: -DKANSO_PACKAGE_REVISION=1 makes 1.0.0 1.0.0.1.
+	if(NOT "${KANSO_PACKAGE_REVISION}" STREQUAL "")
+		string(APPEND ARG_VERSION ".${KANSO_PACKAGE_REVISION}")
 	endif()
 	if(NOT DEFINED ARG_SUMMARY OR ARG_SUMMARY STREQUAL "")
 		set(ARG_SUMMARY "${menu}")
@@ -477,13 +513,31 @@ function(kanso_package_program target)
 		KIND RUNTIME DESTINATION usr/bin)
 	kanso_package_file(PACKAGE "${ARG_NAME}" TARGET "${target}"
 		KIND LIBRARY DESTINATION usr/lib/kanso/apps)
-	kanso_package_symlink(PACKAGE "${ARG_NAME}"
-		LINK "usr/share/kanso/${link_top}/${menu}"
-		TARGET "../../../bin/${ARG_OUTPUT}")
-	kanso_applet(PACKAGE "${ARG_NAME}"
-		SECTION "${section}"
-		MENU_NAME "${menu}"
-		EXEC "/usr/bin/${ARG_OUTPUT}")
+	foreach(item IN LISTS ARG_DATA)
+		set(path "${CMAKE_CURRENT_SOURCE_DIR}/${item}")
+		if(IS_DIRECTORY "${path}")
+			install(DIRECTORY "${path}"
+				DESTINATION "usr/share/kanso/${ARG_OUTPUT}"
+				COMPONENT "kpac-${ARG_NAME}" EXCLUDE_FROM_ALL)
+		elseif(EXISTS "${path}")
+			install(FILES "${path}"
+				DESTINATION "usr/share/kanso/${ARG_OUTPUT}"
+				COMPONENT "kpac-${ARG_NAME}" EXCLUDE_FROM_ALL)
+		else()
+			message(FATAL_ERROR
+				"kanso_port_program(${target}): PACKAGE_DATA names ${item}, "
+				"which is not in ${CMAKE_CURRENT_SOURCE_DIR}")
+		endif()
+	endforeach()
+	if(NOT section STREQUAL "none")
+		kanso_package_symlink(PACKAGE "${ARG_NAME}"
+			LINK "usr/share/kanso/${link_top}/${menu}"
+			TARGET "../../../bin/${ARG_OUTPUT}")
+		kanso_applet(PACKAGE "${ARG_NAME}"
+			SECTION "${section}"
+			MENU_NAME "${menu}"
+			EXEC "/usr/bin/${ARG_OUTPUT}")
+	endif()
 	if(DEFINED ARG_RSRC AND NOT ARG_RSRC STREQUAL "")
 		kanso_package_build(PACKAGE "${ARG_NAME}"
 			RSRC "${ARG_RSRC}"

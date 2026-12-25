@@ -54,8 +54,8 @@ Uninstall it: the link and its rows are gone.
 
 ### The pipeline (do this first)
 
-`scripts/kpac-port.sh <category/port>`:
-- builds the port from `~/Kanso-Ports` with Buildroot's toolchain;
+`appstore/kpac-port.sh <category/port>`:
+- builds the port from `~/Kanso-App-Store` with Buildroot's toolchain;
 - installs it into a staging prefix;
 - copies in every shared library it needs that is not in `kanso_base`
   (check with `readelf -d` against the image's `/usr/lib`);
@@ -92,9 +92,9 @@ Prove the pipeline with these six, which have no dependencies:
 ### For each port
 
 1. Download the upstream release tarball and check its checksum. If
-   HaikuPorts has a recipe, add the recipe and patches in the right
-   category directory; otherwise add a new one. Record the license in
-   `THIRD_PARTY.md`. Commit to Kanso-Ports.
+   HaikuPorts has a recipe, use its patches. Put the port in
+   `Command-Line-Tools/<port>/`. Record the license in
+   `THIRD_PARTY.md`. Commit to the App Store repo.
 2. Build it with `kpac-port.sh` and run it in QEMU, as a plain user, from
    Terminal. If it fails, fix it with a patch, not a shim (`CLAUDE.md`
    "No shoehorning").
@@ -106,7 +106,7 @@ Prove the pipeline with these six, which have no dependencies:
 **Stop at each batch and tell the owner.** Only the owner signs. Never
 touch `~/kanso-keys`, and never ask for the passphrase. Give the exact
 `kpac sign` command for the batch. After the owner signs:
-- run `scripts/kpac-publish.sh` as the owner directs;
+- run `appstore/kpac-publish.sh` as the owner directs;
 - check that the App Store lists them;
 - install one, run it, update it and remove it in QEMU.
 

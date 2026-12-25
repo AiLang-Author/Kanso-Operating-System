@@ -45,7 +45,7 @@ can be checked.
 
 Change every place that makes a `.kpac`:
 
-- `scripts/kpac-port.sh`
+- `appstore/kpac-port.sh`
 - `cmake/KansoPackage.cmake` (`kanso_package`, and the app helper at
   ~line 455)
 - any other producer, such as the scripts that pack Ardour, Iceweasel,
@@ -72,13 +72,13 @@ For each ELF file in the package (executables and shared objects):
    generated `so:` requires as `requires so:<name>` without a version.
    SONAMEs already carry the ABI major.
 
-Put the generation in one shared tool, `scripts/kpac-deps.sh` (or a
+Put the generation in one shared tool, `appstore/kpac-deps.sh` (or a
 small C++ tool next to `kpac` if a shell script gets slow on LibreOffice),
 used by every producer. Do not keep a copy of the logic in each.
 
 ## Part C: a check over a whole set of packages
 
-`scripts/kpac-deps-check.sh <base-provides> <dir of .kpac>`:
+`appstore/kpac-deps-check.sh <base-provides> <dir of .kpac>`:
 
 - Loads every package's provides and requires from `kpac info`.
 - Prints each require that neither base nor another package in the set
