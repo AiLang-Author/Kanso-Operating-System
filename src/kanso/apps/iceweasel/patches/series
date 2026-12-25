@@ -9,3 +9,4 @@
 0009-cubeb-kanso.patch
 0010-widevine-noexec-LOCKED.patch
 0011-fullscreen-exit-restore.patch
+0012-fullscreen-quit-trace.patch
