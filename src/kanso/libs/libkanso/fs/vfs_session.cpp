@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <limits.h>
 #include <stddef.h>
 #include <string.h>
@@ -216,6 +217,8 @@ errno_of_err_line(const std::string& line, int plain)
 	if (line.compare(0, 4, "ERR ") == 0) {
 		if (line.find("permission") != std::string::npos)
 			return EPERM;
+		if (line.find("missing") != std::string::npos)
+			return ENOENT;
 		return EIO;
 	}
 	return plain;
@@ -933,27 +936,127 @@ emit_dir_locked(Descriptor& descriptor, struct dirent* buffer, size_t bufferSize
 	return produced;
 }
 
+// /users and /shared may take a blob fd. /sandboxes stays on the socket.
+static bool
+blob_document(const std::string& path)
+{
+	if (path.size() >= 6 && path.compare(0, 6, "/users") == 0
+		&& (path.size() == 6 || path[6] == '/')) {
+		return true;
+	}
+	if (path.size() >= 7 && path.compare(0, 7, "/shared") == 0
+		&& (path.size() == 7 || path[7] == '/')) {
+		return true;
+	}
+	return false;
+}
+
+// OPENFD's reply is "OK\n" plus one fd. A bare "ERR" is an init that
+// does not know the verb. "ERR …" is a refusal and carries no fd.
+// Caller holds gRpc.
+static int
+open_blob(Descriptor& descriptor, bool write)
+{
+	if (descriptor.blob_fd >= 0) {
+		if (!write || descriptor.blob_writable)
+			return 0;
+		::close(descriptor.blob_fd);
+		descriptor.blob_fd = -1;
+		descriptor.blob_writable = false;
+	}
+	Socket socket = dial();
+	if (socket.fd < 0)
+		return EIO;
+	std::string line = "OPENFD " + std::to_string(descriptor.vfs_file_id);
+	line += write ? " rw\n" : " r\n";
+	if (!write_all(socket.fd, line.data(), line.size()))
+		return EIO;
+	char buf[64];
+	struct iovec iov;
+	iov.iov_base = buf;
+	iov.iov_len = sizeof(buf);
+	alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(int))];
+	struct msghdr msg;
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = control;
+	msg.msg_controllen = sizeof(control);
+	ssize_t n = -1;
+	for (;;) {
+		n = ::recvmsg(socket.fd, &msg, 0);
+		if (n < 0 && errno == EINTR)
+			continue;
+		break;
+	}
+	if (n < 3)
+		return EIO;
+	std::string reply(buf, buf + static_cast<size_t>(n));
+	while (!reply.empty() && (reply.back() == '\n' || reply.back() == '\r'))
+		reply.pop_back();
+	if (reply == "ERR") {
+		// The old init answers every verb it does not dispatch with a
+		// bare ERR. Past 1 MiB there is no /users mount to fall back on.
+		fprintf(stderr, "kanso filetree: OPENFD: init is too old\n");
+		return EFBIG;
+	}
+	if (reply.compare(0, 4, "ERR ") == 0)
+		return errno_of_err_line(reply, EIO);
+	if (reply != "OK")
+		return EIO;
+	int got = -1;
+	for (struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg); cmsg != nullptr;
+		cmsg = CMSG_NXTHDR(&msg, cmsg)) {
+		if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS)
+			continue;
+		if (cmsg->cmsg_len < CMSG_LEN(sizeof(int)))
+			continue;
+		memcpy(&got, CMSG_DATA(cmsg), sizeof(got));
+		break;
+	}
+	if (got < 0)
+		return EIO;
+	descriptor.blob_fd = got;
+	descriptor.blob_writable = write;
+	return 0;
+}
+
 // 0 and *transferred on success. A positive errno on failure. The byte
 // count is not the return value: a short read can be any size.
 static int
-io_unlocked(int64_t id, off_t at, bool write, void* buffer, size_t size,
-	ssize_t* transferred)
+io_unlocked(Descriptor& descriptor, off_t at, bool write, void* buffer,
+	size_t size, ssize_t* transferred)
 {
 	*transferred = 0;
 	if (at < 0)
 		return EFBIG;
-	if (static_cast<int64_t>(at) > kVfsIoCap)
-		return EFBIG;
-	if (size > static_cast<size_t>(kVfsIoCap)
-		|| static_cast<int64_t>(at) + static_cast<int64_t>(size) > kVfsIoCap) {
-		return EFBIG;
-	}
+	int64_t id = descriptor.vfs_file_id;
 	NodeInfo info;
 	int err = stat_unlocked(id, &info);
 	if (err != 0)
 		return err;
 	if (info.is_dir)
 		return EISDIR;
+	bool exceeds = static_cast<int64_t>(at) > kVfsIoCap
+		|| size > static_cast<size_t>(kVfsIoCap)
+		|| static_cast<int64_t>(at) + static_cast<int64_t>(size) > kVfsIoCap
+		|| info.size > kVfsIoCap;
+	if (exceeds) {
+		if (!blob_document(descriptor.path))
+			return EFBIG;
+		err = open_blob(descriptor, write);
+		if (err != 0)
+			return err;
+		ssize_t n = write
+			? ::pwrite(descriptor.blob_fd, buffer, size, at)
+			: ::pread(descriptor.blob_fd, buffer, size, at);
+		if (n < 0)
+			return errno != 0 ? errno : EIO;
+		if (write && n > 0)
+			descriptor.blob_dirty = true;
+		*transferred = n;
+		return 0;
+	}
 	if (!write) {
 		if (at >= info.size)
 			return 0;
@@ -1157,6 +1260,67 @@ copy_link_target(const std::string& target, char* buffer, size_t* bufferSize)
 }
 
 }  // namespace
+
+void
+vfs_release_document(Descriptor& descriptor)
+{
+	if (descriptor.blob_fd < 0)
+		return;
+	int fd = descriptor.blob_fd;
+	bool dirty = descriptor.blob_dirty;
+	int64_t id = descriptor.vfs_file_id;
+	descriptor.blob_fd = -1;
+	descriptor.blob_dirty = false;
+	descriptor.blob_writable = false;
+	if (dirty && id > 0) {
+		std::lock_guard<std::mutex> rpc(gRpc);
+		Reply reply;
+		exchange("CLOSED " + std::to_string(id), nullptr, 0, Body::None, EIO,
+			&reply);
+		if (reply.err != 0) {
+			fprintf(stderr, "kanso filetree: close %lld: %s\n",
+				static_cast<long long>(id), strerror(reply.err));
+		}
+	}
+	::close(fd);
+}
+
+status_t
+vfs_map_document(Descriptor& descriptor, off_t offset, size_t length,
+	bool write, void** address)
+{
+	if (address == nullptr || length == 0 || offset < 0)
+		return B_BAD_VALUE;
+	if (descriptor.kind != Kind::File || descriptor.vfs_file_id == 0)
+		return B_BAD_VALUE;
+	if (!blob_document(descriptor.path))
+		return posix_status(EFBIG);
+	std::lock_guard<std::mutex> rpc(gRpc);
+	NodeInfo info;
+	int err = stat_unlocked(descriptor.vfs_file_id, &info);
+	if (err != 0)
+		return fail_status(err);
+	bool exceeds = info.size > kVfsIoCap
+		|| static_cast<int64_t>(offset) > kVfsIoCap
+		|| length > static_cast<size_t>(kVfsIoCap)
+		|| static_cast<int64_t>(offset) + static_cast<int64_t>(length) > kVfsIoCap;
+	if (!exceeds)
+		return posix_status(EFBIG);
+	err = open_blob(descriptor, write);
+	if (err != 0)
+		return fail_status(err);
+	int prot = PROT_READ;
+	if (write)
+		prot |= PROT_WRITE;
+	void* mapped = ::mmap(nullptr, length, prot, MAP_SHARED, descriptor.blob_fd,
+		offset);
+	if (mapped == MAP_FAILED)
+		return posix_status(errno != 0 ? errno : EIO);
+	if (write)
+		descriptor.blob_dirty = true;
+	*address = mapped;
+	return B_OK;
+}
 
 status_t
 vfs_route(const std::string& path, bool followLast, std::string* routed)
@@ -1436,15 +1600,13 @@ vfs_positioned_io(Descriptor& descriptor, off_t pos, bool write, void* buffer,
 	if (pos == -1) {
 		std::lock_guard<std::mutex> guard(descriptor.pos_lock);
 		at = descriptor.pos;
-		int err = io_unlocked(descriptor.vfs_file_id, at, write, buffer, size,
-			&transferred);
+		int err = io_unlocked(descriptor, at, write, buffer, size, &transferred);
 		if (err != 0)
 			return fail_fd(err);
 		descriptor.pos = at + transferred;
 		return transferred;
 	}
-	int err = io_unlocked(descriptor.vfs_file_id, at, write, buffer, size,
-		&transferred);
+	int err = io_unlocked(descriptor, at, write, buffer, size, &transferred);
 	if (err != 0)
 		return fail_fd(err);
 	return transferred;

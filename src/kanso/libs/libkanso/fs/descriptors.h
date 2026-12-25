@@ -41,6 +41,11 @@ struct Descriptor {
 	ino_t ino = 0;
 	// Non-zero when this descriptor is a PG file. 0 means a host file.
 	int64_t vfs_file_id = 0;
+	// Blob fd from OPENFD. -1 until a read or write passes the socket cap.
+	// blob_dirty means close must tell FileTree to fstat the blob.
+	int blob_fd = -1;
+	bool blob_writable = false;
+	bool blob_dirty = false;
 	std::mutex pos_lock;
 	off_t pos = 0;
 

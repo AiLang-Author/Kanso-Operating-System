@@ -1,6 +1,7 @@
 # FileTree's kernel view: Linux programs reach documents through FileTree
 
-Status: design, for review. Nothing here is built yet.
+Status: K1, K2, and K3 are built. K4 is recorded as in under Phases.
+K5 is not.
 Kernel option: `CONFIG_FUSE_FS=y` in `linux-sandbox.fragment`.
 
 > **DEV MODE BYPASSES FILETREE.** When the kernel command line has
@@ -268,8 +269,9 @@ the same moment can still make a second row.
   them come from the caller. Every length is checked against the message
   size before use; names follow `FtSrv_Plain` (no `/`, no NUL, at most
   255 bytes).
-- FileTree performs every write itself. No descriptor to a blob leaves the
-  server.
+- FileTree performs every write the socket still carries. A document past
+  1 MiB is not copied through FileTree: `OPENFD` runs the gate and hands
+  the peer the blob fd. The kernel view does not do that yet.
 - The server holds one PostgreSQL connection as the session role; row
   security applies as for the socket.
 - A crash in the server costs requests in flight, not the mount or Init.
@@ -281,5 +283,38 @@ the same moment can still make a second row.
 
 ## Open question
 
-- Large-file throughput: a later `FUSE_SPLICE` path, or plain reads until
-  it shows up in a profile?
+- Large-file throughput on this mount. FUSE passthrough
+  (`FOPEN_PASSTHROUGH`: FileTree registers the blob fd and the kernel
+  does the I/O on it) is in Linux 6.9 and later. This image's kernel is
+  6.6.18 (`kanso_qemu_x86_64_defconfig`). Using passthrough means bumping
+  that kernel. The kernel version stays 6.6.18 until that decision is
+  made. Until then, bash, git, and editors still copy every byte through
+  the FUSE daemon. Kanso apps past 1 MiB do not: they use `OPENFD` on
+  the socket (see below).
+
+## Blob fd (the socket, not this mount)
+
+FileTree is a gatekeeper. A document's bytes are
+`/data/blobs/<uuid>.blob` on ext4. Postgres holds the row. File bytes
+do not go through FileTree, and they do not go into Postgres.
+
+`OPENFD <id> r|rw` on `\0kanso/filetree` runs `FT_Gate` for that peer
+and mode, the same gate `READ` and `WRITE` use. On yes, FileTree opens
+the blob read-only or read-write and sends the fd with `SCM_RIGHTS`
+beside `OK`. On no, the reply is `ERR` and there is no fd. The fd is
+the permission. FileTree does not see the bytes after that.
+
+Revoking a grant stops the next `OPENFD`. It does not take back an fd
+the app already holds: that fd keeps working until the app closes it.
+Unix open files work the same way, and so does an open on this mount
+unless FileTree re-checks every read. This is a known limit, not a way
+around `FT_Gate`.
+
+`CLOSED <id>` is the writer dropping that fd. FileTree fstats the blob,
+stores that size and `modified_at`, and bumps the change counter. It
+does not trust a size the client sends.
+
+Files at or under 1 MiB stay on `READ` and `WRITE`. `/sandboxes` stays
+on the socket at every size. Whether small documents should also use
+`OPENFD` is not decided. The kernel view in this document is unchanged
+by `OPENFD`.

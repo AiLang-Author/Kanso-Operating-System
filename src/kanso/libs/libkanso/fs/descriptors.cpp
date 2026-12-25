@@ -2,6 +2,7 @@
 
 #include "fs/posix_status.h"
 #include "fs/query_scan.h"
+#include "fs/vfs_session.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -38,6 +39,8 @@ alloc_virtual_locked()
 
 Descriptor::~Descriptor()
 {
+	if (blob_fd >= 0)
+		vfs_release_document(*this);
 	if (linux_fd >= 0)
 		close(linux_fd);
 	if (file_fd >= 0)
@@ -145,6 +148,8 @@ close_fd(int fd)
 		descriptor = std::move(it->second);
 		gTable.erase(it);
 	}
+	if (descriptor && descriptor->blob_fd >= 0)
+		vfs_release_document(*descriptor);
 	return B_OK;
 }
 

@@ -15,6 +15,7 @@ FixedPool.RkSys {
     "SYS_CLOSE":       Initialize=3
     "SYS_MMAP":        Initialize=9
     "SYS_STAT":        Initialize=4
+    "SYS_FSTAT":       Initialize=5
     "SYS_POLL":        Initialize=7
     "SYS_RT_SIGACTION": Initialize=13
     "SYS_ACCESS":      Initialize=21
@@ -23,6 +24,7 @@ FixedPool.RkSys {
     "SYS_SOCKET":      Initialize=41
     "SYS_CONNECT":     Initialize=42
     "SYS_ACCEPT":      Initialize=43
+    "SYS_SENDMSG":     Initialize=46
     "SYS_BIND":        Initialize=49
     "SYS_LISTEN":      Initialize=50
     "SYS_SETSOCKOPT":  Initialize=54
@@ -67,6 +69,7 @@ FixedPool.RkSys {
 // 2 open
 // 3 close
 // 4 stat
+// 5 fstat
 // 7 poll
 // 13 rt_sigaction
 // 21 access
@@ -75,6 +78,7 @@ FixedPool.RkSys {
 // 41 socket
 // 42 connect
 // 43 accept
+// 46 sendmsg
 // 49 bind
 // 50 listen
 // 54 setsockopt

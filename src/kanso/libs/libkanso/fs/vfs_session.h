@@ -14,9 +14,12 @@
 // and the pgcrypto unwrap are not this path; they run before Init opens
 // the role connection.
 //
-// One connection per request. A read or write moves at most 1 MiB.
-// A document open fails with EIO when the socket is down and does not
-// create a host node.
+// One connection per request. One socket read or write moves at most
+// 1 MiB, and WRITE replaces the whole blob. A document under /users or
+// /shared whose size or range passes that cap is read and written on a
+// blob fd from OPENFD. /sandboxes stays on the socket and returns EFBIG
+// past the cap. A document open fails with EIO when the socket is down
+// and does not create a host node.
 #ifndef KANSO_FS_VFS_SESSION_H
 #define KANSO_FS_VFS_SESSION_H
 
@@ -82,6 +85,15 @@ int vfs_open_document(const std::string& path, int openMode, bool knownDir);
 
 ssize_t vfs_positioned_io(Descriptor& descriptor, off_t pos, bool write,
 	void* buffer, size_t size);
+
+// Sends CLOSED when a blob fd was written, then closes it. close_fd
+// calls this. A second call is a no-op.
+void vfs_release_document(Descriptor& descriptor);
+
+// Maps a document whose size or range passes kVfsIoCap. The mapping is
+// the blob itself. offset is a page multiple. The caller munmaps it.
+status_t vfs_map_document(Descriptor& descriptor, off_t offset, size_t length,
+	bool write, void** address);
 
 ssize_t vfs_read_directory(Descriptor& descriptor, struct dirent* buffer,
 	size_t bufferSize, uint32 maxCount);

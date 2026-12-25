@@ -869,6 +869,115 @@ Function.FileTree_ReadFile {
     }
 }
 
+// OPENFD's blob, and why there is none.
+// 1: path_out holds UUID_StorePath's 128-byte block. The caller
+//    Deallocates 128 bytes.
+// 0: no row, or the row has no blob.
+// -1: the row has a blob and FT_Gate refused it.
+// -2: the lookup failed, or the path could not be built.
+// A missing id is 0 even when the role is a sandbox: the row is absent,
+// so this is not a refusal of a blob the caller could have opened.
+Function.FileTree_BlobOpen {
+    Input: conn: Integer
+    Input: file_id: Integer
+    Input: verb: Integer
+    Input: path_out: Integer
+    Output: Integer
+    Body: {
+        IfCondition NotEqual(path_out, 0) ThenBlock: {
+            WRMEM_64(path_out, 0)
+        }
+        id_s = NumberToString(file_id)
+        r = FT_Exec1(conn, 3, "ft_blob", "SELECT blob_uuid FROM files WHERE id=$1::bigint", id_s)
+        FT_FreeStr(id_s)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-2) }
+        cnt = Array.Size(r)
+        IfCondition EqualTo(cnt, 0) ThenBlock: {
+            PG_DestroyResult(r)
+            ReturnValue(0)
+        }
+        row = Array.Get(r, 0)
+        uuid_pg = Hash.Get(row, "blob_uuid")
+        uuid = FT_StrDup(uuid_pg)
+        PG_DestroyResult(r)
+        IfCondition EqualTo(uuid, 0) ThenBlock: { ReturnValue(0) }
+        ulen = StringLength(uuid)
+        IfCondition EqualTo(ulen, 0) ThenBlock: {
+            FT_FreeStr(uuid)
+            ReturnValue(0)
+        }
+        gate = FT_Gate(conn, file_id, verb)
+        IfCondition EqualTo(gate, 0) ThenBlock: {
+            FT_FreeStr(uuid)
+            ReturnValue(-1)
+        }
+        path = UUID_StorePath(uuid)
+        FT_FreeStr(uuid)
+        IfCondition EqualTo(path, 0) ThenBlock: { ReturnValue(-2) }
+        IfCondition NotEqual(path_out, 0) ThenBlock: {
+            WRMEM_64(path_out, path)
+        }
+        ReturnValue(1)
+    }
+}
+
+// The blob path when verb ("read" or "write") passes FT_Gate, or 0.
+// The pointer is UUID_StorePath's 128-byte block. The caller Deallocates
+// 128 bytes. A directory, a missing row, and a refusal are 0.
+Function.FileTree_BlobPath {
+    Input: conn: Integer
+    Input: file_id: Integer
+    Input: verb: Integer
+    Output: Integer
+    Body: {
+        gate = FT_Gate(conn, file_id, verb)
+        IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(0) }
+        id_s = NumberToString(file_id)
+        r = FT_Exec1(conn, 3, "ft_blob", "SELECT blob_uuid FROM files WHERE id=$1::bigint", id_s)
+        FT_FreeStr(id_s)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        cnt = Array.Size(r)
+        IfCondition EqualTo(cnt, 0) ThenBlock: {
+            PG_DestroyResult(r)
+            ReturnValue(0)
+        }
+        row = Array.Get(r, 0)
+        uuid_pg = Hash.Get(row, "blob_uuid")
+        uuid = FT_StrDup(uuid_pg)
+        PG_DestroyResult(r)
+        IfCondition EqualTo(uuid, 0) ThenBlock: { ReturnValue(0) }
+        ulen = StringLength(uuid)
+        IfCondition EqualTo(ulen, 0) ThenBlock: {
+            FT_FreeStr(uuid)
+            ReturnValue(0)
+        }
+        path = UUID_StorePath(uuid)
+        FT_FreeStr(uuid)
+        ReturnValue(path)
+    }
+}
+
+// blob_size becomes the size FileTree measured. The client does not
+// send a size. Returns 0, or -1 when the write gate refuses.
+Function.FileTree_NoteSize {
+    Input: conn: Integer
+    Input: file_id: Integer
+    Input: size: Integer
+    Output: Integer
+    Body: {
+        gate = FT_Gate(conn, file_id, "write")
+        IfCondition EqualTo(gate, 0) ThenBlock: { ReturnValue(-1) }
+        sz_s = NumberToString(size)
+        id_s = NumberToString(file_id)
+        ur = FT_Exec2(conn, 4, "ft_size", "UPDATE files SET blob_size=$1::bigint, modified_at=EXTRACT(EPOCH FROM NOW())::bigint WHERE id=$2::bigint", sz_s, id_s)
+        FT_FreeStr(sz_s)
+        FT_FreeStr(id_s)
+        IfCondition EqualTo(ur, 0) ThenBlock: { ReturnValue(-1) }
+        PG_DestroyResult(ur)
+        ReturnValue(0)
+    }
+}
+
 // =============================================================================
 // LOOKUP ROW — the child of parent_id named name, one query, one gate.
 // Returns the result (one row: id, type, blob, size, owner, mode, link),

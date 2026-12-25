@@ -33,7 +33,13 @@ SubRoutine.Main {
     port = Rk_EnvInt("KANSO_PG_PORT", 54329)
     db = Rk_EnvOr("KANSO_PG_DB", "kanso")
     user = Rk_EnvOr("KANSO_PG_USER", "postgres")
-    conn = PG_Connect(host, port, db, user, "")
+    // A host path is the socket directory (peer auth). A name is TCP.
+    conn = 0
+    IfCondition EqualTo(RDMEM_8(host, 0), 47) ThenBlock: {
+        conn = PG_ConnectUnix(host, port, db, user, "")
+    } ElseBlock: {
+        conn = PG_Connect(host, port, db, user, "")
+    }
     IfCondition EqualTo(conn, 0) ThenBlock: {
         PrintMessage("ftsrv: no postgres\n")
         SystemCall(RkSys.SYS_EXIT, 1, 0, 0)
