@@ -11,7 +11,7 @@
 
 set(KANSO_SYMBOL_VERSIONS "${CMAKE_BINARY_DIR}/kanso-symbol-versions.ver")
 execute_process(
-	COMMAND "${CMAKE_SOURCE_DIR}/scripts/symbol_versions.sh"
+	COMMAND /bin/sh "${CMAKE_SOURCE_DIR}/scripts/symbol_versions.sh"
 		"${CMAKE_SOURCE_DIR}/src/kanso"
 	OUTPUT_FILE "${KANSO_SYMBOL_VERSIONS}"
 	COMMAND_ERROR_IS_FATAL ANY)
