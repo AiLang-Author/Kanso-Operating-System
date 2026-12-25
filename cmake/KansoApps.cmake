@@ -14,7 +14,8 @@ function(kanso_port_program target)
 	# PACKAGE_SUMMARY and PACKAGE_NAME override the Deskbar menu name
 	# and the lowercased target name. PACKAGE_SECTION is the Deskbar
 	# category word (internet, media, productivity, system, applets,
-	# preferences, demos) and PACKAGE_MENU the name shown there.
+	# preferences, demos), or none for a command-line tool, which stays out
+	# of the menu. PACKAGE_MENU is the name shown there.
 	# PACKAGE_CATEGORY is the store category, the folder the app is in.
 	# appstore/app-folder-check.py reads it. The build does not use it.
 	# PACKAGE_DATA lists files and folders of the app's own folder that it

@@ -447,13 +447,17 @@ endfunction()
 # Package one kanso_port_program. The binary, its module, the Deskbar
 # symlink, and the applet row. NET defaults to no. SECTION (a category word
 # from src/kanso/data/deskbar/categories) and MENU come from the app; without
-# SECTION the program is looked up in that file.
+# SECTION the program is looked up in that file. SECTION none packages a
+# command-line tool: it gets no Deskbar symlink and no applet row.
 function(kanso_package_program target)
 	_kanso_kpac_parse(ARG "OUTPUT;NET;SUMMARY;NAME;VERSION;RSRC;SECTION;MENU" "DATA" ${ARGN})
 	if(NOT DEFINED ARG_OUTPUT OR ARG_OUTPUT STREQUAL "")
 		set(ARG_OUTPUT "${target}")
 	endif()
-	if(ARG_SECTION)
+	if(ARG_SECTION STREQUAL "none")
+		set(section "none")
+		set(menu "")
+	elseif(ARG_SECTION)
 		_kanso_deskbar_section("${ARG_SECTION}" "${ARG_OUTPUT}" section)
 		set(menu "${ARG_MENU}")
 	else()
@@ -520,13 +524,15 @@ function(kanso_package_program target)
 				"which is not in ${CMAKE_CURRENT_SOURCE_DIR}")
 		endif()
 	endforeach()
-	kanso_package_symlink(PACKAGE "${ARG_NAME}"
-		LINK "usr/share/kanso/${link_top}/${menu}"
-		TARGET "../../../bin/${ARG_OUTPUT}")
-	kanso_applet(PACKAGE "${ARG_NAME}"
-		SECTION "${section}"
-		MENU_NAME "${menu}"
-		EXEC "/usr/bin/${ARG_OUTPUT}")
+	if(NOT section STREQUAL "none")
+		kanso_package_symlink(PACKAGE "${ARG_NAME}"
+			LINK "usr/share/kanso/${link_top}/${menu}"
+			TARGET "../../../bin/${ARG_OUTPUT}")
+		kanso_applet(PACKAGE "${ARG_NAME}"
+			SECTION "${section}"
+			MENU_NAME "${menu}"
+			EXEC "/usr/bin/${ARG_OUTPUT}")
+	endif()
 	if(DEFINED ARG_RSRC AND NOT ARG_RSRC STREQUAL "")
 		kanso_package_build(PACKAGE "${ARG_NAME}"
 			RSRC "${ARG_RSRC}"

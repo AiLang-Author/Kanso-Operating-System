@@ -9,7 +9,7 @@ instead.
 | The clipboard holds one item. There is no history, and nothing is kept after a restart. ClipUp kept several clips and opened them with Cmd+Shift+V. | Clipboard (`src/kanso/kits/app/Clipboard.cpp`) and Deskbar | ClipUp |
 | Bookmarks cannot be brought in from, or sent to, another browser through the system. | Iceweasel's own import and export, checked on Kanso | bookmarkconverter |
 | Deskbar can minimize one program's windows, but not every window at once, and there is no shortcut for it. | Deskbar | MinimizeAll |
-| Contacts cannot be exported as vCard files. | The People file support | people2vcard |
+| Contacts cannot be imported from or exported to vCard files. | The People file support | people2vcard, vcard2people |
 
 ## Debugger
 

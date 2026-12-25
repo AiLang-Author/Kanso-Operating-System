@@ -82,7 +82,6 @@ productivity LibreOffice
 productivity MemoChip
 productivity Remember
 productivity TimeTracker
-productivity vcard2people
 productivity BeTeX
 productivity BinaryClock
 productivity CoveredCalc
@@ -121,7 +120,7 @@ system CopyNameToClipboard
 system DebugMonitor
 system FileCropper
 system GenesisCommander
-system hdialog
+skip hdialog
 system matching-columns
 system QueryWatcher
 system Randomizer
