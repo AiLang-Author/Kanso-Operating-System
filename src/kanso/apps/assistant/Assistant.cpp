@@ -25,6 +25,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <math.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <fcntl.h>
@@ -628,10 +629,22 @@ static int32
 settings_thread(void *)
 {
 	const char *args[1];
+	status_t err;
+	FILE *log;
+	entry_ref ref;
 	if (be_roster == NULL)
 		return 0;
 	args[0] = "--settings";
-	be_roster->Launch("application/x-vnd.Kanso-AssistantWorkspace", 1, args);
+	err = be_roster->Launch("application/x-vnd.Kanso-AssistantWorkspace",
+		1, args);
+	if (err != B_OK && err != B_ALREADY_RUNNING
+		&& get_ref_for_path("/usr/bin/assistant-workspace", &ref) == B_OK)
+		err = be_roster->Launch(&ref, 1, args);
+	log = fopen("/tmp/assistant-settings.log", "a");
+	if (log != NULL) {
+		fprintf(log, "launch %d\n", (int)err);
+		fclose(log);
+	}
 	return 0;
 }
 
@@ -817,6 +830,116 @@ public:
 private:
 	BPoint fPress;
 	bool fLinkClick;
+};
+
+
+/* Silver gear, transparent around the teeth and through the hole,
+ * so it can sit on the desk without a button plate. */
+static BBitmap *
+make_gear(int n)
+{
+	BBitmap *bmp;
+	uint8 *bits;
+	int bpr;
+	int y;
+	float cx;
+	float outer;
+	float root;
+	float hole;
+	const int teeth = 8;
+	const float period = 6.2831853f / (float)teeth;
+	if (n < 8)
+		return NULL;
+	bmp = new BBitmap(BRect(0, 0, n - 1, n - 1), B_RGBA32);
+	if (bmp == NULL || bmp->InitCheck() != B_OK) {
+		delete bmp;
+		return NULL;
+	}
+	bits = (uint8 *)bmp->Bits();
+	bpr = bmp->BytesPerRow();
+	memset(bits, 0, (size_t)bpr * (size_t)n);
+	cx = (n - 1) * 0.5f;
+	outer = n * 0.46f;
+	root = n * 0.32f;
+	hole = n * 0.13f;
+	for (y = 0; y < n; y++) {
+		int x;
+		for (x = 0; x < n; x++) {
+			float dx = x - cx;
+			float dy = y - cx;
+			float r = sqrtf(dx * dx + dy * dy);
+			float ang = atan2f(dy, dx);
+			float m = fmodf(ang + 3.14159265f, period);
+			float edge;
+			uint8 *px = bits + y * bpr + x * 4;
+			if (m < 0)
+				m += period;
+			edge = (m < period * 0.42f) ? outer : root;
+			if (r > edge || r <= hole)
+				continue;
+			if (r > edge - 1.3f || r < hole + 1.4f) {
+				px[0] = 48;
+				px[1] = 56;
+				px[2] = 68;
+			} else {
+				px[0] = 214;
+				px[1] = 220;
+				px[2] = 228;
+			}
+			px[3] = 255;
+		}
+	}
+	return bmp;
+}
+
+
+/* Click is handled here. A BButton would deliver to Tracker's window,
+ * and the replicant would never see it. */
+class GearButton : public BView {
+public:
+	GearButton(BRect frame)
+		:
+		BView(frame, "settings", B_FOLLOW_NONE, B_WILL_DRAW),
+		fDown(false),
+		fGear(NULL)
+	{
+		SetViewColor(B_TRANSPARENT_COLOR);
+		fGear = make_gear((int)frame.Width() + 1);
+	}
+
+	~GearButton()
+	{
+		delete fGear;
+	}
+
+	void Draw(BRect) override
+	{
+		if (fGear == NULL)
+			return;
+		SetDrawingMode(B_OP_ALPHA);
+		SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_OVERLAY);
+		DrawBitmap(fGear, fDown ? BPoint(1, 1) : BPoint(0, 0));
+	}
+
+	void MouseDown(BPoint) override
+	{
+		SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
+		fDown = true;
+		Invalidate();
+	}
+
+	void MouseUp(BPoint where) override
+	{
+		bool hit = fDown && Bounds().Contains(where);
+		fDown = false;
+		Invalidate();
+		if (hit)
+			open_settings();
+	}
+
+private:
+	bool fDown;
+	BBitmap *fGear;
 };
 
 
@@ -1201,7 +1324,7 @@ private:
 	int fBmpH = 360;
 	BMessageRunner *fRunner = NULL;
 	BTextControl *fInput = NULL;
-	BButton *fSettings = NULL;
+	BView *fSettings = NULL;
 	BView *fDragger = NULL;
 	bool fHosted = false;
 	bool fBusy = false;
@@ -1674,9 +1797,7 @@ private:
 	{
 		if (fTray || fSettings != NULL)
 			return;
-		fSettings = new BButton(BRect(0, 0, 88, 22), "settings", "Settings",
-			new BMessage(kSettings));
-		fSettings->SetResizingMode(B_FOLLOW_NONE);
+		fSettings = new GearButton(BRect(0, 0, 25, 25));
 		AddChild(fSettings);
 	}
 
@@ -1756,6 +1877,8 @@ private:
 	{
 		float viewW;
 		float inputTop, inputW, viewHTotal;
+		float gearX, gearY, dragX, dragY;
+		const float gear = 26;
 		if (fTray || fInput == NULL)
 			return;
 		_EnsureSettings();
@@ -1770,7 +1893,15 @@ private:
 			inputW = 160;
 		if (fCard.left + inputW + 10 > viewW)
 			viewW = fCard.left + inputW + 10;
-		viewHTotal = inputTop + 56;
+		/* Beside the feet, just left of the ask field. No extra row. */
+		gearX = fCard.left - 8 - gear;
+		gearY = inputTop + (24 - gear) * 0.5f;
+		/* The replicant handle sits just past the prompt, not in it. */
+		dragX = fCard.left + inputW + 6;
+		dragY = inputTop + 8;
+		if (dragX + 14 > viewW)
+			viewW = dragX + 14;
+		viewHTotal = inputTop + 30;
 		if (viewHTotal < _FigH())
 			viewHTotal = _FigH();
 		_PlaceReader();
@@ -1782,8 +1913,13 @@ private:
 			&& fInput->Frame().left > fCard.left - 1
 			&& fInput->Frame().left < fCard.left + 1
 			&& fSettings != NULL
-			&& fSettings->Frame().top > inputTop + 27
-			&& fSettings->Frame().top < inputTop + 29) {
+			&& fSettings->Frame().left > gearX - 1
+			&& fSettings->Frame().left < gearX + 1
+			&& fSettings->Frame().top > gearY - 1
+			&& fSettings->Frame().top < gearY + 1
+			&& fDragger != NULL
+			&& fDragger->Frame().left > dragX - 1
+			&& fDragger->Frame().left < dragX + 1) {
 			_ShowText();
 			_PlaceLinks();
 			return;
@@ -1792,12 +1928,10 @@ private:
 		fInput->MoveTo(fCard.left, inputTop);
 		fInput->ResizeTo(inputW, 24);
 		fInput->SetDivider(0);
-		if (fSettings != NULL) {
-			fSettings->MoveTo(fCard.left, inputTop + 28);
-			fSettings->ResizeTo(88, 22);
-		}
+		if (fSettings != NULL)
+			fSettings->MoveTo(gearX, gearY);
 		if (fDragger != NULL)
-			fDragger->MoveTo(fCard.left + inputW - 8, inputTop + 14);
+			fDragger->MoveTo(dragX, dragY);
 		if (fHosted && Window() != NULL) {
 			Window()->SetSizeLimits(200, 2400, 160, 1600);
 			Window()->ResizeTo(viewW, viewHTotal);
