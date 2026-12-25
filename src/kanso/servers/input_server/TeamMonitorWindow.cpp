@@ -10,6 +10,7 @@
 
 #include "TeamMonitorWindow.h"
 #include "InputServerTypes.h"
+#include "InitControl.h"
 
 #include <errno.h>
 #include <new>
@@ -22,6 +23,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 
+#include <Alert.h>
 #include <Application.h>
 #include <Button.h>
 #include <CardLayout.h>
@@ -33,7 +35,6 @@
 #include <MessageFilter.h>
 #include <MessageRunner.h>
 #include <OutlineListView.h>
-#include <RosterPrivate.h>
 #include <ScrollView.h>
 #include <Screen.h>
 #include <StringView.h>
@@ -808,7 +809,22 @@ TeamMonitorWindow::_RestartDesktop()
 void
 TeamMonitorWindow::_ShutDown(bool reboot)
 {
-	BRoster::Private().ShutDown(reboot, false, false);
+	// Ask pid 1 directly, as Deskbar does. The registrar's shutdown walk
+	// waits on every program to quit, and this window waits on its reply.
+	char error[160];
+	error[0] = '\0';
+	status_t status = kanso_ask_init(reboot, error, sizeof(error));
+	if (status == B_OK)
+		return;
+
+	char text[256];
+	snprintf(text, sizeof(text), "Could not %s: %s",
+		reboot ? "restart" : "power off",
+		error[0] != '\0' ? error : strerror(status));
+	BAlert* alert = new BAlert("power", text, "OK", NULL, NULL,
+		B_WIDTH_AS_USUAL, B_STOP_ALERT);
+	alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
+	alert->Go(NULL);
 }
 
 
