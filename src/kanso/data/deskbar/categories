@@ -53,7 +53,6 @@ media Kasen
 media NAMku
 media TeslaViewer
 media WonderBrush
-media Animator
 media CDPlayer
 media FastTraX
 media ImageToIcon
@@ -78,7 +77,6 @@ productivity A-Book
 productivity Atomo123
 productivity bdhcalc
 productivity LibreOffice
-productivity MemoChip
 productivity Remember
 productivity TimeTracker
 productivity BeTeX
@@ -146,7 +144,6 @@ system OpenOriginPackage Open Origin Package
 system PecoRename
 system PonpokoDiff
 system QuickLaunch
-system Replicat
 system ResourceEdit
 system Resourcer
 system SimpleBackup
@@ -166,7 +163,6 @@ applets Switcher
 applets 8Dock
 applets BSnow
 applets DeskNotes
-applets KeymapSwitcher
 applets Moe-AI
 applets Assistant
 applets Tipster
@@ -226,7 +222,6 @@ demos Playground
 demos Pulse
 demos Sudoku
 demos Gradients
-demos 2dPhysicsDemo
 demos 2Pow
 demos BeCheckers
 demos Connect4
@@ -250,7 +245,6 @@ demos GoingDown
 demos HexVexed
 demos LightsOff
 demos Minesweeper
-demos NanoDot
 demos Scoundrel
 demos SuperFreeCell
 demos TimeBomb
