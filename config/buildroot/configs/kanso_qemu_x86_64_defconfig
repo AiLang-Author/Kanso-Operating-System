@@ -108,6 +108,10 @@ BR2_PACKAGE_KANSO_TZDATA=y
 # PostgreSQL is started by /sbin/init, not by an initscript (BR2_INIT_NONE
 # does not install S50postgresql).
 BR2_PACKAGE_POSTGRESQL=y
+# Iceweasel's and Mail Hound's libxul link fontconfig, glib and gobject.
+# The image ships them, built with the image's toolchain.
+BR2_PACKAGE_FONTCONFIG=y
+BR2_PACKAGE_LIBGLIB2=y
 
 # KPac solver. Stock libsolv. The pool does not use solv/repo_haiku.h.
 BR2_PACKAGE_LIBSOLV=y

@@ -8,6 +8,7 @@
  */
 
 #include <app/Application.h>
+#include <interface/Alert.h>
 #include <app/Messenger.h>
 #include <app/Roster.h>
 #include <image.h>
@@ -164,10 +165,25 @@ private:
 		}
 	}
 
+	// The launcher has no window of its own. Without this alert a click on
+	// Iceweasel does nothing that the person can see.
+	void ShowMissingEngine()
+	{
+		char text[256];
+		snprintf(text, sizeof(text),
+			"Iceweasel cannot start: the browser engine %s is not installed.\n\n"
+			"Install Iceweasel from App Store.", kEngine);
+		BAlert* alert = new BAlert("Iceweasel", text, "OK", NULL, NULL,
+			B_WIDTH_AS_USUAL, B_STOP_ALERT);
+		alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
+		alert->Go();
+	}
+
 	void StartEngine()
 	{
 		if (!BEntry(kEngine).Exists()) {
 			fprintf(stderr, "Iceweasel: %s is not installed\n", kEngine);
+			ShowMissingEngine();
 			return;
 		}
 		// The engine runs jailed (JAIL-001): kanso-jaild takes arguments as
