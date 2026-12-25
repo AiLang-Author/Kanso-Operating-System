@@ -1,6 +1,0 @@
-config BR2_PACKAGE_KANSO_AUTOMAKE
-	bool "automake (target)"
-	select BR2_PACKAGE_KANSO_AUTOCONF
-	help
-	  GNU automake for the Kanso development image. Buildroot 2024.02
-	  ships automake as a host tool only.

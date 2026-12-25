@@ -117,9 +117,12 @@ on the PC. Unsigned `.kpac` to the owner.
   the release gate, the 8-boot QEMU matrix and the smoke run
   (SHIP_RELEASE.md).
 - Release notes with kansoos.com/hardware, known problems listed honestly.
-- The host SDK tarball (clang 21, Rust 1.90, Node 22) was built on the
-  PC's GCC 12 base. It runs on R4 unchanged; rebuild it on the PC after
-  R4 is installed there, after the release.
+- The SDK is part of R4 (owner, 2026-12-25). One SDK, GCC 13.2, built from
+  `Development-Engineering/kanso-sdk` in the Kanso App Store with
+  `scripts/kanso-buildroot-dev.sh`. It ships no libstdc++ or libgcc_s. It
+  replaces the GCC 12.3 release, the host tools release and the PC's
+  `/opt/kanso-gcc-13`.
+- FreeCAD's package must not carry the libstdc++ from `/opt/kanso-gcc-13`.
 
 ## Owner
 

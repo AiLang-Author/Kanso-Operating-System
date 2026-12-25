@@ -1,6 +1,0 @@
-config BR2_PACKAGE_KANSO_BISON
-	bool "bison (target)"
-	select BR2_PACKAGE_KANSO_M4
-	help
-	  GNU bison for the Kanso development image. Buildroot 2024.02
-	  ships bison as a host tool only.

@@ -1,7 +1,0 @@
-config BR2_PACKAGE_KANSO_FLEX
-	bool "flex (target)"
-	select BR2_PACKAGE_KANSO_M4
-	help
-	  The flex program for the Kanso development image. Buildroot
-	  2024.02 builds target flex with --disable-program, so the image
-	  otherwise has libfl and no /usr/bin/flex.

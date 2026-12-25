@@ -8,6 +8,7 @@
 # Env:
 #   BUILDROOT_DIR       default ~/buildroot
 #   KANSO_BR_DEV        default ~/kanso-br-dev
+#   KANSO_APP_STORE_DIR default ~/Kanso-App-Store
 #   KANSO_DEV_RECONFIG=1  merge the fragment again
 # savedefconfig is refused: it would overwrite the lean defconfig.
 set -e
@@ -17,6 +18,12 @@ BR=${BUILDROOT_DIR:-$HOME/buildroot}
 OUT=${KANSO_BR_DEV:-$HOME/kanso-br-dev}
 DEFCONFIG=kanso_qemu_x86_64_defconfig
 FRAGMENT=$ROOT/config/buildroot/configs/kanso_dev.fragment
+# The compiler and SDK recipes are in the App Store checkout.
+SDK=${KANSO_APP_STORE_DIR:-$HOME/Kanso-App-Store}/Development-Engineering/kanso-sdk/buildroot
+if [ ! -f "$SDK/external.desc" ]; then
+	echo "kanso-buildroot-dev: $SDK is missing. Set KANSO_APP_STORE_DIR." >&2
+	exit 1
+fi
 
 # The host has CMake 4.x, which rejects packages declaring a minimum below 3.5.
 export CMAKE_POLICY_VERSION_MINIMUM=3.5
@@ -27,7 +34,7 @@ if [ "${1:-}" = savedefconfig ]; then
 fi
 
 run() {
-	make -C "$BR" BR2_EXTERNAL="$ROOT/config/buildroot" O="$OUT" "$@"
+	make -C "$BR" BR2_EXTERNAL="$ROOT/config/buildroot:$SDK" O="$OUT" "$@"
 }
 
 mkdir -p "$OUT"

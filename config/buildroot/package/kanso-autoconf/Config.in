@@ -1,7 +1,0 @@
-config BR2_PACKAGE_KANSO_AUTOCONF
-	bool "autoconf (target)"
-	select BR2_PACKAGE_KANSO_M4
-	select BR2_PACKAGE_PERL
-	help
-	  GNU autoconf for the Kanso development image. Buildroot 2024.02
-	  ships autoconf as a host tool only.
