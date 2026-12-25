@@ -107,3 +107,50 @@ TEST(L6_Looper, PostsInOrderAndSyncReply)
 	ASSERT_TRUE(second->Lock());
 	second->Quit();
 }
+
+namespace {
+
+struct KilledHolder {
+	BLooper* looper = nullptr;
+	std::atomic<bool> locked{false};
+};
+
+status_t
+LockThenSleep(void* data)
+{
+	auto* holder = static_cast<KilledHolder*>(data);
+	holder->looper->Lock();
+	holder->locked.store(true);
+	for (;;)
+		snooze(1000000);
+	return B_OK;
+}
+
+}  // namespace
+
+TEST(L6_Looper, KilledThreadGivesBackLooperLock)
+{
+	// Conway and NightAndDay kill a worker that draws under the window
+	// lock. The worker ends at a cancellation point, often while it holds
+	// that lock; ~BApplication then locks the window to quit it.
+	BMessage::Private::StaticInit();
+	BLooper* looper = new BLooper("l6-killed");
+	ASSERT_GE(looper->Run(), 0);
+
+	KilledHolder holder;
+	holder.looper = looper;
+	thread_id id = spawn_thread(LockThenSleep, "holder", B_NORMAL_PRIORITY,
+		&holder);
+	ASSERT_GT(id, 0);
+	ASSERT_EQ(resume_thread(id), B_OK);
+	for (int i = 0; i < 500 && !holder.locked.load(); i++)
+		snooze(2000);
+	ASSERT_TRUE(holder.locked.load());
+
+	ASSERT_EQ(kill_thread(id), B_OK);
+	status_t status = 0;
+	wait_for_thread(id, &status);
+
+	ASSERT_EQ(looper->LockWithTimeout(2000000), B_OK);
+	looper->Quit();
+}

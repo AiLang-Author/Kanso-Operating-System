@@ -50,6 +50,43 @@ using BPrivate::gDefaultTokens;
 using BPrivate::gLooperList;
 using BPrivate::BLooperList;
 
+namespace BPrivate {
+
+// kill_thread ends a thread at its next cancellation point, which is
+// often inside Window()->Lock() ... Sync(). A looper locked by a thread
+// that is gone stays locked, and the next Lock() (~BApplication quitting
+// its windows) waits forever. The first looper lock a thread takes arms
+// this guard. Its destructor runs when the thread exits, cancelled or
+// not, and gives back every looper lock the thread still holds.
+struct LooperLockGuard {
+	bool armed = false;
+	~LooperLockGuard()
+	{
+		if (armed)
+			ReleaseLocksOf(find_thread(NULL));
+	}
+
+	// Runs in the exiting thread, so UnlockFully's owner check holds.
+	static void ReleaseLocksOf(thread_id thread)
+	{
+		if (!gLooperList.Lock())
+			return;
+		int32 count = gLooperList.CountLoopers();
+		for (int32 i = 0; i < count; i++) {
+			BLooper* looper = gLooperList.LooperAt(i);
+			if (looper != NULL && looper->fOwner == thread)
+				looper->UnlockFully();
+		}
+		gLooperList.Unlock();
+	}
+};
+
+thread_local LooperLockGuard tLooperLockGuard;
+
+}	// namespace BPrivate
+
+using BPrivate::tLooperLockGuard;
+
 port_id _get_looper_port_(const BLooper* looper);
 
 enum {
@@ -987,6 +1024,7 @@ BLooper::_LockComplete(BLooper* looper, int32 oldCount, thread_id thread,
 		looper->fOwner = thread;
 		looper->fCachedStack = (addr_t)&err & ~(B_PAGE_SIZE - 1);
 		looper->fOwnerCount = 1;
+		tLooperLockGuard.armed = true;
 	}
 
 	PRINT(("BLooper::_LockComplete() done: %lx\n", err));
