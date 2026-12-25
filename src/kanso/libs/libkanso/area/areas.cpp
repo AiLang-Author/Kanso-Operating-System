@@ -56,8 +56,10 @@ struct State {
 State&
 state()
 {
-	static State s;
-	return s;
+	// Never destroyed: libbe's destructor still uses it, and can run after
+	// this library's static destructors. The kernel frees it at exit.
+	static State* s = new State;
+	return *s;
 }
 
 status_t

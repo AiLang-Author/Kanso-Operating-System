@@ -188,8 +188,10 @@ struct Semaphore {
 kanso::IdTable<Semaphore>&
 Sems()
 {
-	static kanso::IdTable<Semaphore> table;
-	return table;
+	// Never destroyed: libbe's destructor still uses it, and can run after
+	// this library's static destructors. The kernel frees it at exit.
+	static kanso::IdTable<Semaphore>* table = new kanso::IdTable<Semaphore>;
+	return *table;
 }
 
 struct SemPin {

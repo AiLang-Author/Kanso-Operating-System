@@ -225,8 +225,10 @@ struct Registry {
 Registry&
 Reg()
 {
-	static Registry registry;
-	return registry;
+	// Never destroyed: libbe's destructor still uses it, and can run after
+	// this library's static destructors. The kernel frees it at exit.
+	static Registry* registry = new Registry;
+	return *registry;
 }
 
 int
@@ -1094,8 +1096,10 @@ struct ConnCache {
 ConnCache&
 Cache()
 {
-	static ConnCache cache;
-	return cache;
+	// Never destroyed: libbe's destructor still uses it, and can run after
+	// this library's static destructors. The kernel frees it at exit.
+	static ConnCache* cache = new ConnCache;
+	return *cache;
 }
 
 void
