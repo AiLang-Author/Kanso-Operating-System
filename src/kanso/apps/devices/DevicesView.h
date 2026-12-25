@@ -53,6 +53,7 @@ public:
 
 private:
 			void				_ClearDevices();
+			void				_DeleteDevices();
 			void				_FillOutline();
 			Device*				_MakeSynthetic(const char* name, BusType bus,
 									Category category);

@@ -20,6 +20,7 @@ class BMessageQueue;
 namespace BPrivate {
 	class BDirectMessageTarget;
 	class BLooperList;
+	struct LooperLockGuard;
 }
 
 // Port (Message Queue) Capacity
@@ -113,6 +114,7 @@ private:
 	friend class BView;
 	friend class BHandler;
 	friend class ::BPrivate::BLooperList;
+	friend struct ::BPrivate::LooperLockGuard;
 	friend port_id _get_looper_port_(const BLooper* );
 
 	virtual	void			_ReservedLooper1();

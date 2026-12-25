@@ -327,6 +327,42 @@ TEST(L3_Sem, InterruptFlag)
 	delete_sem(sem);
 }
 
+TEST(L3_Sem, TimedAcquireUnitRelease)
+{
+	// BLooper::Lock takes its sem with a timeout (the FIFO path) and Unlock
+	// gives it back with plain release_sem (the lock-free path). A FIFO
+	// waiter that links after another acquire cleared FIFO mode must still
+	// be woken by that lock-free release.
+	Alarm alarm(20);
+	constexpr int kThreads = 8;
+	constexpr int kIters = 20000;
+	sem_id sem = create_sem(1, "timed-unit");
+	ASSERT_GT(sem, 0);
+	std::atomic<int> inside{0};
+	std::atomic<bool> overlap{false};
+	std::vector<std::thread> threads;
+	threads.reserve(kThreads);
+	for (int t = 0; t < kThreads; t++) {
+		threads.emplace_back([sem, &inside, &overlap] {
+			for (int i = 0; i < kIters; i++) {
+				ASSERT_EQ(acquire_sem_etc(sem, 1, B_RELATIVE_TIMEOUT,
+					B_INFINITE_TIMEOUT), B_OK);
+				if (inside.fetch_add(1) != 0)
+					overlap.store(true);
+				inside.fetch_sub(1);
+				ASSERT_EQ(release_sem(sem), B_OK);
+			}
+		});
+	}
+	for (auto& thread : threads)
+		thread.join();
+	EXPECT_FALSE(overlap.load());
+	int32 count = 0;
+	ASSERT_EQ(get_sem_count(sem, &count), B_OK);
+	EXPECT_EQ(count, 1);
+	delete_sem(sem);
+}
+
 TEST(L3_Sem, Stress32x10k)
 {
 	// Hang fence. A deadlock trips SIGALRM. The run itself has to finish

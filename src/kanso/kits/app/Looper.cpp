@@ -16,6 +16,7 @@
 #include <Looper.h>
 
 #include <new>
+#include <vector>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +50,50 @@
 using BPrivate::gDefaultTokens;
 using BPrivate::gLooperList;
 using BPrivate::BLooperList;
+
+namespace BPrivate {
+
+// kill_thread ends a thread at its next cancellation point, which is
+// often inside Window()->Lock() ... Sync(). A looper locked by a thread
+// that is gone stays locked, and the next Lock() (~BApplication quitting
+// its windows) waits forever. Each thread keeps the loopers it holds
+// locked; as it exits, cancelled or not, it gives back the ones still in
+// the list. A thread that exits holding nothing never touches gLooperList,
+// which exit() may already be tearing down.
+struct LooperLockGuard {
+	std::vector<BLooper*> held;
+
+	~LooperLockGuard()
+	{
+		if (held.empty())
+			return;
+		thread_id self = find_thread(NULL);
+		std::vector<BLooper*> left;
+		left.swap(held);
+		for (BLooper* looper : left) {
+			AutoLocker<BLooperList> listLock(gLooperList);
+			if (gLooperList.IsLooperValid(looper) && looper->fOwner == self)
+				looper->UnlockFully();
+		}
+	}
+
+	void Forget(BLooper* looper)
+	{
+		for (size_t i = 0; i < held.size(); i++) {
+			if (held[i] == looper) {
+				held[i] = held.back();
+				held.pop_back();
+				return;
+			}
+		}
+	}
+};
+
+thread_local LooperLockGuard tLooperLockGuard;
+
+}	// namespace BPrivate
+
+using BPrivate::tLooperLockGuard;
 
 port_id _get_looper_port_(const BLooper* looper);
 
@@ -147,6 +192,9 @@ BLooper::~BLooper()
 
 	// Clean up our filters
 	SetCommonFilterList(NULL);
+
+	// Deleted while locked by this thread: nothing to give back at exit.
+	tLooperLockGuard.Forget(this);
 
 	AutoLocker<BLooperList> ListLock(gLooperList);
 	RemoveHandler(this);
@@ -598,6 +646,7 @@ PRINT(("BLooper::Unlock()\n"));
 PRINT(("  fOwnerCount now: %ld\n", fOwnerCount));
 	//	Check to see if the owner still wants a lock
 	if (fOwnerCount == 0) {
+		tLooperLockGuard.Forget(this);
 		//	Set fOwner to invalid thread_id (< 0)
 		fOwner = -1;
 		fCachedStack = 0;
@@ -987,6 +1036,7 @@ BLooper::_LockComplete(BLooper* looper, int32 oldCount, thread_id thread,
 		looper->fOwner = thread;
 		looper->fCachedStack = (addr_t)&err & ~(B_PAGE_SIZE - 1);
 		looper->fOwnerCount = 1;
+		tLooperLockGuard.held.push_back(looper);
 	}
 
 	PRINT(("BLooper::_LockComplete() done: %lx\n", err));
@@ -1452,6 +1502,7 @@ BLooper::UnlockFully()
 {
 	AssertLocked();
 
+	tLooperLockGuard.Forget(this);
 	// Clear the owner count
 	fOwnerCount = 0;
 	// Nobody owns the lock now

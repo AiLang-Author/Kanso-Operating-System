@@ -120,7 +120,10 @@ DevicesView::DevicesView(OrderByType orderBy)
 
 DevicesView::~DevicesView()
 {
-	_ClearDevices();
+	// The window has already torn down its views here; fDevicesOutline
+	// may be gone. The outline does not own its items, so only the
+	// devices are deleted, as upstream DeleteDevices() does.
+	_DeleteDevices();
 }
 
 
@@ -239,6 +242,13 @@ DevicesView::_ClearDevices()
 		while (BListItem* item = fDevicesOutline->FullListItemAt(0))
 			fDevicesOutline->RemoveItem(item);
 	}
+	_DeleteDevices();
+}
+
+
+void
+DevicesView::_DeleteDevices()
+{
 	for (Device* device : fSynthetic)
 		delete device;
 	fSynthetic.clear();

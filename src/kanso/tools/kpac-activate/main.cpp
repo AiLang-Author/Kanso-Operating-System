@@ -34,6 +34,7 @@
 #include <unistd.h>
 
 static const char kSockName[] = "kanso/kpac";
+static const char kLogDir[] = "/var/log/kanso";
 static const char kLogPath[] = "/var/log/kanso/kpac.log";
 
 static void
@@ -170,6 +171,9 @@ conninfo(char *dst, size_t n)
 static void
 append_log(const char *line)
 {
+	/* The image ships no /var/log/kanso; the first log line makes it. */
+	if (mkdir(kLogDir, 0750) != 0 && errno != EEXIST)
+		return;
 	int fd = open(kLogPath, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0640);
 	if (fd < 0)
 		return;
