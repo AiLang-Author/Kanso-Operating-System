@@ -484,6 +484,11 @@ function(kanso_package_program target)
 	if(NOT DEFINED ARG_VERSION OR ARG_VERSION STREQUAL "")
 		set(ARG_VERSION "1.0.0")
 	endif()
+	# A release raises every package's version, or installed systems would
+	# not take the new build: -DKANSO_PACKAGE_REVISION=1 makes 1.0.0 1.0.0.1.
+	if(NOT "${KANSO_PACKAGE_REVISION}" STREQUAL "")
+		string(APPEND ARG_VERSION ".${KANSO_PACKAGE_REVISION}")
+	endif()
 	if(NOT DEFINED ARG_SUMMARY OR ARG_SUMMARY STREQUAL "")
 		set(ARG_SUMMARY "${menu}")
 	endif()
