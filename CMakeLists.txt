@@ -29,9 +29,17 @@ include(${CMAKE_SOURCE_DIR}/cmake/KansoApps.cmake)
 include(${CMAKE_SOURCE_DIR}/cmake/KansoPackage.cmake)
 option(KANSO_BUILD_KITS "Build Kanso kits, servers, and apps" ON)
 option(KANSO_LINK_PROGRAMS "Link app and server executables" ON)
-# Native apps under Kanso-Ports. Off for the image build: those programs
+# Native apps in the Kanso App Store. Off for the image build: those programs
 # are store packages, and a failing port must not stop the system image.
-option(KANSO_BUILD_PORTS "Build native Kanso-Ports applications" OFF)
+option(KANSO_BUILD_PORTS "Build native Kanso App Store applications" OFF)
+# The App Store checkout: programs the image takes from it, and appstore/,
+# the package tools. The environment variable is what the scripts read.
+if(DEFINED ENV{KANSO_APP_STORE_DIR})
+    set(_kanso_app_store "$ENV{KANSO_APP_STORE_DIR}")
+else()
+    set(_kanso_app_store "$ENV{HOME}/Kanso-App-Store")
+endif()
+set(KANSO_APP_STORE_DIR "${_kanso_app_store}" CACHE PATH "Kanso App Store checkout")
 option(KANSO_BUILD_RC_ONLY "Build only kanso-rc and the kits it links" OFF)
 if(KANSO_BUILD_RC_ONLY)
     # Host tool. The cross build consumes the installed binary via -DKANSO_RC
@@ -127,7 +135,7 @@ if(KANSO_BUILD_KITS)
     # G17 tier-1 apps and preference panels. Each directory calls
     # kanso_port_program().
     set(KANSO_TIER1_APPS
-        aboutsystem activitymonitor assistant assistant-workspace autoraise beohms charactermap clock deskcalc
+        aboutsystem activitymonitor autoraise beohms charactermap clock deskcalc
         diskprobe diskusage drivesetup expander fontdemo gradients installer kanso2048 icon-o-matic
         launchbox magnify mandelbrot networkstatus overlayimage pairs people
         powerstatus processcontroller pulse resedit screenshot screenrecorder serialconnect
@@ -152,43 +160,50 @@ if(KANSO_BUILD_KITS)
     # no /users grant.
     add_subdirectory(src/kanso/apps/depot)
 
-    # Mail Hound lives in Kanso-Ports. Its Deskbar launcher builds here when
-    # that checkout is present; kanso-stage.sh adds the engine.
-    set(KANSO_PORTS_DIR "$ENV{HOME}/Kanso-Ports" CACHE PATH "Kanso-Ports checkout")
-    if(EXISTS "${KANSO_PORTS_DIR}/src/kanso/apps/mailhound/CMakeLists.txt")
-        add_subdirectory("${KANSO_PORTS_DIR}/src/kanso/apps/mailhound"
-            "${CMAKE_BINARY_DIR}/ports/mailhound")
-    endif()
+    # The image builds three programs from the App Store checkout: Mail
+    # Hound's launcher (kanso-stage.sh adds the engine), the Assistant and
+    # its workspace. A missing folder is an error, so an image never ships
+    # without them by accident.
+    foreach(_kanso_store_app
+            Internet-Networking/mailhound
+            Productivity-Office/assistant
+            Productivity-Office/assistant-workspace)
+        if(NOT EXISTS "${KANSO_APP_STORE_DIR}/${_kanso_store_app}/CMakeLists.txt")
+            message(FATAL_ERROR
+                "${KANSO_APP_STORE_DIR}/${_kanso_store_app} is missing. "
+                "Set KANSO_APP_STORE_DIR to a Kanso App Store checkout.")
+        endif()
+        get_filename_component(_kanso_store_name "${_kanso_store_app}" NAME)
+        add_subdirectory("${KANSO_APP_STORE_DIR}/${_kanso_store_app}"
+            "${CMAKE_BINARY_DIR}/ports/${_kanso_store_name}")
+    endforeach()
     # Vision is a store package, not part of the image. Add it on its own:
     # KANSO_BUILD_PORTS configures every sibling, and one of those can fail
     # before Vision is reached.
-    if(EXISTS "${KANSO_PORTS_DIR}/src/kanso/apps/vision/CMakeLists.txt")
+    if(EXISTS "${KANSO_APP_STORE_DIR}/Internet-Networking/vision/CMakeLists.txt")
         set(KANSO_PORTS_EXCLUDE_FROM_ALL TRUE)
         set_property(GLOBAL APPEND PROPERTY KANSO_PACKAGE_NET_YES Vision)
-        add_subdirectory("${KANSO_PORTS_DIR}/src/kanso/apps/vision"
+        add_subdirectory("${KANSO_APP_STORE_DIR}/Internet-Networking/vision"
             "${CMAKE_BINARY_DIR}/ports/vision")
         unset(KANSO_PORTS_EXCLUDE_FROM_ALL)
     endif()
     # Store packages only. Targets stay off the default all target so an
     # image build that turns this on does not copy them into /usr/bin.
-    # Mail Hound is added above and stays NO_PACKAGE.
-    if(KANSO_BUILD_PORTS AND EXISTS "${KANSO_PORTS_DIR}/src/kanso/apps")
+    # The programs added above are skipped. shared/ holds libraries that
+    # are configured on their own.
+    if(KANSO_BUILD_PORTS)
         set(KANSO_PORTS_EXCLUDE_FROM_ALL TRUE)
         set_property(GLOBAL PROPERTY KANSO_PACKAGE_NET_YES
             AliveJournal BeFAR BeNetTris BeShare BDirectConnect CDPlayer
             friss FtpPositive GoingDown HaikuWebSearch Lingua NetPulse
             RCClient RCServer Vision VNCViewer VWGet Weather)
-        file(GLOB _kanso_port_dirs LIST_DIRECTORIES true
-            "${KANSO_PORTS_DIR}/src/kanso/apps/*")
-        foreach(_kanso_port_dir IN LISTS _kanso_port_dirs)
-            if(NOT EXISTS "${_kanso_port_dir}/CMakeLists.txt")
-                continue()
-            endif()
+        file(GLOB _kanso_port_files
+            "${KANSO_APP_STORE_DIR}/*/*/CMakeLists.txt")
+        list(FILTER _kanso_port_files EXCLUDE REGEX
+            "/(shared/[^/]+|mailhound|assistant|assistant-workspace|vision)/CMakeLists.txt$")
+        foreach(_kanso_port_file IN LISTS _kanso_port_files)
+            get_filename_component(_kanso_port_dir "${_kanso_port_file}" DIRECTORY)
             get_filename_component(_kanso_port_name "${_kanso_port_dir}" NAME)
-            if(_kanso_port_name STREQUAL "mailhound"
-                OR _kanso_port_name STREQUAL "vision")
-                continue()
-            endif()
             add_subdirectory("${_kanso_port_dir}"
                 "${CMAKE_BINARY_DIR}/ports/${_kanso_port_name}")
         endforeach()

@@ -342,7 +342,7 @@ function(kanso_package_build)
 		${rsrc_cmd}
 		# After the stage exists. Reads DT_NEEDED and appends provides.
 		# A missing base-provides fails this command, not configure.
-		COMMAND /bin/sh "${CMAKE_SOURCE_DIR}/scripts/kpac-deps.sh"
+		COMMAND /bin/sh "${KANSO_APP_STORE_DIR}/appstore/kpac-deps.sh"
 			--stage "${stage}"
 			--append "${meta_build}"
 		COMMAND "${kpac_bin}" create

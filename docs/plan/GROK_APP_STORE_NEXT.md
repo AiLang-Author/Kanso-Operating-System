@@ -82,7 +82,7 @@ commits pushed to main. The full design is `GROK_APP_STORE.md` and
 > **Do not sign them.** Stop and tell the owner the exact
 > `kpac sign` command and file paths. Only the owner has the signing key
 > and its passphrase, and nobody else asks for them. After the owner
-> signs, run `scripts/kpac-publish.sh` as the owner directs. Then, in
+> signs, run `appstore/kpac-publish.sh` as the owner directs. Then, in
 > QEMU, do install, open, update (publish a version bump), remove, and
 > try installing an unsigned copy, which must be refused (status 11).
 > Put the results in the commit message.

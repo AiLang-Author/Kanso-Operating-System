@@ -131,7 +131,7 @@ Solving with libsolv against the catalog is a later PR.
 
 ## Publishing (the user's machine, not the image)
 
-`scripts/kpac-publish.sh <kpac>... --host <ssh target> --category <name>`:
+`appstore/kpac-publish.sh <kpac>... --host <ssh target> --category <name>`:
 
 1. `kpac sign --key ~/kanso-keys/kanso-packages-2026.key` on each file.
    The key is a passphrase-protected PKCS#8 PEM, read through libcrypto.

@@ -58,7 +58,7 @@ Never commit changes inside them. Read from them, write to `src/kanso/`.
 - One compiler version: GCC 13 for 2027. Buildroot's GCC 13.2
   (`~/kanso-br/host/bin/x86_64-buildroot-linux-gnu-*`, the same compiler the
   SDK and kanso-gcc ship) builds the image and every package. Never ship a
-  second libstdc++ or libgcc_s. `scripts/kpac-sign.sh` refuses to sign an
+  second libstdc++ or libgcc_s. `appstore/kpac-sign.sh` in the Kanso App Store repository refuses to sign an
   ELF from clang or any other GCC major version. Changing the version means
   rebuilding the image, the SDK and every package together
 - Native ELF, standard dynamic linker

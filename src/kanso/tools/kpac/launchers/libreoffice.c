@@ -3,7 +3,7 @@
  *
  * The package carries its own Qt 6.10.3 under /usr/lib/kanso/libreoffice/qt6
  * and the libraries it links under program/ and extra/; every RUNPATH in it
- * is $ORIGIN-relative (scripts/kpac-self-contained.py). This launcher points
+ * is $ORIGIN-relative (appstore/kpac-self-contained.py). This launcher points
  * Qt at the package's own plug-ins, preloads the package's BGLView stub,
  * selects the Haiku platform plug-in and LibreOffice's Qt 6 VCL plug-in, and
  * runs soffice.bin with the caller's arguments. It names no path outside the

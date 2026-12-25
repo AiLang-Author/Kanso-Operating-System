@@ -38,7 +38,7 @@ owner says so.
 
 ## F. The NEEDED check also checks symbol versions
 
-`scripts/kpac-needed-check.sh` reported LibreOffice as resolved. It checks
+`appstore/kpac-needed-check.sh` reported LibreOffice as resolved. It checks
 that each `NEEDED` soname is found, not that the library found defines
 the versions the ELF asks for. Add that:
 
@@ -116,16 +116,16 @@ second time, with a "Keep Disabled / Enable" box.
 
 ## Checks
 
-1. `scripts/kpac-needed-check.sh` with F passes on the round-2 archives,
+1. `appstore/kpac-needed-check.sh` with F passes on the round-2 archives,
    and its failure list for the 176-package set is in the report.
-2. `scripts/kpac-deps-check.sh` exits 0 on the full set.
+2. `appstore/kpac-deps-check.sh` exits 0 on the full set.
 3. The four kpac test programs and the kanso_x11 tests pass.
 4. Add a section "Repack fixes, round 2" to `docs/plan/REPACKAGE_REPORT.md`.
    It names each archive to sign, with its sha256.
 
 ## Do not
 
-- Sign or publish anything, run `scripts/kpac-publish.sh`, or touch
+- Sign or publish anything, run `appstore/kpac-publish.sh`, or touch
   channel 2026.4.
 - Add `ld.so.conf` entries or `LD_LIBRARY_PATH`, or widen `program_path_ok`.
 - Build or upload an image.

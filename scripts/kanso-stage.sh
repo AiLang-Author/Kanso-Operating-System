@@ -137,7 +137,7 @@ if [ -d "$DEST/usr/lib/iceweasel" ] && [ -f "$DATA_IW/distribution/policies.json
 	install -m 0644 "$DATA_IW/distribution/policies.json" \
 		"$DEST/usr/lib/iceweasel/distribution/policies.json"
 fi
-# Mail Hound (Kanso-Ports src/kanso/apps/mailhound): the Thunderbird engine,
+# Mail Hound (App Store, Internet-Networking/mailhound): the Thunderbird engine,
 # built outside cmake into MAILHOUND_DIST, jailed as Iceweasel is. The
 # Deskbar program is the launcher /usr/bin/Mailhound. It uses the same
 # system libraries as Iceweasel, staged below.
@@ -232,9 +232,14 @@ if [ -d "$ROOT/src/kanso/data/boot" ]; then
 fi
 
 # Assistant poses, and the model-socket config the desk app reads.
-if [ -d "$ROOT/src/kanso/data/assistant" ]; then
-	find "$ROOT/src/kanso/data/assistant" -type f -print | while read -r f; do
-		rel=${f#"$ROOT/src/kanso/data/assistant/"}
+ASSISTANT_DATA=${KANSO_APP_STORE_DIR:-$HOME/Kanso-App-Store}/Productivity-Office/assistant/data
+if [ ! -d "$ASSISTANT_DATA" ]; then
+	echo "kanso-stage: $ASSISTANT_DATA is missing. Set KANSO_APP_STORE_DIR." >&2
+	exit 1
+fi
+if [ -d "$ASSISTANT_DATA" ]; then
+	find "$ASSISTANT_DATA" -type f -print | while read -r f; do
+		rel=${f#"$ASSISTANT_DATA/"}
 		install -D -m 0644 "$f" "$DEST/usr/share/kanso/assistant/$rel"
 	done
 fi

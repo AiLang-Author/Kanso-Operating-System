@@ -43,7 +43,7 @@ later 6.x `qt6-base`. The `so:libQt6Core.so.6` provides stay as the
 report has them.
 
 The repack set from that report (`~/kanso-kpac-out/repack-2026.4/`) is
-gone from disk. Rebuild it with `scripts/kpac-pack-lib.py`. Disk is near
+gone from disk. Rebuild it with `appstore/kpac-pack-lib.py`. Disk is near
 full: check `df -h ~` first and delete your own scratch when done.
 
 ## Apps that use Qt private API
@@ -95,7 +95,7 @@ objdump -T <binary-or-lib> | grep -c Qt_6_PRIVATE_API
    the base system ship.** That covers `LD_PRELOAD`, `QT_PLUGIN_PATH` and
    the exec target.
 4. **Add a check** that fails a package on rules 1-3: either extend
-   `scripts/kpac-needed-check.sh` or add a sibling script it calls. Run
+   `appstore/kpac-needed-check.sh` or add a sibling script it calls. Run
    it on the whole set and on the published Telegram 7.1.3
    (`~/kanso-kpac-out/telegram-desktop-7.1.3-x86_64.kpac`), which must
    fail rule 1 and rule 3. 7.1.3.1 must pass.
@@ -133,7 +133,7 @@ layout, so every name comes back garbled. That broke the audio policy
 
 ## Do not
 
-- Sign, publish, or run `scripts/kpac-publish.sh` on this set. Packages
+- Sign, publish, or run `appstore/kpac-publish.sh` on this set. Packages
   go to 2026.4 only after the owner reads the report.
 - Touch the signing key, or put any API login or OAuth file in a package.
 - Edit `src/haiku-upstream`, `src/linux-upstream`,

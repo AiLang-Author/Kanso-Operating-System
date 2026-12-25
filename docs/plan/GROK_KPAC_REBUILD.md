@@ -43,7 +43,7 @@ but every kpac-installed app was broken.
 - Do not change any package version numbers. The content is the same;
   only the RUNPATH in the launcher binary changes.
 - Do not modify `kanso-stage.sh`, `post-build.sh`, or the defconfig.
-- Do not run `scripts/kpac-publish.sh`.
+- Do not run `appstore/kpac-publish.sh`.
 
 ## Commit style
 

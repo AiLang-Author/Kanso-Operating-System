@@ -20,9 +20,9 @@ A library is public only when its path is public. Anything under `usr/lib/kanso`
 
 ## Producers
 
-All of these call `scripts/kpac-deps.sh`. The logic is not copied.
+All of these call `appstore/kpac-deps.sh`. The logic is not copied.
 
-- `scripts/kpac-port.sh` (`--private-dir usr/lib`)
+- `appstore/kpac-port.sh` (`--private-dir usr/lib`)
 - `cmake/KansoPackage.cmake`, inside `kanso_package_build`. `kanso_package_program` uses that function. App modules land in `usr/lib/kanso/apps`, which is private.
 - Kanso-Ports `media-sound/ardour/pack-kpac.sh`
 - Kanso-Ports `app-office/libreoffice/kanso/pack-kpac.sh`

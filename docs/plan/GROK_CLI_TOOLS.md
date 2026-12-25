@@ -54,7 +54,7 @@ Uninstall it: the link and its rows are gone.
 
 ### The pipeline (do this first)
 
-`scripts/kpac-port.sh <category/port>`:
+`appstore/kpac-port.sh <category/port>`:
 - builds the port from `~/Kanso-Ports` with Buildroot's toolchain;
 - installs it into a staging prefix;
 - copies in every shared library it needs that is not in `kanso_base`
@@ -106,7 +106,7 @@ Prove the pipeline with these six, which have no dependencies:
 **Stop at each batch and tell the owner.** Only the owner signs. Never
 touch `~/kanso-keys`, and never ask for the passphrase. Give the exact
 `kpac sign` command for the batch. After the owner signs:
-- run `scripts/kpac-publish.sh` as the owner directs;
+- run `appstore/kpac-publish.sh` as the owner directs;
 - check that the App Store lists them;
 - install one, run it, update it and remove it in QEMU.
 

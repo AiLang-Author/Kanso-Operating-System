@@ -4,8 +4,8 @@ Parts 3, 4, and the Part 5 size table. The packages are unsigned, under
 `/home/bob/kanso-kpac-out/repack-2026.4/`. Nothing was signed, published,
 or installed on the dev VM. The dev VM checks wait on signatures.
 
-`scripts/kpac-pack-lib.py` built 34 library packages.
-`scripts/kpac-deps-check.sh` on that directory and
+`appstore/kpac-pack-lib.py` built 34 library packages.
+`appstore/kpac-deps-check.sh` on that directory and
 `base-provides-2026.4.txt` exited 0: no unprovided require, and no `so:`
 name provided by two library packages.
 
@@ -315,7 +315,7 @@ Nothing else failed.
 the `-1` for the seven revisions, exits 0. Nothing required is
 missing. No SONAME is provided by two library packages.
 
-`scripts/kpac-needed-check.sh` on that same set read 904 ELFs. Every
+`appstore/kpac-needed-check.sh` on that same set read 904 ELFs. Every
 NEEDED in the seven revisions resolves through that object's RUNPATH
 to the same archive, a library package it requires, or
 `base-provides`. 125 other packages do not: the thin `/usr/bin/<App>`
@@ -376,7 +376,7 @@ to `gcc14-runtime` later.
 
 ### F. The NEEDED check reads symbol versions
 
-`scripts/kpac-needed-check.sh` still resolves each `DT_NEEDED` soname.
+`appstore/kpac-needed-check.sh` still resolves each `DT_NEEDED` soname.
 It then reads that file's version definitions. A missing version is a
 failure, printed as `<package> <elf>: <lib> lacks <version>`. Exit 1 if
 any soname is unresolved or any version is missing. On success it

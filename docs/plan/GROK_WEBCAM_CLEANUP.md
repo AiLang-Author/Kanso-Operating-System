@@ -177,7 +177,7 @@ is monotonic). The Camera node stamps buffers in performance time.
 - `GROK_WEBCAM.md`: replace "What is missing today (checked on the PC,
   2026-12-16)" with three lines on what is live, pointing at the
   findings note.
-- `scripts/kpac-publish.sh` (skip an already-signed archive) is not
+- `appstore/kpac-publish.sh` (skip an already-signed archive) is not
   webcam work. Leave it alone in this brief. When commits are asked for,
   it is its own commit.
 
