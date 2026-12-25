@@ -523,6 +523,10 @@ Function.VFS_Schema_SeedData {
         // /usr/bin/Mailhound launcher.
         r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('mailhound', 'Mail Hound', '/usr/lib/mailhound/mailhound', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
         IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        // CodyCam is a native app with no jail. packages.name is the
+        // principal of the camera grant that was already seeded.
+        r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('CodyCam', 'CodyCam', '/usr/bin/CodyCam', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
         VFS_Schema_CreateSandbox(conn, "mailhound", "mailhound")
         // The hostile test program (JAIL-001). Same row shape as
         // iceweasel, so it is launched exactly as the browser is.
@@ -866,12 +870,10 @@ Function.VFS_Schema_SeedCapabilities {
         Cap_Grant(conn, "iceweasel", "path_prefix", "/sandboxes/iceweasel/private/", "read")
         Cap_Grant(conn, "iceweasel", "path_prefix", "/sandboxes/iceweasel/private/", "write")
         Cap_Grant(conn, "iceweasel", "path_prefix", "/usr/lib/iceweasel/", "execute")
-        // Separate from the microphone. kanso-camera does not call Cap_Check:
-        // the export lives in the VFS process. The daemon allows the
-        // iceweasel executable. This row is the same decision for a new database.
+        // Separate from the microphone. kanso-camera asks with CAPCHECK.
+        // FileTree names the principal from the catalog row of the executable.
         Cap_Grant(conn, "iceweasel", "device", "camera", "capture")
-        // Same decision as the CodyCam path in Identity.cpp. kanso-camera
-        // does not call Cap_Check yet. This row is for a new database.
+        // CodyCam has no sandbox, so the principal is packages.name.
         Cap_Grant(conn, "CodyCam", "device", "camera", "capture")
         Cap_Grant(conn, "mailhound", "path_prefix", "/users/admin/Downloads/", "read")
         Cap_Grant(conn, "mailhound", "path_prefix", "/users/admin/Downloads/", "write")

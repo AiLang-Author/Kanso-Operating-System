@@ -72,6 +72,10 @@ struct Feed;
 // feed_mode is the size the driver accepted. Null on failure.
 Feed* feed_start(const std::string& node, const CameraMode& want,
 	const char** why);
+// A still picture, no device. The capture thread publishes black
+// I420 frame and waits. Used when KANSO_CAMERA_FIXTURE is set and the
+// device id is "fixture", so a grant can be tested without a webcam.
+Feed* feed_fixture(const CameraMode& mode);
 const CameraMode* feed_mode(const Feed* feed);
 void feed_add_ring(Feed* feed, Ring* ring);
 void feed_remove_ring(Feed* feed, Ring* ring);

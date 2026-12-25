@@ -48,6 +48,9 @@
 // the blob and stores that size. It does not trust a size from the client.
 // A directory listing stops at 4096 children.
 //
+// CAPCHECK <kind> <object> <verb> is FileTreeCap.ailang: a system service
+// asks whether the process behind a pidfd holds a device grant.
+//
 // Who may ask is FtGate_Who (FileTreeGate.ailang), the gate the kernel
 // view uses too: uid 0 or the signed-in account, in this process's mount
 // namespace. A jailed process is uid 0 too, so another mount namespace is
@@ -68,6 +71,7 @@ Import.OS.FileTree
 Import.OS.FileTreeEdit
 Import.FileTreeNotice
 Import.FileTreeGate
+Import.FileTreeCap
 
 Function.FtSrv_Utoa {
     Input: n: Integer
@@ -176,37 +180,6 @@ Function.FtSrv_ReadExact {
             off = Add(off, got)
         }
         ReturnValue(1)
-    }
-}
-
-Function.FtSrv_ReadLine {
-    Input: fd: Integer
-    Output: Address
-    Body: {
-        buf = Allocate(4096)
-        MemorySet(buf, 0, 4096)
-        i = 0
-        WhileLoop LessThan(i, 4095) {
-            one = Allocate(1)
-            n = SystemCall(RkSys.SYS_READ, fd, one, 1)
-            IfCondition LessEqual(n, 0) ThenBlock: {
-                Deallocate(one, 1)
-                Deallocate(buf, 4096)
-                ReturnValue(0)
-            }
-            b = RDMEM_8(one, 0)
-            Deallocate(one, 1)
-            IfCondition EqualTo(b, 10) ThenBlock: {
-                WRMEM_8(buf, i, 0)
-                ReturnValue(buf)
-            }
-            IfCondition NotEqual(b, 13) ThenBlock: {
-                WRMEM_8(buf, i, b)
-                i = Add(i, 1)
-            }
-        }
-        Deallocate(buf, 4096)
-        ReturnValue(0)
     }
 }
 
@@ -2066,16 +2039,29 @@ Function.FtSrv_Accept {
             SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
             ReturnValue(0)
         }
-        line = FtSrv_ReadLine(client)
+        // recvmsg keeps descriptors sent with the line (CAPCHECK's
+        // pidfds). Every other verb ignores them; they close below.
+        fds = Allocate(FtCap.FDS_LEN)
+        line = FtCap_ReadLine(client, fds)
         IfCondition EqualTo(line, 0) ThenBlock: {
+            FtCap_CloseFds(fds)
+            Deallocate(fds, FtCap.FDS_LEN)
             FtSrv_Write(client, "ERR\n")
             SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
             ReturnValue(0)
         }
         pb = FtProbe_Begin()
         pslot = FtProbe_VerbSlot(line)
-        FtSrv_Dispatch(client, conn, line)
+        cap = FtCap_Is(line)
+        IfCondition EqualTo(cap, 1) ThenBlock: {
+            FtCap_Do(client, conn, line, fds, session_uid)
+        }
+        IfCondition EqualTo(cap, 0) ThenBlock: {
+            FtSrv_Dispatch(client, conn, line)
+        }
         FtProbe_End(pslot, pb)
+        FtCap_CloseFds(fds)
+        Deallocate(fds, FtCap.FDS_LEN)
         Deallocate(line, 4096)
         SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
         ReturnValue(1)

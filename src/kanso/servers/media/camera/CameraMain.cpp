@@ -1,15 +1,19 @@
-// kanso-camera is the only process that opens /dev/video*.
+// kanso-camera is the camera's door for jailed apps and for every client
+// that needs the grant, the indicator and revoke. It runs in the session
+// scope as the signed-in account, who owns /dev/video* while on the glass.
 // Socket \0kanso/system/service/media_camera, one text line per datagram:
 //   LIST
-//   OPEN <id> <width> <height> <fps>
+//   OPEN <id> <width> <height> <fps>   [a forwarded consumer pidfd]
 //   CLOSE [<id>]
 //   REVOKE
 // LIST ends with END. OPEN replies "OK <w> <h> <fps> <slots>" and passes
 // the memfd and the eventfd. A refusal is "ERR <reason>" and no fds.
 // \0kanso/system/service/media_camera_status answers WATCH with the open
 // streams and no frames.
-// Cap_Check is in-process AILANG inside VFS. This program does not open
-// Postgres. identify_peer allows iceweasel, CodyCam, and kanso-camera-test.
+// OPEN and REVOKE ask FileTree with CAPCHECK (Identity.h). A service that
+// opens for another process (media_server for a native app) sends that
+// process's pidfd with OPEN; FileTree accepts it only from a system
+// service. This program does not open Postgres and keeps no program table.
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -23,6 +27,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/inotify.h>
 #include <sys/socket.h>
@@ -56,6 +61,8 @@ struct Stream {
 struct Client {
 	int fd = -1;
 	int pidfd = -1;
+	// A pidfd the peer sent with a request: the consumer it opens for.
+	int consumer_pidfd = -1;
 	kanso::camera::PeerIdentity id;
 	bool statusOnly = false;
 	std::vector<std::string> holds;
@@ -145,6 +152,8 @@ drop_client(Server* server, int index)
 		close(client.fd);
 	if (client.pidfd >= 0)
 		close(client.pidfd);
+	if (client.consumer_pidfd >= 0)
+		close(client.consumer_pidfd);
 	server->clients.erase(server->clients.begin() + index);
 }
 
@@ -236,18 +245,32 @@ feed_for(Server* server, const std::string& id)
 void
 refuse_open(Client* client, const char* why)
 {
+	const std::string& who = client->id.principal.empty()
+		? client->id.exe : client->id.principal;
 	fprintf(stderr, "kanso-camera: refused OPEN for %s: %s\n",
-		client->id.principal.c_str(), why);
+		who.c_str(), why);
 	reply_err(client->fd, why);
 }
 
 void
 handle_open(Server* server, Client* client, const std::string& line)
 {
-	if (!client->id.open_allowed) {
-		refuse_open(client, "not granted");
+	// Asked on every OPEN: a grant can change between two requests.
+	const char* why = nullptr;
+	std::string principal;
+	if (!kanso::camera::capcheck(client->pidfd, client->consumer_pidfd,
+			&principal, &why)) {
+		if (!principal.empty())
+			client->id.principal = principal;
+		refuse_open(client, why != nullptr ? why : "not granted");
 		return;
 	}
+	if (!client->id.principal.empty() && client->id.principal != principal) {
+		refuse_open(client, "principal changed");
+		return;
+	}
+	client->id.principal = principal;
+	client->id.open_allowed = true;
 	char id[80];
 	unsigned width = 0;
 	unsigned height = 0;
@@ -260,10 +283,18 @@ handle_open(Server* server, Client* client, const std::string& line)
 		refuse_open(client, "busy");
 		return;
 	}
-	const kanso::camera::CameraDevice* device = find_device(server, id);
-	if (device == nullptr) {
-		refuse_open(client, "no camera");
-		return;
+	// No webcam in the guest. The env is not in the service seed, so a
+	// production camera never takes this path. The id is not a device node.
+	const char* fixture_env = getenv("KANSO_CAMERA_FIXTURE");
+	bool fixture = fixture_env != nullptr && fixture_env[0] != '\0'
+		&& strcmp(id, "fixture") == 0;
+	const kanso::camera::CameraDevice* device = nullptr;
+	if (!fixture) {
+		device = find_device(server, id);
+		if (device == nullptr) {
+			refuse_open(client, "no camera");
+			return;
+		}
 	}
 	int existing = find_stream(server, client->id.principal, id);
 	if (existing >= 0) {
@@ -283,22 +314,34 @@ handle_open(Server* server, Client* client, const std::string& line)
 	bool created = false;
 	kanso::camera::Feed* feed = feed_for(server, id);
 	if (feed == nullptr) {
-		const kanso::camera::CameraMode* want = kanso::camera::choose_mode(
-			*device, width, height, fps);
-		if (want == nullptr) {
-			refuse_open(client, "no camera");
-			return;
-		}
 		const char* why = nullptr;
-		feed = kanso::camera::feed_start(device->node, *want, &why);
-		if (feed == nullptr) {
-			refuse_open(client, why != nullptr ? why : "open failed");
-			return;
+		if (fixture) {
+			kanso::camera::CameraMode mode;
+			mode.width = width == 0 ? 320 : width;
+			mode.height = height == 0 ? 240 : height;
+			mode.fps = fps == 0 ? 30 : fps;
+			feed = kanso::camera::feed_fixture(mode);
+			if (feed == nullptr) {
+				refuse_open(client, "bad size");
+				return;
+			}
+		} else {
+			const kanso::camera::CameraMode* want = kanso::camera::choose_mode(
+				*device, width, height, fps);
+			if (want == nullptr) {
+				refuse_open(client, "no camera");
+				return;
+			}
+			feed = kanso::camera::feed_start(device->node, *want, &why);
+			if (feed == nullptr) {
+				refuse_open(client, why != nullptr ? why : "open failed");
+				return;
+			}
 		}
 		created = true;
 	}
 	const kanso::camera::CameraMode* actual = kanso::camera::feed_mode(feed);
-	const char* why = nullptr;
+	why = nullptr;
 	std::unique_ptr<kanso::camera::Ring> ring(new kanso::camera::Ring());
 	if (actual == nullptr || !kanso::camera::ring_create(ring.get(), *actual, &why)) {
 		if (created)
@@ -353,17 +396,16 @@ handle_close(Server* server, Client* client, const std::string& line)
 void
 handle_revoke(Server* server, Client* client)
 {
-	if (client->id.uid != 0) {
-		reply_err(client->fd, "not granted");
-		return;
-	}
+	// REVOKE means "re-check now". Media runs as the account, and the line
+	// names no app, so any session peer may send it.
 	std::vector<int> drop;
 	for (size_t i = 0; i < server->clients.size(); i++) {
 		Client& other = server->clients[i];
 		if (other.holds.empty())
 			continue;
 		const char* why = nullptr;
-		if (!kanso::camera::recheck_peer(other.pidfd, other.id, &why)) {
+		if (!kanso::camera::recheck_peer(other.pidfd, other.consumer_pidfd,
+				&why)) {
 			fprintf(stderr, "kanso-camera: revoke %s: %s\n",
 				other.id.principal.c_str(), why != nullptr ? why : "revoked");
 			drop.push_back(static_cast<int>(i));
@@ -398,20 +440,88 @@ handle_line(Server* server, Client* client, const std::string& line)
 		reply_err(client->fd, "bad request");
 }
 
+// The descriptors a request carried. The first is stored in *first. The
+// rest are closed. MSG_CTRUNC closes whatever arrived and returns -1.
+int
+collect_rights(struct msghdr* msg, int* first)
+{
+	*first = -1;
+	if ((msg->msg_flags & MSG_CTRUNC) != 0) {
+		for (struct cmsghdr* cm = CMSG_FIRSTHDR(msg); cm != nullptr;
+				cm = CMSG_NXTHDR(msg, cm)) {
+			if (cm->cmsg_level != SOL_SOCKET || cm->cmsg_type != SCM_RIGHTS)
+				continue;
+			size_t count = (cm->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+			for (size_t i = 0; i < count; i++) {
+				int fd = -1;
+				memcpy(&fd, CMSG_DATA(cm) + i * sizeof(int), sizeof(int));
+				if (fd >= 0)
+					close(fd);
+			}
+		}
+		return -1;
+	}
+	int count = 0;
+	for (struct cmsghdr* cm = CMSG_FIRSTHDR(msg); cm != nullptr;
+			cm = CMSG_NXTHDR(msg, cm)) {
+		if (cm->cmsg_level != SOL_SOCKET || cm->cmsg_type != SCM_RIGHTS)
+			continue;
+		size_t n = (cm->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+		for (size_t i = 0; i < n; i++) {
+			int fd = -1;
+			memcpy(&fd, CMSG_DATA(cm) + i * sizeof(int), sizeof(int));
+			if (fd < 0)
+				continue;
+			if (count == 0)
+				*first = fd;
+			else
+				close(fd);
+			count++;
+		}
+	}
+	return count;
+}
+
 bool
 handle_readable(Server* server, int index)
 {
 	Client& client = server->clients[static_cast<size_t>(index)];
 	char buf[512];
-	ssize_t n = recv(client.fd, buf, sizeof(buf) - 1, 0);
+	struct iovec iov;
+	iov.iov_base = buf;
+	iov.iov_len = sizeof(buf) - 1;
+	alignas(struct cmsghdr) char control[CMSG_SPACE(4 * sizeof(int))];
+	struct msghdr msg;
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = control;
+	msg.msg_controllen = sizeof(control);
+	ssize_t n = recvmsg(client.fd, &msg, MSG_CMSG_CLOEXEC);
 	if (n == 0)
 		return false;
 	if (n < 0)
 		return errno == EINTR || errno == EAGAIN;
+	int passed = -1;
+	int nfds = collect_rights(&msg, &passed);
 	buf[n] = '\0';
 	std::string line(buf, static_cast<size_t>(n));
 	while (!line.empty() && (line.back() == '\n' || line.back() == '\r'))
 		line.pop_back();
+	bool open = line.compare(0, 5, "OPEN ") == 0;
+	if (open && (nfds < 0 || nfds > 1)) {
+		if (passed >= 0)
+			close(passed);
+		refuse_open(&client, "bad request");
+		return true;
+	}
+	if (open) {
+		if (client.consumer_pidfd >= 0)
+			close(client.consumer_pidfd);
+		client.consumer_pidfd = nfds == 1 ? passed : -1;
+	} else if (passed >= 0) {
+		close(passed);
+	}
 	if (line.empty()) {
 		reply_err(client.fd, "bad request");
 		return true;

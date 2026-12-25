@@ -1,0 +1,767 @@
+// FileTreeCap.ailang
+// CAPCHECK on \0kanso/filetree: may this process use this device?
+//
+//   CAPCHECK <kind> <object> <verb>   with 1 or 2 pidfds (SCM_RIGHTS)
+//     -> OK, or ERR permission
+//
+// The asker is this socket's peer, taken with SO_PEERPIDFD. It must be a
+// system service: a root-owned executable, not writable by the account,
+// that matches a services row named kanso-camera, media_presenter or
+// media_server, running as root or in the cgroup of the session named by
+// /run/kanso/active-uid. Its uid proves nothing. Anyone else is
+// ERR permission.
+//
+// One pidfd: the subject. Two pidfds: the asker's direct peer, then the
+// consumer that peer forwarded. The direct peer must pass the same
+// service test, or the answer is no.
+//
+// The subject runs as that session's uid, in that session's cgroup (an
+// app or a jail under it), from a root-owned executable. A uid of 0 is
+// not a subject. The reads are the pid from the handle, the cgroup, and
+// the executable. They count only when the handle is still alive
+// afterwards. The catalog row for that executable names the principal,
+// then Cap_Check. A dead handle is a no. No answer is cached.
+// docs/plan/SANDBOX.md, "Audio", is the design.
+
+LibraryImport.Arena
+LibraryImport.Arrays
+LibraryImport.Hash
+LibraryImport.StringUtils
+Import.Syscalls
+Import.Util
+Import.OS.FileTree
+Import.OS.Capabilities
+
+FixedPool.FtCap {
+    "PATH_LEN": Initialize=512
+    "BUF_LEN":  Initialize=2048
+    "TOK_LEN":  Initialize=64
+    // fds buffer: count at 0, then up to two descriptors at 8 and 16.
+    "FDS_LEN":  Initialize=24
+    "FDS_MAX":  Initialize=2
+}
+
+// Writes all of text to fd. CAPCHECK changes nothing, so no change
+// notice is flushed first (FtSrv_WriteAll does that for the other verbs).
+Function.FtCap_Write {
+    Input: fd: Integer
+    Input: text: Address
+    Body: {
+        n = StringLength(text)
+        off = 0
+        WhileLoop LessThan(off, n) {
+            got = SystemCall(RkSys.SYS_WRITE, fd, Add(text, off), Subtract(n, off))
+            IfCondition LessEqual(got, 0) ThenBlock: { BreakLoop }
+            off = Add(off, got)
+        }
+    }
+}
+
+// The space-separated word of line at at into dest (cap bytes, ended
+// with 0). Returns the index after the word, or -1 when there is none
+// or it does not fit.
+Function.FtCap_Word {
+    Input: line: Address
+    Input: at: Integer
+    Input: dest: Address
+    Input: cap: Integer
+    Output: Integer
+    Body: {
+        MemorySet(dest, 0, cap)
+        n = StringLength(line)
+        IfCondition GreaterEqual(at, n) ThenBlock: { ReturnValue(-1) }
+        start = at
+        i = at
+        WhileLoop LessThan(i, n) {
+            IfCondition NotEqual(RDMEM_8(line, i), 32) ThenBlock: { BreakLoop }
+            i = Add(i, 1)
+        }
+        start = i
+        k = 0
+        WhileLoop LessThan(Add(start, k), n) {
+            c = RDMEM_8(line, Add(start, k))
+            IfCondition EqualTo(c, 32) ThenBlock: { BreakLoop }
+            IfCondition GreaterEqual(k, Subtract(cap, 1)) ThenBlock: { ReturnValue(-1) }
+            WRMEM_8(dest, k, c)
+            k = Add(k, 1)
+        }
+        IfCondition EqualTo(k, 0) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(Add(start, k))
+    }
+}
+
+// Reads at most cap-1 bytes of a small file into buf and ends it with 0.
+// Returns the byte count, or -1 when the file cannot be opened.
+Function.FtCap_ReadSmall {
+    Input: path: Address
+    Input: buf: Address
+    Input: cap: Integer
+    Output: Integer
+    Body: {
+        MemorySet(buf, 0, cap)
+        fd = SystemCall(RkSys.SYS_OPEN, path, RkConst.O_CLOEXEC, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(-1) }
+        used = 0
+        WhileLoop LessThan(used, Subtract(cap, 1)) {
+            n = SystemCall(RkSys.SYS_READ, fd, Add(buf, used), Subtract(Subtract(cap, 1), used))
+            IfCondition LessEqual(n, 0) ThenBlock: { BreakLoop }
+            used = Add(used, n)
+        }
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        WRMEM_8(buf, used, 0)
+        ReturnValue(used)
+    }
+}
+
+// The signed-in uid. A missing /run/kanso/active-uid uses fallback, so a
+// test that has no session file still passes the uid it was given. An
+// empty file is a signed-out glass: -1, and the fallback is not used. A
+// number in the file wins over fallback.
+Function.FtCap_Account {
+    Input: fallback: Integer
+    Output: Integer
+    Body: {
+        buf = Allocate(32)
+        n = FtCap_ReadSmall("/run/kanso/active-uid", buf, 32)
+        IfCondition LessThan(n, 0) ThenBlock: {
+            Deallocate(buf, 32)
+            ReturnValue(fallback)
+        }
+        IfCondition EqualTo(n, 0) ThenBlock: {
+            Deallocate(buf, 32)
+            ReturnValue(-1)
+        }
+        i = 0
+        WhileLoop LessThan(i, n) {
+            c = RDMEM_8(buf, i)
+            IfCondition And(NotEqual(c, 32), NotEqual(c, 10)) ThenBlock: { BreakLoop }
+            i = Add(i, 1)
+        }
+        c0 = RDMEM_8(buf, i)
+        IfCondition Or(LessThan(c0, 48), GreaterThan(c0, 57)) ThenBlock: {
+            Deallocate(buf, 32)
+            ReturnValue(-1)
+        }
+        uid = FtCap_Digits(buf, i)
+        Deallocate(buf, 32)
+        ReturnValue(uid)
+    }
+}
+
+// "/proc/<pid><tail>", allocated. Free with FT_FreeStr.
+Function.FtCap_ProcPath {
+    Input: pid: Integer
+    Input: tail: Address
+    Output: Address
+    Body: {
+        ps = NumberToString(pid)
+        head = StringConcat("/proc/", ps)
+        path = StringConcat(head, tail)
+        FT_FreeStr(ps)
+        FT_FreeStr(head)
+        ReturnValue(path)
+    }
+}
+
+// The decimal digits of text starting at at, as a number; 0 when none.
+Function.FtCap_Digits {
+    Input: text: Address
+    Input: at: Integer
+    Output: Integer
+    Body: {
+        tok = Allocate(24)
+        MemorySet(tok, 0, 24)
+        i = 0
+        WhileLoop LessThan(i, 20) {
+            c = RDMEM_8(text, Add(at, i))
+            IfCondition Or(LessThan(c, 48), GreaterThan(c, 57)) ThenBlock: { BreakLoop }
+            WRMEM_8(tok, i, c)
+            i = Add(i, 1)
+        }
+        val = 0
+        IfCondition GreaterThan(i, 0) ThenBlock: { val = StringToNumber(tok) }
+        Deallocate(tok, 24)
+        ReturnValue(val)
+    }
+}
+
+// The pid a pidfd names, from the Pid: line of /proc/self/fdinfo/<fd>.
+// 0 when the handle is not a live pidfd (an exited process reads -1).
+Function.FtCap_PidOf {
+    Input: pidfd: Integer
+    Output: Integer
+    Body: {
+        IfCondition LessThan(pidfd, 0) ThenBlock: { ReturnValue(0) }
+        fs = NumberToString(pidfd)
+        path = StringConcat("/proc/self/fdinfo/", fs)
+        FT_FreeStr(fs)
+        buf = Allocate(FtCap.BUF_LEN)
+        n = FtCap_ReadSmall(path, buf, FtCap.BUF_LEN)
+        FT_FreeStr(path)
+        IfCondition LessEqual(n, 0) ThenBlock: {
+            Deallocate(buf, FtCap.BUF_LEN)
+            ReturnValue(0)
+        }
+        // i stops on the P of a "Pid:" that begins a line.
+        i = 0
+        WhileLoop LessThan(i, Subtract(n, 4)) {
+            IfCondition EqualTo(RDMEM_8(buf, i), 80) ThenBlock: {
+                IfCondition Or(EqualTo(i, 0), EqualTo(RDMEM_8(buf, Subtract(i, 1)), 10)) ThenBlock: {
+                    IfCondition StringStartsWith(Add(buf, i), "Pid:") ThenBlock: { BreakLoop }
+                }
+            }
+            i = Add(i, 1)
+        }
+        pid = 0
+        IfCondition LessThan(i, Subtract(n, 4)) ThenBlock: {
+            j = Add(i, 4)
+            WhileLoop LessThan(j, n) {
+                c = RDMEM_8(buf, j)
+                IfCondition And(NotEqual(c, 32), NotEqual(c, 9)) ThenBlock: { BreakLoop }
+                j = Add(j, 1)
+            }
+            pid = FtCap_Digits(buf, j)
+        }
+        Deallocate(buf, FtCap.BUF_LEN)
+        ReturnValue(pid)
+    }
+}
+
+// The effective uid of pid: the owner of /proc/<pid>. -1 when unreadable.
+Function.FtCap_Uid {
+    Input: pid: Integer
+    Output: Integer
+    Body: {
+        path = FtCap_ProcPath(pid, "")
+        st = Allocate(256)
+        MemorySet(st, 0, 256)
+        rc = SystemCall(RkSys.SYS_STAT, path, st, 0)
+        uid = RDMEM_32(st, 28)
+        Deallocate(st, 256)
+        FT_FreeStr(path)
+        IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(uid)
+    }
+}
+
+// readlink of /proc/<pid>/exe into dest (PATH_LEN). Its length, or 0 when
+// it is unreadable, not absolute, or names a deleted file.
+Function.FtCap_Exe {
+    Input: pid: Integer
+    Input: dest: Address
+    Output: Integer
+    Body: {
+        MemorySet(dest, 0, FtCap.PATH_LEN)
+        path = FtCap_ProcPath(pid, "/exe")
+        n = SystemCall(RkSys.SYS_READLINK, path, dest, Subtract(FtCap.PATH_LEN, 1))
+        FT_FreeStr(path)
+        IfCondition LessEqual(n, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(RDMEM_8(dest, 0), 47) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterEqual(n, 10) ThenBlock: {
+            IfCondition EqualTo(Rk_StrEq(Add(dest, Subtract(n, 10)), " (deleted)"), 1) ThenBlock: {
+                ReturnValue(0)
+            }
+        }
+        ReturnValue(n)
+    }
+}
+
+// 1 when the file pid is running is a regular file owned by root that
+// no group or other can write. fstat of the open exe is the running
+// inode, not a path that could be swapped after the check.
+Function.FtCap_ExeRoot {
+    Input: pid: Integer
+    Output: Integer
+    Body: {
+        path = FtCap_ProcPath(pid, "/exe")
+        fd = SystemCall(RkSys.SYS_OPEN, path, RkConst.O_CLOEXEC, 0)
+        FT_FreeStr(path)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        st = Allocate(256)
+        MemorySet(st, 0, 256)
+        rc = SystemCall(RkSys.SYS_FSTAT, fd, st, 0)
+        mode = RDMEM_32(st, 24)
+        uid = RDMEM_32(st, 28)
+        Deallocate(st, 256)
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(0) }
+        // S_IFMT 0170000, S_IFREG 0100000, S_IWGRP|S_IWOTH 022.
+        IfCondition NotEqual(BitwiseAnd(mode, 61440), 32768) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(uid, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(BitwiseAnd(mode, 18), 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(1)
+    }
+}
+
+// The cgroup v2 path of pid (the "0::" line) into dest (PATH_LEN).
+// 1 when found.
+Function.FtCap_Cgroup {
+    Input: pid: Integer
+    Input: dest: Address
+    Output: Integer
+    Body: {
+        MemorySet(dest, 0, FtCap.PATH_LEN)
+        path = FtCap_ProcPath(pid, "/cgroup")
+        buf = Allocate(FtCap.BUF_LEN)
+        n = FtCap_ReadSmall(path, buf, FtCap.BUF_LEN)
+        FT_FreeStr(path)
+        IfCondition LessEqual(n, 0) ThenBlock: {
+            Deallocate(buf, FtCap.BUF_LEN)
+            ReturnValue(0)
+        }
+        // i stops on a "0::" that begins a line.
+        i = 0
+        WhileLoop LessThan(i, Subtract(n, 3)) {
+            IfCondition Or(EqualTo(i, 0), EqualTo(RDMEM_8(buf, Subtract(i, 1)), 10)) ThenBlock: {
+                IfCondition StringStartsWith(Add(buf, i), "0::") ThenBlock: { BreakLoop }
+            }
+            i = Add(i, 1)
+        }
+        IfCondition GreaterEqual(i, Subtract(n, 3)) ThenBlock: {
+            Deallocate(buf, FtCap.BUF_LEN)
+            ReturnValue(0)
+        }
+        start = Add(i, 3)
+        k = 0
+        WhileLoop LessThan(k, Subtract(FtCap.PATH_LEN, 1)) {
+            c = RDMEM_8(buf, Add(start, k))
+            IfCondition Or(EqualTo(c, 10), EqualTo(c, 0)) ThenBlock: { BreakLoop }
+            WRMEM_8(dest, k, c)
+            k = Add(k, 1)
+        }
+        Deallocate(buf, FtCap.BUF_LEN)
+        IfCondition EqualTo(k, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(1)
+    }
+}
+
+// 1 when cg is prefix itself or a path below it.
+Function.FtCap_Under {
+    Input: cg: Address
+    Input: prefix: Address
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(StringStartsWith(cg, prefix), 0) ThenBlock: { ReturnValue(0) }
+        n = StringLength(prefix)
+        c = RDMEM_8(cg, n)
+        IfCondition Or(EqualTo(c, 0), EqualTo(c, 47)) ThenBlock: { ReturnValue(1) }
+        ReturnValue(0)
+    }
+}
+
+// 1 when cg is under /kanso/session-<uid>.
+Function.FtCap_InSession {
+    Input: cg: Address
+    Input: uid: Integer
+    Output: Integer
+    Body: {
+        us = NumberToString(uid)
+        prefix = StringConcat("/kanso/session-", us)
+        hit = FtCap_Under(cg, prefix)
+        FT_FreeStr(us)
+        FT_FreeStr(prefix)
+        ReturnValue(hit)
+    }
+}
+
+// 1 when /sys/fs/cgroup<cg> is a directory owned by root:root that no
+// group or other can write. The session user must not be able to move a
+// process into it.
+Function.FtCap_CgRoot {
+    Input: cg: Address
+    Output: Integer
+    Body: {
+        IfCondition NotEqual(RDMEM_8(cg, 0), 47) ThenBlock: { ReturnValue(0) }
+        n = StringLength(cg)
+        i = 0
+        WhileLoop LessThan(i, Subtract(n, 1)) {
+            IfCondition And(EqualTo(RDMEM_8(cg, i), 46), EqualTo(RDMEM_8(cg, Add(i, 1)), 46)) ThenBlock: {
+                ReturnValue(0)
+            }
+            i = Add(i, 1)
+        }
+        full = StringConcat("/sys/fs/cgroup", cg)
+        st = Allocate(256)
+        MemorySet(st, 0, 256)
+        rc = SystemCall(RkSys.SYS_STAT, full, st, 0)
+        mode = RDMEM_32(st, 24)
+        uid = RDMEM_32(st, 28)
+        gid = RDMEM_32(st, 32)
+        Deallocate(st, 256)
+        FT_FreeStr(full)
+        IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(0) }
+        // S_IFDIR 040000.
+        IfCondition NotEqual(BitwiseAnd(mode, 61440), 16384) ThenBlock: { ReturnValue(0) }
+        IfCondition Or(NotEqual(uid, 0), NotEqual(gid, 0)) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(BitwiseAnd(mode, 18), 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(1)
+    }
+}
+
+// 1 when the handle still names pid: signal 0 reaches it and the fdinfo
+// pid is unchanged. Reads taken before this and kept only on 1 belong to
+// that process.
+Function.FtCap_Alive {
+    Input: pidfd: Integer
+    Input: pid: Integer
+    Output: Integer
+    Body: {
+        rc = SystemCall(RkSys.SYS_PIDFD_SEND_SIGNAL, pidfd, 0, 0, 0)
+        IfCondition NotEqual(rc, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(FtCap_PidOf(pidfd), pid) ThenBlock: { ReturnValue(0) }
+        ReturnValue(1)
+    }
+}
+
+// The subject. exe (PATH_LEN) receives the executable. Reads the pid, the
+// cgroup and the executable, then requires the handle to still be that
+// pid. A yes also requires the session uid, that session's cgroup, and a
+// root-owned executable. A uid of 0 is a no.
+Function.FtCap_Subject {
+    Input: pidfd: Integer
+    Input: account: Integer
+    Input: exe: Address
+    Output: Integer
+    Body: {
+        MemorySet(exe, 0, FtCap.PATH_LEN)
+        pid = FtCap_PidOf(pidfd)
+        cg = Allocate(FtCap.PATH_LEN)
+        got = 0
+        wrote = 0
+        rooted = 0
+        uid = -1
+        IfCondition GreaterThan(pid, 0) ThenBlock: {
+            got = FtCap_Cgroup(pid, cg)
+            wrote = FtCap_Exe(pid, exe)
+            rooted = FtCap_ExeRoot(pid)
+            uid = FtCap_Uid(pid)
+        }
+        placed = 0
+        IfCondition And(EqualTo(got, 1), GreaterThan(account, 0)) ThenBlock: {
+            hit = FtCap_InSession(cg, account)
+            IfCondition EqualTo(hit, 1) ThenBlock: { placed = FtCap_CgRoot(cg) }
+        }
+        Deallocate(cg, FtCap.PATH_LEN)
+        alive = 0
+        IfCondition GreaterThan(pid, 0) ThenBlock: { alive = FtCap_Alive(pidfd, pid) }
+        IfCondition EqualTo(alive, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition LessEqual(account, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition NotEqual(uid, account) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(placed, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(wrote, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(rooted, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(1)
+    }
+}
+
+// 1 when exe is the binary of a services row allowed to ask.
+Function.FtCap_Service {
+    Input: conn: Integer
+    Input: exe: Address
+    Output: Integer
+    Body: {
+        r = FT_Text1(conn, "SELECT name FROM services WHERE binary_path = $1 AND name IN ('kanso-camera', 'media_presenter', 'media_server') LIMIT 1", exe)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        n = Array.Size(r)
+        PG_DestroyResult(r)
+        IfCondition GreaterThan(n, 0) ThenBlock: { ReturnValue(1) }
+        ReturnValue(0)
+    }
+}
+
+// The catalog row whose binary_path is exe. A sandbox id wins, otherwise
+// the package name. Allocated (free with FT_FreeStr), or 0 when none.
+Function.FtCap_Principal {
+    Input: conn: Integer
+    Input: exe: Address
+    Output: Address
+    Body: {
+        r = FT_Text1(conn, "SELECT COALESCE(s.id, p.name) AS name FROM packages p LEFT JOIN sandboxes s ON s.package = p.name WHERE p.binary_path = $1 AND p.has_binary LIMIT 1", exe)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        n = Array.Size(r)
+        name = 0
+        IfCondition GreaterThan(n, 0) ThenBlock: {
+            row = Array.Get(r, 0)
+            name = FT_StrDup(Hash.Get(row, "name"))
+        }
+        PG_DestroyResult(r)
+        ReturnValue(name)
+    }
+}
+
+// 1 when pidfd is a system service allowed to ask. Root skips the cgroup.
+// Any other uid must sit in the session cgroup. The uid is not the proof.
+Function.FtCap_Asker {
+    Input: conn: Integer
+    Input: pidfd: Integer
+    Input: account: Integer
+    Output: Integer
+    Body: {
+        exe = Allocate(FtCap.PATH_LEN)
+        pid = FtCap_PidOf(pidfd)
+        cg = Allocate(FtCap.PATH_LEN)
+        got = 0
+        wrote = 0
+        rooted = 0
+        uid = -1
+        IfCondition GreaterThan(pid, 0) ThenBlock: {
+            got = FtCap_Cgroup(pid, cg)
+            wrote = FtCap_Exe(pid, exe)
+            rooted = FtCap_ExeRoot(pid)
+            uid = FtCap_Uid(pid)
+        }
+        placed = 0
+        IfCondition EqualTo(uid, 0) ThenBlock: { placed = 1 }
+        IfCondition And(NotEqual(uid, 0), EqualTo(got, 1)) ThenBlock: {
+            IfCondition GreaterThan(account, 0) ThenBlock: {
+                hit = FtCap_InSession(cg, account)
+                IfCondition EqualTo(hit, 1) ThenBlock: { placed = FtCap_CgRoot(cg) }
+            }
+        }
+        Deallocate(cg, FtCap.PATH_LEN)
+        alive = 0
+        IfCondition GreaterThan(pid, 0) ThenBlock: { alive = FtCap_Alive(pidfd, pid) }
+        ok = 0
+        IfCondition EqualTo(alive, 1) ThenBlock: {
+            IfCondition And(GreaterThan(wrote, 0), EqualTo(rooted, 1)) ThenBlock: {
+                IfCondition EqualTo(placed, 1) ThenBlock: { ok = FtCap_Service(conn, exe) }
+            }
+        }
+        Deallocate(exe, FtCap.PATH_LEN)
+        ReturnValue(ok)
+    }
+}
+
+// The socket peer's own pidfd (SO_PEERPIDFD), or -1.
+Function.FtCap_PeerPidfd {
+    Input: client: Integer
+    Output: Integer
+    Body: {
+        val = Allocate(8)
+        MemorySet(val, 0, 8)
+        lenp = Allocate(8)
+        MemorySet(lenp, 0, 8)
+        WRMEM_32(lenp, 0, 4)
+        rc = SystemCall(RkSys.SYS_GETSOCKOPT, client, RkConst.SOL_SOCKET, RkConst.SO_PEERPIDFD, val, lenp)
+        pidfd = RDMEM_32(val, 0)
+        Deallocate(val, 8)
+        Deallocate(lenp, 8)
+        IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(pidfd)
+    }
+}
+
+// Closes every descriptor recorded in fds and sets the count to 0.
+Function.FtCap_CloseFds {
+    Input: fds: Address
+    Body: {
+        count = RDMEM_64(fds, 0)
+        IfCondition GreaterThan(count, FtCap.FDS_MAX) ThenBlock: { count = FtCap.FDS_MAX }
+        i = 0
+        WhileLoop LessThan(i, count) {
+            one = RDMEM_64(fds, Add(8, Multiply(i, 8)))
+            IfCondition GreaterEqual(one, 0) ThenBlock: {
+                SystemCall(RkSys.SYS_CLOSE, one, 0, 0)
+            }
+            i = Add(i, 1)
+        }
+        WRMEM_64(fds, 0, 0)
+    }
+}
+
+// Records the SCM_RIGHTS descriptors of one recvmsg control buffer in
+// fds. Past FDS_MAX they are closed, and the count goes past FDS_MAX so
+// the request is refused.
+Function.FtCap_TakeFds {
+    Input: cm: Address
+    Input: got: Integer
+    Input: fds: Address
+    Body: {
+        IfCondition LessThan(got, 20) ThenBlock: { ReturnValue(0) }
+        len = RDMEM_64(cm, 0)
+        IfCondition GreaterThan(len, got) ThenBlock: { len = got }
+        IfCondition GreaterThan(len, 40) ThenBlock: { len = 40 }
+        IfCondition LessThan(len, 20) ThenBlock: { ReturnValue(0) }
+        level = RDMEM_32(cm, 8)
+        kind = RDMEM_32(cm, 12)
+        IfCondition Or(NotEqual(level, 1), NotEqual(kind, 1)) ThenBlock: { ReturnValue(0) }
+        n = Divide(Subtract(len, 16), 4)
+        i = 0
+        WhileLoop LessThan(i, n) {
+            one = RDMEM_32(cm, Add(16, Multiply(i, 4)))
+            count = RDMEM_64(fds, 0)
+            IfCondition LessThan(count, FtCap.FDS_MAX) ThenBlock: {
+                WRMEM_64(fds, Add(8, Multiply(count, 8)), one)
+            }
+            IfCondition GreaterEqual(count, FtCap.FDS_MAX) ThenBlock: {
+                SystemCall(RkSys.SYS_CLOSE, one, 0, 0)
+            }
+            WRMEM_64(fds, 0, Add(count, 1))
+            i = Add(i, 1)
+        }
+    }
+}
+
+// FtSrv_ReadLine with recvmsg, so descriptors sent with the line are
+// kept in fds (FDS_LEN) instead of being dropped. A recv without a
+// control buffer would discard SCM_RIGHTS. The caller closes them with
+// FtCap_CloseFds. The line is 4096 bytes, as FtSrv_ReadLine's.
+Function.FtCap_ReadLine {
+    Input: fd: Integer
+    Input: fds: Address
+    Output: Address
+    Body: {
+        MemorySet(fds, 0, FtCap.FDS_LEN)
+        WRMEM_64(fds, 8, -1)
+        WRMEM_64(fds, 16, -1)
+        buf = Allocate(4096)
+        MemorySet(buf, 0, 4096)
+        one = Allocate(8)
+        iov = Allocate(16)
+        cm = Allocate(40)
+        msg = Allocate(56)
+        i = 0
+        WhileLoop LessThan(i, 4095) {
+            MemorySet(one, 0, 8)
+            WRMEM_64(iov, 0, one)
+            WRMEM_64(iov, 8, 1)
+            MemorySet(cm, 0, 40)
+            MemorySet(msg, 0, 56)
+            WRMEM_64(msg, 16, iov)
+            WRMEM_64(msg, 24, 1)
+            WRMEM_64(msg, 32, cm)
+            WRMEM_64(msg, 40, 40)
+            n = SystemCall(RkSys.SYS_RECVMSG, fd, msg, RkConst.MSG_CMSG_CLOEXEC)
+            IfCondition LessEqual(n, 0) ThenBlock: { BreakLoop }
+            FtCap_TakeFds(cm, RDMEM_64(msg, 40), fds)
+            flags = RDMEM_32(msg, 48)
+            IfCondition NotEqual(BitwiseAnd(flags, RkConst.MSG_CTRUNC), 0) ThenBlock: {
+                held = RDMEM_64(fds, 0)
+                IfCondition LessEqual(held, FtCap.FDS_MAX) ThenBlock: {
+                    WRMEM_64(fds, 0, Add(FtCap.FDS_MAX, 1))
+                }
+            }
+            b = RDMEM_8(one, 0)
+            IfCondition EqualTo(b, 10) ThenBlock: {
+                WRMEM_8(buf, i, 0)
+                Deallocate(msg, 56)
+                Deallocate(cm, 40)
+                Deallocate(iov, 16)
+                Deallocate(one, 8)
+                ReturnValue(buf)
+            }
+            IfCondition NotEqual(b, 13) ThenBlock: {
+                WRMEM_8(buf, i, b)
+                i = Add(i, 1)
+            }
+        }
+        Deallocate(msg, 56)
+        Deallocate(cm, 40)
+        Deallocate(iov, 16)
+        Deallocate(one, 8)
+        Deallocate(buf, 4096)
+        ReturnValue(0)
+    }
+}
+
+// 1 when line's first word is CAPCHECK.
+Function.FtCap_Is {
+    Input: line: Address
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(StringStartsWith(line, "CAPCHECK "), 1) ThenBlock: { ReturnValue(1) }
+        ReturnValue(0)
+    }
+}
+
+// The subject test and Cap_Check. Writes the reply. exe is scratch
+// (PATH_LEN); kind, object and verb are the request's words.
+Function.FtCap_Answer {
+    Input: client: Integer
+    Input: conn: Integer
+    Input: subject: Integer
+    Input: account: Integer
+    Input: words: Address
+    Output: Integer
+    Body: {
+        exe = Allocate(FtCap.PATH_LEN)
+        ok = FtCap_Subject(subject, account, exe)
+        principal = 0
+        IfCondition EqualTo(ok, 1) ThenBlock: { principal = FtCap_Principal(conn, exe) }
+        Deallocate(exe, FtCap.PATH_LEN)
+        IfCondition EqualTo(principal, 0) ThenBlock: {
+            FtCap_Write(client, "ERR permission\n")
+            ReturnValue(0)
+        }
+        kind = RDMEM_64(words, 0)
+        object = RDMEM_64(words, 8)
+        verb = RDMEM_64(words, 16)
+        granted = Cap_Check(conn, principal, kind, object, verb)
+        IfCondition NotEqual(granted, 1) ThenBlock: {
+            FT_FreeStr(principal)
+            FtCap_Write(client, "ERR permission\n")
+            ReturnValue(0)
+        }
+        FtCap_Write(client, "OK\n")
+        FT_FreeStr(principal)
+        ReturnValue(1)
+    }
+}
+
+// CAPCHECK <kind> <object> <verb>. fds holds the descriptors that came
+// with the line. fallback is the session uid from accept, used only when
+// /run/kanso/active-uid is missing.
+Function.FtCap_Do {
+    Input: client: Integer
+    Input: conn: Integer
+    Input: line: Address
+    Input: fds: Address
+    Input: fallback: Integer
+    Body: {
+        account = FtCap_Account(fallback)
+        words = Allocate(24)
+        kind = Allocate(FtCap.TOK_LEN)
+        object = Allocate(FtCap.TOK_LEN)
+        verb = Allocate(FtCap.TOK_LEN)
+        MemorySet(kind, 0, FtCap.TOK_LEN)
+        MemorySet(object, 0, FtCap.TOK_LEN)
+        MemorySet(verb, 0, FtCap.TOK_LEN)
+        WRMEM_64(words, 0, kind)
+        WRMEM_64(words, 8, object)
+        WRMEM_64(words, 16, verb)
+        // "CAPCHECK " is 9 bytes.
+        at = FtCap_Word(line, 9, kind, FtCap.TOK_LEN)
+        IfCondition GreaterEqual(at, 0) ThenBlock: { at = FtCap_Word(line, at, object, FtCap.TOK_LEN) }
+        IfCondition GreaterEqual(at, 0) ThenBlock: { at = FtCap_Word(line, at, verb, FtCap.TOK_LEN) }
+        count = RDMEM_64(fds, 0)
+        bad = 0
+        IfCondition LessThan(at, 0) ThenBlock: { bad = 1 }
+        IfCondition Or(LessThan(count, 1), GreaterThan(count, FtCap.FDS_MAX)) ThenBlock: { bad = 1 }
+        IfCondition EqualTo(bad, 1) ThenBlock: {
+            FtCap_Write(client, "ERR permission\n")
+        }
+        IfCondition EqualTo(bad, 0) ThenBlock: {
+            asker = FtCap_PeerPidfd(client)
+            allowed = 0
+            IfCondition GreaterEqual(asker, 0) ThenBlock: {
+                allowed = FtCap_Asker(conn, asker, account)
+                SystemCall(RkSys.SYS_CLOSE, asker, 0, 0)
+            }
+            subject = RDMEM_64(fds, 8)
+            IfCondition And(EqualTo(allowed, 1), EqualTo(count, 2)) ThenBlock: {
+                allowed = FtCap_Asker(conn, RDMEM_64(fds, 8), account)
+                subject = RDMEM_64(fds, 16)
+            }
+            IfCondition EqualTo(allowed, 0) ThenBlock: {
+                FtCap_Write(client, "ERR permission\n")
+            }
+            IfCondition EqualTo(allowed, 1) ThenBlock: {
+                FtCap_Answer(client, conn, subject, account, words)
+            }
+        }
+        Deallocate(verb, FtCap.TOK_LEN)
+        Deallocate(object, FtCap.TOK_LEN)
+        Deallocate(kind, FtCap.TOK_LEN)
+        Deallocate(words, 24)
+    }
+}

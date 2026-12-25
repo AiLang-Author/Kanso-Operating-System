@@ -270,3 +270,23 @@ Done (2026-12-22), port 2225:
 - `openfd_check kanso/filetree` against PID 1: an allowed peer got the blob fd. Id 999999999 replied `ERR missing`. A directory row (no blob) came back errno 2 (`ENOENT`) through libkanso. A bad mode stayed `ERR openfd`. Uid 65534 replied `ERR permission` and libkanso returned errno 1 (`EPERM`). `openfd check passed`.
 
 Not done: CAPCHECK, the Camera node, Iceweasel, microphone OPEN, the CodyCam window, the Media preferences menus, Telegram. Nothing committed. The dev image and the 2.1 guest were not touched. The Phenom was not touched.
+
+## CAPCHECK (2026-12-24)
+
+Guest: QEMU, SSH `127.0.0.1:2227`. Image `/home/bob/kanso-vm/capcheck-main/rootfs.ext2`, a copy of `/home/bob/kanso-br/images/rootfs.ext2`. The new `/sbin/init` and `/usr/bin/kanso-camera` were written into that copy before its first boot. `/usr/lib/kanso/kanso-login` was removed only in the copy, so the factory admin session starts and the filetree socket opens. Port 2224 was not used. Port 2226 was already another guest. The Phenom was not touched. The guest was stopped after the checks. Nothing was committed.
+
+Done:
+
+- `CAPCHECK <kind> <object> <verb>` on `\0kanso/filetree`, with one or two pidfds. The asker is the socket peer (`SO_PEERPIDFD`). It must be a root-owned executable matching `kanso-camera`, `media_presenter`, or `media_server`, running as root or in the cgroup of the session named by `/run/kanso/active-uid`. Its uid is not the proof. One pidfd is the subject. Two pidfds: the direct peer must pass that same service test, and the second handle is the subject. The subject must be the session uid, in that session's cgroup, from a root-owned executable. The reads are kept only if the handle is still alive, then the catalog row (`COALESCE(sandbox id, package name)`) and `Cap_Check`. The answer is `OK` or `ERR permission`. Nothing is cached. `recvmsg` was already registered; `scripts/check_init_syscalls.sh` reported 54 syscalls.
+- kanso-camera. `LIST` is any session peer, and root may connect so the test tool can list. `OPEN` asks `CAPCHECK`. A peer that sends one consumer pidfd is checked as a forwarder. Otherwise the peer is the subject. `REVOKE` runs the same check again and closes a stream that fails. The uid 0 shortcut does not cover `OPEN`. The mixer and `media_server` were not changed.
+- The `iceweasel` and `CodyCam` rows `("device", "camera", "capture")` are still in `VFS_Schema_SeedCapabilities`. A `packages` row names `/usr/bin/CodyCam` as `CodyCam`, which is that grant's principal. CodyCam stays unjailed.
+- On the guest, with `KANSO_CAMERA_FIXTURE=1` set only in that guest's service row (the image has no webcam; the env is not in the schema seed):
+  - `/usr/lib/iceweasel/iceweasel` opened `fixture` and got `OK 320 240 30 3` plus the memfd and the eventfd.
+  - `/usr/lib/mailhound/mailhound`, which has no camera row, was refused. One log line: `kanso-camera: refused OPEN for /usr/lib/mailhound/mailhound: not granted`.
+  - `media_presenter` forwarding the granted app's pidfd was allowed. Forwarding the ungranted app's pidfd was refused, with one log line naming mailhound.
+  - `iceweasel` forwarding the granted app's pidfd was refused.
+  - A pidfd of a killed process was refused.
+  - `DELETE` of iceweasel's camera grant, then `REVOKE`, closed the open stream (`closed` on the holding connection).
+- `scripts/shim_audit.sh` reported 0 unregistered.
+
+Not done: the Camera node, Iceweasel, microphone OPEN, the CodyCam window, the Media preferences menus, Telegram. Nothing committed. The Phenom was not touched.

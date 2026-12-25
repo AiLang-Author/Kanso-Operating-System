@@ -872,6 +872,53 @@ feed_start(const std::string& node, const CameraMode& want, const char** why)
 	return reinterpret_cast<Feed*>(feed);
 }
 
+void*
+fixture_thread(void* arg)
+{
+	FeedState* feed = static_cast<FeedState*>(arg);
+	uint32_t width = feed->mode.width;
+	uint32_t height = feed->mode.height;
+	size_t yBytes = static_cast<size_t>(width) * height;
+	size_t cBytes = static_cast<size_t>(width / 2) * (height / 2);
+	std::vector<uint8_t> frame(yBytes + cBytes + cBytes, 0);
+	memset(frame.data() + yBytes, 128, cBytes + cBytes);
+	while (!feed->stop.load(std::memory_order_acquire)) {
+		timespec ts;
+		memset(&ts, 0, sizeof(ts));
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		uint64_t ns = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull
+			+ static_cast<uint64_t>(ts.tv_nsec);
+		{
+			std::lock_guard<std::mutex> lock(feed->mu);
+			for (Ring* ring : feed->rings)
+				ring_publish(ring, frame.data(), frame.size(), ns);
+		}
+		timespec pause;
+		pause.tv_sec = 0;
+		pause.tv_nsec = 50000000;
+		nanosleep(&pause, nullptr);
+	}
+	return nullptr;
+}
+
+Feed*
+feed_fixture(const CameraMode& mode)
+{
+	if (mode.width < 2 || mode.height < 2)
+		return nullptr;
+	FeedState* feed = new FeedState();
+	feed->fd = -1;
+	feed->mode = mode;
+	if (feed->mode.fps == 0)
+		feed->mode.fps = 30;
+	if (pthread_create(&feed->thread, nullptr, fixture_thread, feed) != 0) {
+		delete feed;
+		return nullptr;
+	}
+	feed->started = true;
+	return reinterpret_cast<Feed*>(feed);
+}
+
 const CameraMode*
 feed_mode(const Feed* feed)
 {

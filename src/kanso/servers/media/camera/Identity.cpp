@@ -8,26 +8,19 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "pidfd_compat.h"
 #include <sys/socket.h>
-#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 namespace kanso {
 namespace camera {
 
 namespace {
-
-bool
-pid_alive(int pidfd)
-{
-	if (pidfd < 0)
-		return false;
-	return pidfd_send_signal(pidfd, 0, nullptr, 0) == 0;
-}
 
 bool
 read_all(const char* path, char* buf, size_t cap, size_t* out)
@@ -89,204 +82,115 @@ exe_path(pid_t pid, std::string* path)
 	char link[64];
 	snprintf(link, sizeof(link), "/proc/%d/exe", static_cast<int>(pid));
 	char buf[512];
-	ssize_t n = readlink(link, buf, sizeof(buf));
-	if (n <= 0 || static_cast<size_t>(n) >= sizeof(buf))
+	ssize_t n = readlink(link, buf, sizeof(buf) - 1);
+	if (n > 0) {
+		buf[n] = '\0';
+		if (buf[0] == '/' && strstr(buf, " (deleted)") == nullptr) {
+			*path = buf;
+			return true;
+		}
+	}
+	// The camera runs as the account. That account cannot read another
+	// process's exe symlink. argv[0] is the path it was exec'd from, and
+	// cmdline is readable. FileTree still decides the grant from the
+	// real exe.
+	snprintf(link, sizeof(link), "/proc/%d/cmdline", static_cast<int>(pid));
+	int fd = open(link, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0)
 		return false;
 	buf[n] = '\0';
-	if (strstr(buf, " (deleted)") != nullptr)
-		return false;
 	if (buf[0] != '/')
 		return false;
 	*path = buf;
 	return true;
 }
 
-// fstat of /proc/<pid>/exe is the inode the process is running, not a
-// path that could be swapped after the check.
-bool
-exe_is_root_owned(pid_t pid)
-{
-	char link[64];
-	snprintf(link, sizeof(link), "/proc/%d/exe", static_cast<int>(pid));
-	int fd = open(link, O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return false;
-	struct stat st;
-	int rc = fstat(fd, &st);
-	close(fd);
-	if (rc != 0)
-		return false;
-	if (!S_ISREG(st.st_mode))
-		return false;
-	if (st.st_uid != 0)
-		return false;
-	if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0)
-		return false;
-	return true;
-}
-
-std::string
-basename_of(const std::string& path)
-{
-	size_t slash = path.rfind('/');
-	if (slash == std::string::npos)
-		return path;
-	return path.substr(slash + 1);
-}
-
-// Stands in for Cap_Check until a root service can ask the VFS.
-// The path is the catalog program path, not the basename. The test
-// client is not a catalog app. The CodyCam row in
-// VFS_Schema_SeedCapabilities is the same decision for a new database.
-struct OpenGrant {
-	const char* path;
-	const char* principal;
-};
-
-const OpenGrant kOpenGrants[] = {
-	{"/usr/lib/iceweasel/iceweasel", "iceweasel"},
-	{"/usr/bin/CodyCam", "CodyCam"},
-	{"/tmp/kanso-camera-test", "kanso-camera-test"},
-};
-
+// The executable behind a pidfd, for the log and the stream key. Empty
+// when the handle does not name a live path. The grant is FileTree's.
 void
-set_principal(PeerIdentity* out)
+subject_exe(int pidfd, std::string* path)
 {
-	out->list_allowed = true;
-	out->open_allowed = false;
-	out->principal = basename_of(out->exe);
-	for (const OpenGrant& grant : kOpenGrants) {
-		if (out->exe == grant.path) {
-			out->principal = grant.principal;
-			out->open_allowed = true;
-			return;
-		}
-	}
-}
-
-bool
-cgroup_line(pid_t pid, std::string* path)
-{
-	char file[64];
-	snprintf(file, sizeof(file), "/proc/%d/cgroup", static_cast<int>(pid));
-	char buf[1024];
-	size_t n = 0;
-	if (!read_all(file, buf, sizeof(buf), &n))
-		return false;
-	const char* line = buf;
-	while (*line != '\0') {
-		const char* end = strchr(line, '\n');
-		size_t len = end == nullptr ? strlen(line)
-			: static_cast<size_t>(end - line);
-		if (len >= 3 && memcmp(line, "0::", 3) == 0) {
-			*path = std::string(line + 3, len - 3);
-			return true;
-		}
-		if (end == nullptr)
-			break;
-		line = end + 1;
-	}
-	return false;
-}
-
-bool
-has_session(const std::string& cgroup, uid_t uid)
-{
-	char prefix[64];
-	snprintf(prefix, sizeof(prefix), "/kanso/session-%u",
-		static_cast<unsigned>(uid));
-	size_t n = strlen(prefix);
-	if (cgroup.size() < n || memcmp(cgroup.data(), prefix, n) != 0)
-		return false;
-	return cgroup.size() == n || cgroup[n] == '/';
-}
-
-bool
-has_jail(const std::string& cgroup)
-{
-	if (cgroup.size() < 7 || memcmp(cgroup.data(), "/kanso/", 7) != 0)
-		return false;
-	size_t pos = 1;
-	while (pos < cgroup.size()) {
-		size_t slash = cgroup.find('/', pos);
-		size_t len = slash == std::string::npos ? cgroup.size() - pos
-			: slash - pos;
-		if (len >= 4 && memcmp(cgroup.data() + pos, "jail", 4) == 0
-			&& (len == 4 || cgroup[pos + 4] == '-'))
-			return true;
-		if (slash == std::string::npos)
-			break;
-		pos = slash + 1;
-	}
-	return false;
-}
-
-bool
-cgroup_is_root_owned(const std::string& cgroup)
-{
-	if (cgroup.empty() || cgroup[0] != '/' || cgroup.find("..") != std::string::npos)
-		return false;
-	std::string full = std::string("/sys/fs/cgroup") + cgroup;
-	struct stat st;
-	if (stat(full.c_str(), &st) != 0)
-		return false;
-	if (!S_ISDIR(st.st_mode))
-		return false;
-	if (st.st_uid != 0 || st.st_gid != 0)
-		return false;
-	if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0)
-		return false;
-	return true;
-}
-
-// uid 0 skips the cgroup check. That is the camera service and the test
-// tool. It must not become how a Media Kit node gets the camera: a node
-// that runs in an app's team is that app's pid, and this shortcut does
-// not grant it. A session peer has to be in its own session cgroup or a
-// root-owned jail.
-bool
-cgroup_ok(uid_t uid, pid_t pid, const char** why)
-{
-	if (uid == 0)
-		return true;
-	std::string path;
-	if (!cgroup_line(pid, &path)) {
-		*why = "cgroup unreadable";
-		return false;
-	}
-	if (!has_session(path, uid) && !has_jail(path)) {
-		*why = "not in a session cgroup";
-		return false;
-	}
-	if (!cgroup_is_root_owned(path)) {
-		*why = "cgroup is not root-owned";
-		return false;
-	}
-	return true;
-}
-
-bool
-fill_identity(int pidfd, uid_t uid, PeerIdentity* out, const char** why)
-{
+	path->clear();
 	pid_t pid = 0;
-	if (!pid_from_pidfd(pidfd, &pid)) {
-		*why = "no peer pid";
-		return false;
+	if (!pid_from_pidfd(pidfd, &pid))
+		return;
+	exe_path(pid, path);
+}
+
+
+// FileTree's \0kanso/filetree, stream socket, one request per connection.
+int
+dial_filetree()
+{
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		return -1;
+	struct timeval tv = {5, 0};
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+	struct sockaddr_un addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sun_family = AF_UNIX;
+	static const char kName[] = "kanso/filetree";
+	memcpy(addr.sun_path + 1, kName, sizeof(kName) - 1);
+	socklen_t len = static_cast<socklen_t>(
+		offsetof(struct sockaddr_un, sun_path) + 1 + sizeof(kName) - 1);
+	if (connect(fd, reinterpret_cast<struct sockaddr*>(&addr), len) != 0) {
+		close(fd);
+		return -1;
 	}
-	if (!exe_path(pid, &out->exe) || !exe_is_root_owned(pid)) {
-		*why = "executable is not a root-owned binary";
-		return false;
+	return fd;
+}
+
+// The request line with one or two pidfds on its first byte.
+bool
+send_capcheck(int fd, const int* fds, int count)
+{
+	static const char kLine[] = "CAPCHECK device camera capture\n";
+	struct iovec iov;
+	iov.iov_base = const_cast<char*>(kLine);
+	iov.iov_len = sizeof(kLine) - 1;
+	alignas(struct cmsghdr) char control[CMSG_SPACE(2 * sizeof(int))];
+	memset(control, 0, sizeof(control));
+	struct msghdr msg;
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = control;
+	msg.msg_controllen = CMSG_SPACE(static_cast<size_t>(count) * sizeof(int));
+	struct cmsghdr* cm = CMSG_FIRSTHDR(&msg);
+	cm->cmsg_level = SOL_SOCKET;
+	cm->cmsg_type = SCM_RIGHTS;
+	cm->cmsg_len = CMSG_LEN(static_cast<size_t>(count) * sizeof(int));
+	memcpy(CMSG_DATA(cm), fds, static_cast<size_t>(count) * sizeof(int));
+	ssize_t n;
+	do {
+		n = sendmsg(fd, &msg, MSG_NOSIGNAL);
+	} while (n < 0 && errno == EINTR);
+	return n == static_cast<ssize_t>(iov.iov_len);
+}
+
+// One reply line, without its newline. False on a timeout or a close.
+bool
+read_reply(int fd, std::string* line)
+{
+	line->clear();
+	char c = 0;
+	while (line->size() < 256) {
+		ssize_t n = recv(fd, &c, 1, 0);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0)
+			return false;
+		if (c == '\n')
+			return true;
+		line->push_back(c);
 	}
-	if (!cgroup_ok(uid, pid, why))
-		return false;
-	if (!pid_alive(pidfd)) {
-		*why = "peer exited";
-		return false;
-	}
-	out->uid = uid;
-	out->pid = pid;
-	set_principal(out);
-	return true;
+	return false;
 }
 
 }  // namespace
@@ -309,26 +213,50 @@ identify_peer(int conn, int* pidfd, PeerIdentity* out, const char** why)
 		*why = "no peer credentials";
 		return false;
 	}
-	if (!fill_identity(peer, cred.uid, out, why)) {
-		close(peer);
-		return false;
+	// Root may connect. LIST uses that, and so does the test tool. OPEN
+	// still asks CAPCHECK, which does not treat uid 0 as the subject.
+	out->uid = cred.uid;
+	out->list_allowed = true;
+	pid_t pid = 0;
+	if (pid_from_pidfd(peer, &pid)) {
+		out->pid = pid;
+		exe_path(pid, &out->exe);
 	}
 	*pidfd = peer;
 	return true;
 }
 
 bool
-recheck_peer(int pidfd, const PeerIdentity& expected, const char** why)
+capcheck(int peer_pidfd, int consumer_pidfd, std::string* principal,
+	const char** why)
 {
-	*why = "peer refused";
-	PeerIdentity now;
-	if (!fill_identity(pidfd, expected.uid, &now, why))
-		return false;
-	if (!now.open_allowed || now.principal != expected.principal) {
-		*why = "not granted";
+	principal->clear();
+	*why = "not granted";
+	if (peer_pidfd < 0) {
+		*why = "no peer handle";
 		return false;
 	}
-	return true;
+	int subject = consumer_pidfd >= 0 ? consumer_pidfd : peer_pidfd;
+	subject_exe(subject, principal);
+	int fds[2] = {peer_pidfd, consumer_pidfd};
+	int count = consumer_pidfd >= 0 ? 2 : 1;
+	int fd = dial_filetree();
+	if (fd < 0)
+		return false;
+	std::string reply;
+	bool sent = send_capcheck(fd, fds, count);
+	bool got = sent && read_reply(fd, &reply);
+	close(fd);
+	if (!got)
+		return false;
+	return reply == "OK";
+}
+
+bool
+recheck_peer(int pidfd, int consumer_pidfd, const char** why)
+{
+	std::string principal;
+	return capcheck(pidfd, consumer_pidfd, &principal, why);
 }
 
 }  // namespace camera

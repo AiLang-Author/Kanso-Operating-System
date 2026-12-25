@@ -62,6 +62,7 @@ if(EXISTS "${AILANG_COMPILER}")
             "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/Capabilities.ailang"
             Control.ailang
             FileTreeServe.ailang
+            FileTreeCap.ailang
             FileTreeKernel.ailang
             FileTreeNotice.ailang
             FileTreeGate.ailang
@@ -154,6 +155,7 @@ if(EXISTS "${AILANG_COMPILER}")
         DEPENDS
             tests/ftsrv_serve.ailang
             FileTreeServe.ailang
+            FileTreeCap.ailang
             FtProbe.ailang
             FileTreeNotice.ailang
             FileTreeGate.ailang

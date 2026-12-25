@@ -25,6 +25,7 @@ FixedPool.RkSys {
     "SYS_CONNECT":     Initialize=42
     "SYS_ACCEPT":      Initialize=43
     "SYS_SENDMSG":     Initialize=46
+    "SYS_RECVMSG":     Initialize=47
     "SYS_BIND":        Initialize=49
     "SYS_LISTEN":      Initialize=50
     "SYS_SETSOCKOPT":  Initialize=54
@@ -61,6 +62,7 @@ FixedPool.RkSys {
     "SYS_SETHOSTNAME": Initialize=170
     "SYS_CLOCK_GETTIME": Initialize=228
     "SYS_PIPE2":       Initialize=293
+    "SYS_PIDFD_SEND_SIGNAL": Initialize=424
 }
 
 // SYSCHECK anchors. The numbers above must match these names in syscall_64.tbl.
@@ -79,6 +81,7 @@ FixedPool.RkSys {
 // 42 connect
 // 43 accept
 // 46 sendmsg
+// 47 recvmsg
 // 49 bind
 // 50 listen
 // 54 setsockopt
@@ -110,6 +113,7 @@ FixedPool.RkSys {
 // 170 sethostname
 // 228 clock_gettime
 // 293 pipe2
+// 424 pidfd_send_signal
 
 FixedPool.RkConst {
     "AF_UNIX":       Initialize=1
@@ -118,6 +122,9 @@ FixedPool.RkConst {
     "SOCK_SEQPACKET": Initialize=5
     "SOL_SOCKET":    Initialize=1
     "SO_PEERCRED":   Initialize=17
+    "SO_PEERPIDFD":  Initialize=77
+    "MSG_CMSG_CLOEXEC": Initialize=1073741824
+    "MSG_CTRUNC":    Initialize=8
     "SO_RCVTIMEO":   Initialize=20
     "SO_SNDTIMEO":   Initialize=21
     "WNOHANG":       Initialize=1

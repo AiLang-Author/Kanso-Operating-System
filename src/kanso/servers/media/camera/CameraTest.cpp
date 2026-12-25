@@ -1,12 +1,16 @@
 // Talks to \0kanso/system/service/media_camera.
 // list prints the device lines. open asks for one stream and, when the
-// service agrees, waits for one I420 frame. watch reads the status socket.
+// service agrees, waits for one I420 frame. open-for does the same with
+// another process's pidfd attached, as media_server forwards a consumer:
+// kanso-camera must refuse it unless this program is a system service.
+// watch reads the status socket.
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
 
 #include "RingFormat.h"
 #include "ServiceFd.h"
+#include "pidfd_compat.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -21,6 +25,30 @@
 #include <poll.h>
 
 namespace {
+
+// The line with one descriptor on it (SCM_RIGHTS).
+bool
+send_line_fd(int fd, const char* line, int pass)
+{
+	size_t n = strlen(line);
+	struct iovec iov;
+	iov.iov_base = const_cast<char*>(line);
+	iov.iov_len = n;
+	alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(int))];
+	memset(control, 0, sizeof(control));
+	struct msghdr msg;
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = control;
+	msg.msg_controllen = sizeof(control);
+	struct cmsghdr* cm = CMSG_FIRSTHDR(&msg);
+	cm->cmsg_level = SOL_SOCKET;
+	cm->cmsg_type = SCM_RIGHTS;
+	cm->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(cm), &pass, sizeof(int));
+	return sendmsg(fd, &msg, MSG_NOSIGNAL) == static_cast<ssize_t>(n);
+}
 
 bool
 send_line(int fd, const char* line)
@@ -146,7 +174,22 @@ main(int argc, char** argv)
 		return 1;
 	}
 	char request[256];
-	if (strcmp(cmd, "list") == 0) {
+	int pass = -1;
+	if (strcmp(cmd, "open-for") == 0) {
+		if (argc < 7) {
+			fprintf(stderr, "usage: kanso-camera-test open-for <pid> <id> <w> <h> <fps>\n");
+			close(fd);
+			return 1;
+		}
+		pass = pidfd_open(static_cast<pid_t>(atoi(argv[2])), 0);
+		if (pass < 0) {
+			fprintf(stderr, "kanso-camera-test: pidfd_open: %s\n", strerror(errno));
+			close(fd);
+			return 1;
+		}
+		snprintf(request, sizeof(request), "OPEN %s %s %s %s\n",
+			argv[3], argv[4], argv[5], argv[6]);
+	} else if (strcmp(cmd, "list") == 0) {
 		snprintf(request, sizeof(request), "LIST\n");
 	} else if (strcmp(cmd, "watch") == 0) {
 		snprintf(request, sizeof(request), "WATCH\n");
@@ -166,11 +209,14 @@ main(int argc, char** argv)
 		else
 			snprintf(request, sizeof(request), "CLOSE %s\n", argv[2]);
 	} else {
-		fprintf(stderr, "usage: kanso-camera-test [list|open|close|watch|revoke]\n");
+		fprintf(stderr, "usage: kanso-camera-test [list|open|open-for|close|watch|revoke]\n");
 		close(fd);
 		return 1;
 	}
-	if (!send_line(fd, request)) {
+	bool sent = pass >= 0 ? send_line_fd(fd, request, pass) : send_line(fd, request);
+	if (pass >= 0)
+		close(pass);
+	if (!sent) {
 		fprintf(stderr, "kanso-camera-test: send failed\n");
 		close(fd);
 		return 1;

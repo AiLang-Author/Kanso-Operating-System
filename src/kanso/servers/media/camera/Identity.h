@@ -1,10 +1,9 @@
 // Who is on the other end of a media_camera connection.
 // service_peer_session accepts root or the uid in /run/kanso/active-uid.
-// OPEN additionally requires a root-owned executable whose full path is
-// in the table at the top of Identity.cpp. That table stands in for
-// Cap_Check, which lives inside the VFS process and has no C caller.
-// The schema rows for iceweasel and CodyCam are the same decision for a
-// new database.
+// LIST is open to any such peer. The uid 0 shortcut is that accept, so
+// the test tool can LIST. OPEN asks FileTree with CAPCHECK
+// (docs/plan/SANDBOX.md, "Audio"). FileTree answers OK or ERR permission.
+// kanso-camera keeps no table of programs and does not open Postgres.
 #ifndef KANSO_CAMERA_IDENTITY_H
 #define KANSO_CAMERA_IDENTITY_H
 
@@ -27,9 +26,16 @@ struct PeerIdentity {
 // On success *pidfd is owned by the caller. On failure it is -1.
 bool identify_peer(int conn, int* pidfd, PeerIdentity* out, const char** why);
 
-// The process that connected is still that process, and its executable
-// is still the principal that was allowed to open a camera.
-bool recheck_peer(int pidfd, const PeerIdentity& expected, const char** why);
+// CAPCHECK device camera capture. consumer_pidfd >= 0 sends two handles
+// (this peer, then the consumer). Otherwise the peer is the subject.
+// On yes *principal is the subject's executable, the catalog binary_path.
+// FileTree's own answer is only OK or ERR permission.
+bool capcheck(int peer_pidfd, int consumer_pidfd, std::string* principal,
+	const char** why);
+
+// FileTree still grants the process these handles named. A no drops the
+// stream. The line names no app.
+bool recheck_peer(int pidfd, int consumer_pidfd, const char** why);
 
 }  // namespace camera
 }  // namespace kanso
