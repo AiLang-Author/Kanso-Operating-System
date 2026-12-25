@@ -127,7 +127,7 @@ if(KANSO_BUILD_KITS)
     # G17 tier-1 apps and preference panels. Each directory calls
     # kanso_port_program().
     set(KANSO_TIER1_APPS
-        aboutsystem activitymonitor autoraise beohms charactermap clock deskcalc
+        aboutsystem activitymonitor assistant assistant-workspace autoraise beohms charactermap clock deskcalc
         diskprobe diskusage drivesetup expander fontdemo gradients installer kanso2048 icon-o-matic
         launchbox magnify mandelbrot networkstatus overlayimage pairs people
         powerstatus processcontroller pulse resedit screenshot screenrecorder serialconnect

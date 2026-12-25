@@ -75,6 +75,7 @@ media Toner
 media TraX
 
 # Productivity
+productivity assistant-workspace Assistant workspace
 productivity CharacterMap
 productivity DeskCalc
 productivity People
@@ -188,6 +189,7 @@ applets ClipUp
 applets DeskNotes
 applets KeymapSwitcher
 applets Moe-AI
+applets Assistant
 applets Tipster
 applets Weather
 applets WhereIsMyMouse

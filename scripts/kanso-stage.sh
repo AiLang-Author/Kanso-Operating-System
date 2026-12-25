@@ -231,6 +231,14 @@ if [ -d "$ROOT/src/kanso/data/boot" ]; then
 	done
 fi
 
+# Assistant poses, and the model-socket config the desk app reads.
+if [ -d "$ROOT/src/kanso/data/assistant" ]; then
+	find "$ROOT/src/kanso/data/assistant" -type f -print | while read -r f; do
+		rel=${f#"$ROOT/src/kanso/data/assistant/"}
+		install -D -m 0644 "$f" "$DEST/usr/share/kanso/assistant/$rel"
+	done
+fi
+
 # Login artwork is a tree (wordmark, avatar, icons, cursors). The login
 # program rasters these at the live framebuffer size.
 if [ -d "$ROOT/src/kanso/data/login" ]; then
