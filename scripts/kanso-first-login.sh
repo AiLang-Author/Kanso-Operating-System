@@ -38,7 +38,11 @@ done
 # tries again.
 desklink --list >/dev/null 2>&1 || exit 1
 
+# One script that hangs must not keep the others from running: R4 lost
+# every desktop icon to a desklink --add-volume that never returned.
 for s in "$DIR"/*.sh; do
-	[ -f "$s" ] && sh "$s"
+	[ -f "$s" ] || continue
+	timeout 60 sh "$s"
+	[ $? -eq 124 ] && echo "kanso-first-login: ${s##*/} took over 60 s and was stopped" >&2
 done
 marker_write

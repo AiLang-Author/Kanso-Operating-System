@@ -13,8 +13,9 @@ for supply in /sys/class/power_supply/*; do
 	fi
 done
 # The volume control needs the media server; without it desklink shows an error.
+# Deskbar has not always answered the add: the wait is limited.
 if [ -x /usr/bin/media_server ]; then
-	/usr/bin/desklink --add-volume
+	timeout 15 /usr/bin/desklink --add-volume
 fi
 
 # KeymapSwitcher for certain locales, once it and locale(1) are ported.
