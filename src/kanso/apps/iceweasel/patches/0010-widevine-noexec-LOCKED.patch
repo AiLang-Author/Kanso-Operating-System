@@ -1,0 +1,995 @@
+DO NOT TOUCH. Widevine works with this exact code (Iceweasel 153.5.8,
+confirmed playing on the real PC 2026-12-25). Read ../WIDEVINE_LOCKED.md
+before changing, reordering, "cleaning up" or dropping any part of it.
+
+The jail mounts the home noexec, and the CDM is downloaded into the home.
+The sandbox copies it into a sealed memfd and hands that to the loader.
+The CDM file itself is never modified.
+
+diff --git a/dom/media/gmp/GMPChild.cpp b/dom/media/gmp/GMPChild.cpp
+index bbe7220..877f8f1 100644
+--- a/dom/media/gmp/GMPChild.cpp
++++ b/dom/media/gmp/GMPChild.cpp
+@@ -4,6 +4,8 @@
+ 
+ #include "GMPChild.h"
+ 
++#include <cstdio>
++
+ #include <algorithm>
+ 
+ #include "ChildProfilerController.h"
+@@ -668,10 +670,19 @@ mozilla::ipc::IPCResult GMPChild::RecvCloseActive() {
+ }
+ 
+ mozilla::ipc::IPCResult GMPChild::RecvInitGMPContentChild(
+-    Endpoint<PGMPContentChild>&& aEndpoint) {
++    Endpoint<PGMPContentChild>&& aEndpoint, bool* aOk) {
+   GMPContentChild* child =
+       mGMPContentChildren.AppendElement(new GMPContentChild(this))->get();
+-  aEndpoint.Bind(child);
++  // The parent used to send this async and ignore Bind. It then sent
++  // PChromiumCDMConstructor on a port the child had not opened, and shut
++  // the plugin down before CreateCdmInstance.
++  *aOk = aEndpoint.Bind(child);
++  fprintf(stderr, "kanso-gmp: InitGMPContentChild bind=%d\n", *aOk ? 1 : 0);
++  fflush(stderr);
++  if (!*aOk) {
++    NS_WARNING("GMP content endpoint Bind failed");
++    mGMPContentChildren.RemoveElementAt(mGMPContentChildren.Length() - 1);
++  }
+   return IPC_OK();
+ }
+ 
+diff --git a/dom/media/gmp/GMPChild.h b/dom/media/gmp/GMPChild.h
+index 29420c9..63df7d5 100644
+--- a/dom/media/gmp/GMPChild.h
++++ b/dom/media/gmp/GMPChild.h
+@@ -61,7 +61,7 @@ class GMPChild : public PGMPChild {
+   mozilla::ipc::IPCResult RecvCloseActive();
+ 
+   mozilla::ipc::IPCResult RecvInitGMPContentChild(
+-      Endpoint<PGMPContentChild>&& aEndpoint);
++      Endpoint<PGMPContentChild>&& aEndpoint, bool* aOk);
+ 
+   mozilla::ipc::IPCResult RecvFlushFOGData(FlushFOGDataResolver&& aResolver);
+ 
+diff --git a/dom/media/gmp/GMPParent.cpp b/dom/media/gmp/GMPParent.cpp
+index 2aaa70c..1343dcc 100644
+--- a/dom/media/gmp/GMPParent.cpp
++++ b/dom/media/gmp/GMPParent.cpp
+@@ -4,6 +4,8 @@
+ 
+ #include "GMPParent.h"
+ 
++#include <cstdio>
++
+ #include "CDMStorageIdProvider.h"
+ #include "ChromiumCDMAdapter.h"
+ #include "GMPContentParent.h"
+@@ -1355,7 +1357,12 @@ bool GMPParent::OpenPGMPContent() {
+     return false;
+   }
+ 
+-  if (!SendInitGMPContentChild(std::move(child))) {
++  bool bound = false;
++  bool sent = SendInitGMPContentChild(std::move(child), &bound);
++  if (!sent || !bound) {
++    fprintf(stderr, "kanso-gmp: OpenPGMPContent sent=%d bound=%d\n",
++            sent ? 1 : 0, bound ? 1 : 0);
++    fflush(stderr);
+     return false;
+   }
+ 
+diff --git a/dom/media/gmp/GMPServiceParent.cpp b/dom/media/gmp/GMPServiceParent.cpp
+index da50323..923059a 100644
+--- a/dom/media/gmp/GMPServiceParent.cpp
++++ b/dom/media/gmp/GMPServiceParent.cpp
+@@ -4,6 +4,8 @@
+ 
+ #include "GMPServiceParent.h"
+ 
++#include <cstdio>
++
+ #include "GMPDecoderModule.h"
+ #include "GMPLog.h"
+ #include "GMPParent.h"
+@@ -2003,7 +2005,12 @@ mozilla::ipc::IPCResult GMPServiceParent::RecvLaunchGMP(
+     return IPC_OK();
+   }
+ 
+-  if (!gmp->SendInitGMPContentChild(std::move(child))) {
++  bool bound = false;
++  bool sent = gmp->SendInitGMPContentChild(std::move(child), &bound);
++  if (!sent || !bound) {
++    fprintf(stderr, "kanso-gmp: RecvGetGMPContentParent sent=%d bound=%d\n",
++            sent ? 1 : 0, bound ? 1 : 0);
++    fflush(stderr);
+     result.result() = NS_ERROR_FAILURE;
+     result.errorDescription() = "SendInitGMPContentChild failed."_ns;
+     return IPC_OK();
+diff --git a/dom/media/gmp/PGMP.ipdl b/dom/media/gmp/PGMP.ipdl
+index 7df359a..abfb664 100644
+--- a/dom/media/gmp/PGMP.ipdl
++++ b/dom/media/gmp/PGMP.ipdl
+@@ -54,7 +54,8 @@ child:
+   async ProvideStorageId(nsCString storageId);
+   async PreloadLibs(nsCString libs);
+   async CloseActive();
+-  async InitGMPContentChild(Endpoint<PGMPContentChild> endpoint);
++  [Nested=inside_sync] sync InitGMPContentChild(Endpoint<PGMPContentChild> endpoint)
++      returns (bool ok);
+   async InitProfiler(Endpoint<PProfilerChild> endpoint);
+   async PreferenceUpdate(Pref pref);
+ 
+diff --git a/ipc/ipdl/sync-messages.ini b/ipc/ipdl/sync-messages.ini
+index d562255..350126b 100644
+--- a/ipc/ipdl/sync-messages.ini
++++ b/ipc/ipdl/sync-messages.ini
+@@ -162,6 +162,8 @@ description = for bug 1514869 - layout is blocked on font lookup, needs complete
+ description = for bug 1487212 - layout requires hyphenation data from a given omnijar resource - only called once per locale by a given content process
+ [PGMP::StartPlugin]
+ description = legacy sync IPC - please add detailed description
++[PGMP::InitGMPContentChild]
++description = The parent must wait until the child has bound the GMP content endpoint. Sending PChromiumCDMConstructor before that bind shuts the plugin down before CreateCdmInstance.
+ [PRemoteMediaManager::Readback]
+ description = legacy sync IPC - please add detailed description
+ [PBackgroundStorage::Preload]
+diff --git a/security/sandbox/linux/Sandbox.cpp b/security/sandbox/linux/Sandbox.cpp
+index 655df86..e8e12e0 100644
+--- a/security/sandbox/linux/Sandbox.cpp
++++ b/security/sandbox/linux/Sandbox.cpp
+@@ -16,11 +16,10 @@
+ #include "SandboxLogging.h"
+ 
+ #include <dirent.h>
+-#ifdef NIGHTLY_BUILD
+-#  include "dlfcn.h"
+-#endif
++#include <dlfcn.h>
+ #include <errno.h>
+ #include <fcntl.h>
++#include <sys/stat.h>
+ #include <linux/futex.h>
+ #include <pthread.h>
+ #include <signal.h>
+@@ -728,6 +727,300 @@ bool SetContentProcessSandbox(ContentProcessSandboxParams&& aParams) {
+       GetContentSandboxPolicy(sBroker, std::move(aParams)));
+   return true;
+ }
++
++#ifndef MFD_CLOEXEC
++#  define MFD_CLOEXEC 0x0001U
++#endif
++#ifndef MFD_ALLOW_SEALING
++#  define MFD_ALLOW_SEALING 0x0002U
++#endif
++#ifndef MFD_EXEC
++#  define MFD_EXEC 0x0010U
++#endif
++#ifndef F_ADD_SEALS
++#  define F_ADD_SEALS 1033
++#endif
++#ifndef F_SEAL_SEAL
++#  define F_SEAL_SEAL 0x0001
++#endif
++#ifndef F_SEAL_SHRINK
++#  define F_SEAL_SHRINK 0x0002
++#endif
++#ifndef F_SEAL_GROW
++#  define F_SEAL_GROW 0x0004
++#endif
++#ifndef F_SEAL_WRITE
++#  define F_SEAL_WRITE 0x0008
++#endif
++#ifndef F_SEAL_EXEC
++#  define F_SEAL_EXEC 0x0020
++#endif
++
++// The plugin file is on a noexec home. The broker hands this memfd back
++// when the process opens aFilePath, and the loader maps that memfd.
++// The file offset is left at 0: glibc reads the broker fd without seeking.
++static int KansoSealPluginMemfd(const char* aPath) {
++  static constexpr off_t kMax = 48 * 1024 * 1024;
++  int src = open(aPath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++  if (src < 0) {
++    fprintf(stderr, "kanso-gmp: plugin open errno=%d\n", errno);
++    return -1;
++  }
++  struct stat st;
++  if (fstat(src, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
++      st.st_size > kMax) {
++    fprintf(stderr, "kanso-gmp: plugin stat errno=%d\n", errno);
++    close(src);
++    return -1;
++  }
++  unsigned char magic[64];
++  ssize_t hdr = read(src, magic, sizeof(magic));
++  if (hdr != static_cast<ssize_t>(sizeof(magic)) || magic[0] != 0x7f ||
++      magic[1] != 'E' || magic[2] != 'L' || magic[3] != 'F' || magic[4] != 2 ||
++      magic[16] != 3 || magic[17] != 0) {
++    fprintf(stderr, "kanso-gmp: plugin not an x86-64 shared object\n");
++    close(src);
++    return -1;
++  }
++  if (lseek(src, 0, SEEK_SET) != 0) {
++    close(src);
++    return -1;
++  }
++  bool exec = true;
++  int memfd =
++      memfd_create("kanso-gmp", MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_EXEC);
++  if (memfd < 0) {
++    exec = false;
++    memfd = memfd_create("kanso-gmp", MFD_CLOEXEC | MFD_ALLOW_SEALING);
++  }
++  if (memfd < 0) {
++    fprintf(stderr, "kanso-gmp: plugin memfd errno=%d\n", errno);
++    close(src);
++    return -1;
++  }
++  char buf[8192];
++  off_t left = st.st_size;
++  while (left > 0) {
++    ssize_t got = read(src, buf, sizeof(buf));
++    if (got < 0 && errno == EINTR) {
++      continue;
++    }
++    if (got <= 0 || static_cast<off_t>(got) > left) {
++      fprintf(stderr, "kanso-gmp: plugin read errno=%d\n", errno);
++      close(src);
++      close(memfd);
++      return -1;
++    }
++    ssize_t wrote = 0;
++    while (wrote < got) {
++      ssize_t w = write(memfd, buf + wrote, static_cast<size_t>(got - wrote));
++      if (w < 0 && errno == EINTR) {
++        continue;
++      }
++      if (w <= 0) {
++        fprintf(stderr, "kanso-gmp: plugin memfd write errno=%d\n", errno);
++        close(src);
++        close(memfd);
++        return -1;
++      }
++      wrote += w;
++    }
++    left -= got;
++  }
++  close(src);
++  unsigned seals =
++      F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL;
++  if (exec) {
++    seals |= F_SEAL_EXEC;
++  }
++  if (lseek(memfd, 0, SEEK_SET) != 0 ||
++      fcntl(memfd, F_ADD_SEALS, seals) != 0) {
++    seals &= ~F_SEAL_EXEC;
++    if (lseek(memfd, 0, SEEK_SET) != 0 ||
++        fcntl(memfd, F_ADD_SEALS, seals) != 0) {
++      fprintf(stderr, "kanso-gmp: plugin seal errno=%d\n", errno);
++      close(memfd);
++      return -1;
++    }
++  }
++  fprintf(stderr, "kanso-gmp: plugin memfd size=%lld\n",
++          static_cast<long long>(st.st_size));
++  fflush(stderr);
++  return memfd;
++}
++
++// The GMP child loads this library first. libxul looks up dlsym@GLIBC_2.34
++// and the CDM looks up dlsym@GLIBC_2.2.5. Both versions log the CDM entry
++// points and call through. The real lookup is dlvsym(RTLD_NEXT), so this
++// file's own dlsym calls do not recurse.
++extern "C" {
++
++static void* (*gRealDlsym)(void*, const char*) = nullptr;
++
++static void* NextDlsym(void* aHandle, const char* aSymbol) {
++  if (!gRealDlsym) {
++    gRealDlsym = reinterpret_cast<void* (*)(void*, const char*)>(
++        dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.34"));
++  }
++  if (!gRealDlsym) {
++    return nullptr;
++  }
++  return gRealDlsym(aHandle, aSymbol);
++}
++
++using CdmInitFn = void (*)();
++using CdmDeinitFn = void (*)();
++using CdmVersionFn = const char* (*)();
++using CdmCreateFn = void* (*)(int, const char*, uint32_t, void*, void*);
++
++static CdmInitFn gRealInit = nullptr;
++static CdmDeinitFn gRealDeinit = nullptr;
++static CdmVersionFn gRealVersion = nullptr;
++static CdmCreateFn gRealCreate = nullptr;
++
++static void WrapInit() {
++  fprintf(stderr, "kanso-gmp: InitializeCdmModule_4 enter\n");
++  fflush(stderr);
++  gRealInit();
++  fprintf(stderr, "kanso-gmp: InitializeCdmModule_4 return\n");
++  fflush(stderr);
++}
++
++static void WrapDeinit() {
++  fprintf(stderr, "kanso-gmp: DeinitializeCdmModule enter\n");
++  fflush(stderr);
++  gRealDeinit();
++  fprintf(stderr, "kanso-gmp: DeinitializeCdmModule return\n");
++  fflush(stderr);
++}
++
++static const char* WrapVersion() {
++  const char* version = gRealVersion();
++  fprintf(stderr, "kanso-gmp: GetCdmVersion %s\n", version ? version : "(null)");
++  fflush(stderr);
++  return version;
++}
++
++static void* WrapCreate(int aVersion, const char* aKeySystem, uint32_t aKeyLen,
++                        void* aHost, void* aUser) {
++  fprintf(stderr, "kanso-gmp: CreateCdmInstance enter ver=%d\n", aVersion);
++  fflush(stderr);
++  void* cdm = gRealCreate(aVersion, aKeySystem, aKeyLen, aHost, aUser);
++  fprintf(stderr, "kanso-gmp: CreateCdmInstance result=%p\n", cdm);
++  fflush(stderr);
++  return cdm;
++}
++
++static void* CdmDlsym(void* aHandle, const char* aSymbol) {
++  void* found = NextDlsym(aHandle, aSymbol);
++  if (!aSymbol || !found) {
++    return found;
++  }
++  if (strcmp(aSymbol, "InitializeCdmModule_4") == 0) {
++    gRealInit = reinterpret_cast<CdmInitFn>(found);
++    fprintf(stderr, "kanso-gmp: lookup InitializeCdmModule_4\n");
++    fflush(stderr);
++    return reinterpret_cast<void*>(WrapInit);
++  }
++  if (strcmp(aSymbol, "DeinitializeCdmModule") == 0) {
++    gRealDeinit = reinterpret_cast<CdmDeinitFn>(found);
++    fprintf(stderr, "kanso-gmp: lookup DeinitializeCdmModule\n");
++    fflush(stderr);
++    return reinterpret_cast<void*>(WrapDeinit);
++  }
++  if (strcmp(aSymbol, "CreateCdmInstance") == 0) {
++    gRealCreate = reinterpret_cast<CdmCreateFn>(found);
++    fprintf(stderr, "kanso-gmp: lookup CreateCdmInstance\n");
++    fflush(stderr);
++    return reinterpret_cast<void*>(WrapCreate);
++  }
++  if (strcmp(aSymbol, "GetCdmVersion") == 0) {
++    gRealVersion = reinterpret_cast<CdmVersionFn>(found);
++    fprintf(stderr, "kanso-gmp: lookup GetCdmVersion\n");
++    fflush(stderr);
++    return reinterpret_cast<void*>(WrapVersion);
++  }
++  if (strcmp(aSymbol, "VerifyCdmHost_0") == 0) {
++    fprintf(stderr, "kanso-gmp: lookup VerifyCdmHost_0\n");
++    fflush(stderr);
++  }
++  return found;
++}
++
++__attribute__((visibility("default"))) void* KansoDlsymOld(void* aHandle,
++                                                          const char* aSymbol) {
++  return CdmDlsym(aHandle, aSymbol);
++}
++
++__attribute__((visibility("default"))) void* KansoDlsymNew(void* aHandle,
++                                                          const char* aSymbol) {
++  return CdmDlsym(aHandle, aSymbol);
++}
++
++__asm__(".symver KansoDlsymOld, dlsym@GLIBC_2.2.5");
++__asm__(".symver KansoDlsymNew, dlsym@@GLIBC_2.34");
++
++static void (*gRealExit)(int) = nullptr;
++static void (*gRealExitGroup)(int) = nullptr;
++
++__attribute__((visibility("default"))) void KansoExit(int aStatus) {
++  fprintf(stderr, "kanso-gmp: exit %d\n", aStatus);
++  fflush(stderr);
++  if (!gRealExit) {
++    gRealExit = reinterpret_cast<void (*)(int)>(
++        dlvsym(RTLD_NEXT, "exit", "GLIBC_2.2.5"));
++  }
++  if (gRealExit) {
++    gRealExit(aStatus);
++  }
++}
++
++__attribute__((visibility("default"))) void KansoUnderscoreExit(int aStatus) {
++  char msg[64];
++  int n = snprintf(msg, sizeof(msg), "kanso-gmp: _exit %d\n", aStatus);
++  if (n > 0) {
++    ssize_t wrote = write(STDERR_FILENO, msg, static_cast<size_t>(n));
++    (void)wrote;
++  }
++  if (!gRealExitGroup) {
++    gRealExitGroup = reinterpret_cast<void (*)(int)>(
++        dlvsym(RTLD_NEXT, "_exit", "GLIBC_2.2.5"));
++  }
++  if (gRealExitGroup) {
++    gRealExitGroup(aStatus);
++  }
++}
++
++__asm__(".symver KansoExit, exit@@GLIBC_2.2.5");
++__asm__(".symver KansoUnderscoreExit, _exit@@GLIBC_2.2.5");
++
++static void KansoAtExit() {
++  fprintf(stderr, "kanso-gmp: atexit\n");
++  fflush(stderr);
++}
++
++static void KansoDeathSignal(int aSig) {
++  char msg[64];
++  int n = snprintf(msg, sizeof(msg), "kanso-gmp: signal %d\n", aSig);
++  if (n > 0) {
++    ssize_t wrote = write(STDERR_FILENO, msg, static_cast<size_t>(n));
++    (void)wrote;
++  }
++  signal(aSig, SIG_DFL);
++  raise(aSig);
++}
++
++__attribute__((constructor)) static void KansoGmpTraceInit() { atexit(KansoAtExit); }
++
++}  // extern "C"
++
++static void KansoGmpTraceArm() {
++  struct sigaction action = {};
++  action.sa_handler = KansoDeathSignal;
++  sigaction(SIGABRT, &action, nullptr);
++  sigaction(SIGSEGV, &action, nullptr);
++}
++
+ /**
+  * Starts the seccomp sandbox for a media plugin process.  Should be
+  * called only once, and before any potentially harmful content is
+@@ -740,6 +1033,7 @@ bool SetContentProcessSandbox(ContentProcessSandboxParams&& aParams) {
+  * Will normally make the process exit on failure.
+  */
+ void SetMediaPluginSandbox(const char* aFilePath) {
++  KansoGmpTraceArm();
+   MOZ_RELEASE_ASSERT(aFilePath != nullptr);
+   if (!SandboxInfo::Get().Test(SandboxInfo::kEnabledForMedia)) {
+     return;
+@@ -748,7 +1042,10 @@ void SetMediaPluginSandbox(const char* aFilePath) {
+   gSandboxReporterClient = new SandboxReporterClient(
+       SandboxReport::ProcType::MEDIA_PLUGIN, TakeSandboxReporterFd());
+ 
+-  SandboxOpenedFile plugin(aFilePath);
++  int pluginFd = KansoSealPluginMemfd(aFilePath);
++  SandboxOpenedFile plugin = pluginFd >= 0
++                                 ? SandboxOpenedFile(aFilePath, pluginFd)
++                                 : SandboxOpenedFile(aFilePath);
+   if (!plugin.IsOpen()) {
+     SANDBOX_LOG_ERRNO("failed to open plugin file %s", aFilePath);
+     MOZ_CRASH("failed while trying to open the plugin file ");
+@@ -772,6 +1069,11 @@ void SetMediaPluginSandbox(const char* aFilePath) {
+   files->Add("/proc/stat", SandboxOpenedFile::Error{});
+   files->Add("/proc/net/unix", SandboxOpenedFile::Error{});
+   files->Add("/proc/self/maps", SandboxOpenedFile::Error{});
++  // Widevine 4.10 stats the libraries this process already mapped.
++  // The path is the maps string, or that file's soname under /lib,
++  // /lib64, /usr/lib, or /usr/lib64 when the inode matches. open stays
++  // denied. /proc, /sys, and account files are not held.
++  files->HoldMapped();
+ 
+   // Finally, start the sandbox.
+   SetCurrentProcessSandbox(GetMediaSandboxPolicy(files));
+diff --git a/security/sandbox/linux/SandboxFilter.cpp b/security/sandbox/linux/SandboxFilter.cpp
+index 24a9486..13a8dce 100644
+--- a/security/sandbox/linux/SandboxFilter.cpp
++++ b/security/sandbox/linux/SandboxFilter.cpp
+@@ -1849,6 +1849,59 @@ class GMPSandboxPolicy : public SandboxPolicyCommon {
+   }
+ #endif
+ 
++  // Widevine 4.10 calls newfstatat (bug 1912328). The path is not
++  // resolved: an absolute path must match a file this sandbox already
++  // opened, byte for byte. Anything else is ENOENT. An fstat of a
++  // descriptor the process already holds (AT_EMPTY_PATH, empty path,
++  // dirfd other than AT_FDCWD) uses syscall __NR_fstat and does not
++  // look at a path.
++  static intptr_t FstatatTrap(const arch_seccomp_data& aArgs, void* aux) {
++    const auto* const files = static_cast<const SandboxOpenedFiles*>(aux);
++    const int64_t dirfd = static_cast<int64_t>(aArgs.args[0]);
++    const auto* path = reinterpret_cast<const char*>(aArgs.args[1]);
++    auto* buf = reinterpret_cast<void*>(aArgs.args[2]);
++    const uint64_t rawFlags = aArgs.args[3];
++    if ((rawFlags & ~uint64_t{0xffffffffu}) != 0 || buf == nullptr) {
++      return buf == nullptr ? -EFAULT : -EINVAL;
++    }
++    const int flags = static_cast<int>(rawFlags);
++    const bool atFdcwd = dirfd == static_cast<int64_t>(AT_FDCWD) ||
++                         dirfd == static_cast<int64_t>(
++                                      static_cast<uint32_t>(AT_FDCWD));
++
++    if (!atFdcwd && (flags & AT_EMPTY_PATH) && path && path[0] == '\0') {
++      if ((flags & ~(AT_EMPTY_PATH | AT_NO_AUTOMOUNT | AT_SYMLINK_NOFOLLOW)) !=
++          0) {
++        return -EINVAL;
++      }
++      if (dirfd < 0 || dirfd > 0x7fffffff) {
++        return -EBADF;
++      }
++      return DoSyscall(__NR_fstat, static_cast<int>(dirfd), buf);
++    }
++
++    if (!path) {
++      return -EFAULT;
++    }
++    if (path[0] != '/') {
++      return -ENOENT;
++    }
++    if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT)) != 0) {
++      return -EINVAL;
++    }
++    const int fd = files->FindFd(path);
++    if (fd < 0) {
++      SANDBOX_LOG("fstatat deny %s", path);
++      return -ENOENT;
++    }
++    const intptr_t rv = DoSyscall(__NR_fstat, fd, buf);
++    if (rv == -EBADF) {
++      SANDBOX_LOG("fstatat stale %s", path);
++      return -ENOENT;
++    }
++    return rv;
++  }
++
+   static intptr_t UnameTrap(const arch_seccomp_data& aArgs, void* aux) {
+     const auto buf = reinterpret_cast<struct utsname*>(aArgs.args[0]);
+     PodZero(buf);
+@@ -1898,6 +1951,8 @@ class GMPSandboxPolicy : public SandboxPolicyCommon {
+       CASES_FOR_stat:
+         return Trap(StatTrap, mFiles);
+ #endif
++      CASES_FOR_fstatat:
++        return Trap(FstatatTrap, mFiles);
+ 
+       case __NR_brk:
+         return Allow();
+diff --git a/security/sandbox/linux/SandboxOpenedFiles.cpp b/security/sandbox/linux/SandboxOpenedFiles.cpp
+index 3c845f8..d464f68 100644
+--- a/security/sandbox/linux/SandboxOpenedFiles.cpp
++++ b/security/sandbox/linux/SandboxOpenedFiles.cpp
+@@ -4,8 +4,12 @@
+ 
+ #include "SandboxOpenedFiles.h"
+ 
++#include <elf.h>
+ #include <errno.h>
+ #include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ 
+ #include <utility>
+@@ -20,21 +24,67 @@ SandboxOpenedFile::SandboxOpenedFile(SandboxOpenedFile&& aMoved)
+     : mPath(std::move(aMoved.mPath)),
+       mMaybeFd(aMoved.TakeDesc()),
+       mDup(aMoved.mDup),
+-      mExpectError(aMoved.mExpectError) {}
++      mExpectError(aMoved.mExpectError),
++      mStatOnly(aMoved.mStatOnly),
++      mStatFd(aMoved.mStatFd) {
++  aMoved.mStatFd = -1;
++}
++
++static int DupStatFd(int aFd) {
++  if (aFd < 0) {
++    return -1;
++  }
++  return fcntl(aFd, F_DUPFD_CLOEXEC, 0);
++}
+ 
+ SandboxOpenedFile::SandboxOpenedFile(const char* aPath, Dup aDup)
+-    : mPath(aPath), mDup(aDup == Dup::YES), mExpectError(false) {
++    : mPath(aPath),
++      mDup(aDup == Dup::YES),
++      mExpectError(false),
++      mStatOnly(false),
++      mStatFd(-1) {
+   MOZ_ASSERT(aPath[0] == '/', "path should be absolute");
+ 
+   int fd = open(aPath, O_RDONLY | O_CLOEXEC);
+   if (fd < 0) {
+     mExpectError = true;
++    mMaybeFd = -1;
++    return;
+   }
+   mMaybeFd = fd;
++  mStatFd = DupStatFd(fd);
+ }
+ 
+ SandboxOpenedFile::SandboxOpenedFile(const char* aPath, Error)
+-    : mPath(aPath), mMaybeFd(-1), mDup(false), mExpectError(true) {}
++    : mPath(aPath),
++      mMaybeFd(-1),
++      mDup(false),
++      mExpectError(true),
++      mStatOnly(false),
++      mStatFd(-1) {}
++
++SandboxOpenedFile::SandboxOpenedFile(const char* aPath, int aFd)
++    : mPath(aPath),
++      mMaybeFd(aFd),
++      mDup(false),
++      mExpectError(aFd < 0),
++      mStatOnly(false),
++      mStatFd(DupStatFd(aFd)) {
++  MOZ_ASSERT(aPath[0] == '/', "path should be absolute");
++}
++
++SandboxOpenedFile::SandboxOpenedFile(const char* aPath, int aFd, StatOnly)
++    : mPath(aPath),
++      mMaybeFd(-1),
++      mDup(false),
++      mExpectError(true),
++      mStatOnly(true),
++      mStatFd(aFd) {
++  MOZ_ASSERT(aPath[0] == '/', "path should be absolute");
++  if (aFd < 0) {
++    mStatFd = -1;
++  }
++}
+ 
+ int SandboxOpenedFile::GetDesc() const {
+   int fd;
+@@ -62,10 +112,17 @@ SandboxOpenedFile::~SandboxOpenedFile() {
+   if (fd >= 0) {
+     close(fd);
+   }
++  if (mStatFd >= 0) {
++    close(mStatFd);
++    mStatFd = -1;
++  }
+ }
+ 
+ int SandboxOpenedFiles::GetDesc(const char* aPath) const {
+   for (const auto& file : mFiles) {
++    if (file.IsStatOnly()) {
++      continue;
++    }
+     if (strcmp(file.Path(), aPath) == 0) {
+       return file.GetDesc();
+     }
+@@ -74,4 +131,265 @@ int SandboxOpenedFiles::GetDesc(const char* aPath) const {
+   return -1;
+ }
+ 
++int SandboxOpenedFiles::FindFd(const char* aPath) const {
++  if (!aPath) {
++    return -1;
++  }
++  for (const auto& file : mFiles) {
++    if (strcmp(file.Path(), aPath) != 0) {
++      continue;
++    }
++    int fd = file.PeekDesc();
++    if (fd >= 0) {
++      return fd;
++    }
++  }
++  return -1;
++}
++
++namespace {
++
++constexpr int kStatCap = 160;
++
++bool PathBytesOk(const char* aPath) {
++  if (!aPath || aPath[0] != '/') {
++    return false;
++  }
++  size_t n = 0;
++  while (aPath[n] != '\0') {
++    n++;
++    if (n >= 256) {
++      return false;
++    }
++  }
++  if (strstr(aPath, " (deleted)") != nullptr) {
++    return false;
++  }
++  if (strstr(aPath, "/../") != nullptr || strcmp(aPath, "/..") == 0) {
++    return false;
++  }
++  return true;
++}
++
++// A mapped library, nothing else. /proc, /sys, and account files stay out.
++bool LibPathOk(const char* aPath) {
++  if (!PathBytesOk(aPath)) {
++    return false;
++  }
++  if (strcmp(aPath, "/etc/passwd") == 0 || strcmp(aPath, "/etc/shadow") == 0) {
++    return false;
++  }
++  return strncmp(aPath, "/lib/", 5) == 0 || strncmp(aPath, "/lib64/", 7) == 0 ||
++         strncmp(aPath, "/usr/lib/", 9) == 0 ||
++         strncmp(aPath, "/usr/lib64/", 11) == 0;
++}
++
++bool SonameOk(const char* aName) {
++  if (!aName || aName[0] == '\0' || aName[0] == '.') {
++    return false;
++  }
++  size_t n = 0;
++  while (aName[n] != '\0') {
++    if (aName[n] == '/' || aName[n] == '\\') {
++      return false;
++    }
++    n++;
++    if (n >= 128) {
++      return false;
++    }
++  }
++  return true;
++}
++
++bool VaddrOff(const Elf64_Phdr* aPh, int aNph, uint64_t aVaddr, uint64_t* aOff) {
++  for (int i = 0; i < aNph; i++) {
++    if (aPh[i].p_type != PT_LOAD) {
++      continue;
++    }
++    if (aVaddr < aPh[i].p_vaddr) {
++      continue;
++    }
++    if (aVaddr >= aPh[i].p_vaddr + aPh[i].p_filesz) {
++      continue;
++    }
++    *aOff = aPh[i].p_offset + (aVaddr - aPh[i].p_vaddr);
++    return true;
++  }
++  return false;
++}
++
++bool ReadSoname(int aFd, char* aOut, size_t aCap) {
++  Elf64_Ehdr eh;
++  Elf64_Phdr ph[48];
++  Elf64_Dyn dyn[192];
++  if (aCap < 2) {
++    return false;
++  }
++  if (pread(aFd, &eh, sizeof(eh), 0) != static_cast<ssize_t>(sizeof(eh))) {
++    return false;
++  }
++  if (eh.e_ident[EI_MAG0] != ELFMAG0 || eh.e_ident[EI_MAG1] != ELFMAG1 ||
++      eh.e_ident[EI_MAG2] != ELFMAG2 || eh.e_ident[EI_MAG3] != ELFMAG3 ||
++      eh.e_ident[EI_CLASS] != ELFCLASS64) {
++    return false;
++  }
++  if (eh.e_phentsize != sizeof(Elf64_Phdr) || eh.e_phnum == 0 ||
++      eh.e_phnum > 48 || eh.e_phoff <= 0 || eh.e_phoff > (1 << 20)) {
++    return false;
++  }
++  int nph = static_cast<int>(eh.e_phnum);
++  ssize_t n = pread(aFd, ph, static_cast<size_t>(nph) * sizeof(Elf64_Phdr),
++                     static_cast<off_t>(eh.e_phoff));
++  if (n != static_cast<ssize_t>(static_cast<size_t>(nph) * sizeof(Elf64_Phdr))) {
++    return false;
++  }
++  uint64_t strAddr = 0;
++  uint64_t nameOff = ~uint64_t{0};
++  for (int i = 0; i < nph; i++) {
++    if (ph[i].p_type != PT_DYNAMIC || ph[i].p_filesz < sizeof(Elf64_Dyn)) {
++      continue;
++    }
++    size_t bytes = ph[i].p_filesz;
++    if (bytes > sizeof(dyn)) {
++      bytes = sizeof(dyn);
++    }
++    n = pread(aFd, dyn, bytes, static_cast<off_t>(ph[i].p_offset));
++    if (n < static_cast<ssize_t>(sizeof(Elf64_Dyn))) {
++      return false;
++    }
++    int ndyn = static_cast<int>(static_cast<size_t>(n) / sizeof(Elf64_Dyn));
++    for (int d = 0; d < ndyn; d++) {
++      if (dyn[d].d_tag == DT_NULL) {
++        break;
++      }
++      if (dyn[d].d_tag == DT_STRTAB) {
++        strAddr = dyn[d].d_un.d_ptr;
++      } else if (dyn[d].d_tag == DT_SONAME) {
++        nameOff = dyn[d].d_un.d_val;
++      }
++    }
++    break;
++  }
++  if (strAddr == 0 || nameOff == ~uint64_t{0}) {
++    return false;
++  }
++  uint64_t strOff = 0;
++  if (!VaddrOff(ph, nph, strAddr + nameOff, &strOff)) {
++    return false;
++  }
++  n = pread(aFd, aOut, aCap - 1, static_cast<off_t>(strOff));
++  if (n <= 0) {
++    return false;
++  }
++  aOut[n] = '\0';
++  for (ssize_t i = 0; i < n; i++) {
++    if (aOut[i] == '\0') {
++      return SonameOk(aOut);
++    }
++  }
++  return false;
++}
++
++const char* const kAliasDir[] = {"/lib64/", "/usr/lib64/", "/lib/", "/usr/lib/"};
++
++}  // namespace
++
++void SandboxOpenedFiles::HoldMapped() {
++  FILE* maps = fopen("/proc/self/maps", "re");
++  if (!maps) {
++    return;
++  }
++  int added = 0;
++  char line[320];
++  while (added < kStatCap && fgets(line, sizeof(line), maps)) {
++    char* mark = strstr(line, " /");
++    if (!mark) {
++      continue;
++    }
++    char* path = mark + 1;
++    size_t len = strlen(path);
++    if (len > 0 && path[len - 1] == '\n') {
++      path[len - 1] = '\0';
++    }
++    if (!LibPathOk(path) || FindFd(path) >= 0) {
++      continue;
++    }
++    int fd = open(path, O_RDONLY | O_CLOEXEC);
++    if (fd < 0) {
++      continue;
++    }
++    struct stat st;
++    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
++      close(fd);
++      continue;
++    }
++    Add(path, fd, SandboxOpenedFile::StatOnly{});
++    added++;
++  }
++  fclose(maps);
++
++  // Snapshot first. Add() reallocates the vector.
++  struct Base {
++    dev_t dev;
++    ino_t ino;
++    char soname[128];
++  };
++  Base bases[kStatCap];
++  int nbases = 0;
++  for (const auto& file : mFiles) {
++    if (nbases >= kStatCap) {
++      break;
++    }
++    int fd = file.PeekDesc();
++    struct stat st;
++    if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
++      continue;
++    }
++    char soname[128];
++    if (!ReadSoname(fd, soname, sizeof(soname))) {
++      const char* base = strrchr(file.Path(), '/');
++      base = base ? base + 1 : file.Path();
++      if (!SonameOk(base)) {
++        continue;
++      }
++      size_t n = strlen(base);
++      if (n >= sizeof(soname)) {
++        continue;
++      }
++      memcpy(soname, base, n + 1);
++    }
++    bases[nbases].dev = st.st_dev;
++    bases[nbases].ino = st.st_ino;
++    memcpy(bases[nbases].soname, soname, sizeof(soname));
++    nbases++;
++  }
++  for (int i = 0; i < nbases && added < kStatCap; i++) {
++    for (const char* dir : kAliasDir) {
++      if (added >= kStatCap) {
++        break;
++      }
++      char path[256];
++      int n = snprintf(path, sizeof(path), "%s%s", dir, bases[i].soname);
++      if (n <= 0 || n >= static_cast<int>(sizeof(path)) || !LibPathOk(path) ||
++          FindFd(path) >= 0) {
++        continue;
++      }
++      int fd = open(path, O_RDONLY | O_CLOEXEC);
++      if (fd < 0) {
++        continue;
++      }
++      struct stat st;
++      if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
++          st.st_dev != bases[i].dev || st.st_ino != bases[i].ino) {
++        close(fd);
++        continue;
++      }
++      Add(path, fd, SandboxOpenedFile::StatOnly{});
++      added++;
++    }
++  }
++  fprintf(stderr, "kanso-gmp: fstatat mapped %d\n", added);
++  fflush(stderr);
++}
++
+ }  // namespace mozilla
+diff --git a/security/sandbox/linux/SandboxOpenedFiles.h b/security/sandbox/linux/SandboxOpenedFiles.h
+index f8b5571..273b4e4 100644
+--- a/security/sandbox/linux/SandboxOpenedFiles.h
++++ b/security/sandbox/linux/SandboxOpenedFiles.h
+@@ -41,6 +41,15 @@ class SandboxOpenedFile final {
+   // (GetDesc will return -1) without logging.
+   SandboxOpenedFile(const char* aPath, Error);
+ 
++  // Takes ownership of aFd. Open of aPath inside the sandbox returns
++  // that descriptor. Used when aPath itself cannot be mapped executable.
++  SandboxOpenedFile(const char* aPath, int aFd);
++
++  // Stat of this path may use aFd. open() does not. aFd is the file
++  // already mapped, or a soname alias of that same inode.
++  struct StatOnly {};
++  SandboxOpenedFile(const char* aPath, int aFd, StatOnly);
++
+   // Simulates opening the pre-opened file; see the constructor's
+   // comment for details.  Does not set errno on error, but may modify
+   // it as a side-effect.  Thread-safe and intended to be async signal safe.
+@@ -48,6 +57,17 @@ class SandboxOpenedFile final {
+ 
+   const char* Path() const { return mPath.c_str(); }
+ 
++  // The descriptor without consuming it. GetDesc() may hand the broker
++  // fd to an open() trap; the stat fd stays.
++  int PeekDesc() const {
++    if (mStatFd >= 0) {
++      return mStatFd;
++    }
++    return static_cast<int>(mMaybeFd);
++  }
++
++  bool IsStatOnly() const { return mStatOnly; }
++
+   bool IsOpen() const { return mMaybeFd >= 0; }
+ 
+   ~SandboxOpenedFile();
+@@ -59,6 +79,9 @@ class SandboxOpenedFile final {
+   mutable Atomic<int> mMaybeFd;
+   bool mDup;
+   bool mExpectError;
++  bool mStatOnly;
++  // Not handed out. Survives TakeDesc so stat still works after open.
++  int mStatFd;
+ 
+   int TakeDesc() const { return mMaybeFd.exchange(-1); }
+ };
+@@ -84,6 +107,13 @@ class SandboxOpenedFiles {
+ 
+   int GetDesc(const char* aPath) const;
+ 
++  // Exact path match. Does not take the descriptor and does not log.
++  // -1 when the path is not one this sandbox pre-opened.
++  int FindFd(const char* aPath) const;
++
++  // Hold already-mapped libraries for stat. Does not make open() succeed.
++  void HoldMapped();
++
+  private:
+   std::vector<SandboxOpenedFile> mFiles;
+ };

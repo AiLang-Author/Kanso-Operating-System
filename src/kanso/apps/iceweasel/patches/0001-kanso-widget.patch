@@ -6032,7 +6032,7 @@ new file mode 100644
 index 0000000000..39c3abcdf8
 --- /dev/null
 +++ b/widget/kanso/components.conf
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,119 @@
 +# This Source Code Form is subject to the terms of the Mozilla Public
 +# License, v. 2.0. If a copy of the MPL was not distributed with this
 +# file, You can obtain one at http://mozilla.org/MPL/2.0/.
@@ -6089,6 +6089,10 @@ index 0000000000..39c3abcdf8
 +        'contract_ids': ['@mozilla.org/widget/appshell/kanso;1'],
 +        'legacy_constructor': 'nsAppShellConstructor',
 +        'headers': ['/widget/kanso/nsWidgetFactory.h'],
++        # DO NOT TOUCH the 'processes' line below. It must include GMPLUGIN.
++        # Without it every plugin process has no event loop and exits at start,
++        # so Widevine and ClearKey both fail. Confirmed working 2026-12-25.
++        # See WIDEVINE_LOCKED.md.
 +        'processes': ProcessSelector.ALLOW_IN_GPU_RDD_VR_SOCKET_UTILITY_AND_GMPLUGIN_PROCESS,
 +    },
 +    {
