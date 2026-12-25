@@ -18,6 +18,7 @@ TEST(KeyMap, KnownCodes) {
 	EXPECT_EQ(map.KansoCode(KEY_LEFTMETA), 0x66u);
 	EXPECT_EQ(map.KansoCode(KEY_SYSRQ), 0x0eu);
 	EXPECT_EQ(map.KansoCode(KEY_PAUSE), 0x10u);
+	EXPECT_EQ(map.KansoCode(KEY_POWER), kanso::kKansoSystemPowerDown);
 }
 
 TEST(KeyMap, BothShifts) {

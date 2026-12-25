@@ -76,6 +76,7 @@ extern TeamMonitorWindow* gTeamMonitorWindow;
 // Posted to input_server. A second press while the window is open
 // brings the same window forward.
 static const uint32 kMsgCtrlAltDelPressed = 'TMcp';
+static const uint32 kMsgPowerButtonPressed = 'TMpb';
 
 void TeamMonitorNoteRoster(uint32 what, const char* signature);
 

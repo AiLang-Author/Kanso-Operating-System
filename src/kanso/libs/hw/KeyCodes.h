@@ -41,4 +41,8 @@ constexpr uint32_t kKansoMenu = 0x68;
 constexpr uint32_t kKansoSysRq = 0x7e;
 constexpr uint32_t kKansoBreak = 0x7f;
 
+// Linux KEY_POWER, the power button. Haiku's EvdevKeymap.h stores it as the
+// HID Generic Desktop usage System Power Down: page 0x01, usage 0x81.
+constexpr uint32_t kKansoSystemPowerDown = 0x00010081;
+
 }  // namespace kanso

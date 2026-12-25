@@ -97,6 +97,12 @@ ifeq ($(BR2_PACKAGE_FFMPEG),y)
 KANSO_DEPENDENCIES += ffmpeg
 endif
 
+# Busybox installs /sbin/poweroff, halt and reboot. Kanso installs after it
+# and points them at shutdown, which asks pid 1.
+ifeq ($(BR2_PACKAGE_BUSYBOX),y)
+KANSO_DEPENDENCIES += busybox
+endif
+
 # The OpenGL kit also reads Mesa's extracted source (build/mesa3d-*).
 ifeq ($(BR2_PACKAGE_MESA3D),y)
 KANSO_DEPENDENCIES += mesa3d
@@ -138,6 +144,9 @@ KANSO_POST_BUILD_HOOKS += KANSO_BUILD_INIT
 # Same guest layout as scripts/kanso-dev.sh. Buildroot builds in $(@D).
 define KANSO_INSTALL_TARGET_CMDS
 	HOSTCC='$(HOSTCC)' $(@D)/scripts/kanso-stage.sh $(@D) $(TARGET_DIR)$(if $(BR2_PACKAGE_KANSO_TESTS), --tests)
+	ln -sfn ../usr/bin/shutdown $(TARGET_DIR)/sbin/poweroff
+	ln -sfn ../usr/bin/shutdown $(TARGET_DIR)/sbin/halt
+	ln -sfn ../usr/bin/shutdown $(TARGET_DIR)/sbin/reboot
 endef
 
 $(eval $(cmake-package))

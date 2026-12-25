@@ -14,6 +14,8 @@
 #include <Roster.h>
 #include <RosterPrivate.h>
 
+#include "InitControl.h"
+
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,9 +65,10 @@ parseTime(char *arg, char *argv, int32 *_i)
 void
 usage(const char *program)
 {
-	fprintf(stderr, "usage: %s [-rqca] [-d time]\n"
+	fprintf(stderr, "usage: %s [-rqcaf] [-d time]\n"
 		"\t-r reboot,\n"
 		"\t-q quick shutdown (don't broadcast apps),\n"
+		"\t-f the same as -q,\n"
 		"\t-a ask user to confirm the shutdown (ignored when -q is given),\n"
 		"\t-c cancel a running shutdown,\n"
 		"\t-s run shutdown synchronously (only returns if shutdown is cancelled)\n"
@@ -87,11 +90,13 @@ main(int argc, char **argv)
 	else
 		program++;
 
-	// handle 'halt' and 'reboot' symlinks
+	// poweroff, halt and reboot are symlinks to this program. They act at
+	// once, like the Linux commands of the same names: pid 1 powers off or
+	// restarts without the registrar's quit walk.
 	if (strcmp(program, "reboot") == 0)
 		gReboot = true;
 	if (strcmp(program, "shutdown") != 0)
-		askUser = true;
+		quick = true;
 
 	for (int32 i = 1; i < argc; i++) {
 		char *arg = argv[i];
@@ -105,6 +110,7 @@ main(int argc, char **argv)
 						askUser = true;
 						break;
 					case 'q':
+					case 'f':
 						quick = true;
 						break;
 					case 'r':
@@ -172,13 +178,17 @@ main(int argc, char **argv)
 	}
 
 	if (quick) {
-		// Quick shutdown skipped the registrar and called _kern_shutdown.
-		// Kanso has no such syscall: power-off is the registrar path below,
-		// the same one Deskbar's menu uses. -q is a real error, not a
-		// silent success.
-		fprintf(stderr, "%s: quick shutdown is not supported: %s\n",
-			program, strerror(B_NOT_SUPPORTED));
-		return 2;
+		// Quick shutdown skips the registrar and asks pid 1 directly, the
+		// same request Deskbar's Power off and Restart items send.
+		char reason[160];
+		reason[0] = '\0';
+		status_t error = kanso_ask_init(gReboot, reason, sizeof(reason));
+		if (error != B_OK) {
+			fprintf(stderr, "%s: %s failed: %s\n", program,
+				gReboot ? "reboot" : "power off",
+				reason[0] != '\0' ? reason : strerror(error));
+			return 2;
+		}
 	} else {
 		BRoster roster;
 		BRoster::Private rosterPrivate(roster);

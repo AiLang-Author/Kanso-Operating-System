@@ -1,5 +1,7 @@
 #include "KeyMap.h"
 
+#include <linux/input-event-codes.h>
+
 namespace kanso {
 
 namespace {
@@ -90,6 +92,8 @@ uint32_t KeyMap::KansoCode(uint16_t linuxCode) const {
 	uint32_t key = 0;
 	if (linuxCode >= 1 && linuxCode <= 83)
 		key = kAt1[linuxCode - 1];
+	else if (linuxCode == KEY_POWER)
+		key = kKansoSystemPowerDown;
 	else if (linuxCode >= 84 && linuxCode < 84 + (uint16_t)sizeof(kEvdev84))
 		key = kEvdev84[linuxCode - 84];
 	// KeyboardProtocolHandler: Alt rewrites PrintScreen and Pause.

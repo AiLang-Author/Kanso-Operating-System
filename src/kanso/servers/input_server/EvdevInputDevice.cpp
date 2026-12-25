@@ -13,6 +13,7 @@
 #include <sys/epoll.h>
 
 #include "InputServer.h"
+#include "KeyCodes.h"
 #include "TeamMonitorWindow.h"
 
 
@@ -205,6 +206,15 @@ is_ctrl_alt_delete(const kanso_input_event& event)
 void
 EvdevInputDevice::Handle(const kanso::InputEvent& event)
 {
+	// The power button opens the team monitor, which offers Restart and
+	// Shut down. Its key code is a HID usage, outside every keymap table,
+	// so it never reaches the translator.
+	if (event.kansoKey == kanso::kKansoSystemPowerDown) {
+		if (event.type == kanso::InputEvent::KeyDown && be_app != NULL)
+			be_app->PostMessage(kMsgPowerButtonPressed);
+		return;
+	}
+
 	kanso_input_event wire[2];
 	int count = fTranslator.Translate(event, wire, 2);
 	for (int i = 0; i < count; i++) {

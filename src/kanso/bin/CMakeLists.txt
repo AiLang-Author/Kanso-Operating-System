@@ -116,6 +116,11 @@ kanso_cli_tool(findpaths)
 kanso_cli_tool(isvolume)
 
 kanso_cli_tool(shutdown)
+# Quick shutdown asks pid 1 with the registrar's init control client.
+target_sources(shutdown PRIVATE
+	${KANSO_SOURCE_DIR}/servers/registrar/InitControl.cpp)
+target_include_directories(shutdown PRIVATE
+	${KANSO_SOURCE_DIR}/servers/registrar)
 kanso_cli_tool(sysinfo)
 
 if(KANSO_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)

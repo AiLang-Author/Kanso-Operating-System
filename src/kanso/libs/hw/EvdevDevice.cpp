@@ -166,7 +166,10 @@ void EvdevDevice::Probe() {
 	ioctl(fd_, EVIOCGBIT(EV_ABS, sizeof(absb)), absb);
 	(void)types;
 
-	bool letters = TestLetters(keys, (int)sizeof(keys));
+	// The ACPI power button is a key device with KEY_POWER and no letters;
+	// it reads as a keyboard so input_server sees the press.
+	bool letters = TestLetters(keys, (int)sizeof(keys))
+		|| TestBit(keys, (int)sizeof(keys), KEY_POWER);
 	bool mouse = TestBit(rel, (int)sizeof(rel), REL_X)
 		&& TestBit(rel, (int)sizeof(rel), REL_Y)
 		&& TestBit(keys, (int)sizeof(keys), BTN_LEFT);

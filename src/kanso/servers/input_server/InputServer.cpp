@@ -623,6 +623,7 @@ InputServer::MessageReceived(BMessage* message)
 			return;
 
 		case kMsgCtrlAltDelPressed:
+		case kMsgPowerButtonPressed:
 		{
 			if (gTeamMonitorWindow == NULL)
 				new(std::nothrow) TeamMonitorWindow();
