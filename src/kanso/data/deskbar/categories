@@ -31,8 +31,6 @@ internet BDirectConnect
 internet friss
 internet FtpPositive
 internet NetPulse
-internet RCClient
-internet RCServer
 internet VNCViewer
 internet VWGet
 
@@ -82,7 +80,6 @@ productivity Atomo123
 productivity bdhcalc
 productivity LibreOffice
 productivity MemoChip
-productivity Pad
 productivity people2vcard
 productivity Remember
 productivity TimeTracker
@@ -93,7 +90,6 @@ productivity CoveredCalc
 productivity DeeperPeople
 productivity Eventual
 productivity Finance
-productivity Lingua
 productivity Organizer
 productivity Samedi
 productivity StyledEditPlus
@@ -156,7 +152,6 @@ system Niue
 system OpenOriginPackage Open Origin Package
 system PecoRename
 system PonpokoDiff
-system Q
 system QuickLaunch
 system Replicat
 system ResourceEdit
@@ -251,7 +246,6 @@ demos RomanNumbers
 demos WordClock
 demos Ai4
 demos BeBattle
-demos BeLife
 demos BeMines
 demos BeNetTris
 demos BeSpider
