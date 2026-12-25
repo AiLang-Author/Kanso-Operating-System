@@ -104,14 +104,34 @@ put "$BUILD/src/kanso/kits/media/media_tone" /usr/bin/media_tone
 # Iceweasel ESR (G33). The engine is built outside cmake, into
 # ICEWEASEL_DIST or ~/kanso-wt/BROWSER-kanso/obj/dist. The Deskbar program
 # is the launcher /usr/bin/Iceweasel, staged with the other apps.
+# A release takes both engines from the signed store packages instead:
+# KANSO_IMAGE_ENGINES names the list scripts/kanso-image-kpacs.sh printed,
+# one "<name> <version> <unpacked root>" line per package, and
+# KANSO_REQUIRE_ENGINES=1 stops the stage when an engine is missing.
 IW=${ICEWEASEL_DIST:-$HOME/kanso-wt/BROWSER-kanso/obj/dist}
-if [ -x "$IW/bin/iceweasel" ]; then
+IW_BIN=$IW/bin
+MH=${MAILHOUND_DIST:-$HOME/kanso-wt/MAILHOUND-obj/obj/dist}
+MH_BIN=$MH/bin
+if [ -n "${KANSO_IMAGE_ENGINES:-}" ]; then
+	[ -f "$KANSO_IMAGE_ENGINES" ] || {
+		echo "kanso-stage: KANSO_IMAGE_ENGINES: no file $KANSO_IMAGE_ENGINES" >&2
+		exit 1
+	}
+	while read -r ename eversion eroot; do
+		case "$ename" in
+		iceweasel) IW_BIN=$eroot/usr/lib/iceweasel ;;
+		mailhound) MH_BIN=$eroot/usr/lib/mailhound ;;
+		esac
+		echo "kanso-stage: $ename $eversion from the signed store package"
+	done <"$KANSO_IMAGE_ENGINES"
+fi
+if [ -x "$IW_BIN/iceweasel" ]; then
 	mkdir -p "$DEST/usr/lib/iceweasel"
 	# dist/bin is a development tree. application.ini, dependentlibs.list,
 	# and the chrome and JS files are symlinks into the objdir and the
 	# Gecko source. Copy the targets. A preserved symlink does not exist
 	# on the image, and XPCOM exits before it opens libxul.
-	cp -aL "$IW/bin/." "$DEST/usr/lib/iceweasel/"
+	cp -aL "$IW_BIN/." "$DEST/usr/lib/iceweasel/"
 fi
 # The engine was linked against librenku.so, the port layer before the
 # rename to libkanso. libxul takes 16 port, sem and thread calls from it,
@@ -141,10 +161,9 @@ fi
 # built outside cmake into MAILHOUND_DIST, jailed as Iceweasel is. The
 # Deskbar program is the launcher /usr/bin/Mailhound. It uses the same
 # system libraries as Iceweasel, staged below.
-MH=${MAILHOUND_DIST:-$HOME/kanso-wt/MAILHOUND-obj/obj/dist}
-if [ -x "$MH/bin/mailhound" ]; then
+if [ -x "$MH_BIN/mailhound" ]; then
 	mkdir -p "$DEST/usr/lib/mailhound"
-	cp -aL "$MH/bin/." "$DEST/usr/lib/mailhound/"
+	cp -aL "$MH_BIN/." "$DEST/usr/lib/mailhound/"
 	rm -f "$DEST/usr/lib/mailhound/libxul.so-gdb.py"
 	MXUL="$DEST/usr/lib/mailhound/libxul.so"
 	if readelf -d "$MXUL" | grep -q 'NEEDED.*\[librenku\.so\]'; then
@@ -156,6 +175,20 @@ if [ -x "$MH/bin/mailhound" ]; then
 		"$PATCHELF" --replace-needed librenku.so libkanso.so "$MXUL"
 	fi
 fi
+# The launchers start these files. Without them a click on Iceweasel or
+# Mail Hound shows an alert and nothing else.
+if [ "${KANSO_REQUIRE_ENGINES:-0}" = 1 ]; then
+	for engine in iceweasel/iceweasel iceweasel/libxul.so \
+		mailhound/mailhound mailhound/libxul.so
+	do
+		[ -f "$DEST/usr/lib/$engine" ] || {
+			echo "kanso-stage: /usr/lib/$engine is missing from the image" >&2
+			exit 1
+		}
+	done
+fi
+# fontconfig and glib come from buildroot in a release image. A
+# development engine built against its own copies can still bring them.
 DEPS_LIB=${ICEWEASEL_DEPS:-$HOME/kanso-wt/BROWSER-kanso/deps/lib}
 if [ -d "$DEPS_LIB" ]; then
 	for name in libfontconfig libffi libpcre2-8 \
