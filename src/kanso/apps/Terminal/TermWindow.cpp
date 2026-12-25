@@ -70,6 +70,75 @@ private:
 };
 
 
+// Extra width on the right of every tab. The title keeps the width it had
+// before, and the close mark sits in this slot.
+static const float kCloseSlot = 16.0f;
+static const float kCloseSide = 12.1f;
+
+
+static BRect
+CloseButtonRect(BRect tab)
+{
+	BRect button;
+	float pad = (kCloseSlot - kCloseSide) / 2.0f;
+	button.right = tab.right - pad;
+	button.left = button.right - kCloseSide;
+	float dy = (tab.Height() - kCloseSide) / 2.0f;
+	button.top = tab.top + dy;
+	button.bottom = button.top + kCloseSide;
+	return button;
+}
+
+
+static void
+DrawCloseButton(BView* owner, BRect tab)
+{
+	BRect button = CloseButtonRect(tab);
+	owner->PushState();
+	owner->SetDrawingMode(B_OP_COPY);
+	rgb_color base = ui_color(B_PANEL_BACKGROUND_COLOR);
+	rgb_color fill = tint_color(base, base.IsLight() ? B_DARKEN_1_TINT
+		: B_LIGHTEN_1_TINT);
+	owner->SetHighColor(fill);
+	owner->FillRect(button);
+	owner->SetHighColor(ui_color(B_PANEL_TEXT_COLOR));
+	owner->SetPenSize(1.3f);
+	BRect mark = button;
+	mark.InsetBy(2.75f, 2.75f);
+	owner->StrokeLine(mark.LeftTop(), mark.RightBottom());
+	owner->StrokeLine(mark.RightTop(), mark.LeftBottom());
+	owner->PopState();
+}
+
+
+class TermTab : public BTab {
+public:
+	TermTab(BView* contents)
+		:
+		BTab(contents)
+	{
+	}
+
+	void DrawLabel(BView* owner, BRect frame) override
+	{
+		// The close mark occupies the slot. Clip so a long title cannot
+		// paint across it.
+		frame.right -= kCloseSlot;
+		owner->PushState();
+		owner->ClipToRect(frame);
+		BTab::DrawLabel(owner, frame);
+		owner->PopState();
+	}
+
+	void DrawTab(BView* owner, BRect frame, tab_position position,
+		bool full) override
+	{
+		BTab::DrawTab(owner, frame, position, full);
+		DrawCloseButton(owner, frame);
+	}
+};
+
+
 // The view stays transparent so app_server does not clear it before Draw.
 // That clear is what the pointer copies while the mouse moves. The tab chrome
 // paints only an inset, and it does not paint the band between the tabs and
@@ -84,7 +153,7 @@ public:
 	{
 	}
 
-	void Draw(BRect updateRect)
+	void Draw(BRect updateRect) override
 	{
 		PushState();
 		SetDrawingMode(B_OP_COPY);
@@ -95,6 +164,43 @@ public:
 		PopState();
 
 		BTabView::Draw(updateRect);
+	}
+
+	BRect TabFrame(int32 index) const override
+	{
+		BRect frame = BTabView::TabFrame(index);
+		if (frame.left > frame.right || TabSide() != kTopSide)
+			return frame;
+
+		frame.left += index * kCloseSlot;
+		frame.right += (index + 1) * kCloseSlot;
+		return frame;
+	}
+
+	void MouseDown(BPoint where) override
+	{
+		int32 buttons = 0;
+		if (Window() != NULL && Window()->CurrentMessage() != NULL)
+			Window()->CurrentMessage()->FindInt32("buttons", &buttons);
+
+		for (int32 i = 0; i < CountTabs(); i++) {
+			BRect tab = TabFrame(i);
+			if (!tab.Contains(where))
+				continue;
+
+			// The mark closes that tab. The middle button closes any tab.
+			bool close = (buttons & B_TERTIARY_MOUSE_BUTTON) != 0
+				|| where.x >= tab.right - kCloseSlot;
+			if (close && Window() != NULL) {
+				BMessage message(kMsgCloseTab);
+				message.AddInt32("index", i);
+				Window()->PostMessage(&message);
+				return;
+			}
+			break;
+		}
+
+		BTabView::MouseDown(where);
 	}
 };
 
@@ -232,7 +338,7 @@ TermWindow::NewTab()
 		"scroll", NULL, 0, 0, B_VERTICAL);
 	term->SetScrollBar(bar);
 	Page* page = new Page(term, bar);
-	BTab* tab = new BTab(page);
+	BTab* tab = new TermTab(page);
 	fTabs->AddTab(page, tab);
 	tab->SetLabel("Terminal");
 	fTabs->Select(fTabs->CountTabs() - 1);
@@ -245,13 +351,9 @@ TermWindow::_CloseTab(int32 index)
 {
 	if (index < 0 || index >= fTabs->CountTabs())
 		return;
-	BTab* removed = fTabs->RemoveTab(index);
-	if (removed != NULL) {
-		BView* view = removed->View();
-		removed->SetView(NULL);
-		delete view;
-		delete removed;
-	}
+	// ~BTab deletes the page. SetView(NULL) leaves the pointer in place, so
+	// deleting the page here and then the tab frees that page twice.
+	delete fTabs->RemoveTab(index);
 	if (fTabs->CountTabs() == 0) {
 		PostMessage(B_QUIT_REQUESTED);
 		return;
@@ -369,8 +471,12 @@ TermWindow::MessageReceived(BMessage* message)
 			NewTab();
 			break;
 		case kMsgCloseTab:
-			_CloseTab(fTabs->Selection());
+		{
+			int32 index = fTabs->Selection();
+			message->FindInt32("index", &index);
+			_CloseTab(index);
 			break;
+		}
 		case kMsgNewWindow:
 			be_app->PostMessage(kMsgNewWindow);
 			break;
