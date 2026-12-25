@@ -74,6 +74,20 @@ BlockOnSem(void* data)
 	return acquire_sem(*static_cast<sem_id*>(data));
 }
 
+struct KillMark {
+	sem_id sem = -1;
+	std::atomic<bool> ran{false};
+};
+
+status_t
+BlockThenMark(void* data)
+{
+	auto* mark = static_cast<KillMark*>(data);
+	acquire_sem(mark->sem);
+	mark->ran.store(true);
+	return B_OK;
+}
+
 status_t
 CountExit(void* data)
 {
@@ -282,6 +296,33 @@ TEST(L2_Thread, KillWakesWaiterAndKillSelf)
 	ASSERT_EQ(resume_thread(self), B_OK);
 	ASSERT_EQ(wait_for_thread(self, &status), B_OK);
 	EXPECT_EQ(status, B_INTERRUPTED);
+}
+
+TEST(L2_Thread, KilledWaiterRunsNoMoreCode)
+{
+	// Haiku: a killed thread never returns to its own code. An app that
+	// kills a worker parked on a sem relies on it; the worker must not go
+	// on to take a window lock and die holding it.
+	Alarm alarm(5);
+	KillMark mark;
+	mark.sem = create_sem(0, "kill-mark");
+	ASSERT_GT(mark.sem, 0);
+	thread_id id = spawn_thread(BlockThenMark, "victim", B_NORMAL_PRIORITY,
+		&mark);
+	ASSERT_GT(id, 0);
+	ASSERT_EQ(resume_thread(id), B_OK);
+	int32 count = 0;
+	for (int i = 0; i < 1000 && count != -1; i++) {
+		get_sem_count(mark.sem, &count);
+		std::this_thread::yield();
+	}
+	ASSERT_EQ(count, -1);
+	ASSERT_EQ(kill_thread(id), B_OK);
+	status_t status = 0;
+	ASSERT_EQ(wait_for_thread(id, &status), B_OK);
+	EXPECT_EQ(status, B_INTERRUPTED);
+	EXPECT_FALSE(mark.ran.load());
+	delete_sem(mark.sem);
 }
 
 TEST(L2_Thread, Mailbox)

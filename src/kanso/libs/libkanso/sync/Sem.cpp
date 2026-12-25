@@ -438,8 +438,10 @@ status_t JoinFifoAlreadyCounted(Semaphore* sem);
 void
 CloseAndMigrate(Semaphore* sem)
 {
-	sem->waiters.store(1, std::memory_order_release);
-	while (sem->inflight.load(std::memory_order_acquire) != 0)
+	// Store then load against the releaser's fetch_add then load: both
+	// sides are seq_cst, or x86 may let each miss the other's store.
+	sem->waiters.store(1, std::memory_order_seq_cst);
+	while (sem->inflight.load(std::memory_order_seq_cst) != 0)
 		CpuRelax();
 	if (sem->parkers.load(std::memory_order_acquire) == 0)
 		return;
@@ -460,6 +462,30 @@ CloseAndMigrate(Semaphore* sem)
 		sem->netCount = 0;
 	sem->mu.Unlock();
 	sem->migrating.store(0, std::memory_order_release);
+}
+
+// Take sem->mu with FIFO mode on and no lock-free traffic in flight.
+// CloseAndMigrate runs before the lock, so an acquire that took the lock
+// first may have turned FIFO mode off again (SlowAcquire success with an
+// empty queue). A lock-free release_sem that then sees waiters == 0 adds
+// its unit after this thread has counted itself and linked, grants it to
+// parkers that do not exist, and the FIFO waiter sleeps with no holder.
+// Close again under the lock; with no parkers left the count is stable
+// until the lock is dropped. Returns false when the sem is gone.
+bool
+CloseLocked(Semaphore* sem)
+{
+	for (;;) {
+		CloseAndMigrate(sem);
+		if (!LockLive(sem->id, &sem))
+			return false;
+		sem->waiters.store(1, std::memory_order_seq_cst);
+		while (sem->inflight.load(std::memory_order_seq_cst) != 0)
+			CpuRelax();
+		if (sem->parkers.load(std::memory_order_acquire) == 0)
+			return true;
+		sem->mu.Unlock();
+	}
 }
 
 status_t
@@ -546,13 +572,13 @@ status_t
 FastAcquire(Semaphore* sem, bool* goSlow)
 {
 	*goSlow = false;
-	sem->inflight.fetch_add(1, std::memory_order_acq_rel);
+	sem->inflight.fetch_add(1, std::memory_order_seq_cst);
 
 	if (sem->deleted.load(std::memory_order_acquire)) {
 		sem->inflight.fetch_sub(1, std::memory_order_acq_rel);
 		return B_BAD_SEM_ID;
 	}
-	if (sem->waiters.load(std::memory_order_acquire) != 0) {
+	if (sem->waiters.load(std::memory_order_seq_cst) != 0) {
 		sem->inflight.fetch_sub(1, std::memory_order_acq_rel);
 		*goSlow = true;
 		return B_OK;
@@ -678,8 +704,7 @@ SlowAcquire(Semaphore* sem, int32 count, uint32 flags, bigtime_t timeout)
 		return B_OK;
 	}
 
-	CloseAndMigrate(sem);
-	if (!LockLive(sem->id, &sem))
+	if (!CloseLocked(sem))
 		return B_BAD_SEM_ID;
 	SpinGuard lock(sem->mu, true);
 	if (sem->head == nullptr)
@@ -700,8 +725,24 @@ SlowAcquire(Semaphore* sem, int32 count, uint32 flags, bigtime_t timeout)
 	return FinishQueuedWait(sem, waiter, lock, deadline, flags);
 }
 
+status_t AcquireBody(sem_id id, int32 count, uint32 flags,
+	bigtime_t timeout);
+
+// A killed thread does not return to its own code (Haiku kill_thread).
+// The wait ends with B_INTERRUPTED once the kill is seen; pthread_cancel
+// is deferred and would let the caller run on, take another lock and be
+// cancelled holding it. End the thread here instead.
 status_t
 AcquireEtc(sem_id id, int32 count, uint32 flags, bigtime_t timeout)
+{
+	status_t status = AcquireBody(id, count, flags, timeout);
+	if (status == B_INTERRUPTED && kanso::ThreadKillRequested())
+		exit_thread(B_INTERRUPTED);
+	return status;
+}
+
+status_t
+AcquireBody(sem_id id, int32 count, uint32 flags, bigtime_t timeout)
 {
 	if (id < 0)
 		return B_BAD_SEM_ID;
@@ -919,8 +960,8 @@ release_sem_etc(sem_id id, int32 count, uint32 flags)
 	if ((flags & (B_RELEASE_ALL | B_RELEASE_IF_WAITING_ONLY)) != 0)
 		return ReleaseFlagged(sem, count, flags);
 
-	sem->inflight.fetch_add(1, std::memory_order_acq_rel);
-	if (sem->waiters.load(std::memory_order_acquire) == 0
+	sem->inflight.fetch_add(1, std::memory_order_seq_cst);
+	if (sem->waiters.load(std::memory_order_seq_cst) == 0
 		&& !sem->deleted.load(std::memory_order_acquire)) {
 		int32_t prev = sem->count.fetch_add(count, std::memory_order_release);
 		GrantParkers(sem, prev, count);
