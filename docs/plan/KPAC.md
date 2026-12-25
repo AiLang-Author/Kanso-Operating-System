@@ -453,7 +453,7 @@ Fixed prefix, 8 bytes:
 | `menu_len` | bytes | menu name |
 | `path_len` | bytes | absolute exec path |
 
-Section is one of `Applications`, `Preferences`, `Desktop applets`, `Demos`. Any other section is `KPAC_ERR_FORMAT`. Those four strings are the directory names `kanso-deskbar-links.sh` writes into `applications.tab`, which is what `applications.section` stores. The categories file's tokens (`applications`, `applets`, `preferences`, `demos`, `skip`) are an input to that script, not the column value. `skip` is not a KPac section.
+Section is one of `Internet & Networking`, `Graphics & Media`, `Productivity`, `Development`, `Games`, `Utilities`, `System`, `Preferences`, `Desktop applets`, `Demos`. `Development`, `Games` and `Utilities` are new in R4: an older kpac refuses a package that names one. Any other section is `KPAC_ERR_FORMAT`. Those strings are the directory names `kanso-deskbar-links.sh` writes into `applications.tab`, which is what `applications.section` stores. The categories file's tokens (`applications`, `applets`, `preferences`, `demos`, `skip`) are an input to that script, not the column value. `skip` is not a KPac section.
 
 Menu name: UTF-8, no TAB, no newline, no NUL. Spaces are allowed in the binary record because `AppList.ailang` splits on tabs, not spaces. The CMake helper in v1 still passes a single token, matching the awk in `kanso-deskbar-links.sh` lines 48–52, which keeps only `$3`. `Desktop applets` is a section, not a menu name.
 

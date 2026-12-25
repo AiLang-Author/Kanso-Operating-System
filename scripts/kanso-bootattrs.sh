@@ -163,7 +163,8 @@ else
 fi
 
 mkdir -p "$MENU/Internet & Networking" "$MENU/Graphics & Media" \
-	"$MENU/Productivity" "$MENU/System" \
+	"$MENU/Productivity" "$MENU/Development" "$MENU/Games" \
+	"$MENU/Utilities" "$MENU/System" \
 	"$MENU/Desktop applets" "$MENU/Preferences" "$MENU/Demos" \
 	/usr/share/kanso/apps /usr/share/kanso/preferences
 

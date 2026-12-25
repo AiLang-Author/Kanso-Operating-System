@@ -33,16 +33,19 @@ LIST=$SHARE/deskbar/applications.tab
 INET="$MENU/Internet & Networking"
 MEDIA="$MENU/Graphics & Media"
 PROD="$MENU/Productivity"
+DEV="$MENU/Development"
+GAMES="$MENU/Games"
+UTIL="$MENU/Utilities"
 SYS="$MENU/System"
 
 mkdir -p "$APPS" "$PREFS" "$DEMOS" \
-	"$INET" "$MEDIA" "$PROD" "$SYS" \
+	"$INET" "$MEDIA" "$PROD" "$DEV" "$GAMES" "$UTIL" "$SYS" \
 	"$MENU/Desktop applets" "$MENU/Preferences" "$MENU/Demos"
 
 # The links are generated. Drop the previous run's, so a program that
 # left the menu (or the image) leaves no stale entry.
 find "$APPS" "$PREFS" "$DEMOS" \
-	"$INET" "$MEDIA" "$PROD" "$SYS" \
+	"$INET" "$MEDIA" "$PROD" "$DEV" "$GAMES" "$UTIL" "$SYS" \
 	"$MENU/Desktop applets" "$MENU/Preferences" "$MENU/Demos" \
 	-mindepth 1 -maxdepth 1 -type l -delete
 
@@ -97,8 +100,8 @@ for path in "$BIN"/*; do
 		# command-line tool from buildroot or a CLI port.
 		continue
 	else
-		echo "kanso-deskbar: $bin is not in the deskbar category file; adding it to System" >&2
-		cat=system
+		echo "kanso-deskbar: $bin is not in the deskbar category file; adding it to Utilities" >&2
+		cat=utilities
 		menu=$bin
 	fi
 	case "$cat" in
@@ -109,6 +112,12 @@ for path in "$BIN"/*; do
 			link_one "$APPS" "$MEDIA" apps "$bin" "$menu" ;;
 		productivity)
 			link_one "$APPS" "$PROD" apps "$bin" "$menu" ;;
+		development)
+			link_one "$APPS" "$DEV" apps "$bin" "$menu" ;;
+		games)
+			link_one "$APPS" "$GAMES" apps "$bin" "$menu" ;;
+		utilities)
+			link_one "$APPS" "$UTIL" apps "$bin" "$menu" ;;
 		system)
 			link_one "$APPS" "$SYS" apps "$bin" "$menu" ;;
 		applets)

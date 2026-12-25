@@ -1,271 +1,275 @@
 # Deskbar leaf categories. One installed /usr/bin program per line:
 #   <category> <binary> [menu-name words...]
-# category is internet, media, productivity, system, applets, preferences,
-# demos, or skip. menu-name is the symlink name. It defaults to the binary
-# name. Words after the binary are one menu name, so it can contain spaces.
-# The old flat "applications" category is split into internet, media,
-# productivity and system so the Deskbar menu stays on screen. A staged
-# program that is not listed here is added to System only if it carries
+# category is internet, media, productivity, development, games, utilities,
+# system, applets, preferences, demos, or skip. System is for running and
+# setting up the machine: other tools go to Utilities. menu-name is the
+# symlink name. It defaults to the binary name. Words after the binary are
+# one menu name, so it can contain spaces.
+# The old flat "applications" category was split so the Deskbar menu stays on screen. A staged
+# program that is not listed here is added to Utilities only if it carries
 # Kanso resources (a .kanso.rsrc section), and the stage step prints a
 # note. Command-line tools have none and stay out of the menu.
 # screenshot is the PrintScreen CLI. The GUI is Screenshot.
-skip screenshot
 # kanso-* tools are skipped by the stage script. They are not apps.
 
 # Internet & Networking
-internet Iceweasel
-internet Mailhound
-internet Vision
-internet PoorMan
-internet SerialConnect
-internet HaikuWebSearch
-internet LANterna
-internet LocalSend
-internet Sotoportego
-internet Telegram
-internet WebWatch
 internet AliveJournal
-internet BeFAR
-internet BeShare
 internet BDirectConnect
+internet BeShare
 internet friss
 internet FtpPositive
+internet GoingDown
+internet HaikuWebSearch
+internet Iceweasel
+internet LANterna
+internet LocalSend
+internet Mailhound
 internet NetPulse
+internet PoorMan
+internet SerialConnect
+internet Sotoportego
+internet Telegram
+internet Vision
 internet VNCViewer
 internet VWGet
+internet X11Chrome
 
 # Graphics & Media
+media AMC
+media Ardour
+media CDPlayer
 media CodyCam
+media Colors
+media Cortex
+media DRUMku
+media FileCropper
 media Icon-O-Matic
+media Kasen
 media Magnify
 media MediaConverter
 media MediaPlayer
-media MidiPlayer
-media MusicCollection
-media ShowImage
-media SoundRecorder
-media ScreenRecorder Screen Recorder
-media Ardour
-media Cinema
-media Colors
-media DRUMku
-media Kasen
-media NAMku
-media TeslaViewer
-media WonderBrush
-media CDPlayer
-media FastTraX
-media ImageToIcon
-media JamMin
+media MediaWerks
 media Melt
 media MIDIKeyboard
+media MidiPlayer
+media MusicCollection
+media NAMku
+media PatchBay
 media PhantomLimb
-media ppviewer
+media Samedi
+media ScreenRecorder Screen Recorder
+media ShowImage
 media SIDPlayer
-media Snapshot
+media SoundRecorder
+media TAResizer
+media TeslaViewer
 media Toner
-media TraX
+media WonderBrush
 
 # Productivity
-productivity assistant-workspace Assistant workspace
-productivity CharacterMap
-productivity DeskCalc
-productivity People
-productivity StyledEdit
-productivity TextSearch
 productivity A-Book
+productivity assistant-workspace Assistant workspace
 productivity Atomo123
 productivity bdhcalc
-productivity LibreOffice
-productivity Remember
-productivity TimeTracker
 productivity BeTeX
-productivity BinaryClock
+productivity BSAP
 productivity CoveredCalc
 productivity DeeperPeople
 productivity Eventual
 productivity Finance
+productivity FunctionPlotter
+productivity LibreOffice
 productivity Organizer
-productivity Samedi
+productivity People
+productivity Remember
+productivity RomanNumbers
+productivity StyledEdit
 productivity StyledEditPlus
+productivity TimeBomb
 productivity TimeCop
+productivity TimeTracker
 productivity Tolmach
 productivity WakeUp
+
+# Development
+development BeBuilder
+development BRIE
+development DebugMonitor
+development FlyingTroll
+development JamMin
+development Microbe
+development Niue
+development PonpokoDiff
+development ResEdit
+development ResourceEdit
+development Resourcer
+development ZooKeeper
+
+# Games
+games 2048
+games 2Pow
+games BabyBe
+games BeBattle
+games BeCheckers
+games BeMines
+games BeNetTris
+games BeSpider
+games BeVexed
+games Bong
+games BShisen
+games Connect4
+games Gloom3D
+games HexVexed
+games LightsOff
+games matching-columns
+games Minesweeper
+games Pairs
+games Peggy
+games Scoundrel
+games Sudoku
+games SuperFreeCell
+
+# Utilities
+utilities Attrify
+utilities Backup
+utilities BAfx
+utilities BamKeys
+utilities BeFAR
+utilities BeOhms
+utilities BeOSTiLink
+utilities CharacterMap
+utilities CommandTimer
+utilities DeskCalc
+utilities DiskProbe
+utilities DiskUsage
+utilities Expander
+utilities FastTraX
+utilities FilWip
+utilities FolderShaper
+utilities GenesisCommander
+utilities PecoRename
+utilities ppviewer
+utilities QueryWatcher
+utilities QuickLaunch
+utilities Randomizer
+utilities ReName
+utilities RunProgram
+utilities Screenshot
+utilities Shredder
+utilities SimpleBackup
+utilities SimpleBackupQueue
+utilities TextSearch
+utilities TrackRunner
+utilities TraX
 
 # System
 system AboutSystem
 system ActivityMonitor
 system Depot App Store
 system Devices
-system DiskProbe
-system DiskUsage
 system DriveSetup
-system Expander
 system Installer
-system ResEdit
-system Screenshot
-system Terminal
-system Tracker
-system BeOhms
-system 2048
-system AESAddOn-D
-system BAfx
-system BamKeys
-system BeOSTiLink
-system BRIE
-system CopyNameToClipboard
-system DebugMonitor
-system FileCropper
-system GenesisCommander
-system matching-columns
-system QueryWatcher
-system Randomizer
-system ReName
-system RunProgram
 system ServicesWatcher
-system Shredder
-system SimpleBackupQueue
 system Slayer
 system SystemInfo
-system ZooKeeper
-system AMC
-system Attrify
-system BabyBe
-system Backup
-system BeBuilder
-system BSAP
-system CommandTimer
-system FilWip
-system FolderShaper
-system FunctionPlotter
-system Microbe
-system Niue
-system OpenOriginPackage Open Origin Package
-system PecoRename
-system PonpokoDiff
-system QuickLaunch
-system ResourceEdit
-system Resourcer
-system SimpleBackup
-system TAResizer
 system TaskManager
-system TrackRunner
-system X11Chrome
+system Terminal
+system Tracker
 
 # Desktop applets. The canonical symlink lives in apps/.
-applets NetworkStatus
-applets ProcessController
-applets Workspaces
-applets AutoRaise
-applets LaunchBox
-applets PowerStatus
-applets Switcher
 applets 8Dock
-applets BSnow
-applets DeskNotes
-applets Moe-AI
 applets Assistant
+applets AutoRaise
+applets BinaryClock
+applets BSnow
+applets Clock
+applets DeskbarEyes
+applets DeskNotes
+applets Dockbert
+applets LaunchBox
+applets Moe-AI
+applets NetworkStatus
+applets PowerStatus
+applets ProcessController
+applets Pulse
+applets Switcher
 applets Tipster
 applets Weather
+applets WebWatch
 applets WhereIsMyMouse
+applets WordClock
 applets WorkspaceNumber
-applets DeskbarEyes
-applets Dockbert
+applets Workspaces
 
 # Preferences. Two binaries keep Kanso's menu names.
+# Universal Scroller installs its binary as Preferences.
 preferences Appearance
 preferences Backgrounds
+preferences Bluetooth
+preferences DataTranslations
 preferences DeskbarPreferences Deskbar
 preferences FileTypes
 preferences Input
-preferences Keymap
-preferences Locale
-preferences Network
-preferences Notifications
-preferences Screen
-preferences Shortcuts
-preferences Time
-preferences TrackerPreferences Tracker
-preferences VirtualMemory
-preferences Users
-preferences Bluetooth
-preferences DataTranslations
-preferences Media
-preferences Printers
-preferences Sounds
-# Universal Scroller installs its binary as Preferences.
-preferences Preferences
 preferences JoystickUtilizer
 preferences KeyCursor
+preferences Keymap
+preferences Locale
+preferences Media
+preferences Network
 preferences NightAndDay
+preferences Notifications
+preferences Preferences
+preferences Printers
+preferences Screen
+preferences Shortcuts
+preferences Sounds
 preferences SuperPrefs
-# Deprecated for now: KansoDepot, SoftwareUpdater, Repositories,
-# ScreenSaver. Package install and the screensaver stay out until
-# that work is asked for again. skip keeps a leftover binary off the menu.
-skip KansoDepot
-skip SoftwareUpdater
-skip Repositories
-skip ScreenSaver
+preferences Time
+preferences TrackerPreferences Tracker
+preferences Users
+preferences VirtualMemory
 
-# Demos, plus Gradients (a demo app Kanso does not list under SYSTEM_DEMOS).
+# Demos
+demos Ai4
+demos Butterfly
 demos Chart
-demos Clock
-demos Cortex
+demos Conway
 demos FontDemo
+demos Fortuna
 demos GLTeapot
+demos Gradients
 demos Kanso3d
 demos Mandelbrot
 demos OverlayImage
-demos Pairs
-demos PatchBay
 demos Playground
-demos Pulse
-demos Sudoku
-demos Gradients
-demos 2Pow
-demos BeCheckers
-demos Connect4
-demos Conway
-demos Fortuna
-demos Gloom3D
-demos Peggy
-demos RomanNumbers
-demos WordClock
-demos Ai4
-demos BeBattle
-demos BeMines
-demos BeNetTris
-demos BeSpider
-demos BeVexed
-demos Bong
-demos BShisen
-demos Butterfly
-demos FlyingTroll
-demos GoingDown
-demos HexVexed
-demos LightsOff
-demos Minesweeper
-demos Scoundrel
-demos SuperFreeCell
-demos TimeBomb
 demos VirtualBeLive
 
+# Not in the menu: background servers, Tracker add-ons, and the parked
+# KansoDepot, SoftwareUpdater, Repositories and ScreenSaver.
+skip AESAddOn-D
 skip app_server
 skip app_server_fbsmoke
-skip input_server
-skip net_server
-skip registrar
-skip Deskbar
-skip mimeset
-skip setmime
-skip hey
-skip notify
-skip urlwrapper
-skip desklink
-# Background servers. Each one carries a signature, so the stage script
-# would otherwise add it to Applications.
-skip media_server
-skip media_presenter
-skip mount_server
-skip print_server
 skip bluetooth_server
+skip CopyNameToClipboard
+skip Deskbar
+skip desklink
+skip hey
+skip ImageToIcon
+skip input_server
+skip KansoDepot
+skip media_presenter
+skip media_server
+skip mimeset
+skip mount_server
+skip net_server
+skip notify
+skip OpenOriginPackage Open Origin Package
+skip print_server
+skip registrar
+skip Repositories
+skip ScreenSaver
+skip screenshot
+skip setmime
+skip Snapshot
+skip SoftwareUpdater
+skip urlwrapper
