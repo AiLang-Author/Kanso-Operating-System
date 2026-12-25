@@ -335,6 +335,17 @@ function(kanso_package_build)
 				"${ARG_RSRC_MEMBER}"
 				"${meta_build}")
 	endif()
+	# An App Store app records its folder and commit, <Category>/<app>.
+	# kpac-sign.sh checks that folder. A program of this repository has none.
+	set(origin_args)
+	if(KANSO_APP_STORE_DIR)
+		file(REAL_PATH "${KANSO_APP_STORE_DIR}" store_root)
+		file(REAL_PATH "${CMAKE_CURRENT_SOURCE_DIR}" caller_dir)
+		file(RELATIVE_PATH app_folder "${store_root}" "${caller_dir}")
+		if(app_folder MATCHES "^([A-Za-z0-9_-]+/[^/]+)")
+			set(origin_args --origin "${store_root}/${CMAKE_MATCH_1}")
+		endif()
+	endif()
 	# Not part of the default all target. See the cross-build branch.
 	add_custom_target("kpac-${ARG_PACKAGE}"
 		${stage_cmds}
@@ -345,6 +356,7 @@ function(kanso_package_build)
 		COMMAND /bin/sh "${KANSO_APP_STORE_DIR}/appstore/kpac-deps.sh"
 			--stage "${stage}"
 			--append "${meta_build}"
+			${origin_args}
 		COMMAND "${kpac_bin}" create
 			--stage "${stage}"
 			--meta "${meta_build}"
