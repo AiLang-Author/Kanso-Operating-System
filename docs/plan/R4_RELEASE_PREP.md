@@ -21,8 +21,13 @@ rebuilt.
   commit named files only.
 
 - **Compiler:** `~/kanso-br/host/bin/x86_64-buildroot-linux-gnu-gcc`/`g++`
-  (GCC 13.2). No `/usr/bin/c++`, no clang, no GCC 12 or 14. Ship no
-  libstdc++, libgcc_s or libgomp; the base has them.
+  (GCC 13.2). No `/usr/bin/c++`, no GCC 12 or 14. The SDK also has clang 21,
+  only for a project GCC cannot build (Chromium). The signing gate
+  (`appstore/kpac-self-contained.py`) still refuses a clang-built file, so a
+  clang package needs the owner's decision before it is signed.
+- **Runtime libraries:** ship no libstdc++ or libgcc_s; the base has them.
+  The base has no libgomp: it is the shared `libgomp` package in
+  `System-Libraries/system/`, and an app that uses OpenMP requires it.
 - **`~/kanso-br` is read-only for workers.** Only Claude runs buildroot,
   and not while a lane is compiling. Ask in the thread first.
 - **The gate:** `python3 -I appstore/kpac-self-contained.py STAGE --check`
@@ -85,9 +90,9 @@ Order matters: the libraries first, then the apps that use them.
    (REPACKAGE_REPORT.md table: qt6-base, qt6-svg, qt6-imageformats,
    ffmpeg6, icu74, pcre2-16, the X11 set, libglvnd, harfbuzz, ...).
    Those were copied from the host Ubuntu system; any that fails the
-   compiler check is rebuilt from source with the SDK compiler. Drop
-   `libgomp` (base has it). `appstore/kpac-deps-check.sh` exits 0 on the
-   folder.
+   compiler check is rebuilt from source with the SDK compiler. `libgomp`
+   is packed from `System-Libraries/system/`. `appstore/kpac-deps-check.sh`
+   exits 0 on the folder.
 3. Then KMyMoney, FreeCAD and LibreOffice on the shared runtime, and
    Telegram 7.1.3.1 with its own Qt (recipe note:
    `src/kanso/tools/kpac/recipes/telegram-desktop.meta`).
@@ -103,10 +108,15 @@ Order matters: the libraries first, then the apps that use them.
 
 ## Lane D (PC bot): Iceweasel
 
-Iceweasel 153.5.x built with GCC 13 (the SDK), not clang; signing
-refuses clang. Widevine is locked: don't change the GMP/nsAppShell code,
-and run `check_widevine_lock.sh` before handing over. Prove DRM playback
-on the PC. Unsigned `.kpac` to the owner.
+Iceweasel 153.5.14 and Mail Hound 160.0 are signed and published, and the
+R4 image takes both from the store (`scripts/kanso-image-kpacs.sh`).
+Iceweasel 153.5.14 is Firefox 153.5.1 ESR (BuildID 20261224232850). Its
+libxul.so was built with clang 21.1.8 and rustc 1.90, on GCC 12.3 start
+files, so it does not pass the GCC 13 signing gate as written. A GCC 13
+build, or the owner's exception for it, is still open. Mail Hound's libxul.so
+is stripped, so the gate judges it by its symbol versions alone.
+Widevine is locked: don't change the GMP/nsAppShell code, and run
+`check_widevine_lock.sh` before handing over. Unsigned `.kpac` to the owner.
 
 ## Lane E (Claude)
 
