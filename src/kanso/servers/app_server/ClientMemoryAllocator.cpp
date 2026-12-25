@@ -9,15 +9,9 @@
 
 /*!	This class manages a pool of memfd-backed areas for one client. Each chunk
 	has a server-chosen id. The client maps that memfd (MAP_SHARED) instead of
-	cloning the area. Chunks are not resized across processes: a grow uses
-	resize_area here, and the client grows its own mapping when the next
-	bitmap reports a larger size for the same id.
+	cloning the area. Chunks never change size: when no free block fits, the
+	pool gets another chunk.
 */
-
-
-// TODO: areas could be relocated if needed (to be able to resize them)
-//		However, this would require a lock whenever a block of memory
-//		allocated by this allocator is accessed.
 
 
 #include "ClientMemoryAllocator.h"
@@ -235,72 +229,49 @@ ClientMemoryAllocator::_AllocateChunk(size_t size)
 	// round up to multiple of page size
 	size = (size + B_PAGE_SIZE - 1) & ~(B_PAGE_SIZE - 1);
 
-	// At first, try to resize our existing areas
+	// Always start a new chunk. An existing one cannot be grown: the client
+	// has it mapped already, and that mapping often has no room to grow in
+	// place, which would leave the client with a bitmap without memory.
 
-	chunk_iterator iterator = fChunks.GetIterator();
-	struct chunk* chunk;
-	while ((chunk = iterator.Next()) != NULL) {
-		status_t status = resize_area(chunk->area, chunk->size + size);
-		if (status == B_OK)
-			break;
+	if (size < B_PAGE_SIZE * 32)
+		size = B_PAGE_SIZE * 32;
+
+	struct chunk* chunk = (struct chunk*)malloc(sizeof(struct chunk));
+	if (chunk == NULL)
+		return NULL;
+
+	struct block* block = (struct block*)malloc(sizeof(struct block));
+	if (block == NULL) {
+		free(chunk);
+		return NULL;
 	}
 
-	// TODO: resize and relocate while holding the write lock
-
-	struct block* block;
-	uint8* address;
-
-	if (chunk == NULL) {
-		// TODO: temporary measurement as long as resizing areas doesn't
-		//	work the way we need (with relocating the area, if needed)
-		if (size < B_PAGE_SIZE * 32)
-			size = B_PAGE_SIZE * 32;
-
-		// create new area for this allocation
-		chunk = (struct chunk*)malloc(sizeof(struct chunk));
-		if (chunk == NULL)
-			return NULL;
-
-		block = (struct block*)malloc(sizeof(struct block));
-		if (block == NULL) {
-			free(chunk);
-			return NULL;
-		}
-
-		char name[B_OS_NAME_LENGTH];
+	char name[B_OS_NAME_LENGTH];
 #ifdef KANSO_TARGET_PLATFORM_LIBBE_TEST
-		strcpy(name, "client heap");
+	strcpy(name, "client heap");
 #else
-		snprintf(name, sizeof(name), "heap:%" B_PRId32 ":%s",
-			fApplication->ClientTeam(), fApplication->SignatureLeaf());
+	snprintf(name, sizeof(name), "heap:%" B_PRId32 ":%s",
+		fApplication->ClientTeam(), fApplication->SignatureLeaf());
 #endif
-		area_id area = create_area(name, (void**)&address, B_ANY_ADDRESS, size,
-			B_NO_LOCK, B_READ_AREA | B_WRITE_AREA | B_CLONEABLE_AREA);
-		if (area < B_OK) {
-			free(block);
-			free(chunk);
-			return NULL;
-		}
-
-		// add chunk to list
-
-		chunk->area = area;
-		chunk->base = address;
-		chunk->size = size;
-		chunk->id = fNextChunkId++;
-		if (fNextChunkId < kFirstClientChunkId)
-			fNextChunkId = kFirstClientChunkId;
-
-		fChunks.Add(chunk);
-	} else {
-		// create new free block for this chunk
-		block = (struct block *)malloc(sizeof(struct block));
-		if (block == NULL)
-			return NULL;
-
-		address = chunk->base + chunk->size;
-		chunk->size += size;
+	uint8* address;
+	area_id area = create_area(name, (void**)&address, B_ANY_ADDRESS, size,
+		B_NO_LOCK, B_READ_AREA | B_WRITE_AREA | B_CLONEABLE_AREA);
+	if (area < B_OK) {
+		free(block);
+		free(chunk);
+		return NULL;
 	}
+
+	// add chunk to list
+
+	chunk->area = area;
+	chunk->base = address;
+	chunk->size = size;
+	chunk->id = fNextChunkId++;
+	if (fNextChunkId < kFirstClientChunkId)
+		fNextChunkId = kFirstClientChunkId;
+
+	fChunks.Add(chunk);
 
 	// add block to free list
 
