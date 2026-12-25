@@ -13,24 +13,17 @@ Linux builds need X11 or Wayland, which Kanso does not run. On Kanso,
 "video calls work" means getUserMedia in Iceweasel. One path covers all
 of them.
 
-## What is missing today (checked on the PC, 2026-12-16)
+## What is live (2026-12-22)
 
-- **The kernel has no video support.** `CONFIG_MEDIA_SUPPORT`,
-  `CONFIG_VIDEO_DEV` and `CONFIG_USB_VIDEO_CLASS` are not in any
-  fragment. A plugged-in webcam gets no `/dev/video*`. Its microphone
-  does appear, because `CONFIG_SND_USB_AUDIO=y`.
-- **Iceweasel is built with `--disable-webrtc`**
-  (`BROWSER-kanso/src/firefox-153.5.1/mozconfig` line 14). No site can
-  ask for the camera or the microphone. The microphone design (step 4 of
-  `GROK_CUBEB_MIXER.md`) needs this changed too.
-- **Nothing owns the camera.** No service opens it, grants it, or hands
-  frames to apps.
+The Phenom has UVC, kanso-camera is serving the Logitech, and the
+microphone list is names only. What is still unbuilt is in
+`docs/plan/GROK_WEBCAM_FINDINGS.md`.
 
 ## The shape: the same as audio
 
 ```
 UVC webcam -> kernel V4L2 (/dev/video0)
-           -> kanso-camera  (the only process that opens /dev/video*)
+           -> kanso-camera  (session scope, the signed-in account)
                 |- frame ring over a socket -> Iceweasel (libwebrtc "kanso" capture)
                 '- BMediaNode "Camera"      -> CodyCam, Cortex
 ```
@@ -60,14 +53,44 @@ the microphone", that section is the rule.
 
 ### 2. kanso-camera, the service
 
-One root-owned program, `src/kanso/servers/media/camera/`, started by
-kanso-svc. It is the only process that opens `/dev/video*`.
+One program, `src/kanso/servers/media/camera/`: a root-owned binary
+started by the session scope of kanso-svc, running as the signed-in
+account, beside media_server and media_presenter
+(`docs/plan/GROK_SESSION_MEDIA.md`). PID 1 gives that account
+`/dev/video*` at sign-in and on switch user, and takes it back at
+sign-out.
+
+kanso-camera is the camera's only door for jailed apps and for every
+client that wants the grant, the indicator, and revoke: Iceweasel, and
+native apps through the Camera node. A jail never has `/dev/video*`. An
+unjailed program of the account owns the device node and can open V4L2
+itself, the same way it can open ALSA. That is the session-media design
+(owner decision, 2026-12-24), not a hole: an unjailed program already is
+that account (`docs/plan/SANDBOX.md`, "Who is asking").
+
+Changing the owner of `/dev/video*` does not close a descriptor that is
+already open. When the account leaves the glass (switch user, sign-out),
+kanso-camera stops with the rest of that session's media stack, so its
+streams close and the camera light goes off. A background session never
+keeps the camera.
 
 - **Devices.** inotify on `/dev` for `video*` (we run no udev). For each
   node, `VIDIOC_QUERYCAP`; keep the ones with `V4L2_CAP_VIDEO_CAPTURE`,
   skip metadata nodes. `VIDIOC_ENUM_FMT`, `VIDIOC_ENUM_FRAMESIZES`,
-  `VIDIOC_ENUM_FRAMEINTERVALS` give the mode list. The device name comes
-  from `card` in `v4l2_capability`, the stable id from `bus_info`.
+  `VIDIOC_ENUM_FRAMEINTERVALS` give the mode list. The stable id comes
+  from `bus_info`. The display name comes from `usb.ids`
+  (`/usr/share/hwdata/usb.ids`, then `/usr/share/misc/usb.ids`, then
+  `/usr/share/usb.ids`), the USB ID Repository list Devices already
+  reads. Vendor plus product, so 046d:0821 is
+  `Logitech, Inc. HD Webcam C910`. The kernel card string is kept when
+  the id is not in the list. Two cameras with the same name get the USB
+  serial on the end. A microphone uses this same list. `LIST` on
+  `\0kanso/system/service/media_capture` (media_presenter) replies
+  `DEV <id> <name>` and does not open the PCM. A webcam's mic id is the
+  camera's bus path, and its name is the usb.ids product, so 046d:0821
+  is `Logitech, Inc. HD Webcam C910` on both lists. A jack with no USB
+  id keeps its card name (`alsa-<card>-<pcm>`). `OPEN` is refused until
+  the capture ring exists.
 - **Capture.** `VIDIOC_S_FMT`, `VIDIOC_REQBUFS` with `V4L2_MEMORY_MMAP`,
   4 buffers, `VIDIOC_STREAMON`, epoll on the fd, `VIDIOC_DQBUF` /
   `VIDIOC_QBUF`. Prefer MJPEG at 1280x720 30 fps: YUYV at that size
@@ -76,10 +99,11 @@ kanso-svc. It is the only process that opens `/dev/video*`.
   `jpeg_*` API into YUV planes) to I420. YUYV converts to I420 directly.
   One output format, I420, for every client. Buildroot has
   `BR2_PACKAGE_JPEG_TURBO`.
-- **Time.** Each frame carries the buffer's `timestamp` (the driver uses
-  `CLOCK_MONOTONIC`; check `V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC`) converted
-  to the media clock that audio uses, so a call can keep picture and
-  sound together.
+- **Time.** Camera frames carry `CLOCK_MONOTONIC` (the driver's
+  timestamp when `V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC` is set). Microphone
+  samples carry the device position. A recorder or a call converts with
+  the presenter's TimeSource, whose real time is monotonic. The Camera
+  node stamps its buffers in performance time.
 - **Open only while wanted.** The device opens when the first granted
   client starts a stream and closes when the last one stops, so the
   camera's light means someone is really receiving frames. Same as the
@@ -110,7 +134,8 @@ Same as the microphone, with one new verb.
   executable behind that handle, matched to the catalog id. Check that
   the handle is still alive after the reads. `session-<uid>` and `jail-*`
   stay root-owned. The registrar signature is not an identity.
-- `Cap_Check` through `CapabilitiesAPI`. kanso-camera does not open
+- The grant check is `CAPCHECK` on the FileTree socket with the peer's
+  pidfd (`docs/plan/SANDBOX.md`, "Audio"). kanso-camera does not open
   Postgres.
 - One open stream per principal per camera. A second `OPEN` from the
   same principal gets the existing ring.
@@ -144,13 +169,43 @@ Same as the microphone, with one new verb.
 
 ### 5. The Media Kit node
 
-- kanso-camera registers a `BMediaNode` "Camera", kind
-  `B_BUFFER_PRODUCER | B_PHYSICAL_INPUT`, format `B_MEDIA_RAW_VIDEO`,
-  `B_YCbCr420`. Native apps connect with BMediaRoster as on BeOS.
-- Buffers come from the same ring, not a second copy. The node answers
-  `GetLatency` with the measured time from the driver's timestamp to the
-  ring write, so Cortex shows a real number, as the audio mixer now does.
-- Native apps go through the same grant check as the browser.
+Not built. Recommended: one system node in `media_server`, which passes
+the consumer's identity through to kanso-camera.
+
+- The node lives in a media add-on inside `media_server` (decision 7
+  merged the add-on server into it). This is the upstream shape: one
+  system node, `GetVideoInput` returns it, Cortex shows one Camera, and
+  the default pick by format (below) has a node to find.
+- On `Connect`, `media_server` knows the consumer's team (the team id
+  travels on every port, MEDIA_DESIGN question 1 (a)). The node takes
+  that team's pidfd and sends it with its `OPEN` on the camera socket.
+  kanso-camera checks that pidfd, not `media_server`'s, through
+  `CAPCHECK` (`docs/plan/SANDBOX.md`, "Audio"). An app without the grant
+  is refused even though `media_server` asked for it.
+- kanso-camera's reply (the ring memfd and eventfd) goes to the
+  consumer. Frames go from kanso-camera to the app. `media_server`
+  routes and never touches a frame.
+- Each consumer has its own stream, so `REVOKE` closes only the
+  consumers that now fail.
+- `media_server` runs as the account, like the apps it serves. kanso-camera
+  accepts a forwarded pidfd only when its own peer is a system service
+  (CAPCHECK checks that too). A peer that sends no consumer pidfd is
+  checked as itself. The uid 0 shortcut in `Identity.cpp` never covers
+  this path.
+
+Set aside: a producer node created in each app's own team. It keeps the
+grant, but `GetVideoInput` would make a node in every caller, so Cortex
+shows one Camera per app and `media_server`'s default pick has no
+registered node to find.
+
+Iceweasel does not use the node. It opens the camera socket itself
+(step 4).
+
+The node is `B_BUFFER_PRODUCER | B_PHYSICAL_INPUT`, format
+`B_MEDIA_RAW_VIDEO` / `B_YCbCr420`, and its buffers come from the same
+ring. It answers `GetLatency` with the measured time from the driver's
+timestamp to the ring write. `media_server` picks the default video
+input by that format, not by the name "Camera".
 
 ## Rules
 

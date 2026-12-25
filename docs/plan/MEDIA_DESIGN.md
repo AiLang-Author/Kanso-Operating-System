@@ -931,7 +931,11 @@ These were the open questions. The choices are in the next section.
 Picked 2026-12-08.
 
 1. **PipeWire is the device backend.** A Kanso node is not a PipeWire
-   node. The presenter is one playback stream and one capture stream.
+   node. The presenter is one playback stream. Capture is not one
+   stream: a granted listener names one PCM from the capture list, and
+   the presenter opens that PCM only while the listener holds it. A
+   second listener can name a different PCM. Two capture streams can
+   be open. Choosing a mic per call is that name, not a second mixer.
 2. **The desktop default is PipeWire.** Exclusive ALSA stays the other
    backend of the same presenter, for the QEMU wav test and for a mode
    that wants the device alone. They do not run at once.
@@ -1007,8 +1011,19 @@ those HDA controls. It also pulls glib and Lua, and this image has no
 logind, no system D-Bus, and no rtkit. PipeWire 0.3.81 is configured
 with `-Dsession-managers=[]`, so a stream's autoconnect flag has nobody
 to ask. The policy puts every playback and capture PCM in the graph
-as its own node (`kanso-play-<card>-<device>`, `kanso-cap-<card>-<device>`),
-with `node.suspend-on-idle` so an idle card can be opened by a DAW.
+as its own node. The PipeWire name and the capture-list id come from
+one function of the same card number, device number, card id, and USB
+bus path. Today they do not. `node_name()` in `AudioGraph.cpp` builds
+`kanso-play-<card>-<device>` and `kanso-cap-<card>-<device>`.
+`CaptureList.cpp` builds `alsa-<card id>-<pcm>`, or the USB bus path
+when the card is USB. When microphone `OPEN` is built, it finds the
+PipeWire node by the `kanso-cap-<card>-<device>` string that function
+returns for the `DEV` id. It does not parse the display name, and it
+does not open whichever node PipeWire would pick for a stream called
+`kanso-capture`.
+
+Each of those nodes has `node.suspend-on-idle`, so an idle card can
+be opened by a DAW.
 The routing rule only chooses the default. `default.audio.sink` names
 that node. The system mix (`kanso-playback`) and a PipeWire ALSA client
 that is unlinked, or still linked to the previous default, follow it.

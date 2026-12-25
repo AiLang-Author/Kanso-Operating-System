@@ -38,6 +38,14 @@ machine services that need it and nothing else.
    - One owner at a time: no world-writable nodes and no shared group that
      every account is in. A session in the background must not keep the
      microphone or the camera.
+   - A chown does not close a descriptor that is already open. Taking the
+     nodes back is not enough on its own: when a session leaves the glass,
+     its session-scope media stack (PipeWire, the presenter, kanso-camera)
+     stops or closes its device descriptors. Test 4 checks this with the
+     camera light and the capture PCM, not only with `ls -l`.
+   - kanso-camera moves to the session scope with the rest of this stack.
+     It is the camera's door for jailed apps and for clients that need the
+     grant (`docs/plan/GROK_WEBCAM.md`, step 2).
 3. **Jails stay as strict as they are.** A jailed app (Iceweasel, a store
    CLI) gets the session's Pulse socket and the render node only through the
    jail's existing grant path. Don't widen jail_share, and don't add a

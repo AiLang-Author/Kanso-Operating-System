@@ -318,12 +318,54 @@ this row is a yes or no, not a path prefix. The seed goes in
 it. `Cap_Grant` is `ON CONFLICT DO NOTHING`. Mail Hound gets no row.
 An app without the row is refused.
 
-The mixer does not open Postgres. It calls `Cap_Check` through
-`CapabilitiesAPI`, the four pointers `CapAPI_Init` publishes in
-`CapabilitiesExports.ailang` and `capabilities_api.h`. The `conn`
-argument is the connection the VFS runtime already holds for
-FileTree. The mixer never calls `PG_Connect`. A `device` grant is not
-a path, so this check does not go through `FileTree_Resolve`.
+The mixer does not open Postgres. `Cap_Check` exists only in the VFS
+process. The four pointers `CapAPI_Init` publishes
+(`CapabilitiesExports.ailang`, `capabilities_api.h`) take the `conn`
+the VFS already holds for FileTree. A root C++ service, the mixer and
+kanso-camera both, cannot call that. The recommended design, not built:
+
+`CAPCHECK <kind> <object> <verb>` on the FileTree socket, with the
+peer's pidfd attached by `SCM_RIGHTS`. The service sends the pidfd it
+took with `SO_PEERPIDFD` at accept. It does not send a principal.
+FileTree accepts the verb only from a system service. It takes the
+asker's own handle with `SO_PEERPIDFD` and requires a root-owned
+executable that matches a row of the `services` table (kanso-camera,
+media_presenter, media_server), running as root or in the cgroup of the
+session in `/run/kanso/active-uid`. The media stack runs as the
+signed-in account (`docs/plan/GROK_SESSION_MEDIA.md`), so the asker's
+uid proves nothing. Its executable and its service row do. Then FileTree
+does the whole check on the attached handle: the steps in "Who is asking" (pid from the handle, cgroup,
+root-owned `exe`, liveness after the reads), the catalog row that names
+the principal, then `Cap_Check`. It answers yes or no. A dead handle is
+a no.
+
+Identity and grant live in one place. A service holds no table of
+executables and no principal names, so the mixer and kanso-camera do
+not each carry a copy of `Identity.cpp`. The service never calls
+`PG_Connect`. A `device` grant is not a path, so this check does not go
+through `FileTree_Resolve`. FileTree does not cache the answer.
+
+A service may send a pidfd it did not accept itself. `media_server`
+sends the consumer team's pidfd when it opens the camera for a native
+app (`docs/plan/GROK_WEBCAM.md`, step 5). kanso-camera then attaches two
+handles to `CAPCHECK`: its direct peer (`media_server`) and the
+forwarded consumer. FileTree checks that the direct peer is a system
+service, by the same test as the asker, before it looks at the
+consumer. Any other program of the account can `pidfd_open` a granted
+app's pid, so a forwarded handle from a peer that is not a system
+service is a no. The consumer must run as the same account as the
+session. The answer is about the process behind the consumer handle,
+never about the service that asked.
+
+When the VFS is down, an open stream stays open. A new open is refused.
+`REVOKE` cannot run until the VFS answers again, so a grant that was
+removed while the VFS was down takes effect on the next check after it
+is back, and on the next open.
+
+Until that verb exists, kanso-camera matches the peer's full executable
+path against a table in `Identity.cpp`. That table is not `Cap_Check`.
+It goes away when `CAPCHECK` lands, with the principal lookup in that
+file.
 
 The switch that turns the grant off lives in Media, on the same window
 that already shows the input line. FileTypes stays a MIME window.

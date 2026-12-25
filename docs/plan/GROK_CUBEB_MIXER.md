@@ -96,8 +96,10 @@ Every app's sound takes one path: **app → mixer → output.**
 
 ### 4. The microphone, as a permission
 
-**Design, written. No capture code until it is reviewed.** The design
-is `docs/plan/SANDBOX.md`, section "Audio". It covers:
+**Design, written.** The device list is `LIST` on `media_capture`:
+names only, no PCM open. Opening the mic (the ring, the grant, the
+Deskbar indicator) is still not built. The design is
+`docs/plan/SANDBOX.md`, section "Audio". It covers:
 
 - **Where the mic comes from.** The mixer opens `kanso-capture` only
   while a granted capture connection exists, and closes it when the last
@@ -109,8 +111,8 @@ is `docs/plan/SANDBOX.md`, section "Audio". It covers:
   executable behind that handle, matched to the catalog. The handle must
   still be alive after the read. `session-<uid>` and `jail-*` stay
   root-owned. The registrar signature is not an identity. The grant check
-  is `Cap_Check` through `CapabilitiesAPI`, not a Postgres connection of
-  the mixer's own. One open capture per principal.
+  is `CAPCHECK` on the FileTree socket with the peer's pidfd (SANDBOX.md,
+  "Audio"), not a Postgres connection of the mixer's own. One open capture per principal.
 - **What the user sees.** Deskbar shows a microphone indicator while any
   capture is open. Media lists the app. The indicator goes away when the
   last connection closes.
