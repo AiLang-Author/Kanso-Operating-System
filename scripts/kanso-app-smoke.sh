@@ -18,6 +18,8 @@
 #                  NOWIN   running, but no window thread (w>...)
 #                  EXIT    exited by itself (log tail shown)
 #                  CRASH   killed by a signal; the kernel's segfault line shown
+#                  NOQUIT  opened a window, but was still running 10 s after
+#                          it was asked to quit (hey PID quit)
 # Exit status: number of apps that are not OK.
 #
 # Needs a guest with the desktop up (app_server, registrar, input_server).
@@ -123,6 +125,27 @@ for app in $APPS; do
 	status=$(echo "$res" | head -n 1)
 	detail=$(echo "$res" | sed -n 2p | cut -c1-110)
 	shot "$OUT/$app.png"
+	# An app that started is asked to quit, as Deskbar's Quit does, and
+	# must be gone within 10 s. One that stays is NOQUIT.
+	if [ "$status" = OK ]; then
+		asker=""
+		[ -n "$RUNAS" ] && asker="su -s /bin/sh $RUNAS -c"
+		quit=$($SSH "
+			pid=\$(cat /tmp/smoke-$app.pid)
+			if [ -n \"$asker\" ]; then
+				timeout 10 $asker \"hey \$pid quit\" >/dev/null 2>&1
+			else
+				timeout 10 hey \$pid quit >/dev/null 2>&1
+			fi
+			i=0
+			while [ \$i -lt 10 ] && kill -0 \$pid 2>/dev/null; do
+				sleep 1
+				i=\$((i + 1))
+			done
+			kill -0 \$pid 2>/dev/null && echo NOQUIT || echo QUIT
+		")
+		[ "$quit" = NOQUIT ] && status=NOQUIT
+	fi
 	$SSH "kill -9 \$(cat /tmp/smoke-$app.pid) 2>/dev/null; cat /tmp/smoke-$app.log" \
 		>"$OUT/$app.log" 2>&1
 	printf '%-22s %-6s %s\n' "$app" "$status" "$detail"
