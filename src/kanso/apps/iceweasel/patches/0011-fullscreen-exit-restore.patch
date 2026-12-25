@@ -1,0 +1,146 @@
+diff --git a/widget/kanso/KansoView.cpp b/widget/kanso/KansoView.cpp
+--- a/widget/kanso/KansoView.cpp
++++ b/widget/kanso/KansoView.cpp
+@@ -118,6 +118,10 @@
+ 
+ bool KansoWindow::QuitRequested() {
+   if (mGeckoWindow) {
++    if (mGeckoWindow->SizeMode() == nsSizeMode_Fullscreen) {
++      mGeckoWindow->OnKansoExitFullscreen();
++      return false;
++    }
+     mGeckoWindow->OnKansoQuitRequested();
+     return false;
+   }
+@@ -139,6 +143,10 @@
+ }
+ 
+ void KansoWindow::Zoom(BPoint aOrigin, float aWidth, float aHeight) {
++  if (mGeckoWindow && mGeckoWindow->SizeMode() == nsSizeMode_Fullscreen) {
++    mGeckoWindow->OnKansoExitFullscreen();
++    return;
++  }
+   BRect before = Frame();
+   BWindow::Zoom(aOrigin, aWidth, aHeight);
+   BRect after = Frame();
+diff --git a/widget/kanso/nsWindow.cpp b/widget/kanso/nsWindow.cpp
+--- a/widget/kanso/nsWindow.cpp
++++ b/widget/kanso/nsWindow.cpp
+@@ -64,7 +64,10 @@
+       mIsPopup(false),
+       mOnDestroyCalled(false),
+       mSettingSizeMode(false),
+-      mHasBeenShown(false) {}
++      mHasBeenShown(false),
++      mSavedLook(B_TITLED_WINDOW_LOOK),
++      mSavedFlags(0),
++      mFullScreenChromeSaved(false) {}
+ 
+ nsWindow::~nsWindow() {
+   Destroy();
+@@ -467,6 +470,14 @@
+ 
+     if (mWindow->LockWithTimeout(50000) == B_OK) {
+       mWindow->SetSizeLimits(0, 32767, 0, 32767);
++      if (!mFullScreenChromeSaved) {
++        mSavedLook = mWindow->Look();
++        mSavedFlags = mWindow->Flags();
++        mFullScreenChromeSaved = true;
++        mWindow->SetLook(B_NO_BORDER_WINDOW_LOOK);
++        mWindow->SetFlags(mSavedFlags | B_NOT_CLOSABLE | B_NOT_ZOOMABLE |
++                          B_NOT_MINIMIZABLE);
++      }
+ 
+       BScreen screen(B_MAIN_SCREEN_ID);
+       BRect screenFrame = screen.Frame();
+@@ -494,6 +505,11 @@
+     }
+ 
+     if (mWindow->LockWithTimeout(50000) == B_OK) {
++      if (mFullScreenChromeSaved) {
++        mWindow->SetFlags(mSavedFlags);
++        mWindow->SetLook(mSavedLook);
++        mFullScreenChromeSaved = false;
++      }
+       if (mRestoredBounds.isSome()) {
+         mWindow->MoveTo(mRestoredBounds->x, mRestoredBounds->y);
+         mWindow->ResizeTo(mRestoredBounds->width - 1, mRestoredBounds->height - 1);
+@@ -809,6 +825,21 @@
+       }));
+ }
+ 
++void nsWindow::OnKansoExitFullscreen() {
++  RefPtr<nsWindow> self(this);
++  NS_DispatchToMainThread(NS_NewRunnableFunction(
++      "nsWindow::OnKansoExitFullscreen", [self]() {
++        if (self->mOnDestroyCalled || !self->mWindow) {
++          return;
++        }
++        if (self->mSizeMode == nsSizeMode_Fullscreen) {
++          fprintf(stderr, "kanso-fullscreen: restore window\n");
++          fflush(stderr);
++          self->DoMakeFullScreen(false);
++        }
++      }));
++}
++
+ void nsWindow::OnKansoQuitRequested() {
+   RefPtr<nsWindow> self(this);
+   NS_DispatchToMainThread(NS_NewRunnableFunction(
+@@ -816,6 +847,10 @@
+         if (self->mOnDestroyCalled || !self->mWidgetListener) {
+           return;
+         }
++        if (self->mSizeMode == nsSizeMode_Fullscreen) {
++          self->OnKansoExitFullscreen();
++          return;
++        }
+         self->mWidgetListener->RequestWindowClose(self);
+       }));
+ }
+@@ -999,8 +1034,19 @@
+         event.mDeltaMode = 1;
+         event.mWheelTicksX = aDeltaX;
+         event.mWheelTicksY = aDeltaY;
+-        event.mLineOrPageDeltaX = int32_t(aDeltaX);
+-        event.mLineOrPageDeltaY = int32_t(aDeltaY);
++        // A high-resolution step is a fraction of a notch. int32_t() turns
++        // that into a 0 line count, and the legacy scroll path then treats
++        // the axis as motionless. Whole notches stay line counts. A fraction
++        // keeps mDelta (already untruncated) and lets Gecko accumulate it.
++        const bool fraction =
++            (aDeltaX != 0.0f && aDeltaX != float(int32_t(aDeltaX))) ||
++            (aDeltaY != 0.0f && aDeltaY != float(int32_t(aDeltaY)));
++        if (fraction) {
++          event.mIsNoLineOrPageDelta = true;
++        } else {
++          event.mLineOrPageDeltaX = int32_t(aDeltaX);
++          event.mLineOrPageDeltaY = int32_t(aDeltaY);
++        }
+         event.mModifiers = GetGeckoModifiers(aModifiers);
+         event.mTimeStamp = TimeStamp::Now();
+ 
+diff --git a/widget/kanso/nsWindow.h b/widget/kanso/nsWindow.h
+--- a/widget/kanso/nsWindow.h
++++ b/widget/kanso/nsWindow.h
+@@ -116,6 +116,7 @@
+   void OnKansoMinimize(bool aMinimize);
+   void OnKansoWindowActivated(bool aActive);
+   void OnKansoQuitRequested();
++  void OnKansoExitFullscreen();
+   void OnKansoMouseDown(float aX, float aY, int32_t aChangedButton, int32_t aAllButtons, int32_t aClickCount, int32_t aModifiers);
+   void OnKansoMouseUp(float aX, float aY, int32_t aReleasedButton, int32_t aRemainingButtons, int32_t aModifiers);
+   void OnKansoMouseMoved(float aX, float aY, int32_t aButtons, int32_t aModifiers);
+@@ -163,6 +164,12 @@
+   bool mHasBeenShown;
+ 
+   BRect mSavedFrame;
++
++  // Appended so existing field offsets stay valid for code compiled
++  // against the previous class layout.
++  window_look mSavedLook;
++  uint32 mSavedFlags;
++  bool mFullScreenChromeSaved;
+ };
+ 
+ #endif  // mozilla_widget_nsWindow_h
