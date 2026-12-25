@@ -53,6 +53,16 @@ dbg 'mkdir /root/.ssh' || true
 # squashfs is a live system. The QEMU ext2 is not a live session.
 EXTREAL=$(readlink -f "$SRC")
 "$DEBUGFS" -w -R 'rm /etc/kanso/image-kind' "$EXTREAL" || true
+# The fakeroot hook locked root in both images. The QEMU ext2 is the dev
+# image, whose root login has an empty password (run-qemu.sh, kanso-dev.sh).
+"$DEBUGFS" -R 'cat /etc/shadow' "$EXTREAL" >"$WORK/ext-shadow.in"
+sed 's/^root:!:/root::/' "$WORK/ext-shadow.in" >"$WORK/ext-shadow.out"
+grep -q '^root::' "$WORK/ext-shadow.out" || { echo "post-image: ext2 shadow has no root line" >&2; exit 1; }
+"$DEBUGFS" -w -R 'rm /etc/shadow' "$EXTREAL"
+"$DEBUGFS" -w -R "write $WORK/ext-shadow.out /etc/shadow" "$EXTREAL"
+"$DEBUGFS" -w -R 'sif /etc/shadow mode 0100640' "$EXTREAL"
+"$DEBUGFS" -w -R 'sif /etc/shadow uid 0' "$EXTREAL"
+"$DEBUGFS" -w -R 'sif /etc/shadow gid 0' "$EXTREAL"
 
 # The copy still has image-kind=live. debugfs write refuses an existing file.
 dbg 'rm /etc/kanso/image-kind' || true

@@ -55,6 +55,8 @@ cleanup() {
 	git -C "$ROOT" worktree remove --force "$SRC" 2>/dev/null || true
 }
 trap cleanup EXIT
+# sh runs the EXIT trap on exit, not when a signal ends it.
+trap 'exit 130' INT TERM HUP
 git -C "$ROOT" worktree add -q --detach "$SRC" "$commit"
 # The kits build Haiku's sources from this submodule. The Linux one is
 # not built (kanso.mk leaves it out).
