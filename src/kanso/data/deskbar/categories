@@ -54,7 +54,6 @@ media NAMku
 media TeslaViewer
 media WonderBrush
 media Animator
-media app2png
 media CDPlayer
 media FastTraX
 media ImageToIcon
@@ -120,11 +119,9 @@ system CopyNameToClipboard
 system DebugMonitor
 system FileCropper
 system GenesisCommander
-skip hdialog
 system matching-columns
 system QueryWatcher
 system Randomizer
-system rawaes
 system ReName
 system RunProgram
 system ServicesWatcher

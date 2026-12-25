@@ -124,7 +124,11 @@ int main(int argc, char **argv)
 
 	add_executable("kanso_bin_${target}" "${stub}")
 
-	if(NOT APP_RDEFS)
+	# A command-line tool carries no resources. That is how
+	# scripts/kanso-deskbar-links.sh knows to keep it out of the menu.
+	if(APP_PACKAGE_SECTION STREQUAL "none")
+		set(APP_RDEFS)
+	elseif(NOT APP_RDEFS)
 		file(GLOB APP_RDEFS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.rdef")
 	endif()
 	if(APP_RDEFS)
