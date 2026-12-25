@@ -60,15 +60,12 @@ media app2png
 media BeAE
 media CDPlayer
 media FastTraX
-media HakiDecors
 media ImageToIcon
-media IFF
 media JamMin
 media Melt
 media MIDIKeyboard
 media PhantomLimb
 media ppviewer
-media QScope
 media SIDPlayer
 media Snapshot
 media Toner
@@ -91,7 +88,6 @@ productivity people2vcard
 productivity Remember
 productivity TimeTracker
 productivity vcard2people
-productivity BePhoneBook
 productivity BeTeX
 productivity BinaryClock
 productivity CoveredCalc
@@ -150,14 +146,11 @@ system Attrify
 system BabyBe
 system Backup
 system BeBuilder
-system BeInterfaceCreator
 system BSAP
 system CommandTimer
 system FilWip
 system FolderShaper
 system FunctionPlotter
-system libtransplus
-system LockWorkstation
 system Microbe
 system MinimizeAll
 system Niue
@@ -224,7 +217,6 @@ preferences JoystickUtilizer
 preferences KeyCursor
 preferences NightAndDay
 preferences SuperPrefs
-preferences LockWorkstationPreflet
 # Deprecated for now: KansoDepot, SoftwareUpdater, Repositories,
 # ScreenSaver. Package install and the screensaver stay out until
 # that work is asked for again. skip keeps a leftover binary off the menu.
@@ -269,7 +261,6 @@ demos Bong
 demos BShisen
 demos Butterfly
 demos FlyingTroll
-demos Globe
 demos GoingDown
 demos HexVexed
 demos LightsOff

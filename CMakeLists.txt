@@ -200,7 +200,7 @@ if(KANSO_BUILD_KITS)
         file(GLOB _kanso_port_files
             "${KANSO_APP_STORE_DIR}/*/*/CMakeLists.txt")
         list(FILTER _kanso_port_files EXCLUDE REGEX
-            "/(shared/[^/]+|mailhound|assistant|assistant-workspace|vision)/CMakeLists.txt$")
+            "/(Unfinished/[^/]+|mailhound|assistant|assistant-workspace|vision)/CMakeLists.txt$")
         foreach(_kanso_port_file IN LISTS _kanso_port_files)
             get_filename_component(_kanso_port_dir "${_kanso_port_file}" DIRECTORY)
             get_filename_component(_kanso_port_name "${_kanso_port_dir}" NAME)
