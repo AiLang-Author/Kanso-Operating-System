@@ -12,9 +12,13 @@
 function(kanso_port_program target)
 	# NO_PACKAGE skips the KPac. PACKAGE_NET is yes or no (default no).
 	# PACKAGE_SUMMARY and PACKAGE_NAME override the Deskbar menu name
-	# and the lowercased target name.
+	# and the lowercased target name. PACKAGE_SECTION is the Deskbar
+	# category word (internet, media, productivity, system, applets,
+	# preferences, demos) and PACKAGE_MENU the name shown there.
+	# PACKAGE_CATEGORY is the store category, the folder the app is in.
+	# appstore/app-folder-check.py reads it. The build does not use it.
 	cmake_parse_arguments(APP "NO_PACKAGE"
-		"OUTPUT_NAME;PACKAGE_NET;PACKAGE_SUMMARY;PACKAGE_NAME"
+		"OUTPUT_NAME;PACKAGE_NET;PACKAGE_SUMMARY;PACKAGE_NAME;PACKAGE_VERSION;PACKAGE_SECTION;PACKAGE_MENU;PACKAGE_CATEGORY"
 		"LIBS;RDEFS;DEFINES;EXCLUDE" ${ARGN})
 	if(APP_UNPARSED_ARGUMENTS)
 		message(FATAL_ERROR
@@ -150,6 +154,15 @@ int main(int argc, char **argv)
 	endif()
 	if(APP_PACKAGE_NAME)
 		list(APPEND pack_args NAME "${APP_PACKAGE_NAME}")
+	endif()
+	if(APP_PACKAGE_VERSION)
+		list(APPEND pack_args VERSION "${APP_PACKAGE_VERSION}")
+	endif()
+	if(APP_PACKAGE_SECTION)
+		list(APPEND pack_args SECTION "${APP_PACKAGE_SECTION}")
+	endif()
+	if(APP_PACKAGE_MENU)
+		list(APPEND pack_args MENU "${APP_PACKAGE_MENU}")
 	endif()
 	if(APP_RDEFS)
 		list(APPEND pack_args RSRC
