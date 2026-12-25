@@ -449,7 +449,7 @@ endfunction()
 # from src/kanso/data/deskbar/categories) and MENU come from the app; without
 # SECTION the program is looked up in that file.
 function(kanso_package_program target)
-	_kanso_kpac_parse(ARG "OUTPUT;NET;SUMMARY;NAME;VERSION;RSRC;SECTION;MENU" "" ${ARGN})
+	_kanso_kpac_parse(ARG "OUTPUT;NET;SUMMARY;NAME;VERSION;RSRC;SECTION;MENU" "DATA" ${ARGN})
 	if(NOT DEFINED ARG_OUTPUT OR ARG_OUTPUT STREQUAL "")
 		set(ARG_OUTPUT "${target}")
 	endif()
@@ -504,6 +504,22 @@ function(kanso_package_program target)
 		KIND RUNTIME DESTINATION usr/bin)
 	kanso_package_file(PACKAGE "${ARG_NAME}" TARGET "${target}"
 		KIND LIBRARY DESTINATION usr/lib/kanso/apps)
+	foreach(item IN LISTS ARG_DATA)
+		set(path "${CMAKE_CURRENT_SOURCE_DIR}/${item}")
+		if(IS_DIRECTORY "${path}")
+			install(DIRECTORY "${path}"
+				DESTINATION "usr/share/kanso/${ARG_OUTPUT}"
+				COMPONENT "kpac-${ARG_NAME}" EXCLUDE_FROM_ALL)
+		elseif(EXISTS "${path}")
+			install(FILES "${path}"
+				DESTINATION "usr/share/kanso/${ARG_OUTPUT}"
+				COMPONENT "kpac-${ARG_NAME}" EXCLUDE_FROM_ALL)
+		else()
+			message(FATAL_ERROR
+				"kanso_port_program(${target}): PACKAGE_DATA names ${item}, "
+				"which is not in ${CMAKE_CURRENT_SOURCE_DIR}")
+		endif()
+	endforeach()
 	kanso_package_symlink(PACKAGE "${ARG_NAME}"
 		LINK "usr/share/kanso/${link_top}/${menu}"
 		TARGET "../../../bin/${ARG_OUTPUT}")
