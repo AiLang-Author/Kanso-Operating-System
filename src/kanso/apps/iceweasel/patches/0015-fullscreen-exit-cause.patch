@@ -1,0 +1,154 @@
+diff --git a/toolkit/components/startup/nsAppStartup.cpp b/toolkit/components/startup/nsAppStartup.cpp
+--- a/toolkit/components/startup/nsAppStartup.cpp
++++ b/toolkit/components/startup/nsAppStartup.cpp
+@@ -4,6 +4,8 @@
+ 
+ #include "nsAppStartup.h"
+ 
++#include <cstdio>
++
+ #include "nsComponentManagerUtils.h"
+ #include "nsIAppShellService.h"
+ #include "nsPIDOMWindow.h"
+@@ -324,6 +326,9 @@
+ 
+ NS_IMETHODIMP
+ nsAppStartup::Quit(uint32_t aMode, int aExitCode, bool* aUserAllowedQuit) {
++  fprintf(stderr, "kanso-quit: nsAppStartup::Quit mode=%u code=%d\n", aMode,
++          aExitCode);
++  fflush(stderr);
+   if ((aMode & eSilently) != 0 && (aMode & eRestart) == 0) {
+     // eSilently is only valid when combined with eRestart.
+     return NS_ERROR_INVALID_ARG;
+diff --git a/widget/kanso/KansoApplication.cpp b/widget/kanso/KansoApplication.cpp
+--- a/widget/kanso/KansoApplication.cpp
++++ b/widget/kanso/KansoApplication.cpp
+@@ -7,6 +7,9 @@
+ #include "nsAppShell.h"
+ 
+ #include <cstdio>
++#include <cstdlib>
++#include <csignal>
++#include <execinfo.h>
+ #include <unistd.h>
+ #include <utility>
+ 
+@@ -20,6 +23,47 @@
+ static const char* kFirefoxSignature = "application/x-vnd.iceweasel";
+ static sem_id sInitSem = B_BAD_SEM_ID;
+ 
++static void KansoParentDeath(int aSignal) {
++  const char* name = "other";
++  switch (aSignal) {
++    case SIGSEGV:
++      name = "SIGSEGV";
++      break;
++    case SIGABRT:
++      name = "SIGABRT";
++      break;
++    case SIGBUS:
++      name = "SIGBUS";
++      break;
++    case SIGTERM:
++      name = "SIGTERM";
++      break;
++    case SIGSYS:
++      name = "SIGSYS";
++      break;
++    case SIGPIPE:
++      name = "SIGPIPE";
++      break;
++  }
++  char msg[80];
++  int len = snprintf(msg, sizeof(msg), "kanso-quit: signal %s\n", name);
++  if (len > 0) {
++    if (write(2, msg, len) < 0) {
++    }
++  }
++  void* frames[32];
++  int count = backtrace(frames, 32);
++  backtrace_symbols_fd(frames, count, 2);
++  signal(aSignal, SIG_DFL);
++  raise(aSignal);
++}
++
++static void KansoParentAtExit() {
++  const char msg[] = "kanso-quit: parent atexit\n";
++  if (write(2, msg, sizeof(msg) - 1) < 0) {
++  }
++}
++
+ void KansoApplication::EnsureInitialized() {
+   if (be_app || sInstance) {
+     return;
+@@ -27,6 +71,17 @@
+ 
+   if (!XRE_IsParentProcess()) {
+     return;
++  }
++
++  static bool sDeathHooksInstalled = false;
++  if (!sDeathHooksInstalled) {
++    sDeathHooksInstalled = true;
++    atexit(KansoParentAtExit);
++    signal(SIGSEGV, KansoParentDeath);
++    signal(SIGABRT, KansoParentDeath);
++    signal(SIGBUS, KansoParentDeath);
++    signal(SIGTERM, KansoParentDeath);
++    signal(SIGSYS, KansoParentDeath);
+   }
+ 
+   sInitSem = create_sem(0, "gecko_app_init_sem");
+diff --git a/xpcom/base/AppShutdown.cpp b/xpcom/base/AppShutdown.cpp
+--- a/xpcom/base/AppShutdown.cpp
++++ b/xpcom/base/AppShutdown.cpp
+@@ -6,6 +6,9 @@
+ #ifdef XP_WIN
+ #  include <windows.h>
+ #  include "mozilla/PreXULSkeletonUI.h"
++#else
++#  include <execinfo.h>
++#  include <unistd.h>
+ #endif
+ 
+ #include "ProfilerControl.h"
+@@ -294,6 +297,14 @@
+ }
+ 
+ void AppShutdown::DoImmediateExit(int aExitCode) {
++#ifndef XP_WIN
++  const char msg[] = "kanso-quit: DoImmediateExit\n";
++  if (write(2, msg, sizeof(msg) - 1) >= 0) {
++    void* frames[32];
++    int count = backtrace(frames, 32);
++    backtrace_symbols_fd(frames, count, 2);
++  }
++#endif
+ #ifdef XP_WIN
+   HANDLE process = ::GetCurrentProcess();
+   if (::TerminateProcess(process, aExitCode)) {
+diff --git a/xpfe/appshell/AppWindow.cpp b/xpfe/appshell/AppWindow.cpp
+--- a/xpfe/appshell/AppWindow.cpp
++++ b/xpfe/appshell/AppWindow.cpp
+@@ -2765,6 +2765,11 @@
+         NS_NewRunnableFunction(
+             "AppWindow::FullscreenChanged",
+             [this, kungFuDeathGrip, newState, aInFullscreen]() {
++              fprintf(stderr,
++                      "kanso-quit: delayed fullscreen state=%d still=%d\n",
++                      int(newState),
++                      mFullscreenChangeState == newState ? 1 : 0);
++              fflush(stderr);
+               if (mFullscreenChangeState == newState) {
+                 FinishFullscreenChange(aInFullscreen);
+               }
+@@ -2774,6 +2779,9 @@
+ }
+ 
+ void AppWindow::FinishFullscreenChange(bool aInFullscreen) {
++  fprintf(stderr, "kanso-quit: FinishFullscreenChange inFullscreen=%d\n",
++          aInFullscreen ? 1 : 0);
++  fflush(stderr);
+   mFullscreenChangeState = FullscreenChangeState::NotChanging;
+   if (nsXULPopupManager* pm = nsXULPopupManager::GetInstance()) {
+     pm->Rollup({});
