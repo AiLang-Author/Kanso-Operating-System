@@ -76,7 +76,7 @@ commits pushed to main. The full design is `GROK_APP_STORE.md` and
 
 > Build two small packages with `kpac`: one GUI app without network
 > access, and one app with the `net` capability. Use apps that already
-> build in the tree, or in Kanso-Ports if it is simpler. Requires only
+> build in the tree, or in the App Store repo if it is simpler. Requires only
 > `kanso_base`.
 >
 > **Do not sign them.** Stop and tell the owner the exact

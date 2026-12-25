@@ -16,7 +16,7 @@ rebuilt.
 ## Rules for every lane
 
 - **One tree per repo, no branches.** Kanso OS is `~/kanso-wt/main` on
-  `main`; Kanso-Ports is `~/Kanso-Ports` on `master`. Don't create
+  `main`; the App Store is `~/Kanso-App-Store` on `master`. Don't create
   worktrees, clones or branches. Several sessions share each tree:
   commit named files only.
 
@@ -58,7 +58,7 @@ now with the GCC 13 cross build.
 4. Report: `docs/plan/R4_LANE_A_REPORT.md`, one line per package (name,
    version, `--check` exit, smoke result).
 
-## Lane B (Grok): Kanso-Ports recipes and gcc14-runtime
+## Lane B (Grok): App Store ports and gcc14-runtime
 
 The `appstore/kpac-port.sh <category>/<port>` packages: command-line
 tools (7zip, btop, ...), Ardour, DRUMku, NAMku, Kasen and the other

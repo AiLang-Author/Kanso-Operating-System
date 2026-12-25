@@ -2,7 +2,7 @@
 
 Make "which app opens this" work everywhere: links, files, Tracker,
 FileTypes, and the Gecko apps. Work on `main` in `~/kanso-wt/main`; the
-Mail Hound engine is in `~/Kanso-Ports`. Read `CLAUDE.md` first, then
+Mail Hound engine is in `~/Kanso-App-Store/Internet-Networking/mailhound`. Read `CLAUDE.md` first, then
 `docs/plan/SANDBOX.md`, especially "Links out of a jail".
 
 ## Where things stand (commits 5b1b777, 3973e18; Kanso-Ports 3cb043152)
@@ -25,7 +25,7 @@ Mail Hound engine is in `~/Kanso-Ports`. Read `CLAUDE.md` first, then
   (`servers/registrar/UrlOpener.cpp`) -> preferred app. http, https and
   mailto only. Tested by `RosterLaunch.OpenUrl*` and on the guest (Gmail
   OAuth from Mail Hound opens in Iceweasel).
-- Mail Hound declares no types (`Kanso-Ports/.../mailhound/Mailhound.rdef`
+- Mail Hound declares no types (`Internet-Networking/mailhound/Mailhound.rdef`
   has none), so mailto goes nowhere.
 - Gecko's handler (`uriloader/exthandler/haiku/nsMIMEInfoHaiku.cpp`, in
   patches `0007-haiku-exthandler.patch` and `0003-haiku-exthandler.patch`)
