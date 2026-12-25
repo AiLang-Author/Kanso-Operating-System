@@ -99,8 +99,10 @@ struct State {
 State&
 state()
 {
-	static State s;
-	return s;
+	// Never destroyed: libbe's destructor still walks the image list, and it runs
+	// after this library's static destructors when libbe was loaded with dlopen.
+	static State* s = new State;
+	return *s;
 }
 
 status_t
