@@ -87,10 +87,11 @@ int write_packet(void* opaque, KansoIoByte* buf, int size)
 	int left = size;
 	while (left > 0) {
 		ssize_t wrote = io->Write(buf, left);
-		if (wrote < 0)
+		if (wrote <= 0) {
+			fprintf(stderr, "kanso demux: write %d -> %ld\n", left,
+				static_cast<long>(wrote));
 			return AVERROR(EIO);
-		if (wrote == 0)
-			return AVERROR(EIO);
+		}
 		buf += wrote;
 		left -= static_cast<int>(wrote);
 	}
@@ -110,8 +111,11 @@ int64_t seek_packet(void* opaque, int64_t offset, int whence)
 	whence &= ~AVSEEK_FORCE;
 #endif
 	off_t pos = io->Seek(offset, static_cast<uint32>(whence));
-	if (pos < 0)
+	if (pos < 0) {
+		fprintf(stderr, "kanso demux: seek %lld %d -> %ld\n",
+			static_cast<long long>(offset), whence, static_cast<long>(pos));
 		return AVERROR(EIO);
+	}
 	return pos;
 }
 
@@ -930,8 +934,10 @@ public:
 		if (fileFormat == NULL)
 			return B_BAD_VALUE;
 		snprintf(mux, sizeof(mux), "%s", fileFormat->short_name);
-		if (strcmp(mux, "ogg") != 0 && strcmp(mux, "wav") != 0)
+		if (strcmp(mux, "ogg") != 0 && strcmp(mux, "wav") != 0
+			&& strcmp(mux, "avi") != 0 && strcmp(mux, "mov") != 0) {
 			return B_ERROR;
+		}
 		return B_OK;
 	}
 
@@ -1026,9 +1032,15 @@ public:
 		} else {
 			par->width = format->u.raw_video.display.line_width;
 			par->height = format->u.raw_video.display.line_count;
+			if (par->width < 1 || par->height < 1)
+				return B_BAD_VALUE;
 			par->format = AV_PIX_FMT_YUV420P;
+			// start_time is microseconds on CLOCK_MONOTONIC, the clock
+			// DeviceClock publishes as real time. QuickTime stores that
+			// scale. AVI rewrites anything finer than 1 ms down to 1/600
+			// and then inserts an empty frame for every missing tick.
 			st->time_base.num = 1;
-			st->time_base.den = 25;
+			st->time_base.den = strcmp(mux, "avi") == 0 ? 1000 : 1000000;
 		}
 		int* index = new(std::nothrow) int(st->index);
 		if (index == NULL)
@@ -1139,12 +1151,11 @@ private:
 
 void fill_format(media_file_format* format, const char* short_name,
 	const char* pretty, const char* mime, const char* extension,
-	media_format_family family, uint32 seek)
+	media_format_family family, uint32 know)
 {
 	memset(format, 0, sizeof(*format));
 	format->capabilities = media_file_format::B_READABLE
-		| media_file_format::B_WRITABLE
-		| media_file_format::B_KNOWS_ENCODED_AUDIO | seek;
+		| media_file_format::B_WRITABLE | know;
 	format->family = family;
 	format->version = 100;
 	snprintf(format->short_name, sizeof(format->short_name), "%s", short_name);
@@ -1156,16 +1167,29 @@ void fill_format(media_file_format* format, const char* short_name,
 
 const media_file_format* file_formats(size_t* count)
 {
-	static media_file_format table[2];
+	static media_file_format table[4];
 	static bool ready = false;
 	if (!ready) {
 		fill_format(&table[0], "ogg", "Ogg", "audio/ogg", "ogg",
-			B_MISC_FORMAT_FAMILY, media_file_format::B_IMPERFECTLY_SEEKABLE);
+			B_MISC_FORMAT_FAMILY,
+			media_file_format::B_KNOWS_ENCODED_AUDIO
+				| media_file_format::B_IMPERFECTLY_SEEKABLE);
 		fill_format(&table[1], "wav", "WAV", "audio/wav", "wav",
-			B_WAV_FORMAT_FAMILY, media_file_format::B_PERFECTLY_SEEKABLE);
+			B_WAV_FORMAT_FAMILY,
+			media_file_format::B_KNOWS_ENCODED_AUDIO
+				| media_file_format::B_PERFECTLY_SEEKABLE);
+		fill_format(&table[2], "avi", "AVI", "video/avi", "avi",
+			B_AVI_FORMAT_FAMILY,
+			media_file_format::B_KNOWS_ENCODED_VIDEO
+				| media_file_format::B_IMPERFECTLY_SEEKABLE);
+		fill_format(&table[3], "mov", "QuickTime", "video/quicktime", "mov",
+			B_QUICKTIME_FORMAT_FAMILY,
+			media_file_format::B_KNOWS_ENCODED_VIDEO
+				| media_file_format::B_KNOWS_ENCODED_AUDIO
+				| media_file_format::B_PERFECTLY_SEEKABLE);
 		ready = true;
 	}
-	*count = 2;
+	*count = 4;
 	return table;
 }
 

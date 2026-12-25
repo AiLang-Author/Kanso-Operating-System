@@ -6,8 +6,10 @@
 
 
 #include "CodyCam.h"
+#include "RecordClip.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -34,6 +36,13 @@
 
 #undef B_TRANSLATION_CONTEXT
 #define B_TRANSLATION_CONTEXT "CodyCam"
+
+struct RecordJob {
+	char	path[512];
+	int		seconds;
+};
+
+static status_t record_job(void* data);
 
 #define VIDEO_SIZE_X 320
 #define VIDEO_SIZE_Y 240
@@ -174,6 +183,22 @@ CodyCam::MessageReceived(BMessage* message)
 		case msg_stop:
 			fMediaRoster->StopNode(fProducerNode, 0, true);
 			break;
+
+		case msg_record:
+		{
+			RecordJob* job = new RecordJob;
+			snprintf(job->path, sizeof(job->path),
+				"/users/admin/Desktop/camera.mov");
+			job->seconds = 30;
+			thread_id thread = spawn_thread(record_job, "CodyCam record",
+				B_LOW_PRIORITY, job);
+			if (thread < B_OK) {
+				delete job;
+				break;
+			}
+			resume_thread(thread);
+			break;
+		}
 
 		case msg_video:
 		{
@@ -447,6 +472,11 @@ VideoWindow::VideoWindow(const char* title, window_type type,
 
 	menuItem = new BMenuItem(B_TRANSLATE("Stop video"),
 		new BMessage(msg_stop), 'O');
+	menuItem->SetTarget(be_app);
+	fMenu->AddItem(menuItem);
+
+	menuItem = new BMenuItem(B_TRANSLATE("Record 30 seconds"),
+		new BMessage(msg_record), 'R');
 	menuItem->SetTarget(be_app);
 	fMenu->AddItem(menuItem);
 
@@ -947,8 +977,27 @@ ControlWindow::QuitRequested()
 //	#pragma mark -
 
 
-int main()
+static status_t
+record_job(void* data)
 {
+	RecordJob* job = static_cast<RecordJob*>(data);
+	status_t status = codycam_record(job->path, job->seconds);
+	fprintf(stderr, "CodyCam: %s (%" B_PRIx32 ")\n", job->path, status);
+	delete job;
+	return status;
+}
+
+int
+main(int argc, char** argv)
+{
+	if (argc >= 2 && strcmp(argv[1], "--record") == 0) {
+		const char* path = argc >= 3 ? argv[2]
+			: "/users/admin/Desktop/camera.mov";
+		int seconds = argc >= 4 ? atoi(argv[3]) : 30;
+		return codycam_record(path, seconds) == B_OK ? 0 : 1;
+	}
+	if (argc >= 3 && strcmp(argv[1], "--probe") == 0)
+		return codycam_probe(argv[2]) == B_OK ? 0 : 1;
 	CodyCam app;
 	app.Run();
 	return 0;

@@ -170,6 +170,12 @@ target_link_libraries(vorbis_encoder PRIVATE
 	kanso_be kanso_media_plugin kanso Threads::Threads
 	${AVCODEC_LIBRARIES} ${AVUTIL_LIBRARIES})
 
+add_library(mjpeg_encoder MODULE encode/MjpegEncoder.cpp)
+kanso_addon(mjpeg_encoder "${plugin_dir}" "mjpeg_encoder")
+target_link_libraries(mjpeg_encoder PRIVATE
+	kanso_be kanso_media_plugin kanso Threads::Threads
+	${AVCODEC_LIBRARIES} ${AVUTIL_LIBRARIES})
+
 add_library(kanso_resample MODULE resample/Resample.cpp)
 kanso_addon(kanso_resample "${helper_dir}" "libkanso_resample")
 target_link_libraries(kanso_resample PRIVATE
@@ -206,7 +212,7 @@ set(KANSO_MEDIA_PLUGINS
 	decoder_rv10 decoder_rv20 decoder_rv30 decoder_rv40 decoder_dvvideo
 	decoder_huffyuv decoder_ffv1 decoder_prores decoder_qtrle decoder_rpza
 	decoder_png decoder_gif
-	demux vorbis_encoder au_reader raw_decoder
+	demux vorbis_encoder mjpeg_encoder au_reader raw_decoder
 	kanso_resample kanso_scale)
 
 if(KANSO_BUILD_TESTS AND TARGET GTest::gtest_main)

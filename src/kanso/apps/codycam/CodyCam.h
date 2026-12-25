@@ -44,6 +44,7 @@ enum {
 
 	msg_start		= 'strt',
 	msg_stop		= 'stop',
+	msg_record		= 'recd',
 
 	msg_setup		= 'setp',
 	msg_video		= 'vdeo',
