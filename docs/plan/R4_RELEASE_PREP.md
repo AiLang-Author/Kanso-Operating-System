@@ -15,6 +15,11 @@ rebuilt.
 
 ## Rules for every lane
 
+- **One tree per repo, no branches.** Kanso OS is `~/kanso-wt/main` on
+  `main`; Kanso-Ports is `~/Kanso-Ports` on `master`. Don't create
+  worktrees, clones or branches. Several sessions share each tree:
+  commit named files only.
+
 - **Compiler:** `~/kanso-br/host/bin/x86_64-buildroot-linux-gnu-gcc`/`g++`
   (GCC 13.2). No `/usr/bin/c++`, no clang, no GCC 12 or 14. Ship no
   libstdc++, libgcc_s or libgomp; the base has them.
@@ -72,7 +77,9 @@ ports. `kpac-port.sh` already sets `CC`/`CXX` to the SDK compiler.
 Order matters: the libraries first, then the apps that use them.
 
 1. Rebuild qtbase 6.10.3 and the qhaiku platform/style plug-ins with the
-   buildroot g++ (`~/kanso-qt`, today built with `/usr/bin/c++`). Then
+   buildroot g++ (today built with `/usr/bin/c++`). The qhaiku source is
+   `~/Kanso-Ports/src/kanso/qt6` on master; `~/kanso-qt/ports` is gone, so
+   reconfigure `~/kanso-qt/build-plugin` against the new path. Then
    qtsvg and qtimageformats.
 2. Re-pack the shared library set with `scripts/kpac-pack-lib.py`
    (REPACKAGE_REPORT.md table: qt6-base, qt6-svg, qt6-imageformats,
@@ -86,10 +93,11 @@ Order matters: the libraries first, then the apps that use them.
    `src/kanso/tools/kpac/recipes/telegram-desktop.meta`).
 4. LibreOffice segfaults in libkanso before its window on the shared
    runtime. Pack it, record the crash, and leave the fix to Claude.
-5. Commit the uncommitted qt-runtime files that are still in the
-   icon-fix tree (layout check, Qt share script, KMyMoney launcher,
-   packer and needed-check edits, Telegram note) on main, or say which
-   to drop.
+5. Commit the uncommitted qt-runtime files, now uncommitted in
+   `~/kanso-wt/main` (`scripts/kpac-layout-check.py`,
+   `scripts/kpac-share-qt.py`, `scripts/launchers/kmymoney.c`, the
+   `kpac-pack-lib.py` and `kpac-needed-check.sh` edits, the Telegram
+   note), or say which to drop.
 6. Report: `docs/plan/QT_RUNTIME_REPORT.md` (never written for the
    first round) with the library table and the app results.
 
@@ -103,8 +111,6 @@ on the PC. Unsigned `.kpac` to the owner.
 ## Lane E (Claude)
 
 - LibreOffice libkanso segfault (from Lane C).
-- Bring the icon-fix tree up to main so the image build reads main's
-  `kanso.mk` (`/sbin/poweroff`, `halt`, `reboot` links).
 - Rebuild `kanso-cli-claude` and `kanso-cli-grok` packages if they hold
   compiled code; no OAuth or API login in either.
 - Freeze, then `scripts/kanso-release.sh` for the R4 image (no SSH key),
