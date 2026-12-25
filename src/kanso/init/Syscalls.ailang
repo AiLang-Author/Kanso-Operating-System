@@ -132,6 +132,8 @@ FixedPool.RkConst {
     "O_NONBLOCK":    Initialize=2048
     "F_GETFL":       Initialize=3
     "F_SETFL":       Initialize=4
+    "SIGINT":        Initialize=2
+    "SIGQUIT":       Initialize=3
     "SIGTERM":       Initialize=15
     "SIGKILL":       Initialize=9
     "PR_SET_PDEATHSIG": Initialize=1

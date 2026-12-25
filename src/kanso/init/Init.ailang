@@ -1050,33 +1050,75 @@ Function.Init_SessionSetup {
     }
 }
 
+// Sends sig to pid and reaps it, waiting up to tenths x 100 ms.
+// Returns 1 when pid exited, 0 when it is still running.
+Function.Init_SignalWait {
+    Input: pid: Integer
+    Input: sig: Integer
+    Input: tenths: Integer
+    Output: Integer
+    Body: {
+        SystemCall(RkSys.SYS_KILL, pid, sig, 0)
+        w = 0
+        done = 0
+        WhileLoop LessThan(w, tenths) {
+            ws = Allocate(8)
+            MemorySet(ws, 0, 8)
+            rc = SystemCall(RkSys.SYS_WAIT4, pid, ws, RkConst.WNOHANG, 0)
+            Deallocate(ws, 8)
+            IfCondition EqualTo(rc, pid) ThenBlock: {
+                done = 1
+                w = tenths
+            }
+            IfCondition EqualTo(done, 0) ThenBlock: {
+                Rk_SleepMs(100)
+                w = Add(w, 1)
+            }
+        }
+        ReturnValue(done)
+    }
+}
+
+// SIGKILL, then a blocking reap.
+Function.Init_KillPid {
+    Input: pid: Integer
+    Body: {
+        SystemCall(RkSys.SYS_KILL, pid, RkConst.SIGKILL, 0)
+        ws = Allocate(8)
+        MemorySet(ws, 0, 8)
+        SystemCall(RkSys.SYS_WAIT4, pid, ws, 0, 0)
+        Deallocate(ws, 8)
+    }
+}
+
 Function.Init_StopPid {
     Input: pid: Integer
     Body: {
         IfCondition GreaterThan(pid, 0) ThenBlock: {
-            SystemCall(RkSys.SYS_KILL, pid, RkConst.SIGTERM, 0)
-            w = 0
-            done = 0
-            WhileLoop LessThan(w, 30) {
-                ws = Allocate(8)
-                MemorySet(ws, 0, 8)
-                rc = SystemCall(RkSys.SYS_WAIT4, pid, ws, RkConst.WNOHANG, 0)
-                Deallocate(ws, 8)
-                IfCondition EqualTo(rc, pid) ThenBlock: {
-                    done = 1
-                    w = 30
-                }
-                IfCondition EqualTo(done, 0) ThenBlock: {
-                    Rk_SleepMs(100)
-                    w = Add(w, 1)
-                }
+            done = Init_SignalWait(pid, RkConst.SIGTERM, 30)
+            IfCondition EqualTo(done, 0) ThenBlock: {
+                Init_KillPid(pid)
+            }
+        }
+    }
+}
+
+// PostgreSQL reads SIGTERM as a smart shutdown, which waits for every
+// client to leave; Init and the FileTree gate keep theirs open. SIGINT
+// is the fast shutdown: it ends the sessions, writes a checkpoint and
+// exits. It gets 30 s, then SIGQUIT (immediate, WAL replays at boot)
+// gets 5 s, and SIGKILL comes last.
+Function.Init_StopPostgres {
+    Input: pid: Integer
+    Body: {
+        IfCondition GreaterThan(pid, 0) ThenBlock: {
+            done = Init_SignalWait(pid, RkConst.SIGINT, 300)
+            IfCondition EqualTo(done, 0) ThenBlock: {
+                PrintMessage("[INIT] PostgreSQL fast shutdown timed out\n")
+                done = Init_SignalWait(pid, RkConst.SIGQUIT, 50)
             }
             IfCondition EqualTo(done, 0) ThenBlock: {
-                SystemCall(RkSys.SYS_KILL, pid, RkConst.SIGKILL, 0)
-                ws = Allocate(8)
-                MemorySet(ws, 0, 8)
-                SystemCall(RkSys.SYS_WAIT4, pid, ws, 0, 0)
-                Deallocate(ws, 8)
+                Init_KillPid(pid)
             }
         }
     }
@@ -1116,7 +1158,7 @@ Function.Init_Shutdown {
         PrintMessage("[INIT] shutdown\n")
         Init_StopDaemons()
         IfCondition GreaterThan(InitRun.pg_pid, 0) ThenBlock: {
-            Init_StopPid(InitRun.pg_pid)
+            Init_StopPostgres(InitRun.pg_pid)
             InitRun.pg_pid = 0
         }
         SystemCall(RkSys.SYS_SYNC, 0, 0, 0)
