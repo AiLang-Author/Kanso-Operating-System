@@ -7,7 +7,7 @@ their known problems from here.
   what a person sees, then what is known about the cause. Write "not checked"
   for a guess.
 - **Fixing:** move the row to "Done" with the commit. Do not delete it.
-- **IDs** are never used again. The next free one is F-017.
+- **IDs** are never used again. The next free one is F-021.
 
 ## R5
 
@@ -25,6 +25,10 @@ their known problems from here.
 | F-011 | Apps | KMyMoney stops with an abort. | Not checked further. |
 | F-012 | Apps | FreeCAD is built but not packed. | Its Python `yaml` module, packing and a test of the window are open. `libTKernel` still names GCC 12. |
 | F-013 | Apps | LibreOffice is not split into shared packages. | Open since the R4 repack. |
+| F-017 | MediaWerks | Useful menu items are missing: locations, big clock, plug-in manager, keyboard shortcuts, virtual keyboard, templates, archive, metadata, clean-up of unused files. | They were in the menu and did nothing, so they were taken out. Work lanes A, B, E to H in the App Store repo, `mediawerks/docs/plan/menu-lanes.md`. |
+| F-018 | MediaWerks | Only one clip and one track can be selected at a time. | Lane C. Select All waits for it. |
+| F-019 | MediaWerks | Reverse, Pitch Shift, Bounce and similar freeze the window while they work on a long clip. | They run on the window's thread. Lane I. |
+| F-020 | MediaWerks | No way to switch between playlists (takes) of a track. | New and Copy Playlist were taken out, because the old clips could not be brought back. Lane D. |
 | F-014 | Kanso PC | The link `/usr/lib/gcc/x86_64-buildroot-linux-gnu/12.3.0` to 13.2.0 is still there. | Only for the Chromium build that is running. Remove it when that ends. |
 
 ## Check before R4 ships
