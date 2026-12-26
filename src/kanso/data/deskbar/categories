@@ -24,7 +24,6 @@ internet Iceweasel
 internet LANterna
 internet LocalSend
 internet Mailhound
-internet NetPulse
 internet PoorMan
 internet SerialConnect
 internet Sotoportego
@@ -72,16 +71,13 @@ productivity assistant-workspace Assistant workspace
 productivity Atomo123
 productivity bdhcalc
 productivity BeTeX
-productivity BSAP
 productivity CoveredCalc
 productivity DeeperPeople
-productivity Eventual
 productivity Finance
 productivity FunctionPlotter
 productivity LibreOffice
 productivity Organizer
 productivity People
-productivity Remember
 productivity RomanNumbers
 productivity StyledEdit
 productivity StyledEditPlus
@@ -94,7 +90,6 @@ productivity WakeUp
 # Development
 development BeBuilder
 development BRIE
-development DebugMonitor
 development FlyingTroll
 development JamMin
 development Microbe
@@ -148,8 +143,6 @@ utilities FilWip
 utilities FolderShaper
 utilities GenesisCommander
 utilities PecoRename
-utilities ppviewer
-utilities QueryWatcher
 utilities QuickLaunch
 utilities Randomizer
 utilities ReName
@@ -183,7 +176,6 @@ applets AutoRaise
 applets BinaryClock
 applets BSnow
 applets Clock
-applets DeskbarEyes
 applets DeskNotes
 applets Dockbert
 applets LaunchBox
@@ -195,10 +187,7 @@ applets Pulse
 applets Switcher
 applets Tipster
 applets Weather
-applets WebWatch
-applets WhereIsMyMouse
 applets WordClock
-applets WorkspaceNumber
 applets Workspaces
 
 # Preferences. Two binaries keep Kanso's menu names.

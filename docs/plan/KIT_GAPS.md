@@ -14,5 +14,4 @@ instead.
 ## Debugger
 
 A project of its own, not a small gap. The debugger has to be rebuilt and
-connected to the current kernel, glibc and GCC 13. DebugMonitor in the store
-starts but opens no window, and waits for this.
+connected to the current kernel, glibc and GCC 13.

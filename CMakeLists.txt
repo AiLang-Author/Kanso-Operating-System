@@ -195,7 +195,7 @@ if(KANSO_BUILD_KITS)
         set(KANSO_PORTS_EXCLUDE_FROM_ALL TRUE)
         set_property(GLOBAL PROPERTY KANSO_PACKAGE_NET_YES
             AliveJournal BeFAR BeNetTris BeShare BDirectConnect CDPlayer
-            friss FtpPositive GoingDown HaikuWebSearch Lingua NetPulse
+            friss FtpPositive GoingDown HaikuWebSearch
             RCClient RCServer Vision VNCViewer VWGet Weather)
         file(GLOB _kanso_port_files
             "${KANSO_APP_STORE_DIR}/*/*/CMakeLists.txt")
