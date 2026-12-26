@@ -35,7 +35,7 @@ packages under `config/buildroot/package/`:
 
 | Package | Version | What it is |
 | --- | --- | --- |
-| kanso-gcc | 12.3.0, same as the cross gcc | Native gcc and g++ |
+| kanso-gcc | 13.2.0, same as the cross gcc | Native gcc and g++ |
 | kanso-m4 | 1.4.19 | m4 |
 | kanso-autoconf | 2.72 | autoconf |
 | kanso-automake | 1.16.5 | automake |
@@ -63,7 +63,7 @@ the host cross-binutils path into the driver. On Kanso, gcc finds
 `/usr/bin/as` and `/usr/bin/ld`.
 
 cc1 links the target gmp, mpfr, and mpc (`libgmp.so.10`,
-`libmpfr.so.6`, `libmpc.so.3`). The same Buildroot 12.3.0 patches are
+`libmpfr.so.6`, `libmpc.so.3`). The same Buildroot 13.2.0 patches are
 applied. The tarball is the one already in `~/buildroot/dl/gcc`.
 
 ## Rust and LLVM

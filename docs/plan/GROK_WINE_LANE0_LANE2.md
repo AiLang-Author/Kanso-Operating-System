@@ -10,7 +10,7 @@ Leave alone: the Ardour sandbox (`/data/sandboxes/ardour`), PC Grok's uncommitte
 
 ## Lane 0: the build tools Wine needs, built on the PC
 
-Wine builds its Windows DLLs as PE files, so it needs mingw-w64 cross compilers. DXVK and vkd3d-proton need meson and glslang. The SDK 2026.4 on the PC has gcc 12.3, cmake, ninja, make, flex, bison, pkg-config. It has no perl, autoconf, automake, libtool, meson, glslang, or mingw.
+Wine builds its Windows DLLs as PE files, so it needs mingw-w64 cross compilers. DXVK and vkd3d-proton need meson and glslang. The SDK 2026.4 on the PC has gcc 13.2, cmake, ninja, make, flex, bison, pkg-config. It has no perl, autoconf, automake, libtool, meson, glslang, or mingw.
 
 ### Step 1. Build natively on the PC
 
@@ -27,7 +27,7 @@ Versions are pinned:
 | meson | 1.4.x | pure Python. The image has python3 and no pip: unpack to `/usr/lib/meson`, wrapper `/usr/bin/meson` runs `python3 /usr/lib/meson/meson.py "$@"` |
 | glslang | 14.x | cmake, `-DENABLE_OPT=OFF -DBUILD_TESTING=OFF` |
 | binutils | 2.41 | buildroot's version |
-| gcc | 12.3.0 | the SDK's version, C and C++ |
+| gcc | 13.2.0 | the SDK's version, C and C++ |
 | mingw-w64 | v12.0.0 | headers, crt, winpthreads |
 
 The mingw cross toolchain, once for `x86_64-w64-mingw32` and once for `i686-w64-mingw32`, prefix `/usr`:
