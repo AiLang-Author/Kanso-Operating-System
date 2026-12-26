@@ -736,6 +736,10 @@ https_get(const char *url, uint64_t max_bytes, int fd, std::string *body)
 		// The depot serves package files to agents named Kanso-Depot*.
 		curl_easy_setopt(curl, CURLOPT_USERAGENT, "Kanso-Depot-kpac");
 		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 20L);
+		// A server that stops sending mid-file ends the download instead
+		// of leaving the install waiting forever.
+		curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+		curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 60L);
 		curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_cb);
 		curl_easy_setopt(curl, CURLOPT_HEADERDATA, &sink);
 		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, body_cb);

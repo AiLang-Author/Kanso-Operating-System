@@ -149,6 +149,12 @@ EasyOpts(CURL *curl, const char *url, const char *user_agent, Sink *sink,
 		return -1;
 	if (curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 20L) != CURLE_OK)
 		return -1;
+	// A server that stops sending mid-file ends the transfer instead of
+	// leaving the store waiting forever.
+	if (curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L) != CURLE_OK)
+		return -1;
+	if (curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 60L) != CURLE_OK)
+		return -1;
 	if (curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, HeaderCb) != CURLE_OK)
 		return -1;
 	if (curl_easy_setopt(curl, CURLOPT_HEADERDATA, sink) != CURLE_OK)
