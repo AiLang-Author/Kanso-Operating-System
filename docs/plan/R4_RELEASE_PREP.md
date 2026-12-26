@@ -23,14 +23,14 @@ rebuilt.
 - **Compiler:** `~/kanso-br/host/bin/x86_64-buildroot-linux-gnu-gcc`/`g++`
   (GCC 13.2). No `/usr/bin/c++`, no GCC 12 or 14. The SDK also has clang 21,
   only for a project GCC cannot build (Chromium). The signing gate
-  (`appstore/kpac-self-contained.py`) still refuses a clang-built file, so a
+  (`App-Store-Scripts-Tools-Packager/kpac-self-contained.py`) still refuses a clang-built file, so a
   clang package needs the owner's decision before it is signed.
 - **Runtime libraries:** ship no libstdc++ or libgcc_s; the base has them.
   The base has no libgomp: it is the shared `libgomp` package in
   `System-Libraries/system/`, and an app that uses OpenMP requires it.
 - **`~/kanso-br` is read-only for workers.** Only Claude runs buildroot,
   and not while a lane is compiling. Ask in the thread first.
-- **The gate:** `python3 -I appstore/kpac-self-contained.py STAGE --check`
+- **The gate:** `python3 -I App-Store-Scripts-Tools-Packager/kpac-self-contained.py STAGE --check`
   exits 0 on every stage before it is packed. `kpac-sign.sh` runs the
   same check and refuses the whole batch if one package fails.
 - **Version (owner, 2026-12-25: bump every package):** add or raise the last component, as LibreOffice
@@ -65,7 +65,7 @@ now with the GCC 13 cross build.
 
 ## Lane B (Grok): App Store ports and gcc14-runtime
 
-The `appstore/kpac-port.sh <category>/<port>` packages: command-line
+The `App-Store-Scripts-Tools-Packager/kpac-port.sh <category>/<port>` packages: command-line
 tools (7zip, btop, ...), Ardour, DRUMku, NAMku, Kasen and the other
 ports. `kpac-port.sh` already sets `CC`/`CXX` to the SDK compiler.
 
@@ -86,12 +86,12 @@ Order matters: the libraries first, then the apps that use them.
    `~/Kanso-App-Store/shared/qt6` on master; `~/kanso-qt/ports` is gone, so
    reconfigure `~/kanso-qt/build-plugin` against the new path. Then
    qtsvg and qtimageformats.
-2. Re-pack the shared library set with `appstore/kpac-pack-lib.py`
+2. Re-pack the shared library set with `App-Store-Scripts-Tools-Packager/kpac-pack-lib.py`
    (REPACKAGE_REPORT.md table: qt6-base, qt6-svg, qt6-imageformats,
    ffmpeg6, icu74, pcre2-16, the X11 set, libglvnd, harfbuzz, ...).
    Those were copied from the host Ubuntu system; any that fails the
    compiler check is rebuilt from source with the SDK compiler. `libgomp`
-   is packed from `System-Libraries/system/`. `appstore/kpac-deps-check.sh`
+   is packed from `System-Libraries/system/`. `App-Store-Scripts-Tools-Packager/kpac-deps-check.sh`
    exits 0 on the folder.
 3. Then KMyMoney, FreeCAD and LibreOffice on the shared runtime, and
    Telegram 7.1.3.1 with its own Qt (recipe note:
@@ -99,8 +99,8 @@ Order matters: the libraries first, then the apps that use them.
 4. LibreOffice segfaults in libkanso before its window on the shared
    runtime. Pack it, record the crash, and leave the fix to Claude.
 5. Commit the uncommitted qt-runtime files, now uncommitted in
-   `~/kanso-wt/main` (`appstore/kpac-layout-check.py`,
-   `appstore/kpac-share-qt.py`, `appstore/launchers/kmymoney.c`, the
+   `~/kanso-wt/main` (`App-Store-Scripts-Tools-Packager/kpac-layout-check.py`,
+   `App-Store-Scripts-Tools-Packager/kpac-share-qt.py`, `App-Store-Scripts-Tools-Packager/launchers/kmymoney.c`, the
    `kpac-pack-lib.py` and `kpac-needed-check.sh` edits, the Telegram
    note), or say which to drop.
 6. Report: `docs/plan/QT_RUNTIME_REPORT.md` (never written for the
@@ -136,7 +136,7 @@ Widevine is locked: don't change the GMP/nsAppShell code, and run
 
 ## Owner
 
-- Signs each lane's folder with `appstore/kpac-sign.sh` after reading
+- Signs each lane's folder with `App-Store-Scripts-Tools-Packager/kpac-sign.sh` after reading
   its report; the check refuses the batch if anything fails.
 - Uploads to 2026.4, removes `gcc14-runtime` from the catalog.
 - Picks the freeze commit.

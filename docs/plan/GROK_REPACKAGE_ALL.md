@@ -79,7 +79,7 @@ libraries, and a tool that records dependencies between packages.
 
 ## Part 2: the dependency tool records dependencies between packages
 
-`appstore/kpac-deps.sh` today treats a needed library that is not in base
+`App-Store-Scripts-Tools-Packager/kpac-deps.sh` today treats a needed library that is not in base
 and not in the package as an error, and treats everything under
 `/usr/lib/kanso` as private. Change it:
 

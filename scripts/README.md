@@ -84,7 +84,7 @@ Dev loop and tests:
 | `filetree-bench.sh` | FileTree speed and leak check (piped into a guest) |
 
 Packages (KPac): the tools that build, check, sign and publish packages are in
-`appstore/` in the Kanso App Store repository. Set `KANSO_APP_STORE_DIR` if the
+`App-Store-Scripts-Tools-Packager/` in the Kanso App Store repository. Set `KANSO_APP_STORE_DIR` if the
 checkout is not `~/Kanso-App-Store`. `kpac-activate-helper` stays here because it
 ships in the image.
 

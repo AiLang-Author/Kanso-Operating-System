@@ -103,7 +103,7 @@ published, and record in the recipe how the pinned hash was obtained.
 An update is a new package version with a new pin.
 
 The owner builds, signs and publishes. Do not sign, do not run
-`appstore/kpac-publish.sh`, do not touch `~/kanso-keys`. Hand the
+`App-Store-Scripts-Tools-Packager/kpac-publish.sh`, do not touch `~/kanso-keys`. Hand the
 unsigned archives and the report to the owner.
 
 ## Part 3: running a command-line package from Terminal

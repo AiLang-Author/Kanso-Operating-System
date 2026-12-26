@@ -32,7 +32,7 @@ option(KANSO_LINK_PROGRAMS "Link app and server executables" ON)
 # Native apps in the Kanso App Store. Off for the image build: those programs
 # are store packages, and a failing port must not stop the system image.
 option(KANSO_BUILD_PORTS "Build native Kanso App Store applications" OFF)
-# The App Store checkout: programs the image takes from it, and appstore/,
+# The App Store checkout: programs the image takes from it, and App-Store-Scripts-Tools-Packager/,
 # the package tools. The environment variable is what the scripts read.
 if(DEFINED ENV{KANSO_APP_STORE_DIR})
     set(_kanso_app_store "$ENV{KANSO_APP_STORE_DIR}")

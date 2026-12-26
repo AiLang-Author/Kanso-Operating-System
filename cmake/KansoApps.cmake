@@ -17,7 +17,7 @@ function(kanso_port_program target)
 	# preferences, demos), or none for a command-line tool, which stays out
 	# of the menu. PACKAGE_MENU is the name shown there.
 	# PACKAGE_CATEGORY is the store category, the folder the app is in.
-	# appstore/app-folder-check.py reads it. The build does not use it.
+	# App-Store-Scripts-Tools-Packager/app-folder-check.py reads it. The build does not use it.
 	# PACKAGE_DATA lists files and folders of the app's own folder that it
 	# reads while it runs. They are installed, under their own names, in
 	# /usr/share/kanso/<output name>/.
