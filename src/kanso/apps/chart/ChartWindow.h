@@ -243,6 +243,8 @@ virtual	void	FrameResized(float new_width, float new_height);
 
 /* the private stuff... */		
 private:
+		void		_StopAnimationThreads();
+
 	/* User Interface related stuff. */
 		BBox		*fStatusBox;
 		BBox		*fColorsBox;
@@ -420,8 +422,9 @@ inline	void		CrcStep();
 		star_packet		fStars2;
 		star_packet		fSpecials2;
 		
-		/* Flag used to terminate the processing threads */
-		bool			fKillThread;
+		/* Flag used to terminate the processing threads.
+		   The animation threads read this without holding the window lock. */
+		volatile bool	fKillThread;
 		
 		/* Direct connection status */
 		bool			fDirectConnected;

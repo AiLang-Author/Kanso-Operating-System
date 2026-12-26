@@ -392,6 +392,8 @@ ChartWindow::ChartWindow(BRect frame, const char *name)
 
 	/* initial bitmap buffer */
 	fOffscreen = NULL;
+	fAnimationThread = -1;
+	fSecondAnimationThread = -1;
 	fMaxWidth = WINDOW_H_STD - LEFT_WIDTH;
 	fMaxHeight = WINDOW_V_STD - TOP_LEFT_LIMIT;
 
@@ -402,6 +404,7 @@ ChartWindow::ChartWindow(BRect frame, const char *name)
 	fCurrentSettings.colors[2] = true;
 	fCurrentSettings.colors[3] = true;
 	fCurrentSettings.fullscreen_mode = WINDOW_MODE;
+	fCurrentSettings.second_thread = false;
 	fCurrentSettings.special = SPECIAL_NONE;
 	fCurrentSettings.display = DISPLAY_OFF;
 	fCurrentSettings.animation = ANIMATION_OFF;
@@ -935,14 +938,11 @@ ChartWindow::ChartWindow(BRect frame, const char *name)
 
 ChartWindow::~ChartWindow()
 {
-	status_t result;
-
-	/* setting this flag force both animation threads to quit */
-	fKillThread = true;
-
-	/* wait for the two animation threads to quit */
-	wait_for_thread(fAnimationThread, &result);
-	wait_for_thread(fSecondAnimationThread, &result);
+	// QuitRequested() already joined the threads. If we get here first,
+	// drop the looper lock before waiting: the animation thread may still
+	// need it to finish the frame it is drawing.
+	if (fAnimationThread >= 0 || fSecondAnimationThread >= 0)
+		_StopAnimationThreads();
 
 	/* free the offscreen bitmap if any */
 	delete fOffscreen;
@@ -965,8 +965,45 @@ ChartWindow::~ChartWindow()
 bool
 ChartWindow::QuitRequested()
 {
+	// Join the animation threads before Hide(). Waiting in the destructor
+	// holds this looper's lock, and a DrawBitmap still in flight then never
+	// returns, so the process stays up after the window is gone.
+	_StopAnimationThreads();
+
 	be_app->PostMessage(B_QUIT_REQUESTED);
 	return BWindow::QuitRequested();
+}
+
+
+void
+ChartWindow::_StopAnimationThreads()
+{
+	thread_id animation = fAnimationThread;
+	thread_id animation2 = fSecondAnimationThread;
+	if (animation < 0 && animation2 < 0)
+		return;
+
+	fAnimationThread = -1;
+	fSecondAnimationThread = -1;
+	fKillThread = true;
+	// Wake a thread blocked in acquire_sem, including the second thread
+	// exiting without releasing its partner.
+	release_sem(fSecondThreadLock);
+	release_sem(fSecondThreadRelease);
+	release_sem(fDrawingLock);
+
+	int32 locks = CountLocks();
+	while (IsLocked())
+		Unlock();
+
+	status_t result;
+	if (animation >= 0)
+		wait_for_thread(animation, &result);
+	if (animation2 >= 0)
+		wait_for_thread(animation2, &result);
+
+	while (locks-- > 0)
+		Lock();
 }
 
 
@@ -2287,8 +2324,10 @@ ChartWindow::Animation2(void *data)
 		status_t status;
 		do {
 			status = acquire_sem_etc(w->fSecondThreadLock, 1, B_TIMEOUT, 500000);
-			if (w->fKillThread)
+			if (w->fKillThread) {
+				release_sem(w->fSecondThreadRelease);
 				return 0;
+			}
 		} while (status == B_TIMED_OUT || status == B_INTERRUPTED);
 
 		/* the duration of the processing is needed to control the
