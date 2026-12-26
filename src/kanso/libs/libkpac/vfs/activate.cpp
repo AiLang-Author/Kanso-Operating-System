@@ -2265,9 +2265,26 @@ package_name_for(const std::string &base)
 	return n;
 }
 
-static const char *
+// kanso-stage.sh writes "<name> <version>" for each signed store package
+// built into the image. A store package at a newer version replaces the
+// seeded one. A development image built without that list keeps the old
+// fallbacks.
+static std::string
 seed_version(const std::string &name)
 {
+	FILE *f = fopen(disk_of("/usr/share/kanso/image-kpacs.versions").c_str(),
+		"re");
+	if (f != nullptr) {
+		char n[128];
+		char v[64];
+		while (fscanf(f, "%127s %63s", n, v) == 2) {
+			if (name == n) {
+				fclose(f);
+				return v;
+			}
+		}
+		fclose(f);
+	}
 	if (name == "iceweasel")
 		return "153.5.1";
 	if (name == "mailhound")
@@ -2381,8 +2398,8 @@ seed_app(PGconn *conn, const std::string &section, const std::string &menu,
 	if (lstat(disk_of(bin_path).c_str(), &st) != 0 || !S_ISREG(st.st_mode))
 		return KPAC_OK;
 
-	const char *ver = seed_version(name);
-	const char *vals[3] = { name.c_str(), menu.c_str(), ver };
+	std::string ver = seed_version(name);
+	const char *vals[3] = { name.c_str(), menu.c_str(), ver.c_str() };
 	PGresult *began = PQexec(conn, "BEGIN");
 	if (began == nullptr || PQresultStatus(began) != PGRES_COMMAND_OK) {
 		if (began != nullptr)

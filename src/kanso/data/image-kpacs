@@ -1,8 +1,12 @@
-# Signed store packages whose engines ship in the image.
+# Signed store packages that ship in the image. Iceweasel and Mail Hound
+# are engines with their own layout; any other name is an ordinary store
+# app whose usr/ tree is copied in as the package lays it out.
 # scripts/kanso-image-kpacs.sh fetches the current signed version of each
 # from the depot, and kanso-stage.sh puts its /usr/lib/<name> tree in the
 # image. The launchers in /usr/bin are built from this tree.
-# The image seeder registers both as installed packages, so a newer store
+# The image seeder registers each as an installed package at the version
+# in /usr/share/kanso/image-kpacs.versions, so a newer store
 # version replaces them the normal way.
 iceweasel
 mailhound
+mediawerks

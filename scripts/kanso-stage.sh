@@ -117,11 +117,26 @@ if [ -n "${KANSO_IMAGE_ENGINES:-}" ]; then
 		echo "kanso-stage: KANSO_IMAGE_ENGINES: no file $KANSO_IMAGE_ENGINES" >&2
 		exit 1
 	}
+	# The image seeder registers each package at the version listed here,
+	# so the store's next version replaces it the normal way.
+	VERSIONS="$DEST/usr/share/kanso/image-kpacs.versions"
+	mkdir -p "$(dirname "$VERSIONS")"
+	: >"$VERSIONS"
 	while read -r ename eversion eroot; do
 		case "$ename" in
 		iceweasel) IW_BIN=$eroot/usr/lib/iceweasel ;;
 		mailhound) MH_BIN=$eroot/usr/lib/mailhound ;;
+		*)
+			# An ordinary store app (MediaWerks): its /usr/bin launcher and
+			# /usr/lib/kanso/<name> tree go in as the package lays them out.
+			[ -d "$eroot/usr" ] || {
+				echo "kanso-stage: $ename has no usr/ tree in $eroot" >&2
+				exit 1
+			}
+			cp -a "$eroot/usr/." "$DEST/usr/"
+			;;
 		esac
+		printf '%s %s\n' "$ename" "$eversion" >>"$VERSIONS"
 		echo "kanso-stage: $ename $eversion from the signed store package"
 	done <"$KANSO_IMAGE_ENGINES"
 fi
