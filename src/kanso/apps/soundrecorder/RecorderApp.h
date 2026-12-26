@@ -16,6 +16,7 @@ class RecorderApp : public BApplication {
 	public:
 				RecorderApp(const char * signature);
 		virtual	~RecorderApp();
+		virtual	void ReadyToRun();
 				status_t InitCheck(); 
 	private:	
 		RecorderWindow* fRecorderWin;

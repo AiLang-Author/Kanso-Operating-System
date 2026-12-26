@@ -47,6 +47,7 @@ public:
 		RecorderWindow();
 	virtual	~RecorderWindow();
 		status_t InitCheck();
+		void ShowInitError();
 
 
 	virtual	bool QuitRequested();

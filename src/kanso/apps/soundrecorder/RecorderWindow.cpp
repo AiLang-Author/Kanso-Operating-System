@@ -9,6 +9,7 @@
 
 #include <Application.h>
 #include <Alert.h>
+#include <Invoker.h>
 #include <Debug.h>
 #include <Screen.h>
 #include <Button.h>
@@ -132,16 +133,10 @@ RecorderWindow::RecorderWindow()
 	CalcSizes(MIN_WIDTH, MIN_HEIGHT);
 
 	fInitCheck = InitWindow();
-	if (fInitCheck != B_OK) {
-		if (fInitCheck == B_NAME_NOT_FOUND)
-			ErrorAlert(B_TRANSLATE("Cannot find default audio hardware"),
-				fInitCheck);
-		else
-			ErrorAlert(B_TRANSLATE("Cannot connect to media server"),
-				fInitCheck);
-		PostMessage(B_QUIT_REQUESTED);
-	} else
+	if (fInitCheck == B_OK)
 		Show();
+	// An error alert is shown from ReadyToRun. Go() here runs before
+	// BApplication::Run(), so B_QUIT_REQUESTED would sit unread.
 }
 
 
@@ -1133,6 +1128,24 @@ RecorderWindow::UpdatePlayFile(SoundListItem* item, bool updateDisplay)
 
 	fPlayFrames = fPlayTrack->CountFrames();
 	return B_OK;
+}
+
+
+void
+RecorderWindow::ShowInitError()
+{
+	const char* action = fInitCheck == B_NAME_NOT_FOUND
+		? B_TRANSLATE("Cannot find default audio hardware")
+		: B_TRANSLATE("Cannot connect to media server");
+	char msg[300];
+	if (fInitCheck != B_OK)
+		sprintf(msg, "%s: %s. [%" B_PRIx32 "]", action, strerror(fInitCheck),
+			(int32)fInitCheck);
+	else
+		sprintf(msg, "%s.", action);
+	BAlert* alert = new BAlert("", msg, B_TRANSLATE("Stop"));
+	alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
+	alert->Go(new BInvoker(new BMessage(B_QUIT_REQUESTED), be_app));
 }
 
 

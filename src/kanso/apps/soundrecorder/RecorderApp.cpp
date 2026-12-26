@@ -30,11 +30,22 @@ RecorderApp::InitCheck()
 }
 
 
+void
+RecorderApp::ReadyToRun()
+{
+	if (fRecorderWin != NULL && fRecorderWin->InitCheck() != B_OK) {
+		// Start the window thread before the alert, so quit does not
+		// delete a looper that has never run.
+		fRecorderWin->Show();
+		fRecorderWin->ShowInitError();
+	}
+}
+
+
 int
 main()
 {
 	RecorderApp app("application/x-vnd.Kanso-SoundRecorder");
-	if (app.InitCheck() == B_OK)
-		app.Run();
+	app.Run();
 	return 0;
 }
