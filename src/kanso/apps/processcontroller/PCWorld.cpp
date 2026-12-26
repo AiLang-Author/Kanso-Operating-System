@@ -12,6 +12,7 @@
 
 #include <Alert.h>
 #include <Application.h>
+#include <Invoker.h>
 #include <Catalog.h>
 #include <Deskbar.h>
 #include <FindDirectory.h>
@@ -33,8 +34,17 @@ public:
 	virtual						~PCApplication();
 
 	virtual	void				ReadyToRun();
+	virtual	void				MessageReceived(BMessage* message);
+	virtual	bool				QuitRequested();
 	virtual	void				ArgvReceived(int32 argc, char** argv);
+
+private:
+			void				OpenWindow();
+
+			bool				fQuitting;
 };
+
+static const uint32 kMsgInstalledAck = 'pcak';
 
 
 const char* kSignature = "application/x-vnd.Kanso-ProcessController";
@@ -52,7 +62,8 @@ thread_id id = 0;
 
 PCApplication::PCApplication()
 	:
-	BApplication(kSignature)
+	BApplication(kSignature),
+	fQuitting(false)
 {
 }
 
@@ -93,9 +104,18 @@ PCApplication::ReadyToRun()
 			B_TRANSLATE("OK"), NULL,
 			NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
 		alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
-		alert->Go();
+		// A synchronous Go() blocks this thread, so hey quit is never read.
+		alert->Go(new BInvoker(new BMessage(kMsgInstalledAck), this));
+		return;
 	}
 
+	OpenWindow();
+}
+
+
+void
+PCApplication::OpenWindow()
+{
 	new PCWindow();
 
 	// quit other eventually running instances
@@ -108,6 +128,26 @@ PCApplication::ReadyToRun()
 			otherme.SendMessage(B_QUIT_REQUESTED);
 		}
 	}
+}
+
+
+void
+PCApplication::MessageReceived(BMessage* message)
+{
+	if (message->what == kMsgInstalledAck) {
+		if (!fQuitting)
+			OpenWindow();
+		return;
+	}
+	BApplication::MessageReceived(message);
+}
+
+
+bool
+PCApplication::QuitRequested()
+{
+	fQuitting = true;
+	return BApplication::QuitRequested();
 }
 
 
