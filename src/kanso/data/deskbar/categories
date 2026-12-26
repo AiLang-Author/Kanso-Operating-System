@@ -13,7 +13,6 @@
 # kanso-* tools are skipped by the stage script. They are not apps.
 
 # Internet & Networking
-internet AliveJournal
 internet BDirectConnect
 internet BeShare
 internet friss
@@ -34,14 +33,12 @@ internet VWGet
 internet X11Chrome
 
 # Graphics & Media
-media AMC
 media Ardour
 media CDPlayer
 media CodyCam
 media Colors
 media Cortex
 media DRUMku
-media FileCropper
 media Icon-O-Matic
 media Kasen
 media Magnify
@@ -54,15 +51,12 @@ media MidiPlayer
 media MusicCollection
 media NAMku
 media PatchBay
-media PhantomLimb
 media Samedi
 media ScreenRecorder Screen Recorder
 media ShowImage
 media SIDPlayer
 media SoundRecorder
-media TAResizer
 media TeslaViewer
-media Toner
 media WonderBrush
 
 # Productivity
@@ -76,27 +70,19 @@ productivity DeeperPeople
 productivity Finance
 productivity FunctionPlotter
 productivity LibreOffice
-productivity Organizer
 productivity People
 productivity RomanNumbers
 productivity StyledEdit
 productivity StyledEditPlus
-productivity TimeBomb
-productivity TimeCop
 productivity TimeTracker
 productivity Tolmach
-productivity WakeUp
 
 # Development
 development BeBuilder
-development BRIE
-development FlyingTroll
 development JamMin
-development Microbe
 development Niue
 development PonpokoDiff
 development ResEdit
-development ResourceEdit
 development Resourcer
 development ZooKeeper
 
@@ -127,22 +113,17 @@ games SuperFreeCell
 # Utilities
 utilities Attrify
 utilities Backup
-utilities BAfx
 utilities BamKeys
-utilities BeFAR
 utilities BeOhms
 utilities BeOSTiLink
 utilities CharacterMap
-utilities CommandTimer
 utilities DeskCalc
 utilities DiskProbe
 utilities DiskUsage
 utilities Expander
 utilities FastTraX
 utilities FilWip
-utilities FolderShaper
 utilities GenesisCommander
-utilities PecoRename
 utilities QuickLaunch
 utilities Randomizer
 utilities ReName
@@ -163,17 +144,14 @@ system Devices
 system DriveSetup
 system Installer
 system ServicesWatcher
-system Slayer
 system SystemInfo
 system TaskManager
 system Terminal
 system Tracker
 
 # Desktop applets. The canonical symlink lives in apps/.
-applets 8Dock
 applets Assistant
 applets AutoRaise
-applets BinaryClock
 applets BSnow
 applets Clock
 applets DeskNotes
@@ -220,18 +198,15 @@ preferences VirtualMemory
 
 # Demos
 demos Ai4
-demos Butterfly
 demos Chart
 demos Conway
 demos FontDemo
-demos Fortuna
 demos GLTeapot
 demos Gradients
 demos Kanso3d
 demos Mandelbrot
 demos OverlayImage
 demos Playground
-demos VirtualBeLive
 
 # Not in the menu: background servers, Tracker add-ons, and the parked
 # KansoDepot, SoftwareUpdater, Repositories and ScreenSaver.
