@@ -1,0 +1,41 @@
+# Kanso OS fix list
+
+Known problems and jobs put off for later, in one place. Release notes take
+their known problems from here.
+
+- **Adding:** one row in the section for the release that should fix it. Say
+  what a person sees, then what is known about the cause. Write "not checked"
+  for a guess.
+- **Fixing:** move the row to "Done" with the commit. Do not delete it.
+- **IDs** are never used again. The next free one is F-017.
+
+## R5
+
+| ID | Part | Problem | What is known |
+| --- | --- | --- | --- |
+| F-001 | File system | Writing to the home folder is slow. A 5-minute stereo track took about 25 s to import into MediaWerks. | Each write that makes a file longer also updates its row in PostgreSQL and waits for the disk. `GROK_FILETREE_PERF.md` step 14 (`synchronous_commit = off` on the file-tree connections) is approved; no source sets it as of 7f989d2f. |
+| F-002 | File system | The folder layout is a mix of Haiku and Linux habits and is hard to find your way in. | Owner wants this scoped before printing starts. Studies: `FILESYSTEM_LAYOUT.md`, `FILES_LAYOUT_STUDY.md`. |
+| F-003 | Printing | No printer support. | After F-002. The test PC has a Brother USB printer, and the kernel makes `/dev/usb/lp0` for it. |
+| F-005 | MediaWerks | The NAMp-rations plug-in does not load. | `libXrender.so.1` in its package needs `_XUnlockMutex_fn`, which the X11 stand-in does not have. |
+| F-006 | MediaWerks | A plug-in put in `MediaWerks/VST` may not load. | Home folders are mounted `noexec` on purpose. Needs a decision: a gated place for a person's own plug-ins, or store packages only. |
+| F-007 | Iceweasel | The browser package does not pass the signing check. | Built on GCC 12.3 start files, bundled libraries the check cannot reach, no recorded App Store folder. Needs a GCC 13 build. The Widevine pieces stay locked (`check_widevine_lock.sh`), and DRM must be tested again. |
+| F-008 | App Store | Add-on packages are left out of the store. | Flagged as needing repair in the App Store repo, `docs/plan/PORTS_PRUNE.md`. |
+| F-009 | App Store | The website keeps listing a package after its file is gone. | `deploy/depot_scan.py` adds and updates rows and never removes one. |
+| F-010 | SDK | No clang, Rust or Node in the Kanso SDK. | SDK 2.0.0 has GCC 13, CMake and Ninja. |
+| F-011 | Apps | KMyMoney stops with an abort. | Not checked further. |
+| F-012 | Apps | FreeCAD is built but not packed. | Its Python `yaml` module, packing and a test of the window are open. `libTKernel` still names GCC 12. |
+| F-013 | Apps | LibreOffice is not split into shared packages. | Open since the R4 repack. |
+| F-014 | Kanso PC | The link `/usr/lib/gcc/x86_64-buildroot-linux-gnu/12.3.0` to 13.2.0 is still there. | Only for the Chromium build that is running. Remove it when that ends. |
+
+## Check before R4 ships
+
+| ID | Part | Problem | What is known |
+| --- | --- | --- | --- |
+| F-015 | Image | The 2 GB system image had about 80 MB free. | On an image not grown to its disk, the Widevine download filled it and PostgreSQL crashed. Live USB was not tested. |
+
+## Done
+
+| ID | Part | Problem | Fixed in |
+| --- | --- | --- | --- |
+| F-016 | Iceweasel | Prime Video and other DRM video did not play on a new install. | b76bd058 |
+| F-004 | MediaWerks | An exported mix did not sound like the session, and stopped after 3 minutes. | The mixdown is now rendered by the engine, through faders, mutes and effects. Raw stems stay raw and say so. Kanso App Store repo, MediaWerks 9.11.0.2. |
