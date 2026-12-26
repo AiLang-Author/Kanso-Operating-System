@@ -7,7 +7,7 @@ their known problems from here.
   what a person sees, then what is known about the cause. Write "not checked"
   for a guess.
 - **Fixing:** move the row to "Done" with the commit. Do not delete it.
-- **IDs** are never used again. The next free one is F-022.
+- **IDs** are never used again. The next free one is F-024.
 
 ## R5
 
@@ -26,7 +26,8 @@ their known problems from here.
 | F-012 | Apps | FreeCAD is built but not packed. | Its Python `yaml` module, packing and a test of the window are open. `libTKernel` still names GCC 12. |
 | F-013 | Apps | LibreOffice is not split into shared packages. | Open since the R4 repack. |
 | F-017 | MediaWerks | Useful menu items are missing: locations, big clock, plug-in manager, keyboard shortcuts, virtual keyboard, templates, archive, metadata, clean-up of unused files. | They were in the menu and did nothing, so they were taken out. Work lanes A, B, E to H in the App Store repo, `mediawerks/docs/plan/menu-lanes.md`. |
-| F-021 | MediaWerks | Some edits cannot be undone: MIDI notes, Insert and Remove Time, sections, Duplicate Tracks, renaming a clip, Lock, Opaque and Layering. | The engine does them by itself and no undo step is made. Undo then takes back the edit before. |
+| F-022 | MediaWerks | Adding, removing and renaming a track, and renaming a playlist, cannot be undone. | Removing a track also clears the undo steps before it. |
+| F-023 | MediaWerks | Crash while removing a track, seen once. | In `libardour`, freeing a track's port list (`PortSet`), after a long list of edits. Once in about 14 runs of that list, not in about 200 rounds of only duplicating and removing. Cause not known; it is not known whether older builds have it. |
 | F-014 | Kanso PC | The link `/usr/lib/gcc/x86_64-buildroot-linux-gnu/12.3.0` to 13.2.0 is still there. | Only for the Chromium build that is running. Remove it when that ends. |
 
 ## Check before R4 ships
@@ -44,3 +45,4 @@ their known problems from here.
 | F-018 | MediaWerks | Only one clip and one track can be selected at a time. | Several clips and tracks, by box, shift-click and the Select menu. App Store repo, 631e275. |
 | F-019 | MediaWerks | Reverse, Pitch Shift, Bounce and similar freeze the window while they work on a long clip. | They run in the background, with progress and Cancel. App Store repo, 631e275. |
 | F-020 | MediaWerks | No way to switch between playlists (takes) of a track. | Track > Playlist: switch, new, copy, rename. App Store repo, 631e275. |
+| F-021 | MediaWerks | Some edits could not be undone: MIDI notes, Insert and Remove Time, sections, clip names, Lock, Opaque and Layering. | One undo step each. Duplicating a track keeps the steps before it; undoing it is F-022. App Store repo, 11d608a. |
