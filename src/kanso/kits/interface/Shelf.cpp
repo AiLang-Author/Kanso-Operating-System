@@ -36,6 +36,7 @@
 
 #include "ZombieReplicantView.h"
 
+#include <new>
 #include <stdio.h>
 #include <string.h>
 
@@ -675,12 +676,18 @@ BShelf::MessageReceived(BMessage *msg)
 
 		case B_CREATE_PROPERTY:
 		{
-			BMessage replicantMsg;
+			// The shelf keeps the message for as long as the replicant lives
+			// and deletes it afterwards, so it cannot be on the stack.
+			BMessage* replicantMsg = new(std::nothrow) BMessage;
 			BPoint pos;
-			if (msg->FindMessage("data", &replicantMsg) == B_OK
+			if (replicantMsg == NULL)
+				err = B_NO_MEMORY;
+			else if (msg->FindMessage("data", replicantMsg) == B_OK
 				&& msg->FindPoint("location", &pos) == B_OK) {
-					err = AddReplicant(&replicantMsg, pos);
+				err = AddReplicant(replicantMsg, pos);
 			}
+			if (err != B_OK)
+				delete replicantMsg;
 		}
 		break;
 	}
