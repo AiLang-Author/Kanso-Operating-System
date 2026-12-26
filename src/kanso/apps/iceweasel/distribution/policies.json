@@ -4,6 +4,10 @@
     "DisableFirefoxStudies": true,
     "DontCheckDefaultBrowser": true,
     "OfferToSaveLogins": false,
+    "EncryptedMediaExtensions": {
+      "Enabled": true,
+      "Locked": false
+    },
     "Preferences": {
       "dom.max_script_run_time": {
         "Value": 0,
