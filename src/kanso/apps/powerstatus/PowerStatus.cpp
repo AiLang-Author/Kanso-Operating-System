@@ -11,6 +11,7 @@
 
 #include <Alert.h>
 #include <Application.h>
+#include <Invoker.h>
 #include <Catalog.h>
 #include <Deskbar.h>
 #include <Entry.h>
@@ -124,9 +125,9 @@ PowerStatus::ReadyToRun()
 			text.ReplaceFirst("%appname%", B_TRANSLATE_SYSTEM_NAME("PowerStatus"));
 			BAlert* alert = new BAlert("", text, B_TRANSLATE("Too bad!"),
 				NULL, NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-			if (!fAutoInstallInDeskbar)
-				alert->Go();
-			Quit();
+			// Go() here would block this thread, so hey quit is never read.
+			// The button posts the same quit the close box would.
+			alert->Go(new BInvoker(new BMessage(B_QUIT_REQUESTED), this));
 			return;
 		}
 	}
