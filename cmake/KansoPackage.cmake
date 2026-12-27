@@ -336,8 +336,9 @@ function(kanso_package_build)
 				"${ARG_RSRC_MEMBER}"
 				"${meta_build}")
 	endif()
-	# An App Store app records its folder and commit, <Category>/<app>.
-	# kpac-sign.sh checks that folder. A program of this repository has none.
+	# A package records the folder and commit it is built from: an App Store
+	# app its <Category>/<app>, a program of this repository its src/kanso
+	# folder. kpac-sign.sh refuses a package without them.
 	set(origin_args)
 	if(KANSO_APP_STORE_DIR)
 		file(REAL_PATH "${KANSO_APP_STORE_DIR}" store_root)
@@ -345,6 +346,12 @@ function(kanso_package_build)
 		file(RELATIVE_PATH app_folder "${store_root}" "${caller_dir}")
 		if(app_folder MATCHES "^([A-Za-z0-9_-]+/[^/]+)")
 			set(origin_args --origin "${store_root}/${CMAKE_MATCH_1}")
+		else()
+			file(REAL_PATH "${CMAKE_SOURCE_DIR}/src/kanso" os_root)
+			string(FIND "${caller_dir}/" "${os_root}/" os_at)
+			if(os_at EQUAL 0 AND NOT caller_dir STREQUAL os_root)
+				set(origin_args --origin "${caller_dir}")
+			endif()
 		endif()
 	endif()
 	# Not part of the default all target. See the cross-build branch.
