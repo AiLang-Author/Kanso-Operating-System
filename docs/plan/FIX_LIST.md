@@ -7,7 +7,7 @@ their known problems from here.
   what a person sees, then what is known about the cause. Write "not checked"
   for a guess.
 - **Fixing:** move the row to "Done" with the commit. Do not delete it.
-- **IDs** are never used again. The next free one is F-030.
+- **IDs** are never used again. The next free one is F-034.
 
 ## R5
 
@@ -26,6 +26,7 @@ their known problems from here.
 | F-012 | Apps | FreeCAD is built but not packed. | Its Python `yaml` module, packing and a test of the window are open. `libTKernel` still names GCC 12. |
 | F-013 | Apps | LibreOffice is not split into shared packages. | Open since the R4 repack. |
 | F-017 | MediaWerks | Useful menu items are missing: locations, big clock, plug-in manager, keyboard shortcuts, virtual keyboard, templates, archive, metadata, clean-up of unused files. | They were in the menu and did nothing, so they were taken out. Work lanes A, B, E to H in the App Store repo, `mediawerks/docs/plan/menu-lanes.md`. |
+| F-030 | Media | No program can record from a microphone or line input. MediaWerks records silence there. | The media server links programs that play to the speakers, never programs that record: `link_default()` in `src/kanso/servers/media/AudioGraph.cpp` only handles playback. A capture stream that is opened anyway waits forever; MediaWerks froze at start in a test. Needed: the microphone service with its permission, designed in `GROK_CUBEB_MIXER.md` step 4 (`media_capture` socket, one grant per app, a sign in the Deskbar). MediaWerks then needs its input switched on. |
 | F-014 | Kanso PC | The link `/usr/lib/gcc/x86_64-buildroot-linux-gnu/12.3.0` to 13.2.0 is still there. | Only for the Chromium build that is running. Remove it when that ends. |
 
 ## Check before R4 ships
@@ -52,3 +53,6 @@ their known problems from here.
 | F-027 | MediaWerks | A snapshot replaced one of the same name without asking. | It asks. App Store repo, 5e346e8. |
 | F-028 | MediaWerks | Stopping a recording threw away every undo step, and the take could not be undone. | A take is one undo step. App Store repo, 7cd9027. |
 | F-029 | MediaWerks | Delete did nothing on an automation point, and Backspace could remove an old point in place of the clip. | Both act on what was clicked last. App Store repo, 7cd9027. |
+| F-031 | MediaWerks | A MIDI keyboard could not be played or recorded. | MIDI input is on, and an armed MIDI track hears every keyboard. App Store repo, 29e8f58. |
+| F-032 | MediaWerks | With two MIDI clips on a track, notes and Transpose, Quantize and similar changed the first clip only. Legatize cut chords short. | They change the clip that is meant, and chords stay whole. App Store repo, 29e8f58. |
+| F-033 | MediaWerks | The piano roll showed old notes after an undo, had no undo keys, and moving several notes took several undo steps. | It follows every change, Alt-Z works in it, one edit is one step. App Store repo, 29e8f58. |
