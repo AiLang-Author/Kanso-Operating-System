@@ -12,7 +12,9 @@ class BWindow;
 // into the caller buffers and cleared from the fields before Go returns.
 class PasswordWindow : public BWindow {
 public:
-								PasswordWindow(BWindow* parent);
+								// note is one line above the fields, or empty.
+								PasswordWindow(BWindow* parent,
+									const char* note);
 			status_t			Go(char* user, size_t user_cap,
 									char* pass, size_t pass_cap);
 

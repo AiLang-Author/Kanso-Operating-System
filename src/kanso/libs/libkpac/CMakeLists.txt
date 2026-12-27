@@ -67,7 +67,10 @@ if(NOT LIBPQ_LIBRARY)
 endif()
 if(LIBSOLV_INCLUDE_DIR AND LIBSOLV_LIBRARY)
 	add_library(libkpac_solv STATIC solv/pool.cpp solv/plan.cpp solv/install.cpp)
-	set_target_properties(libkpac_solv PROPERTIES OUTPUT_NAME kpac_solv)
+	# Depot.so links this archive too.
+	set_target_properties(libkpac_solv PROPERTIES
+		OUTPUT_NAME kpac_solv
+		POSITION_INDEPENDENT_CODE ON)
 	target_include_directories(libkpac_solv PUBLIC
 		${CMAKE_CURRENT_SOURCE_DIR}/include
 		${LIBSOLV_INCLUDE_DIR})

@@ -38,7 +38,7 @@ ConnectHelper(std::string *error)
 }
 
 int
-SendAll(int fd, const char *buf, size_t n, int pkg_fd)
+SendAll(int fd, const char *buf, size_t n, const std::vector<int> &fds)
 {
 	struct iovec iov;
 	iov.iov_base = (void *)buf;
@@ -47,16 +47,16 @@ SendAll(int fd, const char *buf, size_t n, int pkg_fd)
 	memset(&msg, 0, sizeof(msg));
 	msg.msg_iov = &iov;
 	msg.msg_iovlen = 1;
-	char control[CMSG_SPACE(sizeof(int))];
-	if (pkg_fd >= 0) {
-		memset(control, 0, sizeof(control));
-		msg.msg_control = control;
-		msg.msg_controllen = sizeof(control);
+	size_t fd_bytes = sizeof(int) * fds.size();
+	std::vector<char> control(CMSG_SPACE(fd_bytes), 0);
+	if (!fds.empty()) {
+		msg.msg_control = control.data();
+		msg.msg_controllen = control.size();
 		struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
 		cmsg->cmsg_level = SOL_SOCKET;
 		cmsg->cmsg_type = SCM_RIGHTS;
-		cmsg->cmsg_len = CMSG_LEN(sizeof(int));
-		memcpy(CMSG_DATA(cmsg), &pkg_fd, sizeof(pkg_fd));
+		cmsg->cmsg_len = CMSG_LEN(fd_bytes);
+		memcpy(CMSG_DATA(cmsg), fds.data(), fd_bytes);
 	}
 	size_t off = 0;
 	while (off < n) {
@@ -158,8 +158,10 @@ ParseInstalled(const std::string &text, size_t mark,
 	}
 }
 
+// Send one request and read the answer. 0 when an answer arrived.
 int
-Exchange(const char *request, int pkg_fd, bool list, HelperResult *out)
+Ask(const char *request, const std::vector<int> &fds, std::string *text,
+	HelperResult *out)
 {
 	if (out == nullptr)
 		return -1;
@@ -172,12 +174,25 @@ Exchange(const char *request, int pkg_fd, bool list, HelperResult *out)
 		out->line = error;
 		return -1;
 	}
-	int rc = SendAll(fd, request, strlen(request), pkg_fd);
-	std::string text;
+	int rc = SendAll(fd, request, strlen(request), fds);
 	if (rc == 0)
-		rc = ReadReply(fd, &text);
+		rc = ReadReply(fd, text);
 	close(fd);
-	if (rc != 0 || ParseStatus(text, out) != 0) {
+	if (rc != 0)
+		out->line = "the install helper did not answer";
+	return rc;
+}
+
+int
+Exchange(const char *request, int pkg_fd, bool list, HelperResult *out)
+{
+	std::vector<int> fds;
+	if (pkg_fd >= 0)
+		fds.push_back(pkg_fd);
+	std::string text;
+	if (Ask(request, fds, &text, out) != 0)
+		return -1;
+	if (ParseStatus(text, out) != 0) {
 		out->status = -1;
 		out->line = "the install helper did not answer";
 		return -1;
@@ -255,6 +270,66 @@ HelperInstall(const char *user, const char *pass, int pkg_fd,
 		rc = Exchange(request, pkg_fd, false, out);
 	explicit_bzero(request, sizeof(request));
 	return rc;
+}
+
+int
+HelperApplyReply(const std::string &text, HelperResult *out)
+{
+	if (out == nullptr)
+		return -1;
+	if (ParseStatus(text, out) == 0)
+		return 0;
+	out->status = -1;
+	out->line = "the install helper did not answer";
+	bool ok = false;
+	size_t i = 0;
+	while (i < text.size()) {
+		size_t end = text.find('\n', i);
+		if (end == std::string::npos)
+			end = text.size();
+		std::string line = text.substr(i, end - i);
+		i = end + 1;
+		if (line.compare(0, 6, "ERROR ") == 0) {
+			out->line = line.substr(6);
+			return 0;
+		}
+		if (line.compare(0, 5, "NEED ") == 0) {
+			out->line = "It also needs " + line.substr(5)
+				+ ". Try again when the catalog is up to date";
+			return 0;
+		}
+		if (line == "OK")
+			ok = true;
+	}
+	if (!ok)
+		return -1;
+	out->status = 0;
+	out->line.clear();
+	return 0;
+}
+
+int
+HelperApply(const char *user, const char *pass, const char *name,
+	bool update, const std::vector<int> &fds, HelperResult *out)
+{
+	if (out == nullptr || name == nullptr || fds.empty())
+		return -1;
+	if (!HelperAccepts(user, pass, name)) {
+		out->line = "The name or password is not valid";
+		return -1;
+	}
+	char request[512];
+	int n = snprintf(request, sizeof(request),
+		"APPLY %s\nPASS %s\nJOB %s %s\nFILES %zu\n", user, pass,
+		update ? "update" : "install", name, fds.size());
+	int rc = -1;
+	std::string text;
+	if (n > 0 && (size_t)n < sizeof(request))
+		rc = Ask(request, fds, &text, out);
+	explicit_bzero(request, sizeof(request));
+	if (rc != 0)
+		return -1;
+	return HelperApplyReply(text, out);
 }
 
 int

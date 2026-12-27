@@ -275,6 +275,18 @@ main()
 	Expect(HelperAccepts("ad min", "secret", nullptr) == 0, "user space");
 	Expect(HelperAccepts("admin", "sec\nret", nullptr) == 0, "pass newline");
 	Expect(HelperAccepts("", "secret", nullptr) == 0, "empty user");
+	HelperResult reply;
+	Expect(HelperApplyReply("STEP install searxng 1\nOK\n", &reply) == 0
+		&& reply.status == 0, "apply ok");
+	Expect(HelperApplyReply("NEED searxng >= 1\n", &reply) == 0
+		&& reply.status != 0 && reply.line.find("searxng >= 1")
+			!= std::string::npos, "apply need");
+	Expect(HelperApplyReply("ERROR not signed by the Kanso key\n", &reply) == 0
+		&& reply.status != 0 && reply.line == "not signed by the Kanso key",
+		"apply error");
+	Expect(HelperApplyReply("\x1eSTATUS 9\n", &reply) == 0
+		&& reply.status == 9, "apply password");
+	Expect(HelperApplyReply("", &reply) == -1, "apply no answer");
 
 	HttpBody http;
 	Expect(HttpGet("http://kansoos.com/a", nullptr, 128, "Depot", &http) != 0,

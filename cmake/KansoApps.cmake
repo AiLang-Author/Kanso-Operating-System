@@ -21,9 +21,11 @@ function(kanso_port_program target)
 	# PACKAGE_DATA lists files and folders of the app's own folder that it
 	# reads while it runs. They are installed, under their own names, in
 	# /usr/share/kanso/<output name>/.
+	# PACKAGE_REQUIRES lists other store packages it needs, each like
+	# "searxng >= 2026.12.23". They are installed with it.
 	cmake_parse_arguments(APP "NO_PACKAGE"
 		"OUTPUT_NAME;PACKAGE_NET;PACKAGE_SUMMARY;PACKAGE_NAME;PACKAGE_VERSION;PACKAGE_SECTION;PACKAGE_MENU;PACKAGE_CATEGORY"
-		"LIBS;RDEFS;DEFINES;EXCLUDE;PACKAGE_DATA" ${ARGN})
+		"LIBS;RDEFS;DEFINES;EXCLUDE;PACKAGE_DATA;PACKAGE_REQUIRES" ${ARGN})
 	if(APP_UNPARSED_ARGUMENTS)
 		message(FATAL_ERROR
 			"kanso_port_program(${target}): unknown arguments: ${APP_UNPARSED_ARGUMENTS}")
@@ -178,6 +180,9 @@ int main(int argc, char **argv)
 	endif()
 	if(APP_PACKAGE_DATA)
 		list(APPEND pack_args DATA ${APP_PACKAGE_DATA})
+	endif()
+	if(APP_PACKAGE_REQUIRES)
+		list(APPEND pack_args REQUIRES ${APP_PACKAGE_REQUIRES})
 	endif()
 	kanso_package_program("${target}" ${pack_args})
 endfunction()

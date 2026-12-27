@@ -24,6 +24,13 @@ int HelperAccepts(const char *user, const char *pass, const char *name);
 int HelperList(HelperResult *out);
 int HelperInstall(const char *user, const char *pass, int pkg_fd,
 	HelperResult *out);
+// Install or update name with every file its plan needs, in one request.
+// The files come from kpac_install_plan_catalog. When it fails, status is
+// not 0 and line says why.
+int HelperApply(const char *user, const char *pass, const char *name,
+	bool update, const std::vector<int> &fds, HelperResult *out);
+// The helper's answer to HelperApply. 0 when it is one, -1 when it is not.
+int HelperApplyReply(const std::string &text, HelperResult *out);
 int HelperRemove(const char *user, const char *pass, const char *name,
 	HelperResult *out);
 

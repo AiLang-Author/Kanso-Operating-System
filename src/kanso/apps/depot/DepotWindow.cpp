@@ -5,6 +5,7 @@
 #include "Inspect.h"
 #include "Name.h"
 #include "Password.h"
+#include "kpac_install.h"
 
 #include <Application.h>
 #include <Bitmap.h>
@@ -54,35 +55,53 @@ struct FetchJob {
 	BMessenger messenger;
 };
 
+void
+CloseFiles(std::vector<int>* fds, std::vector<std::string>* paths)
+{
+	for (size_t i = 0; i < fds->size(); i++)
+		close((*fds)[i]);
+	for (size_t i = 0; i < paths->size(); i++)
+		unlink((*paths)[i].c_str());
+	fds->clear();
+	paths->clear();
+}
+
 struct ActionJob {
 	char user[33];
 	char pass[129];
 	bool remove;
+	bool update;
+	// The fds hold one file the user opened.
+	bool own_file;
 	std::string name;
-	std::string url;
-	std::string sha;
-	uint64_t size;
+	// What to download. The package itself and all it needs.
+	std::vector<DepotPackage> files;
 	std::string dir;
-	std::string path;
-	int pkg_fd;
+	std::vector<int> fds;
+	std::vector<std::string> paths;
 	BMessenger messenger;
 	std::shared_ptr<std::atomic<bool> > cancel;
 	uint64_t noted;
+	uint64_t before;
+	uint64_t total;
 
 	ActionJob()
 	{
 		explicit_bzero(user, sizeof(user));
 		explicit_bzero(pass, sizeof(pass));
 		remove = false;
-		size = 0;
-		pkg_fd = -1;
+		update = false;
+		own_file = false;
 		noted = 0;
+		before = 0;
+		total = 0;
 	}
 
 	~ActionJob()
 	{
 		explicit_bzero(user, sizeof(user));
 		explicit_bzero(pass, sizeof(pass));
+		CloseFiles(&fds, &paths);
 	}
 };
 
@@ -437,17 +456,18 @@ PostDone(ActionJob* job, int status, const char* line)
 }
 
 int
-NoteProgress(void* user, uint64_t got, uint64_t total)
+NoteProgress(void* user, uint64_t got, uint64_t)
 {
 	ActionJob* job = (ActionJob*)user;
 	if (job->cancel && job->cancel->load())
 		return 1;
+	got += job->before;
 	if (job->noted != 0 && got < job->noted + 65536)
 		return 0;
 	job->noted = got;
 	BMessage msg(kMsgProgress);
 	msg.AddInt64("got", (int64)got);
-	msg.AddInt64("total", (int64)total);
+	msg.AddInt64("total", (int64)job->total);
 	job->messenger.SendMessage(&msg);
 	return 0;
 }
@@ -476,120 +496,111 @@ ReadNet(const char* path, int* net)
 	*net = NetFromHeader(header, n);
 }
 
-status_t
-ActionThread(void* arg)
+// Download one file and check it. False fills *status and *error. The fd
+// and path are in the job either way.
+bool
+FetchFile(ActionJob* job, const DepotPackage& pkg, int* status,
+	std::string* error)
 {
-	ActionJob* job = (ActionJob*)arg;
-	if (job->pkg_fd >= 0) {
-		HelperResult result;
-		int rc = HelperInstall(job->user, job->pass, job->pkg_fd, &result);
-		explicit_bzero(job->pass, sizeof(job->pass));
-		close(job->pkg_fd);
-		if (!job->path.empty())
-			unlink(job->path.c_str());
-		if (rc != 0)
-			PostDone(job, -1, result.line.c_str());
-		else
-			PostDone(job, result.status, result.line.c_str());
-		delete job;
-		return 0;
-	}
-	if (job->remove) {
-		HelperResult result;
-		int rc = HelperRemove(job->user, job->pass, job->name.c_str(),
-			&result);
-		explicit_bzero(job->pass, sizeof(job->pass));
-		if (rc != 0)
-			PostDone(job, -1, result.line.c_str());
-		else
-			PostDone(job, result.status, result.line.c_str());
-		delete job;
-		return 0;
-	}
-
+	*status = -1;
 	std::string pattern = job->dir + "/download-XXXXXX";
 	std::vector<char> tmpl(pattern.begin(), pattern.end());
 	tmpl.push_back('\0');
 	int fd = mkstemp(tmpl.data());
-	if (fd >= 0)
-		fcntl(fd, F_SETFD, FD_CLOEXEC);
 	if (fd < 0) {
-		explicit_bzero(job->pass, sizeof(job->pass));
-		PostDone(job, -1, "could not create a download file");
-		delete job;
-		return 0;
+		*error = "could not create a download file";
+		return false;
 	}
+	fcntl(fd, F_SETFD, FD_CLOEXEC);
 	std::string path(tmpl.data());
-	std::string error;
-	int saved = HttpSave(job->url.c_str(), fd, job->size, kDepotName,
-		NoteProgress, job, &error);
-	if (saved != 0 || (job->cancel && job->cancel->load())) {
-		close(fd);
-		unlink(path.c_str());
-		explicit_bzero(job->pass, sizeof(job->pass));
-		if (job->cancel && job->cancel->load())
-			PostDone(job, -1, "");
-		else
-			PostDone(job, -1, error.c_str());
-		delete job;
-		return 0;
+	job->fds.push_back(fd);
+	job->paths.push_back(path);
+	std::string url = PackageUrl(pkg.download_url);
+	int saved = HttpSave(url.c_str(), fd, pkg.size_bytes, kDepotName,
+		NoteProgress, job, error);
+	if (job->cancel && job->cancel->load()) {
+		error->clear();
+		return false;
 	}
-	if (Sha256Matches(path.c_str(), job->sha.c_str()) != 0) {
-		close(fd);
-		unlink(path.c_str());
-		explicit_bzero(job->pass, sizeof(job->pass));
-		PostDone(job, 4, "");
-		delete job;
-		return 0;
+	if (saved != 0)
+		return false;
+	job->before += pkg.size_bytes;
+	if (Sha256Matches(path.c_str(), pkg.sha256.c_str()) != 0) {
+		*status = 4;
+		return false;
 	}
-	int net = -1;
-	ReadNet(path.c_str(), &net);
 	int cpu = PackageCpuOk(path.c_str());
 	if (cpu != 1) {
-		close(fd);
-		unlink(path.c_str());
-		explicit_bzero(job->pass, sizeof(job->pass));
-		if (cpu == 0) {
-			std::string why = std::string("this CPU cannot run ") + job->name;
-			PostDone(job, -1, why.c_str());
-		} else
-			PostDone(job, -1, "Not a Kanso package");
-		delete job;
-		return 0;
+		*error = cpu == 0 ? "this CPU cannot run " + pkg.name
+			: std::string("Not a Kanso package");
+		return false;
 	}
-	std::string hosts;
-	FetchHosts(path.c_str(), &hosts);
 	int signed_ok = SignedByKanso(path.c_str());
 	if (signed_ok != 1) {
-		close(fd);
-		unlink(path.c_str());
-		explicit_bzero(job->pass, sizeof(job->pass));
 		if (signed_ok < 0)
-			PostDone(job, -1,
-				"The Kanso signing key is not on this system");
+			*error = "The Kanso signing key is not on this system";
 		else
-			PostDone(job, 11, "");
-		delete job;
+			*status = 11;
+		return false;
+	}
+	return true;
+}
+
+status_t
+ActionThread(void* arg)
+{
+	std::unique_ptr<ActionJob> job((ActionJob*)arg);
+	if (job->remove || !job->fds.empty()) {
+		HelperResult result;
+		int rc;
+		if (job->remove)
+			rc = HelperRemove(job->user, job->pass, job->name.c_str(), &result);
+		else if (job->own_file)
+			rc = HelperInstall(job->user, job->pass, job->fds[0], &result);
+		else
+			rc = HelperApply(job->user, job->pass, job->name.c_str(),
+				job->update, job->fds, &result);
+		explicit_bzero(job->pass, sizeof(job->pass));
+		PostDone(job.get(), rc != 0 ? -1 : result.status, result.line.c_str());
 		return 0;
 	}
-	BMessage facts(kMsgFacts);
-	facts.AddString("name", job->name.c_str());
-	facts.AddInt32("net", net);
-	facts.AddInt32("signed", signed_ok);
-	facts.AddString("hosts", hosts.c_str());
-	job->messenger.SendMessage(&facts);
-	// The password is asked only after the file checks out, then wiped
-	// as soon as the helper has read this fd.
-	BMessage need(kMsgNeedPass);
-	need.AddInt32("fd", fd);
-	need.AddString("path", path.c_str());
-	need.AddString("name", job->name.c_str());
-	explicit_bzero(job->pass, sizeof(job->pass));
-	if (job->messenger.SendMessage(&need) != B_OK) {
-		close(fd);
-		unlink(path.c_str());
+
+	for (size_t i = 0; i < job->files.size(); i++)
+		job->total += job->files[i].size_bytes;
+	for (size_t i = 0; i < job->files.size(); i++) {
+		const DepotPackage& pkg = job->files[i];
+		int status;
+		std::string error;
+		if (!FetchFile(job.get(), pkg, &status, &error)) {
+			PostDone(job.get(), status, error.c_str());
+			return 0;
+		}
+		if (pkg.name != job->name)
+			continue;
+		int net = -1;
+		ReadNet(job->paths.back().c_str(), &net);
+		std::string hosts;
+		FetchHosts(job->paths.back().c_str(), &hosts);
+		BMessage facts(kMsgFacts);
+		facts.AddString("name", job->name.c_str());
+		facts.AddInt32("net", net);
+		facts.AddInt32("signed", 1);
+		facts.AddString("hosts", hosts.c_str());
+		job->messenger.SendMessage(&facts);
 	}
-	delete job;
+	// The password is asked only after the files check out, then wiped
+	// as soon as the helper has read the fds.
+	BMessage need(kMsgNeedPass);
+	need.AddString("name", job->name.c_str());
+	for (size_t i = 0; i < job->fds.size(); i++) {
+		need.AddInt32("fd", job->fds[i]);
+		need.AddString("path", job->paths[i].c_str());
+	}
+	if (job->messenger.SendMessage(&need) == B_OK) {
+		// The window owns the files now.
+		job->fds.clear();
+		job->paths.clear();
+	}
 	return 0;
 }
 
@@ -627,7 +638,8 @@ DepotWindow::DepotWindow()
 	fReady(false),
 	fHaveOpened(false),
 	fPicked(false),
-	fPkgFd(-1)
+	fOwnFile(false),
+	fUpdating(false)
 {
 	fIcon = MakeGenericIcon();
 	fCategories = new BListView("categories");
@@ -1254,12 +1266,7 @@ DepotWindow::StartFetch()
 void
 DepotWindow::CloseDownload()
 {
-	if (fPkgFd >= 0)
-		close(fPkgFd);
-	fPkgFd = -1;
-	if (!fPkgPath.empty())
-		unlink(fPkgPath.c_str());
-	fPkgPath.clear();
+	CloseFiles(&fPkgFds, &fPkgPaths);
 }
 
 void
@@ -1269,7 +1276,8 @@ DepotWindow::StartHelper(bool remove)
 	char pass[129];
 	explicit_bzero(user, sizeof(user));
 	explicit_bzero(pass, sizeof(pass));
-	PasswordWindow* dialog = new PasswordWindow(this);
+	PasswordWindow* dialog = new PasswordWindow(this,
+		remove ? "" : fAlso.c_str());
 	status_t got = dialog->Go(user, sizeof(user), pass, sizeof(pass));
 	bool accepted = got == B_OK
 		&& HelperAccepts(user, pass, remove ? fSelected.c_str() : nullptr);
@@ -1293,10 +1301,10 @@ DepotWindow::StartHelper(bool remove)
 	job->name = fSelected;
 	job->messenger = BMessenger(this);
 	if (!remove) {
-		job->pkg_fd = fPkgFd;
-		job->path = fPkgPath;
-		fPkgFd = -1;
-		fPkgPath.clear();
+		job->update = fUpdating;
+		job->own_file = fOwnFile;
+		job->fds.swap(fPkgFds);
+		job->paths.swap(fPkgPaths);
 	}
 	fBusy = true;
 	fAction->SetEnabled(false);
@@ -1306,16 +1314,79 @@ DepotWindow::StartHelper(bool remove)
 	if (tid < B_OK || resume_thread(tid) != B_OK) {
 		if (tid >= B_OK)
 			kill_thread(tid);
-		if (job->pkg_fd >= 0) {
-			close(job->pkg_fd);
-			if (!job->path.empty())
-				unlink(job->path.c_str());
-		}
 		delete job;
 		fBusy = false;
 		ShowSelected();
 		SetStatus("could not start the install");
 	}
+}
+
+bool
+DepotWindow::PlanInstall(bool update, std::vector<DepotPackage>* files)
+{
+	std::string body;
+	std::string etag;
+	if (!LoadCache(fDir, &body, &etag)) {
+		SetStatus("could not read the catalog");
+		return false;
+	}
+	std::vector<kpac_install_installed> installed(fInstalled.size());
+	for (size_t i = 0; i < fInstalled.size(); i++) {
+		installed[i].name = fInstalled[i].name.c_str();
+		installed[i].version = fInstalled[i].version.c_str();
+		installed[i].install_reason = nullptr;
+	}
+	kpac_solv_job job;
+	job.op = update ? KPAC_SOLV_JOB_UPDATE : KPAC_SOLV_JOB_INSTALL;
+	job.name = fSelected.c_str();
+	kpac_install_view view;
+	memset(&view, 0, sizeof(view));
+	if (kpac_install_plan_catalog(nullptr, body.data(), body.size(),
+			installed.data(), installed.size(), &job, &view) != 0
+		|| view.sentence == nullptr) {
+		kpac_install_view_free(&view);
+		SetStatus("could not make a plan");
+		return false;
+	}
+	std::string problem;
+	if (view.ndownloads == 0)
+		problem = view.sentence;
+	else if (view.ndownloads > 64)
+		problem = "The plan has more than 64 packages";
+	std::string also;
+	size_t others = 0;
+	for (size_t i = 0; problem.empty() && i < view.ndownloads; i++) {
+		const kpac_install_download& row = view.downloads[i];
+		if (fSelected != row.name) {
+			if (others < 3)
+				also += (others == 0 ? "" : ", ") + std::string(row.name);
+			others++;
+		}
+		const DepotPackage* pkg = FindPackage(row.name);
+		if (pkg == nullptr || pkg->version != row.version
+			|| pkg->sha256 != row.sha256) {
+			problem = std::string("The catalog has no file for ") + row.name;
+			break;
+		}
+		std::string url = PackageUrl(pkg->download_url);
+		if (url.empty() || !UrlIsDepot(url.c_str()))
+			problem = "The download URL is not on kansoos.com";
+		else if (pkg->size_bytes == 0 || pkg->size_bytes > kDepotMaxPackage)
+			problem = "The catalog did not name a size the helper can read";
+		files->push_back(*pkg);
+	}
+	fAlso.clear();
+	if (others > 0)
+		fAlso = "Also installs " + also;
+	if (others > 3)
+		fAlso += " and " + std::to_string(others - 3) + " more";
+	fUpdating = update;
+	fOwnFile = false;
+	kpac_install_view_free(&view);
+	if (problem.empty())
+		return true;
+	SetStatus(problem.c_str());
+	return false;
 }
 
 void
@@ -1352,28 +1423,22 @@ DepotWindow::StartAction()
 			SetStatus("Not a file");
 			return;
 		}
-		fPkgFd = fd;
-		fPkgPath.clear();
+		CloseDownload();
+		fPkgFds.push_back(fd);
+		fOwnFile = true;
+		fAlso.clear();
 		fBusy = true;
 		fAction->SetEnabled(false);
 		StartHelper(false);
 		return;
 	}
-	std::string url = PackageUrl(pkg->download_url);
-	if (url.empty() || !UrlIsDepot(url.c_str())) {
-		SetStatus("The download URL is not on kansoos.com");
+	std::vector<DepotPackage> files;
+	if (!PlanInstall(update, &files))
 		return;
-	}
-	if (pkg->size_bytes == 0 || pkg->size_bytes > kDepotMaxPackage) {
-		SetStatus("The catalog did not name a size the helper can read");
-		return;
-	}
 	ActionJob* job = new ActionJob();
 	job->remove = false;
 	job->name = fSelected;
-	job->url = url;
-	job->sha = pkg->sha256;
-	job->size = pkg->size_bytes;
+	job->files.swap(files);
 	job->dir = fDir;
 	job->messenger = BMessenger(this);
 	fCancel = std::shared_ptr<std::atomic<bool> >(new std::atomic<bool>(false));
@@ -1599,25 +1664,25 @@ DepotWindow::MessageReceived(BMessage* message)
 	}
 	case kMsgNeedPass:
 	{
-		int32 fd = -1;
-		const char* path = nullptr;
 		const char* name = nullptr;
-		message->FindInt32("fd", &fd);
-		message->FindString("path", &path);
 		message->FindString("name", &name);
 		if (name != nullptr)
 			fSelected = name;
 		CloseDownload();
-		fPkgFd = fd;
-		fPkgPath = path == nullptr ? "" : path;
-		if (fPkgFd < 0) {
+		int32 fd;
+		const char* path;
+		for (int32 i = 0; message->FindInt32("fd", i, &fd) == B_OK
+				&& message->FindString("path", i, &path) == B_OK; i++) {
+			fPkgFds.push_back(fd);
+			fPkgPaths.push_back(path);
+		}
+		if (fPkgFds.empty()) {
 			fBusy = false;
 			ShowSelected();
 			SetStatus("could not keep the download");
 			return;
 		}
-		// The last progress line is a partial byte count. The file has
-		// already checked out, so that count is not a warning.
+		// The last progress line is a byte count, not news.
 		SetStatus("");
 		StartHelper(false);
 		return;

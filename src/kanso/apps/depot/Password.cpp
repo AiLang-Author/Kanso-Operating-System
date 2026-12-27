@@ -47,7 +47,7 @@ PassOk(const char* pass)
 
 }  // namespace
 
-PasswordWindow::PasswordWindow(BWindow* parent)
+PasswordWindow::PasswordWindow(BWindow* parent, const char* note)
 	:
 	BWindow(BRect(0, 0, 380, 160), "Password", B_TITLED_WINDOW_LOOK,
 		B_MODAL_APP_WINDOW_FEEL,
@@ -71,8 +71,12 @@ PasswordWindow::PasswordWindow(BWindow* parent)
 	if (pw != nullptr && UserOk(pw->pw_name))
 		fUser->SetText(pw->pw_name);
 
+	BStringView* about = new BStringView("note", note);
+	if (note[0] == '\0')
+		about->Hide();
 	BLayoutBuilder::Group<>(this, B_VERTICAL)
 		.SetInsets(B_USE_WINDOW_INSETS)
+		.Add(about)
 		.Add(fUser)
 		.Add(fPass)
 		.Add(fProblem)

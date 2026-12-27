@@ -65,6 +65,10 @@ private:
 			void				StartAction();
 			void				OpenPackage(const std::string& path);
 			void				StartHelper(bool remove);
+			// Every file the plan needs, dependencies too. False sets
+			// the status line.
+			bool				PlanInstall(bool update,
+									std::vector<DepotPackage>* files);
 			void				CloseDownload();
 			void				SetStatus(const char* text);
 			void				Remember(const std::string& name, bool on,
@@ -117,11 +121,17 @@ private:
 			bool				fReady;
 			bool				fHaveOpened;
 			bool				fPicked;
-			int					fPkgFd;
+			std::vector<int>	fPkgFds;
 			DepotPackage		fOpened;
 			std::string			fOpenedPath;
 			std::string			fPendingOpen;
-			std::string			fPkgPath;
+			std::vector<std::string> fPkgPaths;
+			// The fds are the user's own file, not files from the store.
+			bool				fOwnFile;
+			bool				fUpdating;
+			// "Also installs ...", for the password window. Empty when
+			// the plan is the one package.
+			std::string			fAlso;
 			std::shared_ptr<std::atomic<bool> > fCancel;
 };
 

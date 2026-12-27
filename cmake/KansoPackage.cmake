@@ -457,7 +457,7 @@ endfunction()
 # SECTION the program is looked up in that file. SECTION none packages a
 # command-line tool: it gets no Deskbar symlink and no applet row.
 function(kanso_package_program target)
-	_kanso_kpac_parse(ARG "OUTPUT;NET;SUMMARY;NAME;VERSION;RSRC;SECTION;MENU" "DATA" ${ARGN})
+	_kanso_kpac_parse(ARG "OUTPUT;NET;SUMMARY;NAME;VERSION;RSRC;SECTION;MENU" "DATA;REQUIRES" ${ARGN})
 	if(NOT DEFINED ARG_OUTPUT OR ARG_OUTPUT STREQUAL "")
 		set(ARG_OUTPUT "${target}")
 	endif()
@@ -515,7 +515,7 @@ function(kanso_package_program target)
 		SUMMARY "${ARG_SUMMARY}"
 		NET "${ARG_NET}"
 		PROVIDES "${ARG_NAME} = ${ARG_VERSION}"
-		REQUIRES "kanso_base >= 2026.4")
+		REQUIRES "kanso_base >= 2026.4" ${ARG_REQUIRES})
 	kanso_package_file(PACKAGE "${ARG_NAME}" TARGET "kanso_bin_${target}"
 		KIND RUNTIME DESTINATION usr/bin)
 	kanso_package_file(PACKAGE "${ARG_NAME}" TARGET "${target}"

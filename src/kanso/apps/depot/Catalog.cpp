@@ -852,6 +852,10 @@ StatusSentence(int status, const char *helper_line, bool remove,
 		*out = "Not a Kanso package";
 		return;
 	}
+	if (status == 12 && !remove) {
+		*out = "It needs other packages. Use kpac install in a Terminal";
+		return;
+	}
 	char buf[80];
 	snprintf(buf, sizeof(buf), "%s failed (status %d)",
 		remove ? "Remove" : "Install", status);
