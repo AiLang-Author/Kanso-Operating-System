@@ -439,6 +439,42 @@ is always an option.
 
 The PC goes last in every phase, after QEMU passes.
 
+## Update audit, 2026-12-27
+
+A sweep for things that work on a fresh install and break on an updated
+machine. Fixed in the same change as this section:
+
+- **System account numbers are pinned.**
+  `config/buildroot/board/kanso/qemu-x86_64/system-users.txt` fixes
+  `named` 100, `pipewire` 101, `postgres` 102 and `searxng` 103, the R4.1
+  numbers, plus `lp` 104 (group `lp` 7) and group `lpadmin` 105 for the
+  printing work (fbb64c40), whose CUPS accounts had moved pipewire,
+  postgres and searxng up by one. `check-system-ids.sh` (post-fakeroot) stops the build when an
+  account in 100-999 is missing from the table or has another number.
+  Tested with Buildroot's `mkusers` and a new account that sorts first:
+  nobody moved, and the check asked for the new line.
+- **Service rows refresh on every boot.** 11 rows in
+  `src/kanso/init/Schema.ailang` were `ON CONFLICT DO NOTHING`, so a change
+  to a program path, environment, dependency or account reached fresh
+  installs only. Every system service now updates every column but
+  `enabled`. Six seeds held values that a later migration line corrected.
+  They now hold the final values. Tested on PostgreSQL 16: an old machine's
+  rows come out the same as a fresh install's, and `enabled = false` stays.
+  `first_login` now waits for the registrar on fresh installs too. Before,
+  its migration line ran before its row existed.
+
+Found and left for later:
+
+| Finding | Breaks when | Suggested fix |
+|---|---|---|
+| Init re-owns only the top of `/var/lib/pgsql`, not the files in it | a restore, or any uid change: PostgreSQL refuses to start and nobody can log in | When `PG_VERSION`'s owner is not `postgres`, re-own the tree before starting, and log it |
+| `2026.4` is compiled into kpac (`kpac_create.cpp` requires exactly `>= 2026.4`; `pool.cpp` `is_base_provide` and `kpac_solv_ensure_base`; `plan.cpp` and `apply.cpp` fallbacks) | the first train change: `kpac create` refuses `>= 2027.1`, and the database base row keeps `2026.4` (`DO NOTHING`) | One version source: os-release and `/usr/share/kanso/base-provides`, as the live install path already reads. `ensure_base` updates the row |
+| PostgreSQL major version is not checked against the data folder | an image with PostgreSQL 17 on a 16 cluster: no database, no login | Init compares `PG_VERSION` with the server's major and shows a message; `pg_upgrade` at a train change (Part 6) |
+| `Library.PostgreSQL_Complete.ailang` has two different copies, `src/kanso/init/ailang-lib/` and `src/kanso/vfs/` | a fix lands in one copy | Keep one copy |
+| `theme_values` and `themes` seeds are `DO NOTHING` | a release changes a default colour: updated machines keep the old one | Keep the user's own values apart from the defaults |
+| A machine installed by copying the USB image keeps the image's fixed partition ids | a Kanso stick is plugged in at boot | Install with `kanso-install.sh` only. The update helper refuses to arm on the image ids |
+| `run_init_tests.sh` phase A fails on committed main (`baduser was started`) | it fails before the schema steps run, so it checks nothing past phase A | Fix the test or the run_as check, separately |
+
 ## Open questions for the owner
 
 1. **Train names.** `2027.1` with "update 3" shown to users (recommended),

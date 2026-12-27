@@ -1,0 +1,20 @@
+# System accounts with fixed numbers (Buildroot makeusers syntax).
+# An installed machine keeps files owned by these numbers in /data and
+# /var/lib/pgsql across updates, so a number never changes once it ships.
+# Buildroot hands out -1 accounts in name order, so a new package account
+# would shift every account after it (R4.1: named took 100 and moved
+# postgres from 101 to 102). These lines win over the -1 lines in the
+# package .mk files. check-system-ids.sh stops the build when an account
+# in 100-999 is missing here or has another number.
+#
+# A new system account: add a line here with the next free uid and gid.
+# Never reuse or renumber a line. A line whose user is - adds only the
+# group.
+#
+# user     uid group    gid pw home             shell      groups      comment
+named      100 named    101 *  /etc/bind        -          -           BIND daemon
+pipewire   101 pipewire 102 *  -                -          audio,video PipeWire System Daemon
+postgres   102 postgres 103 *  /var/lib/pgsql   /bin/sh    -           PostgreSQL Server
+searxng    103 searxng  104 *  /var/lib/searxng /bin/false -           Web search
+lp         104 lp         7 *  /var/spool/lpd   /bin/false -           lp
+-            - lpadmin  105 *  -                -          -           Printers admin group.
