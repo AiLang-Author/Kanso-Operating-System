@@ -742,11 +742,12 @@ UserAdded(const InstalledPackage &row)
 const char *
 PackageState(const DepotPackage &pkg)
 {
-	if (PackageBuiltIn(pkg))
-		return "Built in";
+	// A program of the image can be updated too, just not removed.
 	if (pkg.installed && CatalogNewer(pkg.installed_version.c_str(),
 			pkg.version.c_str()))
 		return "Update";
+	if (PackageBuiltIn(pkg))
+		return "Built in";
 	if (pkg.installed)
 		return "Installed";
 	return "Install";
@@ -790,7 +791,7 @@ PackageShown(const DepotPackage &pkg, const std::string &category,
 	if (category == kCategoryInstalled)
 		return pkg.installed && !PackageBuiltIn(pkg);
 	if (category == kCategoryUpdates)
-		return pkg.installed && !PackageBuiltIn(pkg)
+		return pkg.installed
 			&& CatalogNewer(pkg.installed_version.c_str(), pkg.version.c_str());
 	return pkg.category == category;
 }

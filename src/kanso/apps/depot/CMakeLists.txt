@@ -1,5 +1,8 @@
-# Ships with the image. Uninstalling it from the store would remove the store.
-kanso_port_program(Depot NO_PACKAGE)
+# Ships with the image, and updates itself from the store. libkpac refuses
+# to remove it, and only takes a newer, signed version.
+kanso_port_program(Depot
+	PACKAGE_NET yes
+	PACKAGE_SUMMARY "App Store")
 
 find_package(CURL REQUIRED)
 # Version compare is pool_evrcmp_str. The image ships libsolv.

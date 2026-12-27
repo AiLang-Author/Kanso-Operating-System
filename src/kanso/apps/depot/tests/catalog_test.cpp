@@ -133,7 +133,14 @@ TestLayout()
 	Expect(PackageShown(catalog.packages[1], kCategoryUpdates, "", ""),
 		"user update listed");
 	Expect(!PackageShown(catalog.packages[0], kCategoryUpdates, "", ""),
-		"built in stays out of updates");
+		"built in without a newer version is no update");
+	catalog.packages[0].version = "9.0";
+	Expect(PackageShown(catalog.packages[0], kCategoryUpdates, "", ""),
+		"built in update listed");
+	Expect(strcmp(PackageState(catalog.packages[0]), "Update") == 0,
+		"built in update state");
+	Expect(!PackageShown(catalog.packages[0], kCategoryInstalled, "", ""),
+		"built in update stays out of installed");
 	Expect(CountShown(catalog, kCategoryInstalled, "") == 1, "installed count");
 	Expect(!UserAdded(system), "system row is not user added");
 	Expect(UserAdded(added), "admin row is user added");

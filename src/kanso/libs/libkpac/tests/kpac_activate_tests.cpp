@@ -330,6 +330,30 @@ styledit_pkg(const std::string &work)
 	return pkg;
 }
 
+/* A package named name that carries the App Store's two files. */
+static kpac *
+store_pkg(const std::string &work, const char *name, const char *version)
+{
+	std::string tag = std::string(name) + "-" + version;
+	std::string stage = work + "/" + tag + "-stage";
+	mkdir1(stage);
+	const char *dirs[] = {
+		"usr", "usr/bin", "usr/lib", "usr/lib/kanso", "usr/lib/kanso/apps"
+	};
+	for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
+		add_dir(stage, dirs[i]);
+	write_text(stage + "/usr/bin/Depot", std::string("depot ") + version);
+	must_chmod(stage + "/usr/bin/Depot", 0755);
+	write_text(stage + "/usr/lib/kanso/apps/Depot.so",
+		std::string("so ") + version);
+	must_chmod(stage + "/usr/lib/kanso/apps/Depot.so", 0644);
+	std::string meta = std::string("name ") + name + "\nversion " + version
+		+ "\narchitecture x86_64\nsummary App Store\nprovides " + name + " = "
+		+ version + "\nrequires kanso_base >= 2026.4\nnet yes\n"
+		"applet\tSystem\tApp Store\t/usr/bin/Depot\n";
+	return make_pkg(work, tag.c_str(), meta);
+}
+
 static kpac *
 simple_pkg(const std::string &work, const char *name, const char *summary,
 	const char *file_name, const char *body, const char *applet)
@@ -448,6 +472,7 @@ run_pg(const char *conninfo)
 	opt.scope = nullptr;
 	opt.blob_dir = blobs.c_str();
 	opt.kpac_path = nullptr;
+	opt.core_update = 0;
 
 	kpac *styled = styledit_pkg(work);
 	exec_ok(conn, "SET ROLE app_user");
@@ -764,6 +789,10 @@ run_pg(const char *conninfo)
 	must_chmod(work + "/usr/bin/Workspaces", 0755);
 	write_text(work + "/usr/bin/Tracker", "tracker\n");
 	must_chmod(work + "/usr/bin/Tracker", 0755);
+	write_text(work + "/usr/bin/Depot", "image depot");
+	must_chmod(work + "/usr/bin/Depot", 0755);
+	/* The schema's own row for the store has no version. */
+	exec_ok(conn, "INSERT INTO packages (name, display_name, version, installed, installed_by) VALUES ('depot', 'App Store', NULL, true, 'system')");
 	write_text(tab,
 		"Productivity\tWorkspaces\t/usr/bin/Workspaces\n"
 		"Productivity\tTracker\t/usr/bin/Tracker\n"
@@ -778,12 +807,55 @@ run_pg(const char *conninfo)
 		"workspaces applet");
 	check(q1(conn, "SELECT count(*)::text FROM packages WHERE name='tracker'") == "0",
 		"tracker not seeded");
-	check(q1(conn, "SELECT count(*)::text FROM packages WHERE name='depot'") == "0",
-		"depot not seeded");
+	check(q1(conn, "SELECT version FROM packages WHERE name='depot' AND installed") == "1.0.0",
+		"depot seeded with a version");
+	check(q1(conn, "SELECT installed_by FROM packages WHERE name='depot'") == "system",
+		"depot is the system's");
 	exec_ok(conn, "INSERT INTO packages (name, display_name, installed, installed_by) VALUES ('tracker', 'Tracker', true, 'system')");
 	expect_st(kpac_deactivate(conn, "tracker", blobs.c_str()), KPAC_ERR_META,
 		"tracker stays");
 	check(read_text(work + "/usr/bin/Tracker") == "tracker\n", "tracker file");
+	{
+		kpac *next = store_pkg(work, "depot", "1.0.1");
+		kpac *thief = store_pkg(work, "thief", "9.0.0");
+		kpac *tracker = simple_pkg(work, "tracker", "Tracker", "Tracker",
+			"new tracker\n", nullptr);
+		size_t had = list_names(blobs).size();
+		expect_st(kpac_activate(conn, next, &opt), KPAC_ERR_META,
+			"depot without the flag");
+		expect_st(kpac_activate(conn, next, nullptr), KPAC_ERR_META,
+			"depot without options");
+		opt.core_update = 1;
+		expect_st(kpac_activate(conn, thief, &opt), KPAC_ERR_META,
+			"another package with the store's files");
+		expect_st(kpac_activate(conn, tracker, &opt), KPAC_ERR_META,
+			"tracker with the flag");
+		check(read_text(work + "/usr/bin/Depot") == "image depot",
+			"depot untouched");
+		check(read_text(work + "/usr/bin/Tracker") == "tracker\n",
+			"tracker untouched");
+		check(list_names(blobs).size() == had, "refused depot blobs");
+		expect_st(kpac_activate(conn, next, &opt), KPAC_OK, "depot update");
+		opt.core_update = 0;
+		check(read_text(work + "/usr/bin/Depot") == "depot 1.0.1",
+			"depot program replaced");
+		check(read_text(work + "/usr/lib/kanso/apps/Depot.so") == "so 1.0.1",
+			"depot module replaced");
+		check(q1(conn, "SELECT version FROM packages WHERE name='depot'") == "1.0.1",
+			"depot version");
+		check(q1(conn, "SELECT installed_by FROM packages WHERE name='depot'") == "system",
+			"depot stays the system's");
+		expect_st(kpac_deactivate(conn, "depot", blobs.c_str()), KPAC_ERR_META,
+			"depot stays");
+		check(read_text(work + "/usr/bin/Depot") == "depot 1.0.1",
+			"depot still there");
+		expect_st(kpac_seed_image_apps(conn), KPAC_OK, "seed after update");
+		check(q1(conn, "SELECT version FROM packages WHERE name='depot'") == "1.0.1",
+			"seeding keeps the updated version");
+		kpac_close(next);
+		kpac_close(thief);
+		kpac_close(tracker);
+	}
 	expect_st(kpac_deactivate(conn, "workspaces", blobs.c_str()), KPAC_OK,
 		"workspaces off");
 	{

@@ -5,6 +5,7 @@
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #pragma GCC diagnostic ignored "-Wc++20-compat"
 #endif
+#include <solv/evr.h>
 #include <solv/pool.h>
 #include <solv/poolid.h>
 #include <solv/problems.h>
@@ -774,4 +775,18 @@ kpac_solv_plan_free(kpac_solv_result *plan)
 	plan->steps = nullptr;
 	plan->problems = nullptr;
 	plan->nsteps = 0;
+}
+
+extern "C" int
+kpac_solv_version_newer(const char *installed, const char *candidate)
+{
+	if (installed == nullptr || candidate == nullptr || installed[0] == '\0'
+		|| candidate[0] == '\0')
+		return 0;
+	Pool *pool = pool_create();
+	if (pool == nullptr)
+		return 0;
+	int cmp = pool_evrcmp_str(pool, installed, candidate, EVRCMP_COMPARE);
+	pool_free(pool);
+	return cmp < 0 ? 1 : 0;
 }

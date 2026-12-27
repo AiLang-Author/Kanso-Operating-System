@@ -1721,6 +1721,10 @@ DepotWindow::MessageReceived(BMessage* message)
 			sentence = line != nullptr ? line : "the install helper is not running";
 		else
 			StatusSentence(status, line, remove, &sentence);
+		// This window is still the old program.
+		if (status == 0 && !remove && name != nullptr
+			&& strcmp(name, "depot") == 0)
+			sentence = "Updated. Close and open the App Store to use it";
 		SetStatus(sentence.c_str());
 		if (status == 0 && !remove && name != nullptr && fFactName == name)
 			fFactSigned = 1;

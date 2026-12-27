@@ -494,6 +494,115 @@ run_apply(PGconn *conn, int dry_run, int job, const char *name,
 	return std::string(reply);
 }
 
+static const uint8_t kSeed[32] = { 7 };
+
+/* A core program's package, signed with kSeed's key when asked. */
+static std::string
+make_core(const std::string &work, const char *name, const char *program,
+	const char *version, bool sign)
+{
+	std::string tag = std::string(name) + "-" + version
+		+ (sign ? "" : "-unsigned");
+	std::string stage = work + "/stage-" + tag;
+	mkdir1(stage);
+	mkdir1(stage + "/usr");
+	mkdir1(stage + "/usr/bin");
+	if (chmod((stage + "/usr").c_str(), 0755) != 0
+		|| chmod((stage + "/usr/bin").c_str(), 0755) != 0)
+		die("chmod dir");
+	std::string bin = stage + "/usr/bin/" + program;
+	write_text(bin, std::string(program) + " " + version);
+	if (chmod(bin.c_str(), 0755) != 0)
+		die("chmod bin");
+	std::string meta_path = work + "/" + tag + ".meta";
+	write_text(meta_path, std::string("name ") + name + "\nversion " + version
+		+ "\narchitecture x86_64\nsummary " + program + "\nprovides " + name
+		+ " = " + version + "\nrequires kanso_base >= 2026.4\nnet yes\n");
+	std::string out = work + "/" + tag + ".kpac";
+	if (kpac_create(stage.c_str(), meta_path.c_str(), out.c_str()) != KPAC_OK
+		|| (sign && kpac_sign(out.c_str(), kSeed) != KPAC_OK))
+		die(tag.c_str());
+	return out;
+}
+
+static std::string
+run_signed(PGconn *conn, int job, const char *name, const std::string &path)
+{
+	uint8_t key[32];
+	size_t len = sizeof(key);
+	EVP_PKEY *pair = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, nullptr,
+		kSeed, sizeof(kSeed));
+	if (pair == nullptr || EVP_PKEY_get_raw_public_key(pair, key, &len) != 1)
+		die("test key");
+	EVP_PKEY_free(pair);
+	int fd = -1;
+	if (!path.empty()) {
+		fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+		if (fd < 0)
+			die(path.c_str());
+	}
+	char reply[8192];
+	reply[0] = '\0';
+	if (kpac_helper_apply(conn, 0, job, name, fd < 0 ? nullptr : &fd,
+			fd < 0 ? 0 : 1, key, 1, reply, sizeof(reply)) != 0)
+		die("signed apply returned");
+	if (fd >= 0)
+		close(fd);
+	return std::string(reply);
+}
+
+static void
+core_tests(PGconn *conn, const std::string &work, const std::string &prog,
+	const std::string &blobs, const std::string &cli, const std::string &bin)
+{
+	mkdir1(prog + "/usr");
+	mkdir1(prog + "/usr/bin");
+	write_text(prog + "/usr/bin/Depot", "image depot");
+	exec_ok(conn, "INSERT INTO packages (name, display_name, version, installed, installed_by) VALUES ('depot', 'App Store', NULL, true, 'system'), ('tracker', 'Tracker', '1.0.0', true, 'system')");
+	std::string newer = make_core(work, "depot", "Depot", "1.0.10", true);
+	std::string older = make_core(work, "depot", "Depot", "1.0.2", true);
+	std::string plain = make_core(work, "depot", "Depot", "1.0.11", false);
+	std::string tracker = make_core(work, "tracker", "Tracker", "2.0.0", true);
+
+	std::string disk0 = disk_snapshot(prog, blobs, cli, bin);
+	expect_reply(run_signed(conn, KPAC_REQ_JOB_INSTALL, "depot", newer),
+		"ERROR the installed App Store has no version to compare\n",
+		"depot without a version");
+	exec_ok(conn, "UPDATE packages SET version='1.0.9' WHERE name='depot'");
+	std::string db0 = db_snapshot(conn);
+	expect_reply(run_signed(conn, KPAC_REQ_JOB_INSTALL, "depot", plain),
+		"ERROR not signed by the Kanso key\n", "unsigned depot");
+	/* This build lets unsigned packages in when there is no key. */
+	expect_reply(run_apply(conn, 0, KPAC_REQ_JOB_INSTALL, "depot", {plain}, 0),
+		"ERROR not signed by the Kanso key\n", "unsigned depot, no key");
+	const int jobs[] = { KPAC_REQ_JOB_INSTALL, KPAC_REQ_JOB_UPDATE };
+	for (size_t i = 0; i < 2; i++) {
+		expect_reply(run_signed(conn, jobs[i], "depot", older),
+			"ERROR the App Store can only be replaced by a newer version\n",
+			"older depot");
+	}
+	expect_reply(run_signed(conn, KPAC_REQ_JOB_INSTALL, "tracker", tracker),
+		"ERROR tracker is part of Kanso and is updated with it\n",
+		"tracker");
+	expect_reply(run_signed(conn, KPAC_REQ_JOB_REMOVE, "depot", ""),
+		"ERROR depot is part of Kanso and cannot be removed\n",
+		"remove depot");
+	expect_same(disk_snapshot(prog, blobs, cli, bin), disk0, "refused disk");
+	expect_same(db_snapshot(conn), db0, "refused db");
+
+	std::string done = run_signed(conn, KPAC_REQ_JOB_UPDATE, "depot", newer);
+	check(done.find("ERROR") == std::string::npos
+		&& done.find(" depot 1.0.10 ") != std::string::npos, "depot update");
+	std::vector<uint8_t> now = read_bin(prog + "/usr/bin/Depot");
+	check(std::string(now.begin(), now.end()) == "Depot 1.0.10",
+		"depot replaced");
+	check(q1(conn, "SELECT version FROM packages WHERE name='depot'")
+		== "1.0.10", "depot version");
+	expect_reply(run_signed(conn, KPAC_REQ_JOB_INSTALL, "depot", newer),
+		"ERROR the App Store can only be replaced by a newer version\n",
+		"same depot again");
+}
+
 static int
 run(const char *conninfo)
 {
@@ -598,6 +707,8 @@ run(const char *conninfo)
 		== "admin", "p2 installed_by");
 	check(q1(conn, "SELECT count(*)::text FROM packages WHERE name='spare'")
 		== "0", "spare row");
+
+	core_tests(conn, work, prog, blobs, cli, bin);
 
 	exec_ok(conn, "DROP SCHEMA IF EXISTS kpac_apply_test CASCADE");
 	PQfinish(conn);

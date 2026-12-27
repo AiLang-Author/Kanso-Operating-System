@@ -967,8 +967,10 @@ struct ProgFile {
 	std::string tmp;
 	std::string final_path;
 };
+static const char kStorePackage[] = "depot";
 static bool core_package(const std::string &name);
-static bool core_exec_path(const std::string &path);
+static bool core_path_denied(const std::string &package,
+	const std::string &path);
 static bool member_disk_ok(const std::string &package, const std::string &path,
 	bool lib);
 static kpac_status stage_one(const kpac *pkg, const KpacMember &m,
@@ -1038,7 +1040,9 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 				return st;
 		}
 	}
-	if (core_package(pkg->name))
+	if (core_package(pkg->name)
+		&& (pkg->name != kStorePackage || opts == nullptr
+			|| opts->core_update != 1 || pkg->cli || pkg->lib))
 		return KPAC_ERR_META;
 	if (pkg->lib && (!pkg->applets.empty() || !kpac_cli_pkg_ok(pkg->name)))
 		return KPAC_ERR_META;
@@ -1056,11 +1060,12 @@ activate_impl(PGconn *conn, const kpac *pkg, const kpac_activate_opts *opts)
 		}
 	}
 	for (size_t i = 0; i < pkg->members.size(); i++) {
-		if (core_exec_path(std::string("/") + pkg->members[i].path))
+		if (core_path_denied(pkg->name,
+				std::string("/") + pkg->members[i].path))
 			return KPAC_ERR_META;
 	}
 	for (size_t i = 0; i < pkg->applets.size(); i++) {
-		if (core_exec_path(pkg->applets[i].exec_path))
+		if (core_path_denied(pkg->name, pkg->applets[i].exec_path))
 			return KPAC_ERR_META;
 	}
 	st = refuse_outside_files(pkg);
@@ -1920,6 +1925,17 @@ core_exec_path(const std::string &path)
 	return false;
 }
 
+// The App Store's package may carry the App Store's own two files. No
+// other package may carry a core program.
+static bool
+core_path_denied(const std::string &package, const std::string &path)
+{
+	if (package == kStorePackage && (path == "/usr/bin/Depot"
+			|| path == "/usr/lib/kanso/apps/Depot.so"))
+		return false;
+	return core_exec_path(path);
+}
+
 // Compiler support files. Only the SDK package may write or remove them.
 // Runtime libraries that apps already need (libstdc++.so.6, libgcc_s)
 // stay in the image and are not in this list.
@@ -1995,7 +2011,7 @@ path_components_ok(const std::string &path)
 static bool
 member_disk_ok(const std::string &package, const std::string &path, bool lib)
 {
-	if (core_exec_path(path))
+	if (core_path_denied(package, path))
 		return false;
 	std::string rel = !path.empty() && path[0] == '/' ? path.substr(1) : path;
 	if (lib)
@@ -2389,10 +2405,11 @@ seed_app(PGconn *conn, const std::string &section, const std::string &menu,
 	std::string base = bin_path.substr(9);
 	if (base.empty() || base.find('/') != std::string::npos)
 		return KPAC_OK;
-	if (core_exec_path(bin_path))
-		return KPAC_OK;
 	std::string name = package_name_for(base);
-	if (!kpac_name_ok(name) || core_package(name))
+	if (core_path_denied(name, bin_path))
+		return KPAC_OK;
+	if (!kpac_name_ok(name)
+		|| (core_package(name) && name != kStorePackage))
 		return KPAC_OK;
 	struct stat st;
 	if (lstat(disk_of(bin_path).c_str(), &st) != 0 || !S_ISREG(st.st_mode))
@@ -2570,6 +2587,12 @@ kpac_seed_image_apps(PGconn *conn)
 	} catch (const std::bad_alloc &) {
 		return KPAC_ERR_IO;
 	}
+}
+
+extern "C" int
+kpac_core_package(const char *name)
+{
+	return name != nullptr && core_package(name) ? 1 : 0;
 }
 
 extern "C" kpac_status

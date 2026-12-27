@@ -112,6 +112,10 @@ int kpac_solv_plan_jobs(kpac_solv_pool *pool, const kpac_solv_job *jobs,
 	size_t njobs, kpac_solv_result *result);
 void kpac_solv_plan_free(kpac_solv_result *result);
 
+/* 1 when candidate is a later version than installed, by the solver's own
+   comparison. 0 when it is the same, older, or either is empty. */
+int kpac_solv_version_newer(const char *installed, const char *candidate);
+
 #ifdef __cplusplus
 }
 #endif

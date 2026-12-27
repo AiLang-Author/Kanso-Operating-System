@@ -422,6 +422,7 @@ serve(int conn)
 	opt.scope = "system";
 	opt.blob_dir = "/data/blobs";
 	opt.kpac_path = nullptr;
+	opt.core_update = 0;
 	kpac_status st = kpac_activate(db, pkg, &opt);
 	const char *trust = library_trust(pkg);
 	int committed = st == KPAC_OK;

@@ -657,6 +657,52 @@ open_files(int *fds, int nfds, const uint8_t *key, int have_key,
 	return 0;
 }
 
+/* The core programs. None can be removed. Only the App Store can be
+   replaced, and only by a newer one that carries the Kanso signature.
+   The solver calls an older version an upgrade too, so the versions are
+   compared here. Returns 0 when pkg may be activated. */
+static int
+core_update_refused(PGconn *conn, const kpac *pkg, int have_key,
+	std::string *why)
+{
+	const kpac_identity *id = kpac_get_identity(pkg);
+	if (id == nullptr || id->name == nullptr || id->version == nullptr) {
+		*why = "the package file could not be read";
+		return 1;
+	}
+	if (!kpac_core_package(id->name))
+		return 0;
+	if (strcmp(id->name, "depot") != 0) {
+		*why = std::string(id->name)
+			+ " is part of Kanso and is updated with it";
+		return 1;
+	}
+	/* open_files checked the signature, but only when there is a key. */
+	if (have_key != 1) {
+		*why = "not signed by the Kanso key";
+		return 1;
+	}
+	PGresult *r = PQexec(conn,
+		"SELECT COALESCE(version, '') FROM packages WHERE name='depot' AND installed");
+	if (r == nullptr || PQresultStatus(r) != PGRES_TUPLES_OK) {
+		if (r != nullptr)
+			PQclear(r);
+		*why = "the package set could not be solved";
+		return 1;
+	}
+	std::string have = PQntuples(r) == 1 ? PQgetvalue(r, 0, 0) : "";
+	PQclear(r);
+	if (have.empty()) {
+		*why = "the installed App Store has no version to compare";
+		return 1;
+	}
+	if (!kpac_solv_version_newer(have.c_str(), id->version)) {
+		*why = "the App Store can only be replaced by a newer version";
+		return 1;
+	}
+	return 0;
+}
+
 static void
 fail_step(PGconn *conn, const char *blob_dir, const std::vector<Done> &done,
 	const char *name, int status, char *reply, size_t cap)
@@ -813,6 +859,25 @@ kpac_helper_apply(PGconn *conn, int dry_run, int job, const char *job_name,
 		return 0;
 	}
 
+	/* Before anything is written. A file for a core package counts even
+	   when the solver left it out. */
+	for (size_t i = 0; i < pkgs.size(); i++) {
+		std::string why;
+		if (core_update_refused(conn, pkgs[i], have_key, &why)) {
+			set_error(reply, reply_cap, why.c_str());
+			return 0;
+		}
+	}
+	for (size_t i = 0; i < plan.nsteps; i++) {
+		if (plan.steps[i].action != KPAC_SOLV_ACT_REMOVE
+			|| !kpac_core_package(plan.steps[i].name))
+			continue;
+		std::string why = std::string(plan.steps[i].name)
+			+ " is part of Kanso and cannot be removed";
+		set_error(reply, reply_cap, why.c_str());
+		return 0;
+	}
+
 	int missing = 0;
 	size_t used = 0;
 	reply[0] = '\0';
@@ -855,6 +920,7 @@ kpac_helper_apply(PGconn *conn, int dry_run, int job, const char *job_name,
 	opt.scope = "system";
 	opt.blob_dir = blob_dir.c_str();
 	opt.kpac_path = nullptr;
+	opt.core_update = 0;
 	std::vector<Done> done;
 	for (size_t i = 0; i < plan.nsteps; i++) {
 		int act = plan.steps[i].action;
@@ -875,6 +941,8 @@ kpac_helper_apply(PGconn *conn, int dry_run, int job, const char *job_name,
 			return 0;
 		}
 		kpac_status st = kpac_fetch_prepare(pkg);
+		/* core_update_refused passed for every file above. */
+		opt.core_update = kpac_core_package(name);
 		if (st == KPAC_OK)
 			st = kpac_activate(conn, pkg, &opt);
 		if (st != KPAC_OK) {
