@@ -7,7 +7,7 @@ their known problems from here.
   what a person sees, then what is known about the cause. Write "not checked"
   for a guess.
 - **Fixing:** move the row to "Done" with the commit. Do not delete it.
-- **IDs** are never used again. The next free one is F-046.
+- **IDs** are never used again. The next free one is F-048.
 
 ## R5
 
@@ -29,7 +29,6 @@ their known problems from here.
 | F-034 | Media | Sound can click with a small buffer when a program uses a sound card directly. | Kanso gives no program realtime priority (the RTPRIO limit is 0). In a test VM MediaWerks was clean at a buffer of 1024 and lost a few samples a dozen times in 20 s at 256. Needed: a small realtime limit for the person who is logged in, or a service that hands it out. |
 | F-036 | Media | A sound card that appears after login, such as a USB interface, may not be usable by a program that opens it directly. | Its `/dev/snd` files belonged to root in a test VM (R4.1, card removed and added again); those present at login belong to the person. `Dev_GiveSession` in `src/kanso/init/DeviceBroker.ailang` hands them over, and `Init.ailang` calls it only at login and logout. Needed: call it again when a device is added. Until then: log out and in. Not tried with a real USB card. |
 | F-037 | MediaWerks | A song or MIDI file whose tempo changes is played at its first tempo throughout. | MediaWerks counts beats with one tempo per song. The engine can do tempo maps; the arrange window, the ruler and the grid cannot yet. |
-| F-045 | MediaWerks | Long names of settings run under their sliders in the FX panel, such as "Frequency 1" of ACE EQ. | The names are drawn without cutting them to the room they have. |
 | F-014 | Kanso PC | The link `/usr/lib/gcc/x86_64-buildroot-linux-gnu/12.3.0` to 13.2.0 is still there. | Only for the Chromium build that is running. Remove it when that ends. |
 
 ## Check before R4 ships
@@ -68,3 +67,6 @@ their known problems from here.
 | F-043 | System | Programs failed on text in old character sets, such as Latin-1, KOI8-R and Shift-JIS. | The image had no conversion tables. They are in from the next image. 3b9509e4 |
 | F-038 | MediaWerks | The small sliders in the FX panel did not follow knobs turned in the window of a plug-in. | They do, also in the detached console. App Store repo, 34d2a5b, in 9.11.0.5. |
 | F-044 | MediaWerks | Plug-ins without a window of their own showed only 8 settings, such as 8 of the 24 of ACE EQ. | A native window with all of them. App Store repo, 983adcc, in 9.11.0.5. |
+| F-045 | MediaWerks | Long names of settings ran under their sliders in the FX panel, such as "Frequency 1" of ACE EQ. | They are cut to the room they have. App Store repo, 802d3fc, in 9.11.0.6. |
+| F-046 | MediaWerks | Opening the X11 window of a plug-in made with JUCE, such as Surge XT, crashed the program. | X11 plug-in windows are off; these plug-ins get the window with all settings. App Store repo, 802d3fc, in 9.11.0.6. |
+| F-047 | MediaWerks | A plug-in window taller than the screen was cut off at the bottom. | Native windows that can change their size are made to fit and can be resized. App Store repo, 539fa49, in 9.11.0.6. |
