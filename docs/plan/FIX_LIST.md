@@ -7,7 +7,7 @@ their known problems from here.
   what a person sees, then what is known about the cause. Write "not checked"
   for a guess.
 - **Fixing:** move the row to "Done" with the commit. Do not delete it.
-- **IDs** are never used again. The next free one is F-034.
+- **IDs** are never used again. The next free one is F-037.
 
 ## R5
 
@@ -26,7 +26,10 @@ their known problems from here.
 | F-012 | Apps | FreeCAD is built but not packed. | Its Python `yaml` module, packing and a test of the window are open. `libTKernel` still names GCC 12. |
 | F-013 | Apps | LibreOffice is not split into shared packages. | Open since the R4 repack. |
 | F-017 | MediaWerks | Useful menu items are missing: locations, big clock, plug-in manager, keyboard shortcuts, virtual keyboard, templates, archive, metadata, clean-up of unused files. | They were in the menu and did nothing, so they were taken out. Work lanes A, B, E to H in the App Store repo, `mediawerks/docs/plan/menu-lanes.md`. |
-| F-030 | Media | No program can record from a microphone or line input. MediaWerks records silence there. | The media server links programs that play to the speakers, never programs that record: `link_default()` in `src/kanso/servers/media/AudioGraph.cpp` only handles playback. A capture stream that is opened anyway waits forever; MediaWerks froze at start in a test. Needed: the microphone service with its permission, designed in `GROK_CUBEB_MIXER.md` step 4 (`media_capture` socket, one grant per app, a sign in the Deskbar). MediaWerks then needs its input switched on. |
+| F-030 | Media | No program can record from a microphone or line input. MediaWerks records silence there. | The media server links programs that play to the speakers, never programs that record: `link_default()` in `src/kanso/servers/media/AudioGraph.cpp` only handles playback. A capture stream that is opened anyway waits forever; MediaWerks froze at start in a test. Needed: the microphone service with its permission, designed in `GROK_CUBEB_MIXER.md` step 4 (`media_capture` socket, one grant per app, a sign in the Deskbar). MediaWerks opens the sound card itself from 9.11.0.3 on, so it can record without this service; other programs cannot. |
+| F-034 | Media | Sound can click with a small buffer when a program uses a sound card directly. | Kanso gives no program realtime priority (the RTPRIO limit is 0). In a test VM MediaWerks was clean at a buffer of 1024 and lost a few samples a dozen times in 20 s at 256. Needed: a small realtime limit for the person who is logged in, or a service that hands it out. |
+| F-035 | MediaWerks | Import offers MIDI files and then refuses them. | `engine_import_read` in the App Store repo only reads audio. |
+| F-036 | Media | A sound card that appears after login, such as a USB interface, may not be usable by a program that opens it directly. | Its `/dev/snd` files belonged to root in a test VM (R4.1, card removed and added again); those present at login belong to the person. `Dev_GiveSession` in `src/kanso/init/DeviceBroker.ailang` hands them over, and `Init.ailang` calls it only at login and logout. Needed: call it again when a device is added. Until then: log out and in. Not tried with a real USB card. |
 | F-014 | Kanso PC | The link `/usr/lib/gcc/x86_64-buildroot-linux-gnu/12.3.0` to 13.2.0 is still there. | Only for the Chromium build that is running. Remove it when that ends. |
 
 ## Check before R4 ships
