@@ -7,7 +7,7 @@ their known problems from here.
   what a person sees, then what is known about the cause. Write "not checked"
   for a guess.
 - **Fixing:** move the row to "Done" with the commit. Do not delete it.
-- **IDs** are never used again. The next free one is F-048.
+- **IDs** are never used again. The next free one is F-049.
 
 ## R5
 
@@ -70,3 +70,4 @@ their known problems from here.
 | F-045 | MediaWerks | Long names of settings ran under their sliders in the FX panel, such as "Frequency 1" of ACE EQ. | They are cut to the room they have. App Store repo, 802d3fc, in 9.11.0.6. |
 | F-046 | MediaWerks | Opening the X11 window of a plug-in made with JUCE, such as Surge XT, crashed the program. | X11 plug-in windows are off; these plug-ins get the window with all settings. App Store repo, 802d3fc, in 9.11.0.6. |
 | F-047 | MediaWerks | A plug-in window taller than the screen was cut off at the bottom. | Native windows that can change their size are made to fit and can be resized. App Store repo, 539fa49, in 9.11.0.6. |
+| F-048 | Plug-ins | In NAMp, Rations Pedals and Big Bubble Muff the mouse wheel turned knobs the wrong way round. | Up is more now. App Store repo, 0b0b691, in namp 1.0.1.1, rations-pedals 0.2.0.1 and big-bubble-muff 0.1.0.1. |
