@@ -76,6 +76,10 @@ Function.Schema_Bootstrap {
         // does not wait on the database row.
         Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('kpac_activate', 'Package installer', '/usr/lib/kanso/kpac-activate-helper', true, 'always', '', 'root', 12, true, '') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, restart_policy = EXCLUDED.restart_policy, autostart = EXCLUDED.autostart, run_as = EXCLUDED.run_as, priority = EXCLUDED.priority, enabled = EXCLUDED.enabled, env_vars = EXCLUDED.env_vars, depends_on = EXCLUDED.depends_on")
         Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('net_server', 'Network server', '/usr/bin/net_server', true, 'always', '', 'root', 15, true, 'KANSO_NET_SERVER_CONFIGURE=1') ON CONFLICT (name) DO NOTHING")
+        // Web search for the Assistant, the browser and any program, on
+        // 127.0.0.1:8888. It reads pages from the internet, so it has its
+        // own account. The program is the store package searxng.
+        Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('searxng', 'Web search', '/usr/lib/kanso/kanso-searxng', true, 'always', '', 'searxng', 60, true, '') ON CONFLICT (name) DO NOTHING")
         // PipeWire owns the playback device. The policy reads jack sense and
         // ELD, writes the output list, and restarts PipeWire when the sink
         // path changes. pipewire-alsa is the ALSA default. The old

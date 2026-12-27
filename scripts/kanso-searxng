@@ -1,0 +1,14 @@
+#!/bin/sh
+# kanso-svc starts this as the account searxng. It runs the web search
+# service from the store package searxng, on 127.0.0.1:8888 only. Without
+# the package it waits, so installing it later needs no restart.
+# A restart is the service's restart policy, not this script.
+SEARXNG_STATE=/var/lib/searxng
+export SEARXNG_STATE
+while :; do
+	# In the image it is an ordinary file. A store install puts it in /pkg/bin.
+	for prog in /pkg/bin/searxng /usr/bin/searxng; do
+		[ -x "$prog" ] && exec "$prog"
+	done
+	sleep 10
+done

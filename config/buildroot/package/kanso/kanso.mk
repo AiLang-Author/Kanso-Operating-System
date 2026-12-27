@@ -141,6 +141,12 @@ define KANSO_BUILD_INIT
 endef
 KANSO_POST_BUILD_HOOKS += KANSO_BUILD_INIT
 
+# The web search service (kanso-searxng) reads pages from the internet. It
+# runs as an account of its own, which owns only its cache folder.
+define KANSO_USERS
+	searxng -1 searxng -1 * /var/lib/searxng /bin/false - Web search
+endef
+
 # Same guest layout as scripts/kanso-dev.sh. Buildroot builds in $(@D).
 define KANSO_INSTALL_TARGET_CMDS
 	HOSTCC='$(HOSTCC)' $(@D)/scripts/kanso-stage.sh $(@D) $(TARGET_DIR)$(if $(BR2_PACKAGE_KANSO_TESTS), --tests)
