@@ -1,0 +1,9 @@
+config BR2_PACKAGE_BRLASER
+	bool "brlaser"
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_PACKAGE_CUPS
+	help
+	  CUPS driver for Brother laser printers that take neither AirPrint
+	  nor PostScript.
+
+	  https://github.com/Owl-Maintain/brlaser

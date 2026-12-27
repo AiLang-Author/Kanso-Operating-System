@@ -103,6 +103,8 @@ put "$(dirname "$0")/kanso-searxng" /usr/lib/kanso/kanso-searxng
 # base system without CUPS has no use for the files.
 if [ -f "$BUILD/lib/kanso/kanso-printers" ]; then
 	put "$BUILD/lib/kanso/kanso-printers" /usr/lib/kanso/kanso-printers
+	install -D -m 0644 "$(dirname "$0")/../src/kanso/servers/printers/ipp-usb.conf" \
+		"$DEST/etc/ipp-usb/ipp-usb.conf"
 	for t in cupsd.conf cups-files.conf; do
 		install -D -m 0644 "$(dirname "$0")/../src/kanso/servers/printers/$t" \
 			"$DEST/etc/cups/$t"

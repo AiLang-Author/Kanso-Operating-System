@@ -82,16 +82,19 @@ JobActive(const char* status)
 class PrinterItem : public BListItem {
 public:
 	PrinterItem(const char* name, const char* status, const char* detail,
-		bool removable, bool active, int32 jobs)
+		bool removable, bool active, int32 jobs, bool usable = true)
 		:
 		fName(name),
 		fStatus(status),
 		fDetail(detail),
 		fRemovable(removable),
 		fActive(active),
-		fJobs(jobs)
+		fJobs(jobs),
+		fUsable(usable)
 	{
-		if (jobs <= 0)
+		if (!usable)
+			fPending.SetTo("");
+		else if (jobs <= 0)
 			fPending.SetTo("Nothing to print");
 		else if (jobs == 1)
 			fPending.SetTo("1 job");
@@ -115,6 +118,12 @@ public:
 	bool Removable() const
 	{
 		return fRemovable;
+	}
+
+	// False for a printer that Kanso found but has no driver for.
+	bool Usable() const
+	{
+		return fUsable;
 	}
 
 	int32 Jobs() const
@@ -201,6 +210,7 @@ private:
 	bool		fRemovable;
 	bool		fActive;
 	int32		fJobs;
+	bool		fUsable;
 };
 
 
@@ -499,6 +509,8 @@ private:
 		PrinterState state = PrinterState::Read();
 		BString all;
 		all << (int32)state.ready;
+		for (const std::string& unusable : state.noDriver)
+			all << "\n" << unusable.c_str();
 		const char* name = NULL;
 		for (int32 i = 0; printers.FindString("name", i, &name) == B_OK; i++) {
 			bool active = false;
@@ -524,8 +536,10 @@ private:
 	static BString StatusText(const PrinterState& state,
 		const ReadyPrinter* printer)
 	{
-		if (!state.ready || printer == NULL)
+		if (!state.ready)
 			return "The printing service is starting" B_UTF8_ELLIPSIS;
+		if (printer == NULL)
+			return "Switched off or not connected";
 		if (!printer->reason.empty())
 			return printer->reason.c_str();
 		if (printer->state == "printing")
@@ -590,8 +604,9 @@ private:
 		bool selected = printer != NULL;
 		fRemove->SetEnabled(selected && printer->Removable()
 			&& !printer->Active() && printer->Jobs() == 0);
-		fMakeDefault->SetEnabled(selected && !printer->Active());
-		fPrintTestPage->SetEnabled(selected);
+		fMakeDefault->SetEnabled(selected && printer->Usable()
+			&& !printer->Active());
+		fPrintTestPage->SetEnabled(selected && printer->Usable());
 
 		JobItem* job = SelectedJob();
 		if (job != NULL) {
@@ -666,6 +681,10 @@ private:
 					detail = ready->model.c_str();
 					// CUPS adds this to every printer without a driver.
 					detail.RemoveLast(" - IPP Everywhere");
+					// Drivers name themselves after the model.
+					int32 driver = detail.FindFirst(", using ");
+					if (driver > 0)
+						detail.Truncate(driver);
 					if (!ready->place.empty())
 						detail << ", " << ready->place.c_str();
 				}
@@ -677,6 +696,14 @@ private:
 				strcmp(transport, "file") == 0, active, JobCount(name)));
 			if (savedPrinter[0] != '\0' && strcmp(savedPrinter, name) == 0)
 				select = i;
+		}
+		for (const std::string& unusable : state.noDriver) {
+			fPrinters->AddItem(new PrinterItem(unusable.c_str(),
+				"Kanso has no driver for this printer yet",
+				"It was found, but cannot print", false, false,
+				0, false));
+			if (strcmp(savedPrinter, unusable.c_str()) == 0)
+				select = fPrinters->CountItems() - 1;
 		}
 		if (select >= 0)
 			fPrinters->Select(select);

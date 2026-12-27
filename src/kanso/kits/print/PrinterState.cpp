@@ -41,7 +41,9 @@ PrinterState::Parse(const std::string& text)
 		else if (key == "printer") {
 			state.printers.push_back(ReadyPrinter());
 			state.printers.back().queue = value;
-		} else if (key == "job")
+		} else if (key == "nodriver")
+			state.noDriver.push_back(value);
+		else if (key == "job")
 			job = atoi(value.c_str());
 		else if (key == "jobstate" && job > 0)
 			state.jobs[job] = value;

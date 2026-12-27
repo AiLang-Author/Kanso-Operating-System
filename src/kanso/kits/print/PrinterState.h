@@ -25,6 +25,7 @@ struct ReadyPrinter {
 struct PrinterState {
 	bool						ready = false;	// the service is working
 	std::vector<ReadyPrinter>	printers;
+	std::vector<std::string>	noDriver;		// connected, but nothing drives them
 	std::map<int, std::string>	jobs;			// number to state
 
 	const ReadyPrinter*			Find(const std::string& queue) const;

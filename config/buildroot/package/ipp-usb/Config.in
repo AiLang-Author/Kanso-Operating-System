@@ -1,0 +1,11 @@
+config BR2_PACKAGE_IPP_USB
+	bool "ipp-usb"
+	depends on BR2_PACKAGE_HOST_GO_TARGET_ARCH_SUPPORTS
+	depends on BR2_PACKAGE_HOST_GO_TARGET_CGO_LINKING_SUPPORTS
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	select BR2_PACKAGE_LIBUSB
+	help
+	  Lets CUPS talk to USB printers that need no driver, as if they
+	  were on the network. kanso-printers runs it.
+
+	  https://github.com/OpenPrinting/ipp-usb

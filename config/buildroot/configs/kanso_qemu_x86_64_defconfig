@@ -359,3 +359,7 @@ BR2_PACKAGE_GHOSTSCRIPT=y
 BR2_PACKAGE_GHOSTSCRIPT_FONTS=y
 BR2_PACKAGE_OPENJPEG=y
 BR2_PACKAGE_JBIG2DEC=y
+# Printers on a USB cable: ipp-usb for those that speak IPP, brlaser for older
+# Brother lasers.
+BR2_PACKAGE_IPP_USB=y
+BR2_PACKAGE_BRLASER=y

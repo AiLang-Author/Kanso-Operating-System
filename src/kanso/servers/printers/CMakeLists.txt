@@ -7,6 +7,7 @@ if(KANSO_LINK_PROGRAMS AND KANSO_CUPS_LIBRARY AND KANSO_CUPS_INCLUDE_DIR)
 	add_executable(kanso-printers
 		PrinterService.cpp
 		PrinterNames.cpp
+		UsbPrinters.cpp
 		${KANSO_SOURCE_DIR}/kits/print/PrinterFinder.cpp
 	)
 	target_include_directories(kanso-printers PRIVATE
