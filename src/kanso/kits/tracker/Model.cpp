@@ -747,6 +747,14 @@ Model::FinishSettingUpType()
 				fMimeType = B_FILE_MIMETYPE;
 			break;
 	}
+
+	if (fMimeType == B_FILE_MIMETYPE) {
+		SniffMimeIfNeeded();
+		if (fMimeType != B_FILE_MIMETYPE
+			&& ShouldGenerateThumbnail(fMimeType.String())) {
+			fIconFrom = kNode;
+		}
+	}
 }
 
 
@@ -1295,14 +1303,20 @@ Model::SniffMimeIfNeeded()
 	if (fMimeType != B_FILE_MIMETYPE)
 		return;
 
-	BVolume volume(fStatBuf.st_dev);
-	if (volume.InitCheck() == B_OK && !volume.KnowsMime()) {
-		BMimeType mimeType;
-		if (BMimeType::GuessMimeType(&fEntryRef, &mimeType) == B_OK)
-			fMimeType = mimeType.Type();
-	}
+	BMimeType mimeType;
+	if (BMimeType::GuessMimeType(&fEntryRef, &mimeType) != B_OK)
+		return;
 
-	return;
+	fMimeType = mimeType.Type();
+
+	BVolume volume(fStatBuf.st_dev);
+	if (volume.InitCheck() == B_OK && volume.KnowsMime()) {
+		ModelNodeLazyOpener opener(this);
+		if (opener.OpenNode() == B_OK) {
+			BNodeInfo info(fNode);
+			info.SetType(mimeType.Type());
+		}
+	}
 }
 
 
