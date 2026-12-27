@@ -7,7 +7,7 @@ their known problems from here.
   what a person sees, then what is known about the cause. Write "not checked"
   for a guess.
 - **Fixing:** move the row to "Done" with the commit. Do not delete it.
-- **IDs** are never used again. The next free one is F-028.
+- **IDs** are never used again. The next free one is F-030.
 
 ## R5
 
@@ -50,3 +50,5 @@ their known problems from here.
 | F-025 | MediaWerks | Save, Save As, Rename, Snapshot, New and Open failed without a word. | A message says what did not happen and why. App Store repo, 5e346e8. |
 | F-026 | MediaWerks | Save As with an empty session dropped unsaved changes. | It asks to save first. App Store repo, 5e346e8. |
 | F-027 | MediaWerks | A snapshot replaced one of the same name without asking. | It asks. App Store repo, 5e346e8. |
+| F-028 | MediaWerks | Stopping a recording threw away every undo step, and the take could not be undone. | A take is one undo step. App Store repo, 7cd9027. |
+| F-029 | MediaWerks | Delete did nothing on an automation point, and Backspace could remove an old point in place of the clip. | Both act on what was clicked last. App Store repo, 7cd9027. |
