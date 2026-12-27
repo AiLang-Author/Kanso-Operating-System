@@ -1041,7 +1041,10 @@ Function.VFS_Schema_EnableRLS {
         VFS_Schema_Exec(conn, "CREATE POLICY files_system ON files FOR ALL TO ailang_system_role USING (true)")
 
         VFS_Schema_Exec(conn, "DROP POLICY IF EXISTS fileattr_user ON file_attributes")
-        VFS_Schema_Exec(conn, "CREATE POLICY fileattr_user ON file_attributes FOR ALL TO app_user USING (file_id IN (SELECT id FROM files))")
+        // EXISTS with the row's file_id looks the file up by its primary key.
+        // "file_id IN (SELECT id FROM files)" ran as a scan of every visible
+        // file for each attribute row: 820 ms per listxattr at 500,000 files.
+        VFS_Schema_Exec(conn, "CREATE POLICY fileattr_user ON file_attributes FOR ALL TO app_user USING (EXISTS (SELECT 1 FROM files f WHERE f.id = file_attributes.file_id))")
         VFS_Schema_Exec(conn, "DROP POLICY IF EXISTS fileattr_system ON file_attributes")
         VFS_Schema_Exec(conn, "CREATE POLICY fileattr_system ON file_attributes FOR ALL TO ailang_system_role USING (true)")
 
