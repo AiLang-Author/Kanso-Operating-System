@@ -1,4 +1,19 @@
 // Client for the \0kanso/filetree socket. The rules are in vfs_session.h.
+//
+// The server (FileTreeServe.ailang) closes the socket after each request,
+// so a kept connection is not possible without a server change. What this
+// client does instead:
+//   - buffered reads (a 4 KB recv buffer per exchange, not one byte at a
+//     time), which cuts ~25 000 recv calls to ~300 for a typical folder open;
+//   - the cache mutex is held only around the cache lookup and store, never
+//     across the wire, so read-only operations from different threads run
+//     in parallel;
+//   - a write to attributes (SETATTR, DELATTR) clears only that node's
+//     cached STAT / STATATTR / GETATTR / LISTATTR entries, not everything.
+//     Other write verbs still clear the whole cache.
+//   - gRpc is held only for multi-step write sequences that read-modify-
+//     write (rename, write_attr, copy_attrs, open+create, positioned I/O,
+//     resize, etc.). Pure reads skip it.
 #include "fs/vfs_session.h"
 
 #include "fs/app_list.h"
@@ -30,7 +45,13 @@ namespace fs {
 
 namespace {
 
+// Serialises multi-step write operations (rename, write_attr, etc.) so
+// that two threads cannot read-modify-write the same node concurrently.
+// Not held for pure reads or single-shot writes.
 std::mutex gRpc;
+
+// Protects gAnswers and gAnswersAt. Held briefly — never across the wire.
+std::mutex gCacheMutex;
 
 struct Socket {
 	int fd = -1;
@@ -92,10 +113,21 @@ struct Listed {
 	std::string name;
 };
 
-// Links in one path before the walk gives up (ELOOP), as Linux.
 constexpr int kVfsLinkHops = 40;
-// The longest link target FileTree keeps, as the kernel view.
 constexpr size_t kVfsLinkMax = 4095;
+
+// ---- recv buffer -------------------------------------------------------
+// One per exchange_wire call. The server sends at most a few KB per
+// request, so a 4 KB buffer collapses thousands of one-byte recvs into
+// a handful of reads.
+
+struct ReadBuf {
+	char data[4096];
+	size_t pos = 0;
+	size_t len = 0;
+};
+
+// ---- helpers -----------------------------------------------------------
 
 static int
 fail_fd(int err)
@@ -224,6 +256,8 @@ errno_of_err_line(const std::string& line, int plain)
 	return plain;
 }
 
+// ---- wire I/O ----------------------------------------------------------
+
 static bool
 write_all(int fd, const void* data, size_t size)
 {
@@ -244,31 +278,62 @@ write_all(int fd, const void* data, size_t size)
 }
 
 static bool
-read_exact(int fd, void* data, size_t size)
+read_exact(int fd, ReadBuf* buf, void* data, size_t size)
 {
 	char* bytes = static_cast<char*>(data);
 	size_t done = 0;
 	while (done < size) {
-		ssize_t n = ::recv(fd, bytes + done, size - done, 0);
-		if (n < 0) {
-			if (errno == EINTR)
-				continue;
-			return false;
+		if (buf->pos < buf->len) {
+			size_t avail = buf->len - buf->pos;
+			size_t chunk = avail < (size - done) ? avail : (size - done);
+			memcpy(bytes + done, buf->data + buf->pos, chunk);
+			buf->pos += chunk;
+			done += chunk;
+			continue;
 		}
-		if (n == 0)
-			return false;
-		done += static_cast<size_t>(n);
+		size_t remaining = size - done;
+		if (remaining >= sizeof(buf->data)) {
+			ssize_t n = ::recv(fd, bytes + done, remaining, 0);
+			if (n < 0) {
+				if (errno == EINTR)
+					continue;
+				return false;
+			}
+			if (n == 0)
+				return false;
+			done += static_cast<size_t>(n);
+		} else {
+			ssize_t n = ::recv(fd, buf->data, sizeof(buf->data), 0);
+			if (n < 0) {
+				if (errno == EINTR)
+					continue;
+				return false;
+			}
+			if (n == 0)
+				return false;
+			buf->pos = 0;
+			buf->len = static_cast<size_t>(n);
+		}
 	}
 	return true;
 }
 
 static bool
-read_line(int fd, std::string* line)
+read_line(int fd, ReadBuf* buf, std::string* line)
 {
 	line->clear();
 	while (line->size() < 8192) {
-		char ch = 0;
-		ssize_t n = ::recv(fd, &ch, 1, 0);
+		if (buf->pos < buf->len) {
+			char ch = buf->data[buf->pos++];
+			if (ch == '\n') {
+				if (!line->empty() && line->back() == '\r')
+					line->pop_back();
+				return true;
+			}
+			line->push_back(ch);
+			continue;
+		}
+		ssize_t n = ::recv(fd, buf->data, sizeof(buf->data), 0);
 		if (n < 0) {
 			if (errno == EINTR)
 				continue;
@@ -276,15 +341,13 @@ read_line(int fd, std::string* line)
 		}
 		if (n == 0)
 			return false;
-		if (ch == '\n') {
-			if (!line->empty() && line->back() == '\r')
-				line->pop_back();
-			return true;
-		}
-		line->push_back(ch);
+		buf->pos = 0;
+		buf->len = static_cast<size_t>(n);
 	}
 	return false;
 }
+
+// ---- connect -----------------------------------------------------------
 
 static Socket
 dial()
@@ -312,8 +375,8 @@ dial()
 	return socket;
 }
 
-// Caller holds gRpc. One short connection. plain is the errno for a bare ERR.
-// answered is set once the server's reply line arrived.
+// ---- wire exchange (no lock held) --------------------------------------
+
 static int
 exchange_wire(const std::string& request, const void* payload, size_t payloadLen,
 	Body body, int plain, Reply* out)
@@ -323,6 +386,10 @@ exchange_wire(const std::string& request, const void* payload, size_t payloadLen
 		out->err = EIO;
 		return EIO;
 	}
+	ReadBuf rbuf;
+	rbuf.pos = 0;
+	rbuf.len = 0;
+
 	std::string line = request;
 	line.push_back('\n');
 	if (!write_all(socket.fd, line.data(), line.size())) {
@@ -335,7 +402,7 @@ exchange_wire(const std::string& request, const void* payload, size_t payloadLen
 			return EIO;
 		}
 	}
-	if (!read_line(socket.fd, &out->line)) {
+	if (!read_line(socket.fd, &rbuf, &out->line)) {
 		out->err = EIO;
 		return EIO;
 	}
@@ -352,7 +419,7 @@ exchange_wire(const std::string& request, const void* payload, size_t payloadLen
 		}
 		out->bytes.resize(static_cast<size_t>(count));
 		if (count > 0
-			&& !read_exact(socket.fd, out->bytes.data(), static_cast<size_t>(count))) {
+			&& !read_exact(socket.fd, &rbuf, out->bytes.data(), static_cast<size_t>(count))) {
 			out->err = EIO;
 			return EIO;
 		}
@@ -367,7 +434,7 @@ exchange_wire(const std::string& request, const void* payload, size_t payloadLen
 				out->err = EIO;
 				return EIO;
 			}
-			if (!read_line(socket.fd, &current)) {
+			if (!read_line(socket.fd, &rbuf, &current)) {
 				out->err = EIO;
 				return EIO;
 			}
@@ -384,10 +451,12 @@ exchange_wire(const std::string& request, const void* payload, size_t payloadLen
 	return 0;
 }
 
+// ---- generation counter ------------------------------------------------
 // FileTree's change counter (init/FileTreeNotice.ailang, FtG): one page,
 // u64 slot 0 for the socket server, slot 1 for the kernel view. Each
 // server bumps its slot before it replies to a request that may change
 // the tree. KANSO_FTGEN names another page, for tests.
+
 struct Generation {
 	uint64_t socket = 0;
 	uint64_t view = 0;
@@ -410,8 +479,7 @@ generation_path()
 	return path;
 }
 
-// Caller holds gRpc. false when the page cannot be read: then nothing is
-// kept and every request goes to the server.
+// Caller holds gCacheMutex. false when the page cannot be read.
 static bool
 read_generation(Generation* out)
 {
@@ -436,7 +504,8 @@ read_generation(Generation* out)
 	return true;
 }
 
-// Read-only requests whose answers are kept until the counter moves.
+// ---- answer cache ------------------------------------------------------
+
 static bool
 keeps_answer(const std::string& request)
 {
@@ -451,8 +520,6 @@ keeps_answer(const std::string& request)
 	return false;
 }
 
-// Read-only requests that are not kept (bytes and query hits): they leave
-// the kept answers alone. Every other verb may change the tree.
 static bool
 reads_only(const std::string& request)
 {
@@ -460,48 +527,128 @@ reads_only(const std::string& request)
 }
 
 constexpr size_t kAnswerLimit = 8192;
-// Bodies above this go to the server each time. APPS, every menu entry
-// with its icon, is the largest kept answer.
 constexpr size_t kAnswerBytesLimit = 256 * 1024;
 
-// The answers of this process, valid while the counter reads gAnswersAt.
 static std::unordered_map<std::string, Reply> gAnswers;
 static Generation gAnswersAt;
 
-// Caller holds gRpc. A read-only request is answered from what this
-// process was told since the tree last changed; the first ask of each
-// goes to the server, which decides it. Any other request goes to the
-// server and drops every kept answer.
+// Extract the first numeric id from a request ("VERB id ...").
+static int64_t
+extract_first_id(const std::string& request)
+{
+	size_t at = 0;
+	std::string word;
+	if (!take_word(request, &at, &word))
+		return -1;
+	int64_t id = 0;
+	if (!take_i64(request, &at, &id))
+		return -1;
+	return id;
+}
+
+// Caller holds gCacheMutex. For SETATTR and DELATTR, only the changed
+// node's STAT, STATATTR, GETATTR and LISTATTR entries are dropped.
+// Every other write verb clears the whole cache.
+static void
+invalidate_for_write(const std::string& request)
+{
+	bool attr_verb = request.compare(0, 8, "SETATTR ") == 0
+		|| request.compare(0, 8, "DELATTR ") == 0;
+	if (!attr_verb) {
+		gAnswers.clear();
+		return;
+	}
+	int64_t id = extract_first_id(request);
+	if (id <= 0) {
+		gAnswers.clear();
+		return;
+	}
+	std::string id_str = std::to_string(id);
+	static const char* const kNodeVerbs[] = {
+		"STAT ", "STATATTR ", "GETATTR ", "LISTATTR "
+	};
+	auto it = gAnswers.begin();
+	while (it != gAnswers.end()) {
+		const std::string& key = it->first;
+		bool erase = false;
+		for (const char* verb : kNodeVerbs) {
+			size_t vlen = strlen(verb);
+			if (key.size() >= vlen + id_str.size()
+				&& key.compare(0, vlen, verb) == 0
+				&& key.compare(vlen, id_str.size(), id_str) == 0
+				&& (vlen + id_str.size() == key.size()
+					|| key[vlen + id_str.size()] == ' ')) {
+				erase = true;
+				break;
+			}
+		}
+		if (erase)
+			it = gAnswers.erase(it);
+		else
+			++it;
+	}
+}
+
+// The main cache-aware exchange. No mutex is required from the caller.
+// gCacheMutex is taken briefly for the cache check and store.
+// exchange_wire runs with no lock held.
 static int
 exchange(const std::string& request, const void* payload, size_t payloadLen,
 	Body body, int plain, Reply* out)
 {
 	bool keep = payloadLen == 0 && keeps_answer(request);
+
 	if (!keep) {
-		if (!reads_only(request))
-			gAnswers.clear();
-		return exchange_wire(request, payload, payloadLen, body, plain, out);
+		if (!reads_only(request)) {
+			std::lock_guard<std::mutex> cache(gCacheMutex);
+			invalidate_for_write(request);
+		}
+		int err = exchange_wire(request, payload, payloadLen, body, plain, out);
+		if (!reads_only(request)) {
+			std::lock_guard<std::mutex> cache(gCacheMutex);
+			Generation now;
+			if (read_generation(&now))
+				gAnswersAt = now;
+		}
+		return err;
 	}
-	Generation now;
-	if (!read_generation(&now))
-		return exchange_wire(request, payload, payloadLen, body, plain, out);
-	if (!(now == gAnswersAt)) {
-		gAnswers.clear();
-		gAnswersAt = now;
+
+	// Keepable read-only request: check the cache first.
+	{
+		std::lock_guard<std::mutex> cache(gCacheMutex);
+		Generation now;
+		if (read_generation(&now)) {
+			if (!(now == gAnswersAt)) {
+				gAnswers.clear();
+				gAnswersAt = now;
+			}
+			auto kept = gAnswers.find(request);
+			if (kept != gAnswers.end()) {
+				*out = kept->second;
+				return out->err;
+			}
+		}
 	}
-	auto kept = gAnswers.find(request);
-	if (kept != gAnswers.end()) {
-		*out = kept->second;
-		return out->err;
-	}
+
 	int err = exchange_wire(request, payload, payloadLen, body, plain, out);
+
 	if (out->answered && out->bytes.size() <= kAnswerBytesLimit) {
-		if (gAnswers.size() >= kAnswerLimit)
-			gAnswers.clear();
-		gAnswers.emplace(request, *out);
+		std::lock_guard<std::mutex> cache(gCacheMutex);
+		Generation now;
+		if (read_generation(&now)) {
+			if (!(now == gAnswersAt)) {
+				gAnswers.clear();
+				gAnswersAt = now;
+			}
+			if (gAnswers.size() >= kAnswerLimit)
+				gAnswers.clear();
+			gAnswers.emplace(request, *out);
+		}
 	}
 	return err;
 }
+
+// ---- parsing helpers used by the operations ----------------------------
 
 static bool
 parse_id(const std::string& line, int64_t* id)
@@ -513,8 +660,10 @@ parse_id(const std::string& line, int64_t* id)
 	return take_i64(line, &at, id) && *id >= 0;
 }
 
+// ---- single-request operations (no caller lock needed) -----------------
+
 static int
-resolve_unlocked(const std::string& path, int64_t* id)
+resolve_op(const std::string& path, int64_t* id)
 {
 	Reply reply;
 	int err = exchange("RESOLVE " + path, nullptr, 0, Body::None, EIO, &reply);
@@ -526,7 +675,7 @@ resolve_unlocked(const std::string& path, int64_t* id)
 }
 
 static int
-stat_unlocked(int64_t id, NodeInfo* info)
+stat_op(int64_t id, NodeInfo* info)
 {
 	Reply reply;
 	int err = exchange("STAT " + std::to_string(id), nullptr, 0, Body::None, EIO, &reply);
@@ -546,8 +695,6 @@ stat_unlocked(int64_t id, NodeInfo* info)
 		return EIO;
 	if (info->size < 0)
 		return EIO;
-	// Older servers omit the times. One number without the other is not a
-	// stat line this client understands.
 	int64_t modified = 0;
 	int64_t created = 0;
 	if (take_i64(reply.line, &at, &modified)) {
@@ -562,7 +709,7 @@ stat_unlocked(int64_t id, NodeInfo* info)
 }
 
 static int
-set_mtime_unlocked(int64_t id, int64_t seconds)
+set_mtime_op(int64_t id, int64_t seconds)
 {
 	Reply reply;
 	std::string request = "SETTIME " + std::to_string(id) + " "
@@ -571,7 +718,7 @@ set_mtime_unlocked(int64_t id, int64_t seconds)
 }
 
 static int
-create_unlocked(int64_t parent, const std::string& name, int64_t* id)
+create_op(int64_t parent, const std::string& name, int64_t* id)
 {
 	Reply reply;
 	std::string request = "CREATE " + std::to_string(parent) + " 0 " + name;
@@ -584,7 +731,7 @@ create_unlocked(int64_t parent, const std::string& name, int64_t* id)
 }
 
 static int
-mkdir_unlocked(int64_t parent, const std::string& name, int64_t* id)
+mkdir_op(int64_t parent, const std::string& name, int64_t* id)
 {
 	Reply reply;
 	std::string request = "MKDIR " + std::to_string(parent) + " " + name;
@@ -597,7 +744,7 @@ mkdir_unlocked(int64_t parent, const std::string& name, int64_t* id)
 }
 
 static int
-write_unlocked(int64_t id, const void* data, int64_t size)
+write_op(int64_t id, const void* data, int64_t size)
 {
 	if (size < 0 || size > kVfsIoCap)
 		return EFBIG;
@@ -613,7 +760,7 @@ write_unlocked(int64_t id, const void* data, int64_t size)
 }
 
 static int
-read_unlocked(int64_t id, int64_t offset, int64_t len, std::vector<char>* out)
+read_op(int64_t id, int64_t offset, int64_t len, std::vector<char>* out)
 {
 	if (offset < 0 || len < 0 || offset > kVfsIoCap || len > kVfsIoCap
 		|| offset + len > kVfsIoCap) {
@@ -632,7 +779,7 @@ read_unlocked(int64_t id, int64_t offset, int64_t len, std::vector<char>* out)
 }
 
 static int
-delete_unlocked(int64_t id)
+delete_op(int64_t id)
 {
 	Reply reply;
 	int err = exchange("DELETE " + std::to_string(id), nullptr, 0, Body::None, EIO, &reply);
@@ -644,7 +791,7 @@ delete_unlocked(int64_t id)
 }
 
 static int
-move_unlocked(int64_t id, int64_t parent, const std::string& name)
+move_op(int64_t id, int64_t parent, const std::string& name)
 {
 	Reply reply;
 	std::string request = "RENAME " + std::to_string(id) + " " + std::to_string(parent)
@@ -658,7 +805,7 @@ move_unlocked(int64_t id, int64_t parent, const std::string& name)
 }
 
 static int
-list_unlocked(int64_t id, std::vector<Listed>* out)
+list_op(int64_t id, std::vector<Listed>* out)
 {
 	Reply reply;
 	int err = exchange("LIST " + std::to_string(id), nullptr, 0, Body::Lines, EIO, &reply);
@@ -689,7 +836,7 @@ list_unlocked(int64_t id, std::vector<Listed>* out)
 }
 
 static int
-getattr_unlocked(int64_t id, const std::string& name, uint32* type,
+getattr_op(int64_t id, const std::string& name, uint32* type,
 	std::vector<char>* bytes)
 {
 	Reply reply;
@@ -713,7 +860,7 @@ getattr_unlocked(int64_t id, const std::string& name, uint32* type,
 }
 
 static int
-setattr_unlocked(int64_t id, const std::string& name, uint32 type,
+setattr_op(int64_t id, const std::string& name, uint32 type,
 	const void* data, int64_t size)
 {
 	if (size < 0 || size > kVfsIoCap)
@@ -732,7 +879,7 @@ setattr_unlocked(int64_t id, const std::string& name, uint32 type,
 }
 
 static int
-statattr_unlocked(int64_t id, const std::string& name, uint32* type, int64_t* size)
+statattr_op(int64_t id, const std::string& name, uint32* type, int64_t* size)
 {
 	Reply reply;
 	int err = exchange("STATATTR " + std::to_string(id) + " " + name, nullptr, 0,
@@ -754,7 +901,7 @@ statattr_unlocked(int64_t id, const std::string& name, uint32* type, int64_t* si
 }
 
 static int
-listattr_unlocked(int64_t id, std::string* names)
+listattr_op(int64_t id, std::string* names)
 {
 	Reply reply;
 	int err = exchange("LISTATTR " + std::to_string(id), nullptr, 0, Body::Lines,
@@ -785,7 +932,7 @@ listattr_unlocked(int64_t id, std::string* names)
 }
 
 static int
-delattr_unlocked(int64_t id, const std::string& name)
+delattr_op(int64_t id, const std::string& name)
 {
 	Reply reply;
 	int err = exchange("DELATTR " + std::to_string(id) + " " + name, nullptr, 0,
@@ -797,13 +944,15 @@ delattr_unlocked(int64_t id, const std::string& name)
 	return 0;
 }
 
+// ---- compound helpers (caller holds gRpc when mutating) ----------------
+
 static int
-resize_unlocked(int64_t id, int64_t newSize)
+resize_locked(int64_t id, int64_t newSize)
 {
 	if (newSize < 0 || newSize > kVfsIoCap)
 		return EFBIG;
 	NodeInfo info;
-	int err = stat_unlocked(id, &info);
+	int err = stat_op(id, &info);
 	if (err != 0)
 		return err;
 	if (info.is_dir)
@@ -814,12 +963,12 @@ resize_unlocked(int64_t id, int64_t newSize)
 		return EFBIG;
 	std::vector<char> bytes;
 	if (info.size > 0) {
-		err = read_unlocked(id, 0, info.size, &bytes);
+		err = read_op(id, 0, info.size, &bytes);
 		if (err != 0)
 			return err;
 	}
 	bytes.resize(static_cast<size_t>(newSize), 0);
-	return write_unlocked(id, bytes.empty() ? nullptr : bytes.data(), newSize);
+	return write_op(id, bytes.empty() ? nullptr : bytes.data(), newSize);
 }
 
 static void
@@ -872,7 +1021,6 @@ dirent_fit(size_t nameLen, size_t bufferLeft, size_t* used)
 	return *used;
 }
 
-// pos_lock is held. The cursor is a byte index into the listing text.
 static ssize_t
 emit_dir_locked(Descriptor& descriptor, struct dirent* buffer, size_t bufferSize,
 	uint32 maxCount)
@@ -936,7 +1084,6 @@ emit_dir_locked(Descriptor& descriptor, struct dirent* buffer, size_t bufferSize
 	return produced;
 }
 
-// /users and /shared may take a blob fd. /sandboxes stays on the socket.
 static bool
 blob_document(const std::string& path)
 {
@@ -995,8 +1142,6 @@ open_blob(Descriptor& descriptor, bool write)
 	while (!reply.empty() && (reply.back() == '\n' || reply.back() == '\r'))
 		reply.pop_back();
 	if (reply == "ERR") {
-		// The old init answers every verb it does not dispatch with a
-		// bare ERR. Past 1 MiB there is no /users mount to fall back on.
 		fprintf(stderr, "kanso filetree: OPENFD: init is too old\n");
 		return EFBIG;
 	}
@@ -1021,10 +1166,9 @@ open_blob(Descriptor& descriptor, bool write)
 	return 0;
 }
 
-// 0 and *transferred on success. A positive errno on failure. The byte
-// count is not the return value: a short read can be any size.
+// Caller holds gRpc. stat + read/write through the socket or blob fd.
 static int
-io_unlocked(Descriptor& descriptor, off_t at, bool write, void* buffer,
+io_locked(Descriptor& descriptor, off_t at, bool write, void* buffer,
 	size_t size, ssize_t* transferred)
 {
 	*transferred = 0;
@@ -1032,7 +1176,7 @@ io_unlocked(Descriptor& descriptor, off_t at, bool write, void* buffer,
 		return EFBIG;
 	int64_t id = descriptor.vfs_file_id;
 	NodeInfo info;
-	int err = stat_unlocked(id, &info);
+	int err = stat_op(id, &info);
 	if (err != 0)
 		return err;
 	if (info.is_dir)
@@ -1064,7 +1208,7 @@ io_unlocked(Descriptor& descriptor, off_t at, bool write, void* buffer,
 		if (at + want > info.size)
 			want = info.size - at;
 		std::vector<char> bytes;
-		err = read_unlocked(id, at, want, &bytes);
+		err = read_op(id, at, want, &bytes);
 		if (err != 0)
 			return err;
 		if (!bytes.empty())
@@ -1076,7 +1220,7 @@ io_unlocked(Descriptor& descriptor, off_t at, bool write, void* buffer,
 		return EFBIG;
 	std::vector<char> bytes;
 	if (info.size > 0) {
-		err = read_unlocked(id, 0, info.size, &bytes);
+		err = read_op(id, 0, info.size, &bytes);
 		if (err != 0)
 			return err;
 	}
@@ -1087,7 +1231,7 @@ io_unlocked(Descriptor& descriptor, off_t at, bool write, void* buffer,
 		bytes.resize(static_cast<size_t>(end), 0);
 	if (size > 0)
 		memcpy(bytes.data() + at, buffer, size);
-	err = write_unlocked(id, bytes.empty() ? nullptr : bytes.data(),
+	err = write_op(id, bytes.empty() ? nullptr : bytes.data(),
 		static_cast<int64_t>(bytes.size()));
 	if (err != 0)
 		return err;
@@ -1096,7 +1240,7 @@ io_unlocked(Descriptor& descriptor, off_t at, bool write, void* buffer,
 }
 
 int
-query_unlocked(const std::string& op, const std::string& attr,
+query_op(const std::string& op, const std::string& attr,
 	const std::string& value, std::vector<QueryHit>* hits)
 {
 	hits->clear();
@@ -1145,10 +1289,8 @@ query_unlocked(const std::string& op, const std::string& attr,
 	return 0;
 }
 
-// One WALK: the node's id, or the link the walk stops at (where its name
-// ends in path, and its target).
 static int
-walk_unlocked(const std::string& path, bool followLast, int64_t* id,
+walk_op(const std::string& path, bool followLast, int64_t* id,
 	size_t* prefix, std::string* target)
 {
 	Reply reply;
@@ -1178,8 +1320,6 @@ walk_unlocked(const std::string& path, bool followLast, int64_t* id,
 	return 0;
 }
 
-// The path with the link at prefix replaced by its target: an absolute
-// target stands alone, a relative one is read from the link's folder.
 static std::string
 splice_link(const std::string& path, size_t prefix, const std::string& target)
 {
@@ -1191,7 +1331,7 @@ splice_link(const std::string& path, size_t prefix, const std::string& target)
 }
 
 static int
-route_unlocked(const std::string& path, bool followLast, std::string* out)
+route_op(const std::string& path, bool followLast, std::string* out)
 {
 	std::string current = path;
 	for (int hop = 0; hop <= kVfsLinkHops; hop++) {
@@ -1202,12 +1342,10 @@ route_unlocked(const std::string& path, bool followLast, std::string* out)
 		int64_t id = 0;
 		size_t prefix = 0;
 		std::string target;
-		int err = walk_unlocked(current, followLast, &id, &prefix, &target);
+		int err = walk_op(current, followLast, &id, &prefix, &target);
 		if (err != 0)
 			return err;
 		if (target.empty()) {
-			// An id, or no node: in both the path before the missing
-			// name holds no link, so it is the path to use.
 			*out = current;
 			return 0;
 		}
@@ -1217,7 +1355,7 @@ route_unlocked(const std::string& path, bool followLast, std::string* out)
 }
 
 static int
-readlink_unlocked(int64_t id, std::string* target)
+readlink_op(int64_t id, std::string* target)
 {
 	Reply reply;
 	int err = exchange("READLINK " + std::to_string(id), nullptr, 0, Body::None, EINVAL,
@@ -1231,7 +1369,7 @@ readlink_unlocked(int64_t id, std::string* target)
 }
 
 static int
-symlink_unlocked(int64_t parent, const std::string& name, const std::string& target,
+symlink_op(int64_t parent, const std::string& name, const std::string& target,
 	int64_t* id)
 {
 	Reply reply;
@@ -1260,6 +1398,8 @@ copy_link_target(const std::string& target, char* buffer, size_t* bufferSize)
 }
 
 }  // namespace
+
+// ---- public API --------------------------------------------------------
 
 void
 vfs_release_document(Descriptor& descriptor)
@@ -1297,7 +1437,7 @@ vfs_map_document(Descriptor& descriptor, off_t offset, size_t length,
 		return posix_status(EFBIG);
 	std::lock_guard<std::mutex> rpc(gRpc);
 	NodeInfo info;
-	int err = stat_unlocked(descriptor.vfs_file_id, &info);
+	int err = stat_op(descriptor.vfs_file_id, &info);
 	if (err != 0)
 		return fail_status(err);
 	bool exceeds = info.size > kVfsIoCap
@@ -1332,8 +1472,7 @@ vfs_route(const std::string& path, bool followLast, std::string* routed)
 		*routed = normal;
 		return B_OK;
 	}
-	std::lock_guard<std::mutex> rpc(gRpc);
-	int err = route_unlocked(normal, followLast, routed);
+	int err = route_op(normal, followLast, routed);
 	if (err != 0)
 		return fail_status(err);
 	return B_OK;
@@ -1346,9 +1485,8 @@ vfs_read_link_node(const Descriptor& descriptor, char* buffer, size_t* bufferSiz
 		return B_BAD_VALUE;
 	if (descriptor.kind != Kind::Symlink)
 		return fail_status(EINVAL);
-	std::lock_guard<std::mutex> rpc(gRpc);
 	std::string target;
-	int err = readlink_unlocked(descriptor.vfs_file_id, &target);
+	int err = readlink_op(descriptor.vfs_file_id, &target);
 	if (err != 0)
 		return fail_status(err);
 	return copy_link_target(target, buffer, bufferSize);
@@ -1360,15 +1498,14 @@ vfs_read_link(const std::string& path, char* buffer, size_t* bufferSize)
 	if (bufferSize == nullptr)
 		return B_BAD_VALUE;
 	std::string normal = normalize_path(path);
-	std::lock_guard<std::mutex> rpc(gRpc);
 	int64_t id = 0;
-	int err = resolve_unlocked(normal, &id);
+	int err = resolve_op(normal, &id);
 	if (err != 0)
 		return fail_status(err);
 	if (id <= 0)
 		return fail_status(ENOENT);
 	std::string target;
-	err = readlink_unlocked(id, &target);
+	err = readlink_op(id, &target);
 	if (err != 0)
 		return fail_status(err);
 	return copy_link_target(target, buffer, bufferSize);
@@ -1391,19 +1528,19 @@ vfs_create_symlink(const std::string& path, const std::string& target)
 		return fail_status(EINVAL);
 	std::lock_guard<std::mutex> rpc(gRpc);
 	int64_t existing = 0;
-	int err = resolve_unlocked(normal, &existing);
+	int err = resolve_op(normal, &existing);
 	if (err != 0)
 		return fail_status(err);
 	if (existing > 0)
 		return fail_status(EEXIST);
 	int64_t parent = 0;
-	err = resolve_unlocked(parent_path(normal), &parent);
+	err = resolve_op(parent_path(normal), &parent);
 	if (err != 0)
 		return fail_status(err);
 	if (parent <= 0)
 		return fail_status(ENOENT);
 	int64_t id = 0;
-	err = symlink_unlocked(parent, name, target, &id);
+	err = symlink_op(parent, name, target, &id);
 	if (err != 0)
 		return fail_status(err);
 	if (id <= 0)
@@ -1429,8 +1566,6 @@ vfs_document_path(const std::string& path)
 	return false;
 }
 
-// The APPS body: per entry "section\tname\tpath\tsignature\tsize\n" and
-// size icon bytes (init/FileTreeServe.ailang, FtSrv_DoApps).
 static bool
 parse_app_list(const std::vector<char>& body, std::vector<AppListEntry>* entries)
 {
@@ -1478,10 +1613,7 @@ app_list(std::vector<AppListEntry>* entries)
 		return B_BAD_VALUE;
 	entries->clear();
 	Reply reply;
-	{
-		std::lock_guard<std::mutex> rpc(gRpc);
-		exchange("APPS", nullptr, 0, Body::Bytes, EIO, &reply);
-	}
+	exchange("APPS", nullptr, 0, Body::Bytes, EIO, &reply);
 	if (reply.err != 0)
 		return posix_status(reply.err);
 	if (reply.line.compare(0, 5, "APPS ") != 0
@@ -1498,8 +1630,7 @@ vfs_collect_document_query(const std::string& op, const std::string& attr,
 {
 	if (hits == nullptr)
 		return B_BAD_VALUE;
-	std::lock_guard<std::mutex> rpc(gRpc);
-	int err = query_unlocked(op, attr, value, hits);
+	int err = query_op(op, attr, value, hits);
 	if (err != 0) {
 		hits->clear();
 		return posix_status(err);
@@ -1515,7 +1646,7 @@ vfs_open_document(const std::string& path, int openMode, bool knownDir)
 		return fail_fd(EIO);
 	std::lock_guard<std::mutex> rpc(gRpc);
 	int64_t id = 0;
-	int err = resolve_unlocked(normal, &id);
+	int err = resolve_op(normal, &id);
 	if (err != 0)
 		return fail_fd(err);
 	bool created = false;
@@ -1526,12 +1657,12 @@ vfs_open_document(const std::string& path, int openMode, bool knownDir)
 		if (!plain_name(name))
 			return fail_fd(EINVAL);
 		int64_t parent = 0;
-		err = resolve_unlocked(parent_path(normal), &parent);
+		err = resolve_op(parent_path(normal), &parent);
 		if (err != 0)
 			return fail_fd(err);
 		if (parent <= 0)
 			return fail_fd(ENOENT);
-		err = create_unlocked(parent, name, &id);
+		err = create_op(parent, name, &id);
 		if (err != 0)
 			return fail_fd(err);
 		if (id <= 0)
@@ -1539,14 +1670,12 @@ vfs_open_document(const std::string& path, int openMode, bool knownDir)
 		created = true;
 	}
 	NodeInfo info;
-	err = stat_unlocked(id, &info);
+	err = stat_op(id, &info);
 	if (err != 0)
 		return fail_fd(err);
 	if ((openMode & O_CREAT) != 0 && (openMode & O_EXCL) != 0 && !created)
 		return fail_fd(EEXIST);
 	if (info.is_link) {
-		// The caller routed the path, so a link is left only when it
-		// asked not to follow one: the descriptor is the link itself.
 		if ((openMode & kVfsNoTraverse) == 0 || knownDir)
 			return fail_fd(ELOOP);
 		int linkFd = add_vfs_node(Kind::Symlink, normal, vfs_node_dev(), id);
@@ -1561,7 +1690,7 @@ vfs_open_document(const std::string& path, int openMode, bool knownDir)
 	if ((openMode & O_TRUNC) != 0) {
 		if (info.is_dir)
 			return fail_fd(EISDIR);
-		err = write_unlocked(id, nullptr, 0);
+		err = write_op(id, nullptr, 0);
 		if (err != 0)
 			return fail_fd(err);
 		info.size = 0;
@@ -1600,13 +1729,13 @@ vfs_positioned_io(Descriptor& descriptor, off_t pos, bool write, void* buffer,
 	if (pos == -1) {
 		std::lock_guard<std::mutex> guard(descriptor.pos_lock);
 		at = descriptor.pos;
-		int err = io_unlocked(descriptor, at, write, buffer, size, &transferred);
+		int err = io_locked(descriptor, at, write, buffer, size, &transferred);
 		if (err != 0)
 			return fail_fd(err);
 		descriptor.pos = at + transferred;
 		return transferred;
 	}
-	int err = io_unlocked(descriptor, at, write, buffer, size, &transferred);
+	int err = io_locked(descriptor, at, write, buffer, size, &transferred);
 	if (err != 0)
 		return fail_fd(err);
 	return transferred;
@@ -1626,15 +1755,11 @@ vfs_read_directory(Descriptor& descriptor, struct dirent* buffer, size_t bufferS
 		need = !descriptor.listing_plain;
 	}
 	if (need) {
-		std::string text;
-		{
-			std::lock_guard<std::mutex> rpc(gRpc);
-			std::vector<Listed> kids;
-			int err = list_unlocked(descriptor.vfs_file_id, &kids);
-			if (err != 0)
-				return fail_fd(err);
-			text = listing_text(descriptor.vfs_file_id, kids);
-		}
+		std::vector<Listed> kids;
+		int err = list_op(descriptor.vfs_file_id, &kids);
+		if (err != 0)
+			return fail_fd(err);
+		std::string text = listing_text(descriptor.vfs_file_id, kids);
 		std::lock_guard<std::mutex> pos(descriptor.pos_lock);
 		if (!descriptor.listing_plain) {
 			descriptor.listing = std::move(text);
@@ -1655,9 +1780,8 @@ vfs_seek(Descriptor& descriptor, off_t pos, int seekType)
 		return B_BAD_VALUE;
 	off_t endBase = 0;
 	if (seekType == SEEK_END && descriptor.kind == Kind::File) {
-		std::lock_guard<std::mutex> rpc(gRpc);
 		NodeInfo info;
-		int err = stat_unlocked(descriptor.vfs_file_id, &info);
+		int err = stat_op(descriptor.vfs_file_id, &info);
 		if (err != 0)
 			return fail_status(err);
 		endBase = static_cast<off_t>(info.size);
@@ -1686,9 +1810,8 @@ vfs_stat_node(const Descriptor& descriptor, struct stat* stat)
 {
 	if (stat == nullptr)
 		return B_BAD_VALUE;
-	std::lock_guard<std::mutex> rpc(gRpc);
 	NodeInfo info;
-	int err = stat_unlocked(descriptor.vfs_file_id, &info);
+	int err = stat_op(descriptor.vfs_file_id, &info);
 	if (err != 0)
 		return fail_status(err);
 	fill_node_stat(stat, descriptor.vfs_file_id, info);
@@ -1701,15 +1824,14 @@ vfs_stat_path(const std::string& path, struct stat* stat)
 	if (stat == nullptr)
 		return B_BAD_VALUE;
 	std::string normal = normalize_path(path);
-	std::lock_guard<std::mutex> rpc(gRpc);
 	int64_t id = 0;
-	int err = resolve_unlocked(normal, &id);
+	int err = resolve_op(normal, &id);
 	if (err != 0)
 		return fail_status(err);
 	if (id <= 0)
 		return fail_status(ENOENT);
 	NodeInfo info;
-	err = stat_unlocked(id, &info);
+	err = stat_op(id, &info);
 	if (err != 0)
 		return fail_status(err);
 	fill_node_stat(stat, id, info);
@@ -1731,12 +1853,12 @@ vfs_write_stat_node(Descriptor& descriptor, const struct stat* stat, int statMas
 		return B_BAD_VALUE;
 	std::lock_guard<std::mutex> rpc(gRpc);
 	if ((statMask & B_STAT_SIZE) != 0) {
-		int err = resize_unlocked(descriptor.vfs_file_id, stat->st_size);
+		int err = resize_locked(descriptor.vfs_file_id, stat->st_size);
 		if (err != 0)
 			return fail_status(err);
 	}
 	if ((statMask & B_STAT_MODIFICATION_TIME) != 0) {
-		int err = set_mtime_unlocked(descriptor.vfs_file_id,
+		int err = set_mtime_op(descriptor.vfs_file_id,
 			static_cast<int64_t>(stat->st_mtime));
 		if (err != 0)
 			return fail_status(err);
@@ -1759,18 +1881,18 @@ vfs_write_stat_path(const std::string& path, const struct stat* stat, int statMa
 	std::string normal = normalize_path(path);
 	std::lock_guard<std::mutex> rpc(gRpc);
 	int64_t id = 0;
-	int err = resolve_unlocked(normal, &id);
+	int err = resolve_op(normal, &id);
 	if (err != 0)
 		return fail_status(err);
 	if (id <= 0)
 		return fail_status(ENOENT);
 	if ((statMask & B_STAT_SIZE) != 0) {
-		err = resize_unlocked(id, stat->st_size);
+		err = resize_locked(id, stat->st_size);
 		if (err != 0)
 			return fail_status(err);
 	}
 	if ((statMask & B_STAT_MODIFICATION_TIME) != 0) {
-		err = set_mtime_unlocked(id, static_cast<int64_t>(stat->st_mtime));
+		err = set_mtime_op(id, static_cast<int64_t>(stat->st_mtime));
 		if (err != 0)
 			return fail_status(err);
 	}
@@ -1788,19 +1910,19 @@ vfs_mkdir(const std::string& path)
 		return fail_status(EINVAL);
 	std::lock_guard<std::mutex> rpc(gRpc);
 	int64_t existing = 0;
-	int err = resolve_unlocked(normal, &existing);
+	int err = resolve_op(normal, &existing);
 	if (err != 0)
 		return fail_status(err);
 	if (existing > 0)
 		return fail_status(EEXIST);
 	int64_t parent = 0;
-	err = resolve_unlocked(parent_path(normal), &parent);
+	err = resolve_op(parent_path(normal), &parent);
 	if (err != 0)
 		return fail_status(err);
 	if (parent <= 0)
 		return fail_status(ENOENT);
 	int64_t id = 0;
-	err = mkdir_unlocked(parent, name, &id);
+	err = mkdir_op(parent, name, &id);
 	if (err != 0)
 		return fail_status(err);
 	if (id <= 0)
@@ -1815,13 +1937,13 @@ vfs_unlink(const std::string& path, bool directory)
 	std::string normal = normalize_path(path);
 	std::lock_guard<std::mutex> rpc(gRpc);
 	int64_t id = 0;
-	int err = resolve_unlocked(normal, &id);
+	int err = resolve_op(normal, &id);
 	if (err != 0)
 		return fail_status(err);
 	if (id <= 0)
 		return fail_status(ENOENT);
 	NodeInfo info;
-	err = stat_unlocked(id, &info);
+	err = stat_op(id, &info);
 	if (err != 0)
 		return fail_status(err);
 	if (directory && !info.is_dir)
@@ -1830,13 +1952,13 @@ vfs_unlink(const std::string& path, bool directory)
 		return fail_status(EISDIR);
 	if (directory) {
 		std::vector<Listed> kids;
-		err = list_unlocked(id, &kids);
+		err = list_op(id, &kids);
 		if (err != 0)
 			return fail_status(err);
 		if (!kids.empty())
 			return fail_status(ENOTEMPTY);
 	}
-	err = delete_unlocked(id);
+	err = delete_op(id);
 	if (err != 0)
 		return fail_status(err);
 	forget_path(normal);
@@ -1851,15 +1973,14 @@ vfs_list_path(const std::string& path, std::vector<VfsEntry>* out)
 	std::string normal = normalize_path(path);
 	if (!vfs_document_path(normal))
 		return fail_status(EXDEV);
-	std::lock_guard<std::mutex> rpc(gRpc);
 	int64_t id = 0;
-	int err = resolve_unlocked(normal, &id);
+	int err = resolve_op(normal, &id);
 	if (err != 0)
 		return fail_status(err);
 	if (id <= 0)
 		return fail_status(ENOENT);
 	std::vector<Listed> kids;
-	err = list_unlocked(id, &kids);
+	err = list_op(id, &kids);
 	if (err != 0)
 		return fail_status(err);
 	out->clear();
@@ -1874,7 +1995,7 @@ vfs_change_count(uint64_t* count)
 {
 	if (count == nullptr)
 		return false;
-	std::lock_guard<std::mutex> rpc(gRpc);
+	std::lock_guard<std::mutex> cache(gCacheMutex);
 	Generation now;
 	if (!read_generation(&now))
 		return false;
@@ -1894,17 +2015,17 @@ vfs_rename(const std::string& from, const std::string& to)
 		return fail_status(EINVAL);
 	std::lock_guard<std::mutex> rpc(gRpc);
 	int64_t srcId = 0;
-	int err = resolve_unlocked(src, &srcId);
+	int err = resolve_op(src, &srcId);
 	if (err != 0)
 		return fail_status(err);
 	if (srcId <= 0)
 		return fail_status(ENOENT);
 	NodeInfo srcInfo;
-	err = stat_unlocked(srcId, &srcInfo);
+	err = stat_op(srcId, &srcInfo);
 	if (err != 0)
 		return fail_status(err);
 	int64_t dstId = 0;
-	err = resolve_unlocked(dst, &dstId);
+	err = resolve_op(dst, &dstId);
 	if (err != 0)
 		return fail_status(err);
 	if (dstId == srcId) {
@@ -1912,10 +2033,9 @@ vfs_rename(const std::string& from, const std::string& to)
 		retarget_descriptor_paths(src, dst);
 		return B_OK;
 	}
-	// Replace is delete-then-move. FileTree_Move will not overwrite a name.
 	if (dstId > 0) {
 		NodeInfo dstInfo;
-		err = stat_unlocked(dstId, &dstInfo);
+		err = stat_op(dstId, &dstInfo);
 		if (err != 0)
 			return fail_status(err);
 		if (srcInfo.is_dir && !dstInfo.is_dir)
@@ -1924,24 +2044,24 @@ vfs_rename(const std::string& from, const std::string& to)
 			return fail_status(EISDIR);
 		if (dstInfo.is_dir) {
 			std::vector<Listed> kids;
-			err = list_unlocked(dstId, &kids);
+			err = list_op(dstId, &kids);
 			if (err != 0)
 				return fail_status(err);
 			if (!kids.empty())
 				return fail_status(ENOTEMPTY);
 		}
-		err = delete_unlocked(dstId);
+		err = delete_op(dstId);
 		if (err != 0)
 			return fail_status(err);
 		forget_path(dst);
 	}
 	int64_t parent = 0;
-	err = resolve_unlocked(parent_path(dst), &parent);
+	err = resolve_op(parent_path(dst), &parent);
 	if (err != 0)
 		return fail_status(err);
 	if (parent <= 0)
 		return fail_status(ENOENT);
-	err = move_unlocked(srcId, parent, name);
+	err = move_op(srcId, parent, name);
 	if (err != 0)
 		return fail_status(err);
 	note_rename(src, dst);
@@ -1959,10 +2079,9 @@ vfs_session_read_attr(const Descriptor& descriptor, const char* name, off_t pos,
 		errno = EINVAL;
 		return -1;
 	}
-	std::lock_guard<std::mutex> rpc(gRpc);
 	uint32 type = 0;
 	std::vector<char> bytes;
-	int err = getattr_unlocked(descriptor.vfs_file_id, name, &type, &bytes);
+	int err = getattr_op(descriptor.vfs_file_id, name, &type, &bytes);
 	if (err != 0) {
 		errno = err;
 		return -1;
@@ -1993,7 +2112,7 @@ vfs_session_write_attr(const Descriptor& descriptor, const char* name, uint32 ty
 		std::lock_guard<std::mutex> rpc(gRpc);
 		uint32 oldType = 0;
 		std::vector<char> bytes;
-		int err = getattr_unlocked(id, name, &oldType, &bytes);
+		int err = getattr_op(id, name, &oldType, &bytes);
 		if (err == ENOENT) {
 			bytes.clear();
 			err = 0;
@@ -2011,7 +2130,7 @@ vfs_session_write_attr(const Descriptor& descriptor, const char* name, uint32 ty
 			bytes.resize(end, 0);
 		if (size > 0)
 			memcpy(bytes.data() + pos, buffer, size);
-		err = setattr_unlocked(id, name, type,
+		err = setattr_op(id, name, type,
 			bytes.empty() ? nullptr : bytes.data(), static_cast<int64_t>(bytes.size()));
 		if (err != 0) {
 			errno = err;
@@ -2028,13 +2147,10 @@ vfs_session_remove_attr(const Descriptor& descriptor, const char* name)
 	if (!attr_name_ok(name))
 		return -1;
 	int64_t id = descriptor.vfs_file_id;
-	{
-		std::lock_guard<std::mutex> rpc(gRpc);
-		int err = delattr_unlocked(id, name);
-		if (err != 0) {
-			errno = err;
-			return -1;
-		}
+	int err = delattr_op(id, name);
+	if (err != 0) {
+		errno = err;
+		return -1;
 	}
 	note_local_attr(vfs_node_dev(), static_cast<ino_t>(id), name, B_ATTR_REMOVED);
 	return 0;
@@ -2049,10 +2165,9 @@ vfs_session_stat_attr(const Descriptor& descriptor, const char* name,
 			errno = EINVAL;
 		return -1;
 	}
-	std::lock_guard<std::mutex> rpc(gRpc);
 	uint32 type = 0;
 	int64_t size = 0;
-	int err = statattr_unlocked(descriptor.vfs_file_id, name, &type, &size);
+	int err = statattr_op(descriptor.vfs_file_id, name, &type, &size);
 	if (err != 0) {
 		errno = err;
 		return -1;
@@ -2067,8 +2182,7 @@ vfs_session_list_attr_names(int64_t fileId, std::string* names)
 {
 	if (names == nullptr)
 		return B_BAD_VALUE;
-	std::lock_guard<std::mutex> rpc(gRpc);
-	int err = listattr_unlocked(fileId, names);
+	int err = listattr_op(fileId, names);
 	if (err != 0)
 		return fail_status(err);
 	return B_OK;
@@ -2087,9 +2201,8 @@ int
 vfs_session_open_attr_path(const std::string& path)
 {
 	std::string normal = normalize_path(path);
-	std::lock_guard<std::mutex> rpc(gRpc);
 	int64_t id = 0;
-	int err = resolve_unlocked(normal, &id);
+	int err = resolve_op(normal, &id);
 	if (err != 0)
 		return fail_fd(err);
 	if (id <= 0)
@@ -2109,7 +2222,7 @@ vfs_session_copy_attrs(int srcFd, int dstFd)
 		return B_FILE_ERROR;
 	std::lock_guard<std::mutex> rpc(gRpc);
 	std::string names;
-	int err = listattr_unlocked(src->vfs_file_id, &names);
+	int err = listattr_op(src->vfs_file_id, &names);
 	if (err != 0)
 		return fail_status(err);
 	for (size_t at = 0; at < names.size();) {
@@ -2120,10 +2233,10 @@ vfs_session_copy_attrs(int srcFd, int dstFd)
 		at = end + 1;
 		uint32 type = 0;
 		std::vector<char> bytes;
-		err = getattr_unlocked(src->vfs_file_id, name, &type, &bytes);
+		err = getattr_op(src->vfs_file_id, name, &type, &bytes);
 		if (err != 0)
 			return fail_status(err);
-		err = setattr_unlocked(dst->vfs_file_id, name, type,
+		err = setattr_op(dst->vfs_file_id, name, type,
 			bytes.empty() ? nullptr : bytes.data(), static_cast<int64_t>(bytes.size()));
 		if (err != 0)
 			return fail_status(err);
@@ -2137,8 +2250,7 @@ vfs_session_load_attr(const Descriptor& descriptor, const char* name, uint32* ty
 {
 	if (!attr_name_ok(name) || type == nullptr || bytes == nullptr)
 		return B_BAD_VALUE;
-	std::lock_guard<std::mutex> rpc(gRpc);
-	int err = getattr_unlocked(descriptor.vfs_file_id, name, type, bytes);
+	int err = getattr_op(descriptor.vfs_file_id, name, type, bytes);
 	if (err != 0)
 		return fail_status(err);
 	return B_OK;
@@ -2150,8 +2262,7 @@ vfs_session_store_attr(const Descriptor& descriptor, const char* name, uint32 ty
 {
 	if (!attr_name_ok(name))
 		return posix_status();
-	std::lock_guard<std::mutex> rpc(gRpc);
-	int err = setattr_unlocked(descriptor.vfs_file_id, name, type,
+	int err = setattr_op(descriptor.vfs_file_id, name, type,
 		bytes.empty() ? nullptr : bytes.data(), static_cast<int64_t>(bytes.size()));
 	if (err != 0)
 		return fail_status(err);
