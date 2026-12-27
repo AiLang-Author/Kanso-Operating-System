@@ -1,6 +1,9 @@
 add_library(kanso_print_server STATIC
 	PrintServerApp.cpp
 	PrintDialogs.cpp
+	JobRenderer.cpp
+	JobWorker.cpp
+	${KANSO_SOURCE_DIR}/kits/print/PdfPages.cpp
 )
 target_include_directories(kanso_print_server PRIVATE
 	${CMAKE_CURRENT_SOURCE_DIR}

@@ -11,6 +11,7 @@
 #include <Autolock.h>
 #include <Locker.h>
 
+#include <PrinterState.h>
 #include <pr_server.h>
 
 #include <errno.h>
@@ -20,11 +21,14 @@
 #include <unistd.h>
 
 #include <new>
+#include <string>
 
 namespace {
 
 const float kMargin = 18.0f;
 const int64 kResolution = 72;
+const char* const kPdfPrinter = "Save as PDF";
+const char* const kTestPageText = "Test page\n";
 
 bool
 NameOk(const char* name)
@@ -43,6 +47,42 @@ NameOk(const char* name)
 		return false;
 	}
 	return true;
+}
+
+
+void
+CopyField(char* dest, size_t size, const char* src)
+{
+	if (size == 0)
+		return;
+	if (src == NULL)
+		src = "";
+	snprintf(dest, size, "%s", src);
+}
+
+
+// The same rule as NameOk, for names that come from a printer.
+void
+FolderName(const std::string& name, char* folder, size_t size)
+{
+	size_t length = 0;
+	for (size_t i = 0; i < name.size() && length < 44 && length + 1 < size;
+			i++) {
+		char c = name[i];
+		char one[2] = {c, '\0'};
+		if (length == 0 && (c == '.' || c == ' '))
+			continue;
+		if (c != '.' && !NameOk(one))
+			c = ' ';
+		if (c == ' ' && length > 0 && folder[length - 1] == ' ')
+			continue;
+		folder[length++] = c;
+	}
+	while (length > 0 && folder[length - 1] == ' ')
+		length--;
+	folder[length] = '\0';
+	if (length == 0)
+		CopyField(folder, size, "Printer");
 }
 
 
@@ -69,17 +109,6 @@ MakeDir(const char* path)
 	if (mkdir(buf, 0755) != 0 && errno != EEXIST)
 		return B_IO_ERROR;
 	return B_OK;
-}
-
-
-void
-CopyField(char* dest, size_t size, const char* src)
-{
-	if (size == 0)
-		return;
-	if (src == NULL)
-		src = "";
-	snprintf(dest, size, "%s", src);
 }
 
 
@@ -344,27 +373,102 @@ PrintStore::ReloadUnlocked()
 
 
 status_t
+PrintStore::EnsurePdfUnlocked()
+{
+	BPath documents;
+	status_t status = find_directory(B_USER_DIRECTORY, &documents);
+	if (status == B_OK)
+		status = documents.Append("Documents");
+	if (status != B_OK)
+		return status;
+	char dir[1200];
+	snprintf(dir, sizeof(dir), "%s/%s", fDir, kPdfPrinter);
+	status = WriteRecord(dir, kPdfPrinter, "pdf", documents.Path(), "PDF");
+	if (status != B_OK)
+		return status;
+
+	// Older versions made "Local", which kept jobs in a form that nothing
+	// opens. Its job files stay on the disk.
+	int32 local = FindPrinter("Local");
+	char address[1024];
+	bool replace = local >= 0 && strcmp(fTransport[local], "file") == 0
+		&& DefaultAddress(address, sizeof(address)) == B_OK
+		&& strcmp(fAddress[local], address) == 0;
+	if (replace) {
+		snprintf(dir, sizeof(dir), "%s/Local/_printer", fDir);
+		unlink(dir);
+		snprintf(dir, sizeof(dir), "%s/Local", fDir);
+		rmdir(dir);
+	}
+	if (fActive[0] == '\0' || (replace && strcmp(fActive, "Local") == 0))
+		status = WriteActive(kPdfPrinter);
+	return status;
+}
+
+
+status_t
 PrintStore::EnsureDefault()
 {
 	BAutolock lock(fLock);
 	status_t status = ReloadUnlocked();
 	if (status != B_OK)
 		return status;
-	if (fCount > 0)
+	if (FindPrinter(kPdfPrinter) >= 0)
 		return B_OK;
-	char address[1024];
-	status = DefaultAddress(address, sizeof(address));
-	if (status != B_OK)
-		return status;
-	char dir[1200];
-	snprintf(dir, sizeof(dir), "%s/Local", fDir);
-	status = WriteRecord(dir, "Local", "file", address, "Preview");
-	if (status != B_OK)
-		return status;
-	status = WriteActive("Local");
+	status = EnsurePdfUnlocked();
 	if (status != B_OK)
 		return status;
 	return ReloadUnlocked();
+}
+
+
+status_t
+PrintStore::SyncPrinters(const PrinterState& state)
+{
+	BAutolock lock(fLock);
+	status_t status = ReloadUnlocked();
+	if (status != B_OK)
+		return status;
+	bool changed = false;
+	for (const ReadyPrinter& printer : state.printers) {
+		bool known = false;
+		for (int32 i = 0; i < fCount; i++) {
+			known = known || (strcmp(fTransport[i], "cups") == 0
+				&& printer.queue == fAddress[i]);
+		}
+		if (known || printer.queue.empty())
+			continue;
+		char base[64];
+		FolderName(printer.name, base, sizeof(base));
+		char name[64];
+		char dir[1200];
+		CopyField(name, sizeof(name), base);
+		for (int n = 2; ; n++) {
+			// Any directory counts, also one without a record: its files
+			// belong to another printer.
+			snprintf(dir, sizeof(dir), "%s/%s", fDir, name);
+			if (access(dir, F_OK) != 0 || n > 99)
+				break;
+			snprintf(name, sizeof(name), "%.44s %d", base, n);
+		}
+		status = WriteRecord(dir, name, "cups", printer.queue.c_str(),
+			"Automatic");
+		if (status != B_OK)
+			return status;
+		// Somebody with a real printer wants that one, not the PDF. Only
+		// the first printer does this: later the choice is the user's.
+		bool first = true;
+		for (int32 i = 0; i < fCount; i++)
+			first = first && strcmp(fTransport[i], "cups") != 0;
+		if (first && (fActive[0] == '\0'
+				|| strcmp(fActive, kPdfPrinter) == 0))
+			WriteActive(name);
+		changed = true;
+		status = ReloadUnlocked();
+		if (status != B_OK)
+			return status;
+	}
+	return changed ? B_OK : B_NAME_IN_USE;
 }
 
 
@@ -562,7 +666,21 @@ PrintStore::FillSettings(BMessage* out, float width, float height,
 status_t
 PrintStore::DefaultSettings(BMessage* out)
 {
-	return FillSettings(out, 612.0f, 792.0f, false, 1, 999);
+	float width = 612.0f;
+	float height = 792.0f;
+	char name[64];
+	PrinterRecord record;
+	if (ActivePrinter(name, sizeof(name)) == B_OK
+		&& GetPrinter(name, &record) == B_OK
+		&& strcmp(record.transport, "cups") == 0) {
+		PrinterState state = PrinterState::Read();
+		const ReadyPrinter* printer = state.Find(record.address);
+		if (printer != NULL && printer->media.compare(0, 6, "iso_a4") == 0) {
+			width = 595.0f;
+			height = 842.0f;
+		}
+	}
+	return FillSettings(out, width, height, false, 1, 999);
 }
 
 
@@ -577,18 +695,15 @@ PrintStore::SetStatus(const char* path, const char* status)
 }
 
 
-status_t
-PrintStore::AcceptJob(const char* spoolPath, const char* jobName)
+void
+PrintStore::GetStatus(const char* path, char* status, size_t size)
 {
-	if (spoolPath == NULL || spoolPath[0] != '/')
-		return B_BAD_VALUE;
-	BAutolock lock(fLock);
-	status_t status = ReloadUnlocked();
-	if (status != B_OK)
-		return status;
-	if (fActive[0] == '\0')
-		return B_NO_INIT;
-	return DeliverUnlocked(fActive, spoolPath, jobName);
+	memset(status, 0, size);
+	BNode node(path);
+	if (node.InitCheck() == B_OK) {
+		node.ReadAttr(PSRV_SPOOL_ATTR_STATUS, B_STRING_TYPE, 0, status,
+			size - 1);
+	}
 }
 
 
@@ -604,46 +719,88 @@ PrintStore::FindPrinter(const char* name) const
 
 
 status_t
-PrintStore::DeliverUnlocked(const char* printer, const char* spoolPath,
+PrintStore::GetPrinter(const char* name, PrinterRecord* record)
+{
+	if (!NameOk(name))
+		return B_BAD_VALUE;
+	BAutolock lock(fLock);
+	status_t status = ReloadUnlocked();
+	if (status != B_OK)
+		return status;
+	int32 index = FindPrinter(name);
+	if (index < 0)
+		return B_NAME_NOT_FOUND;
+	CopyField(record->name, sizeof(record->name), fName[index]);
+	CopyField(record->transport, sizeof(record->transport),
+		fTransport[index]);
+	CopyField(record->address, sizeof(record->address), fAddress[index]);
+	return B_OK;
+}
+
+
+status_t
+PrintStore::PrinterForJob(const char* spoolPath, PrinterRecord* record)
+{
+	if (spoolPath == NULL || spoolPath[0] != '/')
+		return B_BAD_VALUE;
+	BAutolock lock(fLock);
+	status_t status = ReloadUnlocked();
+	if (status != B_OK)
+		return status;
+	for (int32 i = 0; i < fCount; i++) {
+		char dir[1200];
+		snprintf(dir, sizeof(dir), "%s/%s", fDir, fName[i]);
+		char base[256];
+		if (!InsideDir(dir, spoolPath, base, sizeof(base)))
+			continue;
+		if (base[0] == '_' || base[0] == '.')
+			return B_BAD_VALUE;
+		// A copy: GetPrinter reads the list again.
+		char name[64];
+		CopyField(name, sizeof(name), fName[i]);
+		return GetPrinter(name, record);
+	}
+	return B_BAD_VALUE;
+}
+
+
+status_t
+PrintStore::JobPath(const char* printer, const char* job, char* path,
+	size_t size)
+{
+	if (!NameOk(printer) || job == NULL || job[0] == '\0' || job[0] == '.'
+		|| job[0] == '_' || strchr(job, '/') != NULL)
+		return B_BAD_VALUE;
+	BAutolock lock(fLock);
+	status_t status = ReloadUnlocked();
+	if (status != B_OK)
+		return status;
+	if (FindPrinter(printer) < 0)
+		return B_NAME_NOT_FOUND;
+	if ((size_t)snprintf(path, size, "%s/%s/%s", fDir, printer, job) >= size)
+		return B_NAME_TOO_LONG;
+	BEntry entry(path);
+	if (entry.InitCheck() != B_OK || !entry.IsFile())
+		return B_ENTRY_NOT_FOUND;
+	return B_OK;
+}
+
+
+status_t
+PrintStore::CopySpool(const PrinterRecord& printer, const char* spoolPath,
 	const char* jobName)
 {
-	char printerDir[1200];
-	snprintf(printerDir, sizeof(printerDir), "%s/%s", fDir, printer);
-	char base[256];
-	if (!InsideDir(printerDir, spoolPath, base, sizeof(base)))
-		return B_BAD_VALUE;
-	if (base[0] == '_' || strcmp(base, "active") == 0)
-		return B_BAD_VALUE;
-
-	const char* transport = NULL;
-	const char* address = NULL;
-	for (int32 i = 0; i < fCount; i++) {
-		if (strcmp(fName[i], printer) != 0)
-			continue;
-		transport = fTransport[i];
-		address = fAddress[i];
-	}
-	if (transport == NULL || address == NULL)
-		return B_NAME_NOT_FOUND;
-
-	SetStatus(spoolPath, PSRV_JOB_STATUS_PROCESSING);
-	if (strcmp(transport, "file") != 0) {
-		SetStatus(spoolPath, PSRV_JOB_STATUS_FAILED);
-		return B_UNSUPPORTED;
-	}
+	const char* address = printer.address;
+	const char* base = strrchr(spoolPath, '/') + 1;
 	status_t status = MakeDir(address);
-	if (status != B_OK) {
-		SetStatus(spoolPath, PSRV_JOB_STATUS_FAILED);
+	if (status != B_OK)
 		return status;
-	}
 
 	char dest[1400];
 	snprintf(dest, sizeof(dest), "%s/%s", address, base);
 	status = CopyFile(spoolPath, dest);
-	if (status != B_OK) {
-		SetStatus(spoolPath, PSRV_JOB_STATUS_FAILED);
+	if (status != B_OK)
 		return status;
-	}
 
 	int32 pages = -1;
 	BNode node(spoolPath);
@@ -657,18 +814,15 @@ PrintStore::DeliverUnlocked(const char* printer, const char* spoolPath,
 	if (file != NULL) {
 		const char* label = jobName != NULL ? jobName : base;
 		fprintf(file, "job=%s\nprinter=%s\npages=%d\nstatus=%s\nspool=%s\n",
-			label, printer, (int)pages, PSRV_JOB_STATUS_COMPLETED, dest);
+			label, printer.name, (int)pages, PSRV_JOB_STATUS_COMPLETED, dest);
 		fclose(file);
 	}
-	SetStatus(spoolPath, PSRV_JOB_STATUS_COMPLETED);
-	fprintf(stderr, "print_server: %s pages %d -> %s\n",
-		jobName != NULL ? jobName : base, (int)pages, dest);
 	return B_OK;
 }
 
 
 status_t
-PrintStore::PrintTestPage(const char* printer)
+PrintStore::MakeTestPage(const char* printer, char* path, size_t size)
 {
 	if (!NameOk(printer))
 		return B_BAD_VALUE;
@@ -680,14 +834,13 @@ PrintStore::PrintTestPage(const char* printer)
 		return B_NAME_NOT_FOUND;
 
 	char base[64];
-	char path[1400];
 	bool slot = false;
 	for (int n = 1; n < 1000; n++) {
 		if (n == 1)
 			snprintf(base, sizeof(base), "TestPage");
 		else
 			snprintf(base, sizeof(base), "TestPage-%d", n);
-		snprintf(path, sizeof(path), "%s/%s/%s", fDir, printer, base);
+		snprintf(path, size, "%s/%s/%s", fDir, printer, base);
 		if (access(path, F_OK) != 0) {
 			slot = true;
 			break;
@@ -699,7 +852,7 @@ PrintStore::PrintTestPage(const char* printer)
 	FILE* file = fopen(path, "w");
 	if (file == NULL)
 		return B_IO_ERROR;
-	fprintf(file, "Test page\nPrinter: %s\n", printer);
+	fprintf(file, "%sPrinter: %s\n", kTestPageText, printer);
 	if (fclose(file) != 0) {
 		unlink(path);
 		return B_IO_ERROR;
@@ -718,78 +871,19 @@ PrintStore::PrintTestPage(const char* printer)
 		node.WriteAttr(PSRV_SPOOL_ATTR_STATUS, B_STRING_TYPE, 0,
 			PSRV_JOB_STATUS_WAITING, strlen(PSRV_JOB_STATUS_WAITING) + 1);
 	}
-	return DeliverUnlocked(printer, path, description);
-}
-
-
-status_t
-PrintStore::CancelJob(const char* printer, const char* job)
-{
-	if (!NameOk(printer) || job == NULL || job[0] == '\0' || job[0] == '.'
-		|| job[0] == '_' || strcmp(job, "active") == 0
-		|| strchr(job, '/') != NULL)
-		return B_BAD_VALUE;
-	BAutolock lock(fLock);
-	status_t status = ReloadUnlocked();
-	if (status != B_OK)
-		return status;
-	if (FindPrinter(printer) < 0)
-		return B_NAME_NOT_FOUND;
-
-	char path[1400];
-	snprintf(path, sizeof(path), "%s/%s/%s", fDir, printer, job);
-	BEntry entry(path);
-	if (entry.InitCheck() != B_OK || !entry.IsFile())
-		return B_ENTRY_NOT_FOUND;
-
-	char statusText[32];
-	memset(statusText, 0, sizeof(statusText));
-	BNode node(path);
-	if (node.InitCheck() == B_OK) {
-		node.ReadAttr(PSRV_SPOOL_ATTR_STATUS, B_STRING_TYPE, 0,
-			statusText, sizeof(statusText) - 1);
-	}
-	if (strcmp(statusText, PSRV_JOB_STATUS_PROCESSING) == 0)
-		return B_BUSY;
-	if (unlink(path) != 0)
-		return B_IO_ERROR;
 	return B_OK;
 }
 
 
-status_t
-PrintStore::RestartJob(const char* printer, const char* job)
+bool
+PrintStore::IsTestPage(const char* spoolPath)
 {
-	if (!NameOk(printer) || job == NULL || job[0] == '\0' || job[0] == '.'
-		|| job[0] == '_' || strcmp(job, "active") == 0
-		|| strchr(job, '/') != NULL)
-		return B_BAD_VALUE;
-	BAutolock lock(fLock);
-	status_t status = ReloadUnlocked();
-	if (status != B_OK)
-		return status;
-	if (FindPrinter(printer) < 0)
-		return B_NAME_NOT_FOUND;
-
-	char path[1400];
-	snprintf(path, sizeof(path), "%s/%s/%s", fDir, printer, job);
-	BEntry entry(path);
-	if (entry.InitCheck() != B_OK || !entry.IsFile())
-		return B_ENTRY_NOT_FOUND;
-
-	char statusText[32];
-	memset(statusText, 0, sizeof(statusText));
-	char description[240];
-	memset(description, 0, sizeof(description));
-	BNode node(path);
-	if (node.InitCheck() == B_OK) {
-		node.ReadAttr(PSRV_SPOOL_ATTR_STATUS, B_STRING_TYPE, 0,
-			statusText, sizeof(statusText) - 1);
-		node.ReadAttr(PSRV_SPOOL_ATTR_DESCRIPTION, B_STRING_TYPE, 0,
-			description, sizeof(description) - 1);
-	}
-	if (strcmp(statusText, PSRV_JOB_STATUS_FAILED) != 0)
-		return B_BAD_VALUE;
-	const char* label = description[0] != '\0' ? description : job;
-	return DeliverUnlocked(printer, path, label);
+	char start[32];
+	size_t length = strlen(kTestPageText);
+	FILE* file = fopen(spoolPath, "r");
+	if (file == NULL)
+		return false;
+	size_t count = fread(start, 1, length, file);
+	fclose(file);
+	return count == length && memcmp(start, kTestPageText, length) == 0;
 }

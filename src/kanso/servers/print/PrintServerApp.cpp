@@ -1,5 +1,6 @@
 #include "PrintServerApp.h"
 
+#include "JobWorker.h"
 #include "PrintDialogs.h"
 
 #include <Autolock.h>
@@ -7,6 +8,7 @@
 #include <MessagePrivate.h>
 
 #include <PrintStore.h>
+#include <PrinterState.h>
 #include <pr_server.h>
 
 #include <stdio.h>
@@ -17,6 +19,7 @@ PrintServerApp::PrintServerApp()
 	:
 	BApplication(PSRV_SIGNATURE_TYPE),
 	fStore(new PrintStore()),
+	fWorker(new JobWorker(fStore)),
 	fDialogLock("print-dialog"),
 	fDialog(NULL)
 {
@@ -25,6 +28,7 @@ PrintServerApp::PrintServerApp()
 
 PrintServerApp::~PrintServerApp()
 {
+	delete fWorker;
 	delete fStore;
 }
 
@@ -36,6 +40,27 @@ PrintServerApp::ReadyToRun()
 	if (status != B_OK)
 		fprintf(stderr, "print_server: no default printer (%s)\n",
 			strerror(status));
+	fWorker->Resume();
+	SetPulseRate(2000000);
+	Pulse();
+}
+
+
+void
+PrintServerApp::Pulse()
+{
+	PrinterState state = PrinterState::Read();
+	// Reading all records again is only worth it when a printer came.
+	BString queues;
+	for (const ReadyPrinter& printer : state.printers)
+		queues << printer.queue.c_str() << "\n";
+	if (queues != fQueues) {
+		status_t status = fStore->SyncPrinters(state);
+		if (status == B_OK || status == B_NAME_IN_USE)
+			fQueues = queues;
+	}
+	if (fWorker->Check(state))
+		PrinterState::Ask("jobs");
 }
 
 
@@ -65,7 +90,13 @@ PrintServerApp::ReplyActive(BMessage* message)
 	BMessage reply(status == B_OK ? 'okok' : 'fail');
 	if (status == B_OK) {
 		reply.AddString("printer_name", name);
-		reply.AddInt32("color", 1);
+		// BPrintJob::PrinterType() answers this: 1 for color, 0 without.
+		PrinterRecord record;
+		PrinterState state = PrinterState::Read();
+		const ReadyPrinter* printer = NULL;
+		if (fStore->GetPrinter(name, &record) == B_OK)
+			printer = state.Find(record.address);
+		reply.AddInt32("color", printer == NULL || printer->color ? 1 : 0);
 	}
 	reply.AddInt32("error", status);
 	message->SendReply(&reply);
@@ -179,7 +210,21 @@ PrintServerApp::MessageReceived(BMessage* message)
 			const char* job = NULL;
 			message->FindString("Spool File", &path);
 			message->FindString("JobName", &job);
-			ReplyStatus(message, fStore->AcceptJob(path, job));
+			ReplyStatus(message, fWorker->Add(path, job));
+			return;
+		}
+		case PSRV_PRINT_TEST_PAGE:
+		case PSRV_CANCEL_JOB:
+		case PSRV_RESTART_JOB:
+		{
+			const char* name = NULL;
+			const char* job = NULL;
+			message->FindString("printer_name", &name);
+			message->FindString("job", &job);
+			ReplyStatus(message, message->what == PSRV_PRINT_TEST_PAGE
+				? fWorker->PrintTestPage(name)
+				: message->what == PSRV_CANCEL_JOB
+					? fWorker->Cancel(name, job) : fWorker->Restart(name, job));
 			return;
 		}
 		default:

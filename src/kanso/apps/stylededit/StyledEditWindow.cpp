@@ -1045,7 +1045,16 @@ StyledEditWindow::Print(const char* documentName)
 		lastPage = pagesInDocument - 1;
 		lastLine = currentLine - 1;
 	}
-
+	// The range starts after the end of the document: print nothing, not
+	// everything.
+	if (firstPage > pagesInDocument) {
+		BAlert* alert = new BAlert(B_TRANSLATE("Print"),
+			B_TRANSLATE("The document does not have these pages."),
+			B_TRANSLATE("OK"));
+		alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
+		alert->Go(NULL);
+		return;
+	}
 
 	printJob.BeginJob();
 	if (fTextView->CountLines() > 0 && fTextView->TextLength() > 0) {

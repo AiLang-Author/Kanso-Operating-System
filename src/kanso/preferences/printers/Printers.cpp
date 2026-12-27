@@ -1,6 +1,6 @@
-// Printers preference. The window matches the Haiku preflet: a printers
-// box, a jobs box, and the add dialog. The lists talk to PrintStore.
-// The transport that works is "file".
+// Printers preference: the printers and their jobs. Printers are found by
+// the printer service (kanso-printers), so there is nothing to set up here.
+// The lists read PrintStore. print_server does the work.
 #include <Alert.h>
 #include <Application.h>
 #include <Box.h>
@@ -10,15 +10,14 @@
 #include <LayoutBuilder.h>
 #include <ListItem.h>
 #include <ListView.h>
-#include <MenuField.h>
-#include <MenuItem.h>
-#include <PopUpMenu.h>
+#include <MessageRunner.h>
+#include <Messenger.h>
 #include <ScrollView.h>
 #include <String.h>
-#include <TextControl.h>
 #include <Window.h>
 
 #include <PrintStore.h>
+#include <PrinterState.h>
 #include <pr_server.h>
 
 #include <stdio.h>
@@ -27,8 +26,7 @@
 
 namespace {
 
-const uint32 kMsgAddPrinter = 'AddP';
-const uint32 kMsgAddPrinterClosed = 'APCl';
+const uint32 kMsgLook = 'Look';
 const uint32 kMsgRemovePrinter = 'RemP';
 const uint32 kMsgMakeDefaultPrinter = 'MDfP';
 const uint32 kMsgPrinterSelected = 'PSel';
@@ -36,7 +34,6 @@ const uint32 kMsgCancelJob = 'CncJ';
 const uint32 kMsgRestartJob = 'RstJ';
 const uint32 kMsgJobSelected = 'JSel';
 const uint32 kMsgPrintTestPage = 'PtPg';
-const uint32 kNameChanged = 'NmCh';
 const uint32 kMsgRefresh = 'Rfrs';
 
 
@@ -57,50 +54,50 @@ ShowError(const char* text)
 }
 
 
-bool
-PrinterNameOk(const char* name)
+status_t
+AskServer(uint32 what, const char* printer, const char* job)
 {
-	if (name == NULL || name[0] == '\0' || name[0] == '.')
-		return false;
-	size_t length = strlen(name);
-	if (length > 48)
-		return false;
-	for (size_t i = 0; i < length; i++) {
-		unsigned char c = (unsigned char)name[i];
-		bool letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-		bool digit = c >= '0' && c <= '9';
-		if (letter || digit || c == ' ' || c == '_' || c == '-' || c == '.')
-			continue;
-		return false;
-	}
-	return true;
+	BMessage message(what);
+	message.AddString("printer_name", printer);
+	if (job != NULL)
+		message.AddString("job", job);
+	BMessage reply;
+	status_t status = BMessenger(PSRV_SIGNATURE_TYPE).SendMessage(&message,
+		&reply, 5000000, 5000000);
+	int32 error = B_ERROR;
+	if (status == B_OK)
+		reply.FindInt32("error", &error);
+	return status != B_OK ? status : error;
+}
+
+
+bool
+JobActive(const char* status)
+{
+	return status != NULL && (strcmp(status, PSRV_JOB_STATUS_WAITING) == 0
+		|| strcmp(status, PSRV_JOB_STATUS_PROCESSING) == 0);
 }
 
 
 class PrinterItem : public BListItem {
 public:
-	PrinterItem(const char* name, const char* driver, const char* transport,
-		const char* address, bool active, int32 jobs)
+	PrinterItem(const char* name, const char* status, const char* detail,
+		bool removable, bool active, int32 jobs)
 		:
 		fName(name),
+		fStatus(status),
+		fDetail(detail),
+		fRemovable(removable),
 		fActive(active),
 		fJobs(jobs)
 	{
-		fDriver.SetTo("Driver: ");
-		fDriver.Append(driver != NULL ? driver : "");
-		fTransport.SetTo("Transport: ");
-		fTransport.Append(transport != NULL ? transport : "");
-		if (address != NULL && address[0] != '\0') {
-			fTransport.Append(" ");
-			fTransport.Append(address);
-		}
 		if (jobs <= 0)
-			fPending.SetTo("No pending jobs");
+			fPending.SetTo("Nothing to print");
 		else if (jobs == 1)
-			fPending.SetTo("1 pending job");
+			fPending.SetTo("1 job");
 		else {
 			char buf[32];
-			snprintf(buf, sizeof(buf), "%d pending jobs", (int)jobs);
+			snprintf(buf, sizeof(buf), "%d jobs", (int)jobs);
 			fPending.SetTo(buf);
 		}
 	}
@@ -113,6 +110,11 @@ public:
 	bool Active() const
 	{
 		return fActive;
+	}
+
+	bool Removable() const
+	{
+		return fRemovable;
 	}
 
 	int32 Jobs() const
@@ -157,8 +159,8 @@ public:
 		owner->SetHighColor(oldHigh);
 
 		BPoint namePt(bounds.left + 8.0, bounds.top + line + 2.0);
-		BPoint driverPt(bounds.left + 8.0, bounds.top + line * 2.0 + 2.0);
-		BPoint transportPt(bounds.left + 8.0, bounds.top + line * 3.0 + 2.0);
+		BPoint secondPt(bounds.left + 8.0, bounds.top + line * 2.0 + 2.0);
+		BPoint thirdPt(bounds.left + 8.0, bounds.top + line * 3.0 + 2.0);
 
 		float pendingWidth = owner->StringWidth(fPending.String());
 		float nameRoom = bounds.right - 8.0 - pendingWidth - 12.0 - namePt.x;
@@ -173,29 +175,30 @@ public:
 			BPoint(bounds.right - 8.0 - pendingWidth, namePt.y));
 
 		float markWidth = fActive ? owner->StringWidth("Default") : 0.0;
-		float transportRoom = bounds.right - 8.0 - transportPt.x;
+		float thirdRoom = bounds.right - 8.0 - thirdPt.x;
 		if (fActive)
-			transportRoom -= markWidth + 12.0;
-		if (transportRoom < 8.0)
-			transportRoom = 8.0;
-		BString driver = fDriver;
-		owner->TruncateString(&driver, B_TRUNCATE_END,
-			bounds.right - 8.0 - driverPt.x);
-		owner->DrawString(driver.String(), driverPt);
-		BString transport = fTransport;
-		owner->TruncateString(&transport, B_TRUNCATE_BEGINNING, transportRoom);
-		owner->DrawString(transport.String(), transportPt);
+			thirdRoom -= markWidth + 12.0;
+		if (thirdRoom < 8.0)
+			thirdRoom = 8.0;
+		BString status = fStatus;
+		owner->TruncateString(&status, B_TRUNCATE_END,
+			bounds.right - 8.0 - secondPt.x);
+		owner->DrawString(status.String(), secondPt);
+		BString detail = fDetail;
+		owner->TruncateString(&detail, B_TRUNCATE_END, thirdRoom);
+		owner->DrawString(detail.String(), thirdPt);
 		if (fActive) {
 			owner->DrawString("Default",
-				BPoint(bounds.right - 8.0 - markWidth, transportPt.y));
+				BPoint(bounds.right - 8.0 - markWidth, thirdPt.y));
 		}
 	}
 
 private:
 	BString		fName;
-	BString		fDriver;
-	BString		fTransport;
+	BString		fStatus;
+	BString		fDetail;
 	BString		fPending;
+	bool		fRemovable;
 	bool		fActive;
 	int32		fJobs;
 };
@@ -304,152 +307,26 @@ private:
 };
 
 
-class PrintersWindow;
-
-
-class AddPrinterWindow : public BWindow {
-public:
-	AddPrinterWindow(BWindow* parent, PrintStore* store, const char* address)
-		:
-		BWindow(BRect(78, 71, 520, 340), "Add printer",
-			B_TITLED_WINDOW_LOOK, B_MODAL_APP_WINDOW_FEEL,
-			B_NOT_ZOOMABLE | B_AUTO_UPDATE_SIZE_LIMITS | B_CLOSE_ON_ESCAPE),
-		fParent(parent),
-		fStore(store)
-	{
-		fName = new BTextControl("printer_name", "Printer name:", "", NULL);
-		fName->SetFont(be_bold_font);
-		fName->SetAlignment(B_ALIGN_RIGHT, B_ALIGN_LEFT);
-		fName->SetModificationMessage(new BMessage(kNameChanged));
-
-		BPopUpMenu* typeMenu = new BPopUpMenu("<pick one>");
-		BMenuItem* preview = new BMenuItem("Preview", NULL);
-		preview->SetMarked(true);
-		typeMenu->AddItem(preview);
-		BMenuField* typeField = new BMenuField("drivers_list",
-			"Printer type:", typeMenu);
-		typeField->SetAlignment(B_ALIGN_RIGHT);
-
-		BPopUpMenu* transportMenu = new BPopUpMenu("<pick one>");
-		BMenuItem* fileItem = new BMenuItem("file", NULL);
-		fileItem->SetMarked(true);
-		transportMenu->AddItem(fileItem);
-		BMenuField* transportField = new BMenuField("transports_list",
-			"Connected to:", transportMenu);
-		transportField->SetAlignment(B_ALIGN_RIGHT);
-
-		fAddress = new BTextControl("address", "Folder:",
-			address != NULL ? address : "", NULL);
-		fAddress->SetAlignment(B_ALIGN_RIGHT, B_ALIGN_LEFT);
-		fAddress->SetModificationMessage(new BMessage(kNameChanged));
-
-		fOk = new BButton(NULL, "Add", new BMessage((uint32)B_OK));
-		BButton* cancel = new BButton(NULL, "Cancel", new BMessage(B_CANCEL));
-
-		BLayoutBuilder::Grid<>(this, B_USE_ITEM_SPACING, B_USE_ITEM_SPACING)
-			.Add(fName->CreateLabelLayoutItem(), 0, 0)
-			.Add(fName->CreateTextViewLayoutItem(), 1, 0)
-			.Add(typeField->CreateLabelLayoutItem(), 0, 1)
-			.Add(typeField->CreateMenuBarLayoutItem(), 1, 1)
-			.Add(transportField->CreateLabelLayoutItem(), 0, 2)
-			.Add(transportField->CreateMenuBarLayoutItem(), 1, 2)
-			.Add(fAddress->CreateLabelLayoutItem(), 0, 3)
-			.Add(fAddress->CreateTextViewLayoutItem(), 1, 3)
-			.AddGroup(B_HORIZONTAL, B_USE_DEFAULT_SPACING, 0, 4, 2)
-				.AddGlue()
-				.Add(cancel)
-				.Add(fOk)
-			.End()
-			.SetInsets(B_USE_WINDOW_SPACING, B_USE_WINDOW_SPACING,
-				B_USE_WINDOW_SPACING, B_USE_WINDOW_SPACING);
-
-		AddShortcut('W', B_COMMAND_KEY, new BMessage(B_QUIT_REQUESTED));
-		SetDefaultButton(fOk);
-		fOk->MakeDefault(true);
-		fName->MakeFocus(true);
-		UpdateAdd();
-	}
-
-	void MessageReceived(BMessage* message) override
-	{
-		switch (message->what) {
-			case B_OK:
-				Add();
-				return;
-			case B_CANCEL:
-				PostMessage(B_QUIT_REQUESTED);
-				return;
-			case kNameChanged:
-				UpdateAdd();
-				return;
-			default:
-				BWindow::MessageReceived(message);
-				return;
-		}
-	}
-
-	bool QuitRequested() override
-	{
-		fParent->PostMessage(kMsgAddPrinterClosed);
-		return true;
-	}
-
-private:
-	void UpdateAdd()
-	{
-		const char* address = fAddress->Text();
-		bool addressOk = address != NULL && address[0] == '/'
-			&& strlen(address) < 1000;
-		fOk->SetEnabled(PrinterNameOk(fName->Text()) && addressOk);
-	}
-
-	void Add()
-	{
-		status_t status = fStore->AddPrinter(fName->Text(), "file",
-			fAddress->Text());
-		if (status == B_FILE_EXISTS) {
-			ShowError("A printer with that name already exists.");
-			return;
-		}
-		if (status == B_BAD_VALUE) {
-			ShowError("Use a plain name and a folder that starts with /.");
-			return;
-		}
-		if (status != B_OK) {
-			ShowError("The printer could not be added.");
-			return;
-		}
-		BMessage refresh(kMsgRefresh);
-		refresh.AddString("printer", fName->Text());
-		fParent->PostMessage(&refresh);
-		PostMessage(B_QUIT_REQUESTED);
-	}
-
-	BWindow*		fParent;
-	PrintStore*		fStore;
-	BTextControl*	fName;
-	BTextControl*	fAddress;
-	BButton*		fOk;
-};
-
-
 class PrintersWindow : public BWindow {
 public:
 	PrintersWindow()
 		:
 		BWindow(BRect(640, 36, 1240, 720), "Printers", B_TITLED_WINDOW,
 			B_AUTO_UPDATE_SIZE_LIMITS | B_QUIT_ON_WINDOW_CLOSE),
-		fStore(new PrintStore()),
-		fAdd(NULL)
+		fStore(new PrintStore())
 	{
 		fKeepJob[0] = '\0';
 		Build();
 		fStore->EnsureDefault();
 		Reload(NULL);
+		PrinterState::Ask("look");
+		BMessage refresh(kMsgRefresh);
+		fRefresh = new BMessageRunner(BMessenger(this), &refresh, 2000000);
 	}
 
 	~PrintersWindow()
 	{
+		delete fRefresh;
 		ClearList(fPrinters);
 		ClearList(fJobs);
 		delete fStore;
@@ -458,17 +335,17 @@ public:
 	void MessageReceived(BMessage* message) override
 	{
 		switch (message->what) {
-			case kMsgAddPrinter:
-				OpenAdd();
-				return;
-			case kMsgAddPrinterClosed:
-				fAdd = NULL;
+			case kMsgLook:
+				if (!PrinterState::Ask("look"))
+					ShowError("The printing service is not running.");
 				return;
 			case kMsgRefresh:
 			{
-				const char* printer = NULL;
-				message->FindString("printer", &printer);
-				Reload(printer);
+				// Only when something changed: a new list loses the place
+				// the user scrolled to.
+				BString now = Summary();
+				if (now != fSummary)
+					Reload(NULL);
 				return;
 			}
 			case kMsgRemovePrinter:
@@ -500,8 +377,6 @@ public:
 
 	bool QuitRequested() override
 	{
-		if (fAdd != NULL)
-			fAdd->PostMessage(B_QUIT_REQUESTED);
 		be_app->PostMessage(B_QUIT_REQUESTED);
 		return true;
 	}
@@ -516,9 +391,9 @@ private:
 		printersBox->SetFont(be_bold_font);
 		printersBox->SetLabel("Printers");
 
-		BButton* addButton = new BButton("add", "Add" B_UTF8_ELLIPSIS,
-			new BMessage(kMsgAddPrinter));
-		addButton->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNSET));
+		BButton* lookButton = new BButton("look", "Look for printers",
+			new BMessage(kMsgLook));
+		lookButton->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNSET));
 		fRemove = new BButton("remove", "Remove",
 			new BMessage(kMsgRemovePrinter));
 		fRemove->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNSET));
@@ -540,7 +415,7 @@ private:
 		fPrinters->SetInvocationMessage(new BMessage(kMsgMakeDefaultPrinter));
 		fPrinters->SetTarget(this);
 		BScrollView* printerScroll = new BScrollView("printer_scroller",
-			fPrinters, B_FOLLOW_ALL, B_WILL_DRAW | B_FRAME_EVENTS,
+			fPrinters, B_WILL_DRAW | B_FRAME_EVENTS,
 			false, true, B_FANCY_BORDER);
 		printerScroll->SetExplicitMinSize(
 			BSize(fontSize * 32, fontSize * 10));
@@ -550,7 +425,7 @@ private:
 			.Add(printerScroll)
 			.AddGroup(B_VERTICAL, padding / 2, 0.0f)
 				.SetInsets(0)
-				.Add(addButton)
+				.Add(lookButton)
 				.Add(fRemove)
 				.Add(fMakeDefault)
 				.Add(fPrintTestPage)
@@ -575,7 +450,7 @@ private:
 		fJobs->SetSelectionMessage(new BMessage(kMsgJobSelected));
 		fJobs->SetTarget(this);
 		BScrollView* jobScroll = new BScrollView("jobs_scroller",
-			fJobs, B_FOLLOW_ALL, B_WILL_DRAW | B_FRAME_EVENTS,
+			fJobs, B_WILL_DRAW | B_FRAME_EVENTS,
 			false, true, B_FANCY_BORDER);
 		jobScroll->SetExplicitMinSize(BSize(fontSize * 32, fontSize * 8));
 
@@ -616,17 +491,46 @@ private:
 			fJobs->ItemAt(fJobs->CurrentSelection()));
 	}
 
-	void OpenAdd()
+	// Everything the lists show, to notice changes.
+	BString Summary()
 	{
-		if (fAdd != NULL) {
-			fAdd->Activate();
-			return;
+		BMessage printers;
+		fStore->ListPrinters(&printers);
+		PrinterState state = PrinterState::Read();
+		BString all;
+		all << (int32)state.ready;
+		const char* name = NULL;
+		for (int32 i = 0; printers.FindString("name", i, &name) == B_OK; i++) {
+			bool active = false;
+			const char* address = "";
+			printers.FindBool("active", i, &active);
+			printers.FindString("address", i, &address);
+			all << "\n" << name << (int32)active;
+			const ReadyPrinter* ready = state.Find(address);
+			if (ready != NULL)
+				all << StatusText(state, ready);
+			BMessage jobs;
+			fStore->ListJobs(name, &jobs);
+			const char* job = NULL;
+			for (int32 j = 0; jobs.FindString("job", j, &job) == B_OK; j++) {
+				const char* status = "";
+				jobs.FindString("status", j, &status);
+				all << "\t" << job << status;
+			}
 		}
-		char address[1024];
-		address[0] = '\0';
-		fStore->DefaultAddress(address, sizeof(address));
-		fAdd = new AddPrinterWindow(this, fStore, address);
-		fAdd->Show();
+		return all;
+	}
+
+	static BString StatusText(const PrinterState& state,
+		const ReadyPrinter* printer)
+	{
+		if (!state.ready || printer == NULL)
+			return "The printing service is starting" B_UTF8_ELLIPSIS;
+		if (!printer->reason.empty())
+			return printer->reason.c_str();
+		if (printer->state == "printing")
+			return "Printing" B_UTF8_ELLIPSIS;
+		return printer->seen ? "Ready" : "Switched off or not connected";
 	}
 
 	void OnPrinterSelected()
@@ -684,15 +588,16 @@ private:
 	{
 		PrinterItem* printer = SelectedPrinter();
 		bool selected = printer != NULL;
-		fRemove->SetEnabled(selected && !printer->Active()
-			&& printer->Jobs() == 0);
+		fRemove->SetEnabled(selected && printer->Removable()
+			&& !printer->Active() && printer->Jobs() == 0);
 		fMakeDefault->SetEnabled(selected && !printer->Active());
 		fPrintTestPage->SetEnabled(selected);
 
 		JobItem* job = SelectedJob();
 		if (job != NULL) {
-			fCancel->SetEnabled(
-				strcmp(job->Status(), PSRV_JOB_STATUS_PROCESSING) != 0);
+			fCancel->SetEnabled(true);
+			fCancel->SetLabel(JobActive(job->Status())
+				? "Cancel job" : "Remove job");
 			fRestart->SetEnabled(
 				strcmp(job->Status(), PSRV_JOB_STATUS_FAILED) == 0);
 		} else {
@@ -707,9 +612,11 @@ private:
 		if (fStore->ListJobs(name, &jobs) != B_OK)
 			return 0;
 		int32 count = 0;
-		const char* file = NULL;
-		while (jobs.FindString("job", count, &file) == B_OK)
-			count++;
+		const char* status = NULL;
+		for (int32 i = 0; jobs.FindString("status", i, &status) == B_OK; i++) {
+			if (JobActive(status))
+				count++;
+		}
 		return count;
 	}
 
@@ -728,6 +635,8 @@ private:
 			snprintf(fKeepJob, sizeof(fKeepJob), "%s", currentJob->File());
 		}
 
+		fSummary = Summary();
+		PrinterState state = PrinterState::Read();
 		ClearList(fPrinters);
 		BMessage printers;
 		if (fStore->ListPrinters(&printers) != B_OK) {
@@ -740,18 +649,32 @@ private:
 		int32 select = -1;
 		for (int32 i = 0; ; i++) {
 			const char* name = NULL;
-			const char* driver = NULL;
-			const char* transport = NULL;
-			const char* address = NULL;
+			const char* transport = "";
+			const char* address = "";
 			bool active = false;
 			if (printers.FindString("name", i, &name) != B_OK)
 				break;
-			printers.FindString("driver", i, &driver);
 			printers.FindString("transport", i, &transport);
 			printers.FindString("address", i, &address);
 			printers.FindBool("active", i, &active);
-			fPrinters->AddItem(new PrinterItem(name, driver, transport,
-				address, active, JobCount(name)));
+			BString status = "Ready";
+			BString detail;
+			if (strcmp(transport, "cups") == 0) {
+				const ReadyPrinter* ready = state.Find(address);
+				status = StatusText(state, ready);
+				if (ready != NULL) {
+					detail = ready->model.c_str();
+					// CUPS adds this to every printer without a driver.
+					detail.RemoveLast(" - IPP Everywhere");
+					if (!ready->place.empty())
+						detail << ", " << ready->place.c_str();
+				}
+			} else if (strcmp(transport, "pdf") == 0)
+				detail = "Saves in your Documents folder";
+			else
+				detail << "Keeps the pages in " << address;
+			fPrinters->AddItem(new PrinterItem(name, status, detail,
+				strcmp(transport, "file") == 0, active, JobCount(name)));
 			if (savedPrinter[0] != '\0' && strcmp(savedPrinter, name) == 0)
 				select = i;
 		}
@@ -804,9 +727,10 @@ private:
 		PrinterItem* item = SelectedPrinter();
 		if (item == NULL)
 			return;
-		status_t status = fStore->PrintTestPage(item->Name());
+		status_t status = AskServer(PSRV_PRINT_TEST_PAGE,
+			item->Name(), NULL);
 		if (status != B_OK)
-			ShowError("The test page could not be spooled.");
+			ShowError("The test page could not be printed.");
 		Reload(item->Name());
 	}
 
@@ -816,9 +740,10 @@ private:
 		JobItem* job = SelectedJob();
 		if (printer == NULL || job == NULL)
 			return;
-		status_t status = fStore->CancelJob(printer->Name(), job->File());
+		status_t status = AskServer(PSRV_CANCEL_JOB,
+			printer->Name(), job->File());
 		if (status == B_BUSY)
-			ShowError("That job is still processing.");
+			ShowError("The pages are still being prepared. Try again in a moment.");
 		else if (status != B_OK)
 			ShowError("That job could not be canceled.");
 		Reload(printer->Name());
@@ -830,7 +755,8 @@ private:
 		JobItem* job = SelectedJob();
 		if (printer == NULL || job == NULL)
 			return;
-		status_t status = fStore->RestartJob(printer->Name(), job->File());
+		status_t status = AskServer(PSRV_RESTART_JOB,
+			printer->Name(), job->File());
 		if (status == B_BAD_VALUE)
 			ShowError("Only a failed job can be restarted.");
 		else if (status != B_OK)
@@ -839,7 +765,8 @@ private:
 	}
 
 	PrintStore*			fStore;
-	BWindow*			fAdd;
+	BMessageRunner*		fRefresh;
+	BString				fSummary;
 	BBox*				fJobsBox;
 	BListView*			fPrinters;
 	BListView*			fJobs;
@@ -870,7 +797,7 @@ public:
 	void MessageReceived(BMessage* message) override
 	{
 		if (message->what == PRINTERS_ADD_PRINTER && fWindow != NULL) {
-			fWindow->PostMessage(kMsgAddPrinter);
+			fWindow->PostMessage(kMsgLook);
 			return;
 		}
 		BApplication::MessageReceived(message);

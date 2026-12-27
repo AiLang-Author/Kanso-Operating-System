@@ -1,5 +1,5 @@
 // Proves the print server without a pointer grab.
-//   print_check           spool one page and require a completed file copy
+//   print_check           print one page on the default printer, wait until done
 //   print_check --setup   open the page-setup window and wait for it
 //   print_check --accept  accept the open setup window
 // Installed at /usr/lib/kanso/print_check so Deskbar does not menu it.
@@ -205,7 +205,14 @@ private:
 			return;
 		}
 		job.CommitJob();
-		if (!Confirm(store)) {
+		// The print server works on the job by itself.
+		bool done = false;
+		for (int i = 0; i < 100 && !done; i++) {
+			done = Confirm(store);
+			if (!done)
+				snooze(100000);
+		}
+		if (!done) {
 			Fail("the spool was not completed");
 			return;
 		}
@@ -220,6 +227,7 @@ private:
 			return false;
 		const char* printer = NULL;
 		const char* address = NULL;
+		const char* transport = "";
 		for (int32 i = 0; ; i++) {
 			const char* name = NULL;
 			bool active = false;
@@ -230,6 +238,7 @@ private:
 				continue;
 			printer = name;
 			printers.FindString("address", i, &address);
+			printers.FindString("transport", i, &transport);
 		}
 		if (printer == NULL || address == NULL)
 			return false;
@@ -251,6 +260,11 @@ private:
 				continue;
 			if (pages < 1)
 				continue;
+			if (strcmp(transport, "file") != 0) {
+				fprintf(stderr, "print_check: completed on %s pages %d\n",
+					printer, (int)pages);
+				return true;
+			}
 			char copy[1400];
 			char receipt[1400];
 			snprintf(copy, sizeof(copy), "%s/%s", address, name);

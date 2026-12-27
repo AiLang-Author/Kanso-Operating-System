@@ -210,8 +210,15 @@ if(TARGET print_server)
 	kanso_program(print_server)
 	kanso_adopt_build(print_server kanso_print_server)
 	kanso_whole_archive(print_server kanso_print_server)
+	# zlib packs the pages of the PDF.
 	target_link_libraries(print_server PRIVATE
-		kanso_print kanso_be kanso)
+		kanso_print kanso_be kanso z Threads::Threads)
+endif()
+# kanso-printers is plain C++ on libcups, like kanso-camera on libjpeg.
+if(TARGET kanso-printers)
+	set_target_properties(kanso-printers PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/kanso")
+	target_link_options(kanso-printers PRIVATE "-Wl,-z,defs")
 endif()
 # print_check is a proof program. It stays out of /usr/bin so a later
 # deskbar stage does not put it on a menu.

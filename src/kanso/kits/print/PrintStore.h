@@ -6,11 +6,22 @@
 
 // Printers live in the user printers directory. Each printer is a
 // directory with a _printer record. Jobs are the other files in that
-// directory. transport=file copies a committed spool into the record's
-// address directory and writes a .job receipt beside it. A later driver
-// reads that copy. This store does not render pages.
+// directory. The transport says where the pages go:
+//	cups	to the queue named by the address, see kanso-printers
+//	pdf		to a PDF in the address directory
+//	file	the spool is copied to the address directory, unrendered,
+//			with a .job receipt beside it
+// This store does not render pages, print_server does.
+
+struct PrinterState;
 
 class BLocker;
+
+struct PrinterRecord {
+			char				name[64];
+			char				transport[32];
+			char				address[1024];
+};
 
 class PrintStore {
 public:
@@ -30,21 +41,30 @@ public:
 									float height, bool landscape,
 									int32 firstPage, int32 lastPage);
 			status_t			DefaultSettings(BMessage* out);
-			status_t			AcceptJob(const char* spoolPath,
-									const char* jobName);
-			status_t			PrintTestPage(const char* printer);
-			status_t			CancelJob(const char* printer, const char* job);
-			status_t			RestartJob(const char* printer, const char* job);
+			// Gives every printer the service made ready a record. The
+			// first real printer becomes the default.
+			status_t			SyncPrinters(const PrinterState& state);
+			status_t			GetPrinter(const char* name,
+									PrinterRecord* record);
+			// The printer in whose directory the spool file lies.
+			status_t			PrinterForJob(const char* spoolPath,
+									PrinterRecord* record);
+			status_t			CopySpool(const PrinterRecord& printer,
+									const char* spoolPath, const char* jobName);
+			// Makes the waiting job for a test page, without pages.
+			status_t			MakeTestPage(const char* printer, char* path,
+									size_t size);
+	static	bool				IsTestPage(const char* spoolPath);
+			status_t			JobPath(const char* printer, const char* job,
+									char* path, size_t size);
+	static	void				SetStatus(const char* path, const char* status);
+	static	void				GetStatus(const char* path, char* status,
+									size_t size);
 			status_t			DefaultAddress(char* path, size_t size);
 
 private:
 			status_t			PrintersDir(char* path, size_t size);
 			status_t			ReloadUnlocked();
-			// Caller holds fLock after ReloadUnlocked. AcceptJob passes
-			// the active printer. The file copy and the .job receipt stay
-			// the same for that path.
-			status_t			DeliverUnlocked(const char* printer,
-									const char* spoolPath, const char* jobName);
 			int32				FindPrinter(const char* name) const;
 			status_t			ReadRecord(const char* dir, char* transport,
 									size_t transportSize, char* address,
@@ -54,7 +74,7 @@ private:
 									const char* transport, const char* address,
 									const char* driver);
 			status_t			WriteActive(const char* name);
-			void				SetStatus(const char* path, const char* status);
+			status_t			EnsurePdfUnlocked();
 
 			BLocker*			fLock;
 			char				fDir[1024];

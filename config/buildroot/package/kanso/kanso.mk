@@ -112,6 +112,11 @@ ifeq ($(BR2_PACKAGE_LIBUSB),y)
 KANSO_DEPENDENCIES += libusb
 endif
 
+# The printer service. After cups, whose own cupsd.conf ours replaces.
+ifeq ($(BR2_PACKAGE_CUPS),y)
+KANSO_DEPENDENCIES += cups
+endif
+
 # kpac links zstd and libcrypto, which the kits already require.
 # kpac-activate also links libpq.
 ifeq ($(BR2_PACKAGE_POSTGRESQL),y)

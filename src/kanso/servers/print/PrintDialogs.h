@@ -5,7 +5,12 @@
 #include <Rect.h>
 #include <Window.h>
 
+class BButton;
+class BCheckBox;
 class BMenu;
+class BMessageRunner;
+class BRadioButton;
+class BStringView;
 class BTextControl;
 class PrintServerApp;
 class PrintStore;
@@ -18,6 +23,7 @@ public:
 									PrintStore* store, bool job,
 									const BMessage& seed,
 									const BMessenger& replyTo);
+	virtual						~SetupWindow();
 	virtual	void				MessageReceived(BMessage* message);
 	virtual	bool				QuitRequested();
 
@@ -25,7 +31,10 @@ private:
 			void				Finish(bool ok);
 			void				AddPaper(BMenu* menu, const char* name,
 									float width, float height);
+			void				AddPrinters();
 			void				SelectSeed(const BMessage& seed);
+			void				PrinterChanged();
+			void				UpdateStatus();
 
 			PrintServerApp*		fApp;
 			PrintStore*			fStore;
@@ -34,8 +43,18 @@ private:
 			BMessenger			fReplyTo;
 			BMenu*				fPaper;
 			BMenu*				fOrientation;
+
+			// The rest is only in the Print window.
+			BMenu*				fPrinter;
+			BStringView*		fStatus;
+			BTextControl*		fCopies;
+			BRadioButton*		fAllPages;
+			BRadioButton*		fSomePages;
 			BTextControl*		fFirst;
 			BTextControl*		fLast;
+			BCheckBox*			fBothSides;
+			BCheckBox*			fColor;
+			BMessageRunner*		fRefresh;
 };
 
 #endif

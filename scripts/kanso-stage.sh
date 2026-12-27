@@ -99,6 +99,15 @@ put "$BUILD/src/kanso/tools/kpac/kpac" /usr/bin/kpac
 put "$BUILD/src/kanso/tools/kpac-activate/kpac-activate" /usr/bin/kpac-activate
 put "$(dirname "$0")/kpac-activate-helper" /usr/lib/kanso/kpac-activate-helper
 put "$(dirname "$0")/kanso-searxng" /usr/lib/kanso/kanso-searxng
+# The printer service and the settings of the CUPS it runs. Only with it: the
+# base system without CUPS has no use for the files.
+if [ -f "$BUILD/lib/kanso/kanso-printers" ]; then
+	put "$BUILD/lib/kanso/kanso-printers" /usr/lib/kanso/kanso-printers
+	for t in cupsd.conf cups-files.conf; do
+		install -D -m 0644 "$(dirname "$0")/../src/kanso/servers/printers/$t" \
+			"$DEST/etc/cups/$t"
+	done
+fi
 put "$BUILD/src/kanso/tools/kanso-cli-run" /usr/lib/kanso/kanso-cli-run
 put "$BUILD/src/kanso/kits/media/media_tone" /usr/bin/media_tone
 

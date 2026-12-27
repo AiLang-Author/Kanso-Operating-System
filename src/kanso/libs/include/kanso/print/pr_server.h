@@ -53,6 +53,11 @@
 // test accepts the dialog without a pointer grab.
 #define PSRV_ACCEPT_SETUP					'pacy'
 #define PSRV_CANCEL_SETUP					'pcny'
+// The Printers window asks for these. printer_name names the printer,
+// job the spool file inside its directory.
+#define PSRV_PRINT_TEST_PAGE				'ptst'
+#define PSRV_CANCEL_JOB						'pcnj'
+#define PSRV_RESTART_JOB					'prsj'
 
 // messages sent to Printers preflet
 #define PRINTERS_ADD_PRINTER				'addp'

@@ -3,8 +3,10 @@
 
 #include <Application.h>
 #include <Locker.h>
+#include <String.h>
 #include <Window.h>
 
+class JobWorker;
 class PrintStore;
 
 class PrintServerApp : public BApplication {
@@ -14,6 +16,7 @@ public:
 
 	virtual	void				ReadyToRun();
 	virtual	void				MessageReceived(BMessage* message);
+	virtual	void				Pulse();
 			void				DialogClosed(BWindow* window);
 
 private:
@@ -24,6 +27,8 @@ private:
 			void				ReplyStatus(BMessage* message, status_t status);
 
 			PrintStore*			fStore;
+			JobWorker*			fWorker;
+			BString				fQueues;	// what SyncPrinters saw last
 			BLocker				fDialogLock;
 			BWindow*			fDialog;
 };
