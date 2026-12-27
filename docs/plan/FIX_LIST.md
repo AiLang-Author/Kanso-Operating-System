@@ -7,7 +7,7 @@ their known problems from here.
   what a person sees, then what is known about the cause. Write "not checked"
   for a guess.
 - **Fixing:** move the row to "Done" with the commit. Do not delete it.
-- **IDs** are never used again. The next free one is F-024.
+- **IDs** are never used again. The next free one is F-028.
 
 ## R5
 
@@ -16,7 +16,7 @@ their known problems from here.
 | F-001 | File system | Writing to the home folder is slow. A 5-minute stereo track took about 25 s to import into MediaWerks. | Each write that makes a file longer also updates its row in PostgreSQL and waits for the disk. `GROK_FILETREE_PERF.md` step 14 (`synchronous_commit = off` on the file-tree connections) is approved; no source sets it as of 7f989d2f. |
 | F-002 | File system | The folder layout is a mix of Haiku and Linux habits and is hard to find your way in. | Owner wants this scoped before printing starts. Studies: `FILESYSTEM_LAYOUT.md`, `FILES_LAYOUT_STUDY.md`. |
 | F-003 | Printing | No printer support. | After F-002. The test PC has a Brother USB printer, and the kernel makes `/dev/usb/lp0` for it. |
-| F-005 | MediaWerks | The NAMp-rations plug-in does not load. | `libXrender.so.1` in its package needs `_XUnlockMutex_fn`, which the X11 stand-in does not have. |
+| F-005 | MediaWerks | The NAMp-rations plug-in does not load. | `libXrender.so.1` in its package needs `_XLockMutex_fn`, `_XUnlockMutex_fn` and `_Xglobal_lock`. The X11 stand-in has none of them (App Store repo, `System-Libraries/x11/kanso_x11`). Needs a built copy of the plug-in to test with. |
 | F-006 | MediaWerks | A plug-in put in `MediaWerks/VST` may not load. | Home folders are mounted `noexec` on purpose. Needs a decision: a gated place for a person's own plug-ins, or store packages only. |
 | F-007 | Iceweasel | The browser package does not pass the signing check. | Built on GCC 12.3 start files, bundled libraries the check cannot reach, no recorded App Store folder. Needs a GCC 13 build. The Widevine pieces stay locked (`check_widevine_lock.sh`), and DRM must be tested again. |
 | F-008 | App Store | Add-on packages are left out of the store. | Flagged as needing repair in the App Store repo, `docs/plan/PORTS_PRUNE.md`. |
@@ -46,3 +46,7 @@ their known problems from here.
 | F-021 | MediaWerks | Some edits could not be undone: MIDI notes, Insert and Remove Time, sections, clip names, Lock, Opaque and Layering. | One undo step each. Duplicating a track keeps the steps before it; undoing it is F-022. App Store repo, 11d608a. |
 | F-022 | MediaWerks | Adding, removing and renaming a track, and renaming a playlist, could not be undone. | One undo step each; a removed track comes back with its clips, plug-ins, sends and place. Track > Rename Track is new. App Store repo, 1f15d4d. |
 | F-023 | MediaWerks | Crash while removing a track. | An old race in the engine: the audio thread told a track about its cables while the track was being deleted. MediaWerks now keeps it a few cycles longer; the engine itself is unchanged. App Store repo, 1f15d4d. |
+| F-024 | MediaWerks | With more than about 8 tracks, the other strips and Master could not be reached in the console. Only the first 8 meters moved. | The strips scroll, Master stays at the right, all meters move. App Store repo, 8b33dcb. |
+| F-025 | MediaWerks | Save, Save As, Rename, Snapshot, New and Open failed without a word. | A message says what did not happen and why. App Store repo, 5e346e8. |
+| F-026 | MediaWerks | Save As with an empty session dropped unsaved changes. | It asks to save first. App Store repo, 5e346e8. |
+| F-027 | MediaWerks | A snapshot replaced one of the same name without asking. | It asks. App Store repo, 5e346e8. |
