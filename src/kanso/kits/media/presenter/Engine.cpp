@@ -47,6 +47,7 @@ RingSlot gRings[kMaxRings];
 ConnectionRing gBeepRing;
 bool gBeepReady = false;
 std::atomic<int> gBeepCancel{0};
+std::atomic<int> gBeepPlaying{0};
 DeviceTimeSource* gClock = NULL;
 PwBackend* gPw = NULL;
 int gRun = 0;
@@ -375,12 +376,13 @@ play_path(const char* path)
 		gBeepCancel.store(1);
 		return;
 	}
+	gBeepPlaying.store(1);
 	if (strncmp(path, "tone:", 5) == 0) {
 		play_tone(atoi(path + 5) > 0 ? atoi(path + 5) : 440, 48000 / 5);
-		return;
-	}
-	if (!play_wav(path))
+	} else if (!play_wav(path)) {
 		play_tone(440, 48000 / 5);
+	}
+	gBeepPlaying.store(0);
 }
 
 void*
@@ -500,6 +502,14 @@ pipewire_thread(void* arg)
 				gPw = backend;
 				fprintf(stderr, "media_presenter: PipeWire connected\n");
 			}
+		}
+		if (gPw != NULL) {
+			pthread_mutex_lock(&gRingLock);
+			bool active = gBeepPlaying.load();
+			for (int i = 0; i < kMaxRings && !active; i++)
+				active = gRings[i].used;
+			pthread_mutex_unlock(&gRingLock);
+			pw_backend_set_active(gPw, active);
 		}
 		usleep(250000);
 	}

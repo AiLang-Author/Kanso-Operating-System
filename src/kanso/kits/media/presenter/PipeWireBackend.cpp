@@ -166,7 +166,7 @@ connect_stream(pw_loop* loop, const char* name, pw_direction direction,
 	const spa_pod* params[1];
 	params[0] = raw_format(&builder);
 	int flags = PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS
-		| PW_STREAM_FLAG_RT_PROCESS;
+		| PW_STREAM_FLAG_RT_PROCESS | PW_STREAM_FLAG_INACTIVE;
 	if (pw_stream_connect(stream, direction, PW_ID_ANY,
 			(pw_stream_flags)flags, params, 1) < 0) {
 		pw_stream_destroy(stream);
@@ -261,6 +261,19 @@ pw_backend_lost(PwBackend* backend)
 }
 
 
+void
+pw_backend_set_active(PwBackend* backend, bool active)
+{
+	if (backend == NULL || backend->playback == NULL)
+		return;
+	pw_thread_loop_lock(backend->loop);
+	pw_stream_set_active(backend->playback, active);
+	if (backend->capture != NULL)
+		pw_stream_set_active(backend->capture, active);
+	pw_thread_loop_unlock(backend->loop);
+}
+
+
 int64_t
 pw_output_latency()
 {
@@ -301,6 +314,13 @@ pw_backend_lost(PwBackend* backend)
 {
 	(void)backend;
 	return true;
+}
+
+void
+pw_backend_set_active(PwBackend* backend, bool active)
+{
+	(void)backend;
+	(void)active;
 }
 
 int64_t

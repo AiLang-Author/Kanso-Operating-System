@@ -24,6 +24,8 @@ void pw_backend_close(PwBackend* backend);
 // the device set changes; the caller closes the backend and opens a new one.
 bool pw_backend_lost(PwBackend* backend);
 
+void pw_backend_set_active(PwBackend* backend, bool active);
+
 // Microseconds from a sample entering the mix to the device playing it:
 // the period just written, PipeWire's resampler, and the graph delay to
 // the device. Measured on every playback callback. 0 until the first one.
