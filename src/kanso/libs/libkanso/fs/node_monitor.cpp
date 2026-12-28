@@ -96,7 +96,7 @@ struct DocState {
 	off_t size = 0;
 };
 
-constexpr int kDocPollMs = 250;
+constexpr int kDocPollMs = 2000;
 
 struct HeldMove {
 	int wd = -1;

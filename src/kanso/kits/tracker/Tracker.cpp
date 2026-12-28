@@ -295,7 +295,7 @@ TTracker::TTracker()
 
 	// This is how often it should update the free space bar on the
 	// volume icons
-	SetPulseRate(1000000);
+	SetPulseRate(10000000);
 
 	gLaunchLooper = new LaunchLooper();
 	gLaunchLooper->Run();
