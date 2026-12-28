@@ -787,15 +787,15 @@ run_pg(const char *conninfo)
 
 	write_text(work + "/usr/bin/Workspaces", "spaces\n");
 	must_chmod(work + "/usr/bin/Workspaces", 0755);
-	write_text(work + "/usr/bin/Tracker", "tracker\n");
-	must_chmod(work + "/usr/bin/Tracker", 0755);
+	write_text(work + "/usr/bin/FileManager", "filemanager\n");
+	must_chmod(work + "/usr/bin/FileManager", 0755);
 	write_text(work + "/usr/bin/Depot", "image depot");
 	must_chmod(work + "/usr/bin/Depot", 0755);
 	/* The schema's own row for the store has no version. */
 	exec_ok(conn, "INSERT INTO packages (name, display_name, version, installed, installed_by) VALUES ('depot', 'App Store', NULL, true, 'system')");
 	write_text(tab,
 		"Productivity\tWorkspaces\t/usr/bin/Workspaces\n"
-		"Productivity\tTracker\t/usr/bin/Tracker\n"
+		"Productivity\tFileManager\t/usr/bin/FileManager\n"
 		"Productivity\tApp Store\t/usr/bin/Depot\n");
 	expect_st(kpac_seed_image_apps(conn), KPAC_OK, "seed");
 	check(q1(conn, "SELECT installed::text FROM packages WHERE name='workspaces'") == "t"
@@ -805,21 +805,21 @@ run_pg(const char *conninfo)
 		"workspaces manifest");
 	check(q1(conn, "SELECT path FROM applets WHERE package='workspaces'") == "/usr/bin/Workspaces",
 		"workspaces applet");
-	check(q1(conn, "SELECT count(*)::text FROM packages WHERE name='tracker'") == "0",
-		"tracker not seeded");
+	check(q1(conn, "SELECT count(*)::text FROM packages WHERE name='filemanager'") == "0",
+		"filemanager not seeded");
 	check(q1(conn, "SELECT version FROM packages WHERE name='depot' AND installed") == "1.0.0",
 		"depot seeded with a version");
 	check(q1(conn, "SELECT installed_by FROM packages WHERE name='depot'") == "system",
 		"depot is the system's");
-	exec_ok(conn, "INSERT INTO packages (name, display_name, installed, installed_by) VALUES ('tracker', 'Tracker', true, 'system')");
-	expect_st(kpac_deactivate(conn, "tracker", blobs.c_str()), KPAC_ERR_META,
-		"tracker stays");
-	check(read_text(work + "/usr/bin/Tracker") == "tracker\n", "tracker file");
+	exec_ok(conn, "INSERT INTO packages (name, display_name, installed, installed_by) VALUES ('filemanager', 'FileManager', true, 'system')");
+	expect_st(kpac_deactivate(conn, "filemanager", blobs.c_str()), KPAC_ERR_META,
+		"filemanager stays");
+	check(read_text(work + "/usr/bin/FileManager") == "filemanager\n", "filemanager file");
 	{
 		kpac *next = store_pkg(work, "depot", "1.0.1");
 		kpac *thief = store_pkg(work, "thief", "9.0.0");
-		kpac *tracker = simple_pkg(work, "tracker", "Tracker", "Tracker",
-			"new tracker\n", nullptr);
+		kpac *filemanager = simple_pkg(work, "filemanager", "FileManager", "FileManager",
+			"new filemanager\n", nullptr);
 		size_t had = list_names(blobs).size();
 		expect_st(kpac_activate(conn, next, &opt), KPAC_ERR_META,
 			"depot without the flag");
@@ -828,12 +828,12 @@ run_pg(const char *conninfo)
 		opt.core_update = 1;
 		expect_st(kpac_activate(conn, thief, &opt), KPAC_ERR_META,
 			"another package with the store's files");
-		expect_st(kpac_activate(conn, tracker, &opt), KPAC_ERR_META,
-			"tracker with the flag");
+		expect_st(kpac_activate(conn, filemanager, &opt), KPAC_ERR_META,
+			"filemanager with the flag");
 		check(read_text(work + "/usr/bin/Depot") == "image depot",
 			"depot untouched");
-		check(read_text(work + "/usr/bin/Tracker") == "tracker\n",
-			"tracker untouched");
+		check(read_text(work + "/usr/bin/FileManager") == "filemanager\n",
+			"filemanager untouched");
 		check(list_names(blobs).size() == had, "refused depot blobs");
 		expect_st(kpac_activate(conn, next, &opt), KPAC_OK, "depot update");
 		opt.core_update = 0;
@@ -854,7 +854,7 @@ run_pg(const char *conninfo)
 			"seeding keeps the updated version");
 		kpac_close(next);
 		kpac_close(thief);
-		kpac_close(tracker);
+		kpac_close(filemanager);
 	}
 	expect_st(kpac_deactivate(conn, "workspaces", blobs.c_str()), KPAC_OK,
 		"workspaces off");

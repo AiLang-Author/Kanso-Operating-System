@@ -558,11 +558,11 @@ core_tests(PGconn *conn, const std::string &work, const std::string &prog,
 	mkdir1(prog + "/usr");
 	mkdir1(prog + "/usr/bin");
 	write_text(prog + "/usr/bin/Depot", "image depot");
-	exec_ok(conn, "INSERT INTO packages (name, display_name, version, installed, installed_by) VALUES ('depot', 'App Store', NULL, true, 'system'), ('tracker', 'Tracker', '1.0.0', true, 'system')");
+	exec_ok(conn, "INSERT INTO packages (name, display_name, version, installed, installed_by) VALUES ('depot', 'App Store', NULL, true, 'system'), ('filemanager', 'FileManager', '1.0.0', true, 'system')");
 	std::string newer = make_core(work, "depot", "Depot", "1.0.10", true);
 	std::string older = make_core(work, "depot", "Depot", "1.0.2", true);
 	std::string plain = make_core(work, "depot", "Depot", "1.0.11", false);
-	std::string tracker = make_core(work, "tracker", "Tracker", "2.0.0", true);
+	std::string filemanager = make_core(work, "filemanager", "FileManager", "2.0.0", true);
 
 	std::string disk0 = disk_snapshot(prog, blobs, cli, bin);
 	expect_reply(run_signed(conn, KPAC_REQ_JOB_INSTALL, "depot", newer),
@@ -581,9 +581,9 @@ core_tests(PGconn *conn, const std::string &work, const std::string &prog,
 			"ERROR the App Store can only be replaced by a newer version\n",
 			"older depot");
 	}
-	expect_reply(run_signed(conn, KPAC_REQ_JOB_INSTALL, "tracker", tracker),
-		"ERROR tracker is part of Kanso and is updated with it\n",
-		"tracker");
+	expect_reply(run_signed(conn, KPAC_REQ_JOB_INSTALL, "filemanager", filemanager),
+		"ERROR filemanager is part of Kanso and is updated with it\n",
+		"filemanager");
 	expect_reply(run_signed(conn, KPAC_REQ_JOB_REMOVE, "depot", ""),
 		"ERROR depot is part of Kanso and cannot be removed\n",
 		"remove depot");

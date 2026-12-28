@@ -719,8 +719,8 @@ CoreImagePackage(const std::string &name)
 	std::string low = name;
 	for (size_t i = 0; i < low.size(); i++)
 		low[i] = Fold(low[i]);
-	return low == "deskbar" || low == "tracker" || low == "depot"
-		|| low == "drivesetup" || low == "installer";
+	return low == "deskbar" || low == "filemanager" || low == "tracker"
+		|| low == "depot" || low == "drivesetup" || low == "installer";
 }
 
 bool

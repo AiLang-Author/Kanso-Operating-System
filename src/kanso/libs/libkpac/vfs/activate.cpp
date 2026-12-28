@@ -1899,8 +1899,8 @@ disk_of(const std::string &abs)
 static bool
 core_package(const std::string &name)
 {
-	return name == "deskbar" || name == "tracker" || name == "depot"
-		|| name == "drivesetup" || name == "installer";
+	return name == "deskbar" || name == "filemanager" || name == "tracker"
+		|| name == "depot" || name == "drivesetup" || name == "installer";
 }
 
 static bool
@@ -1908,12 +1908,12 @@ core_exec_path(const std::string &path)
 {
 	static const char *kPath[] = {
 		"/usr/bin/Deskbar",
-		"/usr/bin/Tracker",
+		"/usr/bin/FileManager",
 		"/usr/bin/Depot",
 		"/usr/bin/DriveSetup",
 		"/usr/bin/Installer",
 		"/usr/lib/kanso/apps/Deskbar.so",
-		"/usr/lib/kanso/apps/Tracker.so",
+		"/usr/lib/kanso/apps/FileManager.so",
 		"/usr/lib/kanso/apps/Depot.so",
 		"/usr/lib/kanso/apps/DriveSetup.so",
 		"/usr/lib/kanso/apps/Installer.so",

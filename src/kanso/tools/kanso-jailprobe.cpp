@@ -252,7 +252,7 @@ Filesystem()
 {
 	const char* secrets[] = {"/etc/shadow", "/run/kanso/sandboxes.tab",
 		"/run/kanso/seed", "/data", "/home", "/users", "/data/users",
-		"/data/sandboxes", "/var/lib", "/sys/fs/cgroup", "/usr/bin/Tracker",
+		"/data/sandboxes", "/var/lib", "/sys/fs/cgroup", "/usr/bin/FileManager",
 		"/sbin/init", "/bin/sh"};
 	for (const char* path : secrets) {
 		std::string item = std::string("open ") + path;
