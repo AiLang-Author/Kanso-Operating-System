@@ -1976,7 +1976,7 @@ Function.Init_ViewDownload {
 // Catalog mount rows for write grants on /users/<name>/Downloads/.
 // Each row is: id, @, /users/<name>/Downloads, /root/Downloads, rw. The
 // source is the folder in FileTree's kernel view: the account's one
-// Downloads, the one Tracker shows. kanso-jaild binds it noexec, and the
+// Downloads, the one FileManager shows. kanso-jaild binds it noexec, and the
 // view answers a jail for that folder's subtree only. Returns "" when
 // there are none.
 Function.Init_AppendDownloadMounts {

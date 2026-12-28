@@ -61,7 +61,7 @@ int main(int , char **)
 	SetNewLeakChecking(true);
 	SetMallocLeakChecking(true);
 #endif
-	B_TRANSLATE_MARK_SYSTEM_NAME_VOID("Tracker");
+	B_TRANSLATE_MARK_SYSTEM_NAME_VOID("FileManager");
 
 	TTracker tracker;
 	tracker.Run();

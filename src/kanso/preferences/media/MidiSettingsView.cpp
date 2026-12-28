@@ -146,7 +146,7 @@ MidiSettingsView::MessageReceived(BMessage* message)
 			entry.GetParent(&parent);
 			entry_ref folderRef;
 			parent.GetRef(&folderRef);
-			BMessenger msgr("application/x-vnd.Be-TRAK");
+			BMessenger msgr("application/x-vnd.Kanso-FileManager");
 			BMessage refMsg(B_REFS_RECEIVED);
 			refMsg.AddRef("refs",&folderRef);
 			msgr.SendMessage(&refMsg);

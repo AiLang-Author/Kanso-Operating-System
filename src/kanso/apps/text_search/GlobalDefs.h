@@ -11,7 +11,7 @@
 #define PREFS_FILE			"TextSearch"
 #define HISTORY_LIMIT		20
 
-#define TRACKER_SIGNATURE	"application/x-vnd.Be-TRAK"
+#define TRACKER_SIGNATURE	"application/x-vnd.Kanso-FileManager"
 
 
 #endif // GLOBAL_DEFS_H

@@ -8,7 +8,7 @@ resource(2, "META:S:DESC") #'MSDC' "Virtual Directory";
 resource(3, "META:L:DESC") #'MLDC'
 	"Virtual directory merging the contents of multiple actual directories";
 
-resource(5, "META:PREF_APP") #'MSIG' "application/x-vnd.Be-TRAK";
+resource(5, "META:PREF_APP") #'MSIG' "application/x-vnd.Kanso-FileManager";
 
 resource(6, "META:ICON") #'VICN' array {
 	$"6E636966070500020006023841813C9B3BBEAB393A4F584B254D4A7AEB009BE2"

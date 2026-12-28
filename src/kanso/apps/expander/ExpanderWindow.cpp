@@ -909,7 +909,7 @@ ExpanderWindow::OpenDestFolder()
 	BMessage* message = new BMessage(B_REFS_RECEIVED);
 	message->AddRef("refs", &fDestRef);
 	BPath path(&fDestRef);
-	BMessenger tracker("application/x-vnd.Be-TRAK");
+	BMessenger tracker("application/x-vnd.Kanso-FileManager");
 	tracker.SendMessage(message);
 }
 

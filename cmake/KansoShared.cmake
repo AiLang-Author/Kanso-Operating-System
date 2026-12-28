@@ -340,8 +340,8 @@ if(TARGET mail_daemon)
 	kanso_whole_archive(mail_daemon kanso_mail_daemon kanso_mail)
 endif()
 
-kanso_program(Tracker)
-target_link_libraries(Tracker PRIVATE kanso_tracker_so kanso_be kanso)
+kanso_program(FileManager)
+target_link_libraries(FileManager PRIVATE kanso_tracker_so kanso_be kanso)
 
 kanso_program(Deskbar)
 target_link_libraries(Deskbar PRIVATE

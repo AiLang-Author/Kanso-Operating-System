@@ -14,17 +14,17 @@
 int
 main(int argc, char **argv)
 {
-	B_TRANSLATE_MARK_SYSTEM_NAME_VOID("Tracker");
+	B_TRANSLATE_MARK_SYSTEM_NAME_VOID("FileManager");
 	BApplication app("application/x-vnd.Kanso-TrackerPreferences");
 
-	// launch Tracker if it's not running
-	be_roster->Launch("application/x-vnd.Be-TRAK");
+	// launch FileManager if it's not running
+	be_roster->Launch("application/x-vnd.Kanso-FileManager");
 
 	BMessage message;
 	message.what = B_EXECUTE_PROPERTY;
 	message.AddSpecifier("Preferences");
 
-	BMessenger("application/x-vnd.Be-TRAK").SendMessage(&message);
+	BMessenger("application/x-vnd.Kanso-FileManager").SendMessage(&message);
 
 	return 0;
 }

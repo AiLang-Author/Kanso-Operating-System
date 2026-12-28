@@ -262,7 +262,7 @@ index 0000000000..733606626f
 +  delete[] buffer;
 +
 +  if (err == B_OK) {
-+    BMessenger tracker("application/x-vnd.Be-TRAK");
++    BMessenger tracker("application/x-vnd.Kanso-FileManager");
 +    if (tracker.IsValid()) {
 +      tracker.SendMessage('Tbgr');
 +    }

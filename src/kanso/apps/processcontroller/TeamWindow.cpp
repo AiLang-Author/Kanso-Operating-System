@@ -154,7 +154,7 @@ format_team_name(const team_info& info, char* out, size_t outSize)
 	const char* slash = strrchr(src, '/');
 	const char* base = slash != NULL ? slash + 1 : src;
 	// Keep a postgres role ("postgres: checkpointer"). A plain path stops
-	// at the first space so "/usr/bin/Tracker" stays "Tracker".
+	// at the first space so "/usr/bin/FileManager" stays "FileManager".
 	size_t limit = outSize - 1;
 	size_t i = 0;
 	bool role = strchr(base, ':') != NULL;

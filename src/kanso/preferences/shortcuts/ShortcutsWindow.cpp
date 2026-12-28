@@ -173,7 +173,7 @@ ShortcutsWindow::ShortcutsWindow()
 	popup->AddItem(new BMenuItem(B_TRANSLATE("*MouseDown"), NULL));
 	popup->AddItem(new BMenuItem(B_TRANSLATE("*MouseUp"), NULL));
 	popup->AddItem(new BMenuItem(
-		B_TRANSLATE("*SendMessage application/x-vnd.Be-TRAK 'Tfnd'"), NULL));
+		B_TRANSLATE("*SendMessage application/x-vnd.Kanso-FileManager 'Tfnd'"), NULL));
 	popup->AddItem(new BMenuItem(B_TRANSLATE("*Beep"), NULL));
 	fColumnListView->AddColumn(new PopUpColumn(popup, B_TRANSLATE("Application"),
 			300.0, 223.0, 324.0, B_TRUNCATE_END, true),

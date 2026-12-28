@@ -515,7 +515,7 @@ TEST_F(RosterLaunch, RecentAppsExcludeSystemAndCapAtLimit)
 {
 	BRoster::Private roster;
 	roster.AddToRecentApps("application/x-vnd.kanso-zeta");
-	roster.AddToRecentApps("application/x-vnd.Be-TRAK");
+	roster.AddToRecentApps("application/x-vnd.Kanso-FileManager");
 	roster.AddToRecentApps("application/x-vnd.Be-TSKB");
 	roster.AddToRecentApps("application/x-vnd.kanso-alpha");
 	for (int i = 0; i < 101; i++) {
@@ -527,7 +527,7 @@ TEST_F(RosterLaunch, RecentAppsExcludeSystemAndCapAtLimit)
 	std::string saved = fDir + "/RosterApps";
 	roster.SaveRecentLists(saved.c_str());
 	std::string text = read_file(saved);
-	EXPECT_EQ(text.find("application/x-vnd.Be-TRAK"), std::string::npos);
+	EXPECT_EQ(text.find("application/x-vnd.Kanso-FileManager"), std::string::npos);
 	EXPECT_EQ(text.find("application/x-vnd.Be-TSKB"), std::string::npos);
 	EXPECT_EQ(text.find("application/x-vnd.kanso-zeta"), std::string::npos);
 	EXPECT_EQ(text.find("application/x-vnd.kanso-alpha"), std::string::npos);

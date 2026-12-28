@@ -457,7 +457,7 @@ ProcessController::MessageReceived(BMessage *message)
 		{
 			BPath trackerPath;
 			if (find_directory(B_SYSTEM_DIRECTORY, &trackerPath) == B_OK
-				&& trackerPath.Append("Tracker") == B_OK) {
+				&& trackerPath.Append("FileManager") == B_OK) {
 				launch(kTrackerSig, trackerPath.Path());
 			}
 			break;

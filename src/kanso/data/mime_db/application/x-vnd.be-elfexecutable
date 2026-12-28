@@ -9,7 +9,7 @@ resource(3, "META:L:DESC") #'MLDC' "Generic Be application executable";
 
 resource(4, "META:SNIFF_RULE") "0.90 (0x7f454c46)";
 
-resource(5, "META:PREF_APP") #'MSIG' "application/x-vnd.Be-TRAK";
+resource(5, "META:PREF_APP") #'MSIG' "application/x-vnd.Kanso-FileManager";
 
 resource(6, "META:ICON") #'VICN' array {
 	$"6E6369660E0500020006023C43C6B9E5E23A85A83CEE414268F44A445900C6D7"

@@ -48,7 +48,7 @@ static const uint32 kMsgInstalledAck = 'pcak';
 
 
 const char* kSignature = "application/x-vnd.Kanso-ProcessController";
-const char* kTrackerSig = "application/x-vnd.Be-TRAK";
+const char* kTrackerSig = "application/x-vnd.Kanso-FileManager";
 const char* kDeskbarSig = "application/x-vnd.Be-TSKB";
 const char* kTerminalSig = "application/x-vnd.Kanso-Terminal";
 const char* kPreferencesFileName = "ProcessController Prefs";
@@ -166,12 +166,12 @@ PCApplication::ArgvReceived(int32 argc, char **argv)
 		}
 		BPath shelfPath;
 		if (find_directory(B_USER_SETTINGS_DIRECTORY, &shelfPath) == B_OK
-			&& shelfPath.Append("Tracker/tracker_shelf") == B_OK) {
+			&& shelfPath.Append("FileManager/tracker_shelf") == B_OK) {
 			remove(shelfPath.Path());
 		}
 		BPath trackerPath;
 		if (find_directory(B_SYSTEM_DIRECTORY, &trackerPath) == B_OK
-			&& trackerPath.Append("Tracker") == B_OK) {
+			&& trackerPath.Append("FileManager") == B_OK) {
 			launch(kTrackerSig, trackerPath.Path());
 		}
 	} else if (argc == 2 && strcmp(argv[1], "-deskbar") == 0) {

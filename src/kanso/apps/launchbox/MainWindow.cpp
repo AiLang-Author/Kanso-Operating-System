@@ -127,7 +127,7 @@ MainWindow::MessageReceived(BMessage* message)
 				BEntry entry(button->Ref(), true);
 				if (entry.IsDirectory()) {
 					// open in Tracker
-					BMessenger messenger("application/x-vnd.Be-TRAK");
+					BMessenger messenger("application/x-vnd.Kanso-FileManager");
 					if (messenger.IsValid()) {
 						BMessage trackerMessage(B_REFS_RECEIVED);
 						trackerMessage.AddRef("refs", button->Ref());
@@ -296,7 +296,7 @@ MainWindow::MessageReceived(BMessage* message)
 				entry_ref target = *button->Ref();
 				BEntry openTarget(&target);
 				BMessage openMsg(B_REFS_RECEIVED);
-				BMessenger tracker("application/x-vnd.Be-TRAK");
+				BMessenger tracker("application/x-vnd.Kanso-FileManager");
 				openTarget.GetParent(&openTarget);
 				openTarget.GetRef(&target);
 				openMsg.AddRef("refs",&target);

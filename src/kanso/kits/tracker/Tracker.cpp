@@ -101,7 +101,7 @@ All rights reserved.
 
 
 #undef B_TRANSLATION_CONTEXT
-#define B_TRANSLATION_CONTEXT "Tracker"
+#define B_TRANSLATION_CONTEXT "FileManager"
 
 
 // prototypes for some private kernel calls that will some day be public

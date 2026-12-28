@@ -1174,7 +1174,7 @@ void
 ShowImageWindow::_GetFileInfo(const entry_ref& ref)
 {
 	BMessage message('Tinf');
-	BMessenger tracker("application/x-vnd.Be-TRAK");
+	BMessenger tracker("application/x-vnd.Kanso-FileManager");
 	message.AddRef("refs", &ref);
 	tracker.SendMessage(&message);
 }

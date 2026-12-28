@@ -676,7 +676,7 @@ TeamMonitorWindow::_NoteQuit(const char* which)
 	if (strcmp(which, "Deskbar") == 0) {
 		if (fDeskbarQuitAt == 0)
 			fDeskbarQuitAt = now;
-	} else if (strcmp(which, "Tracker") == 0) {
+	} else if (strcmp(which, "FileManager") == 0) {
 		if (fTrackerQuitAt == 0)
 			fTrackerQuitAt = now;
 	}
@@ -691,7 +691,7 @@ TeamMonitorWindow::_NoteLaunch(const char* which)
 		return;
 	if (strcmp(which, "Deskbar") == 0)
 		fDeskbarQuitAt = 0;
-	else if (strcmp(which, "Tracker") == 0)
+	else if (strcmp(which, "FileManager") == 0)
 		fTrackerQuitAt = 0;
 	_RefreshNotice();
 	_ScheduleCrash();
@@ -758,7 +758,7 @@ TeamMonitorWindow::_CheckCrash()
 		if (tracker) {
 			if (text.Length() > 0)
 				text += " ";
-			text += "Tracker quit unexpectedly.";
+			text += "File Manager quit unexpectedly.";
 			fAnnouncedTracker = true;
 			fTrackerQuitAt = 0;
 		}
@@ -791,7 +791,7 @@ TeamMonitorWindow::_RefreshNotice()
 	if (tracker) {
 		if (text.Length() > 0)
 			text += " ";
-		text += "Tracker quit unexpectedly.";
+		text += "File Manager quit unexpectedly.";
 	}
 	_SetNotice(text.String());
 }
@@ -800,7 +800,7 @@ TeamMonitorWindow::_RefreshNotice()
 void
 TeamMonitorWindow::_RestartDesktop()
 {
-	send_restart("Tracker");
+	send_restart("FileManager");
 	send_restart("Deskbar");
 	_UpdateList();
 }
@@ -1009,7 +1009,7 @@ TeamMonitorNoteRoster(uint32 what, const char* signature)
 	if (strcmp(signature, kDeskbarSignature) == 0)
 		which = "Deskbar";
 	else if (strcmp(signature, kTrackerSignature) == 0)
-		which = "Tracker";
+		which = "FileManager";
 	if (which == NULL)
 		return;
 

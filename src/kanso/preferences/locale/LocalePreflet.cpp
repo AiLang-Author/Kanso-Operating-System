@@ -67,7 +67,7 @@ LocalePreflet::MessageReceived(BMessage* message)
 
 		case kMsgRestartTrackerAndDeskbar:
 			if (message->FindInt32("which") == 1) {
-				_RestartApp("application/x-vnd.Be-TRAK");
+				_RestartApp("application/x-vnd.Kanso-FileManager");
 				_RestartApp("application/x-vnd.Be-TSKB");
 			}
 			break;

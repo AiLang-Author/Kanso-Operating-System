@@ -29,7 +29,7 @@
 
 
 const char* kAppSig = "application/x-vnd.Kanso-urlwrapper";
-const char* kTrackerSig = "application/x-vnd.Be-TRAK";
+const char* kTrackerSig = "application/x-vnd.Kanso-FileManager";
 const char* kTerminalSig = "application/x-vnd.Kanso-Terminal";
 const char* kBeShareSig = "application/x-vnd.Sugoi-BeShare";
 const char* kIMSig = "application/x-vnd.m_eiman.sample_im_client";

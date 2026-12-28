@@ -37,7 +37,7 @@ void
 LocationStringView::MouseDown(BPoint point)
 {
 	if (fStyledAsLink) {
-		BMessenger tracker("application/x-vnd.Be-TRAK");
+		BMessenger tracker("application/x-vnd.Kanso-FileManager");
 		BMessage message(B_REFS_RECEIVED);
 
 		BEntry dirEntry(fFilePathParent.Path());

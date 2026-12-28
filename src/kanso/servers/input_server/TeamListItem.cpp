@@ -166,7 +166,7 @@ TeamListItem::IsSystemServer()
 	if (firstCall) {
 		find_directory(B_SYSTEM_SERVERS_DIRECTORY, &systemServersPath);
 		find_directory(B_SYSTEM_DIRECTORY, &trackerPath);
-		trackerPath.Append("Tracker");
+		trackerPath.Append("FileManager");
 		find_directory(B_SYSTEM_DIRECTORY, &deskbarPath);
 		deskbarPath.Append("Deskbar");
 		firstCall = false;

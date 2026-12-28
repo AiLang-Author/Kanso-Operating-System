@@ -666,7 +666,7 @@ private:
 
 	void Notify(const std::string& text)
 	{
-		BMessenger tracker("application/x-vnd.Be-TRAK");
+		BMessenger tracker("application/x-vnd.Kanso-FileManager");
 		if (tracker.IsValid()) {
 			BMessage notice(kMountNotice);
 			notice.AddString("text", text.c_str());

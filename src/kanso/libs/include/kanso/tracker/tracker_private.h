@@ -37,8 +37,8 @@ All rights reserved.
 
 #include <BeBuild.h>
 
-#define kTrackerSignature "application/x-vnd.Be-TRAK"
-#define kTrackerSuites "suite/x-vnd.Be-TRAK"
+#define kTrackerSignature "application/x-vnd.Kanso-FileManager"
+#define kTrackerSuites "suite/x-vnd.Kanso-FileManager"
 #define kDeskbarSignature "application/x-vnd.Be-TSKB"
 
 namespace BPrivate {

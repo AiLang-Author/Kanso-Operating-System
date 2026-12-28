@@ -56,8 +56,8 @@ RESULTS=$OUT/results.txt
 SSH="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
 	-o LogLevel=ERROR -o ConnectTimeout=5 -o BatchMode=yes -p $PORT root@127.0.0.1"
 
-$SSH 'pidof app_server >/dev/null && pidof Tracker >/dev/null' || {
-	echo "no desktop (app_server, Tracker) in the guest on port $PORT" >&2
+$SSH 'pidof app_server >/dev/null && pidof FileManager >/dev/null' || {
+	echo "no desktop (app_server, FileManager) in the guest on port $PORT" >&2
 	exit 255
 }
 
@@ -82,12 +82,12 @@ windows() {  # windows PID: the window thread names, space separated
 	cat /proc/$1/task/*/comm 2>/dev/null | grep '^w>' | tr '\n' ' '
 }
 tracker_windows() {
-	cat /proc/$(pidof Tracker)/task/*/comm 2>/dev/null | grep -c '^w>'
+	cat /proc/$(pidof FileManager)/task/*/comm 2>/dev/null | grep -c '^w>'
 }
 mark=$(dmesg | wc -l)
 pids > /tmp/sweep-before
 tw=$(tracker_windows)
-timeout 10 sh /tmp/sweep-as-user.sh "$user" hey Tracker load "file($path)" >/dev/null 2>&1
+timeout 10 sh /tmp/sweep-as-user.sh "$user" hey FileManager load "file($path)" >/dev/null 2>&1
 sleep "$wait"
 pids > /tmp/sweep-after
 new=$(comm -13 /tmp/sweep-before /tmp/sweep-after | tr '\n' ' ')
@@ -125,7 +125,7 @@ elif [ -n "$seg" ]; then
 elif [ "$started" -gt 0 ] && [ -n "$(for p in $new; do kill -0 $p 2>/dev/null && echo $p; done)" ]; then
 	printf 'NOWIN\t%s\t%s\n' "running, no window" "$new"
 elif [ "$(tracker_windows)" -gt "$tw" ]; then
-	printf 'NOSTART\t%s\t%s\n' "Tracker showed an alert" ""
+	printf 'NOSTART\t%s\t%s\n' "FileManager showed an alert" ""
 elif [ "$started" -gt 0 ]; then
 	printf 'EXIT\t%s\t%s\n' "started and ended without a window" "$new"
 else
@@ -164,10 +164,10 @@ while IFS='	' read -r section name path; do
 		continue
 	fi
 	file=$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '_')
-	# Deskbar and Tracker are the running desktop. Asking Tracker to open
-	# itself shows an alert that holds every launch queued behind it.
+	# Deskbar and FileManager are the running desktop. Asking FileManager
+	# to open itself shows an alert that holds every launch queued behind it.
 	case "$path" in
-	/usr/bin/Tracker|/usr/bin/Deskbar)
+	/usr/bin/FileManager|/usr/bin/Deskbar)
 		printf '%-14s %-24s %-7s %s\n' "$section" "$name" SKIP \
 			"the running desktop" | tee -a "$RESULTS"
 		continue ;;

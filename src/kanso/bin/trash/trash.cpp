@@ -19,7 +19,7 @@
 #include <support/TypeConstants.h>
 
 static const char *kAttrOriginalPath = "_trk/original_path";
-static const char *kTrackerSig = "application/x-vnd.Be-TRAK";
+static const char *kTrackerSig = "application/x-vnd.Kanso-FileManager";
 
 int usage(int ret)
 {

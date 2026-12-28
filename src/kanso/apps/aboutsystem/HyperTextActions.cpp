@@ -63,7 +63,7 @@ OpenFileAction::Clicked(HyperTextView* view, BPoint where, BMessage* message)
 		return;
 	}
 
-	BMessenger tracker("application/x-vnd.Be-TRAK");
+	BMessenger tracker("application/x-vnd.Kanso-FileManager");
 	if (tracker.IsValid()) {
 		BMessage message(B_REFS_RECEIVED);
 		message.AddRef("refs", &ref);

@@ -124,7 +124,7 @@ diff --git a/xpcom/io/nsLocalFileUnix.cpp b/xpcom/io/nsLocalFileUnix.cpp
 +// because that path is a different directory outside the jail.
 +static nsresult KansoShowInTracker(const nsCString& aPath) {
 +  nsCString host = KansoHostPath(aPath);
-+  BMessenger tracker("application/x-vnd.Be-TRAK");
++  BMessenger tracker("application/x-vnd.Kanso-FileManager");
 +  if (!tracker.IsValid()) {
 +    return NS_ERROR_FAILURE;
 +  }

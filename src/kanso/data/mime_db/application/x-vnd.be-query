@@ -7,7 +7,7 @@ resource(2, "META:S:DESC") #'MSDC' "Query";
 
 resource(3, "META:L:DESC") #'MLDC' "Query to locate items on disks";
 
-resource(5, "META:PREF_APP") #'MSIG' "application/x-vnd.Be-TRAK";
+resource(5, "META:PREF_APP") #'MSIG' "application/x-vnd.Kanso-FileManager";
 
 resource(6, "META:ICON") #'VICN' array {
 	$"6E6369660D0399663302000602B87FA13B71ABBBC2A0B8BA5D4B18A2499B1D00"
