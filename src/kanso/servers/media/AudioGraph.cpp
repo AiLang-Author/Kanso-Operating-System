@@ -941,6 +941,50 @@ read_pipe(const char* command)
 	return text;
 }
 
+// A mono stream has one port, which plays on both front speakers. ALSA programs
+// wait without a time limit for the first link, so an unlinked one hangs.
+void
+follow_mono(const char* port, const char* sinkNode, const char* previous,
+	const Link* links, int linkCount, const char* inputs)
+{
+	char targets[2][160];
+	bool found[2];
+	bool onTarget[2] = { false, false };
+	found[0] = find_node_port(inputs, sinkNode, "FL", targets[0],
+		sizeof(targets[0]));
+	found[1] = find_node_port(inputs, sinkNode, "FR", targets[1],
+		sizeof(targets[1]));
+	if (!found[0] && !found[1])
+		return;
+	for (int i = 0; i < linkCount; i++) {
+		if (strcmp(links[i].out, port) != 0)
+			continue;
+		bool known = false;
+		for (int side = 0; side < 2; side++) {
+			if (found[side] && strcmp(links[i].in, targets[side]) == 0)
+				known = onTarget[side] = true;
+		}
+		if (known)
+			continue;
+		char node[96];
+		port_node(links[i].in, node, sizeof(node));
+		// Someone linked it elsewhere by hand: leave it alone.
+		if (previous[0] == '\0' || strcmp(node, previous) != 0)
+			return;
+	}
+	for (int i = 0; i < linkCount; i++) {
+		if (strcmp(links[i].out, port) != 0)
+			continue;
+		if ((!found[0] || strcmp(links[i].in, targets[0]) != 0)
+			&& (!found[1] || strcmp(links[i].in, targets[1]) != 0))
+			pw_unlink(port, links[i].in);
+	}
+	for (int side = 0; side < 2; side++) {
+		if (found[side] && !onTarget[side])
+			pw_link_ports(port, targets[side]);
+	}
+}
+
 void
 follow_port(const char* port, const char* sinkNode, const char* previous,
 	const Link* links, int linkCount, const char* inputs)
@@ -956,6 +1000,10 @@ follow_port(const char* port, const char* sinkNode, const char* previous,
 		return;
 	if (mix && strcmp(suffix, "FL") != 0 && strcmp(suffix, "FR") != 0)
 		return;
+	if (alsa && strcmp(suffix, "MONO") == 0) {
+		follow_mono(port, sinkNode, previous, links, linkCount, inputs);
+		return;
+	}
 	char target[160];
 	if (!find_node_port(inputs, sinkNode, suffix, target, sizeof(target)))
 		return;
