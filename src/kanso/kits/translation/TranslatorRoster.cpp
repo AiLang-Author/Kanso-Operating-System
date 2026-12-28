@@ -23,6 +23,7 @@
 
 #include <Application.h>
 #include <Autolock.h>
+#include <DataIO.h>
 #include <Directory.h>
 #include <FindDirectory.h>
 #include <NodeMonitor.h>
@@ -228,9 +229,6 @@ BTranslatorRoster::Private::MessageReceived(BMessage* message)
 		case B_NODE_MONITOR:
 		{
 			BAutolock locker(this);
-
-			printf("translator roster node monitor: ");
-			message->PrintToStream();
 
 			int32 opcode;
 			if (message->FindInt32("opcode", &opcode) != B_OK)
@@ -730,6 +728,16 @@ BTranslatorRoster::Private::Identify(BPositionIO* source,
 
 	_RescanChanged();
 
+	off_t pos = source->Seek(0, SEEK_SET);
+	if (pos != 0)
+		return pos < 0 ? (status_t)pos : B_IO_ERROR;
+
+	static const size_t kIdentifyBufSize = 4096;
+	uint8 identifyBuf[kIdentifyBufSize];
+	ssize_t headerBytes = source->Read(identifyBuf, kIdentifyBufSize);
+	if (headerBytes <= 0)
+		return headerBytes < 0 ? (status_t)headerBytes : B_IO_ERROR;
+
 	TranslatorMap::const_iterator iterator = fTranslators.begin();
 	BMessage baseExtension;
 	if (ioExtension != NULL)
@@ -740,7 +748,43 @@ BTranslatorRoster::Private::Identify(BPositionIO* source,
 	while (iterator != fTranslators.end()) {
 		BTranslator& translator = *iterator->second.translator;
 
-		off_t pos = source->Seek(0, SEEK_SET);
+		BMemoryIO headerIO(identifyBuf, (size_t)headerBytes);
+
+		int32 formatsCount = 0;
+		const translation_format* formats = translator.InputFormats(
+			&formatsCount);
+		const translation_format* format = _CheckHints(formats, formatsCount,
+			hintType, hintMIME);
+
+		BMessage extension(baseExtension);
+		translator_info info;
+		if (translator.Identify(&headerIO, format, &extension, &info, wantType)
+				== B_OK) {
+			float weight = info.quality * info.capability;
+			if (weight > bestWeight) {
+				if (ioExtension != NULL)
+					*ioExtension = extension;
+				bestWeight = weight;
+
+				info.translator = iterator->first;
+				memcpy(_info, &info, sizeof(translator_info));
+			}
+		}
+
+		iterator++;
+	}
+
+	if (bestWeight > 0.0f)
+		return B_OK;
+
+	// Formats that need more than 4 KB for identification (e.g. TIFF with
+	// a distant IFD) will have failed from the buffer.  Fall back to
+	// per-translator reads from the original source.
+	iterator = fTranslators.begin();
+	while (iterator != fTranslators.end()) {
+		BTranslator& translator = *iterator->second.translator;
+
+		pos = source->Seek(0, SEEK_SET);
 		if (pos != 0)
 			return pos < 0 ? (status_t)pos : B_IO_ERROR;
 
@@ -784,6 +828,16 @@ BTranslatorRoster::Private::GetTranslators(BPositionIO* source,
 
 	_RescanChanged();
 
+	off_t pos = source->Seek(0, SEEK_SET);
+	if (pos != 0)
+		return pos < 0 ? status_t(pos) : B_IO_ERROR;
+
+	static const size_t kIdentifyBufSize = 4096;
+	uint8 identifyBuf[kIdentifyBufSize];
+	ssize_t headerBytes = source->Read(identifyBuf, kIdentifyBufSize);
+	if (headerBytes <= 0)
+		return headerBytes < 0 ? (status_t)headerBytes : B_IO_ERROR;
+
 	size_t arraySize = fTranslators.size();
 	translator_info* array = new (std::nothrow) translator_info[arraySize];
 	if (array == NULL)
@@ -795,11 +849,7 @@ BTranslatorRoster::Private::GetTranslators(BPositionIO* source,
 	while (iterator != fTranslators.end()) {
 		BTranslator& translator = *iterator->second.translator;
 
-		off_t pos = source->Seek(0, SEEK_SET);
-		if (pos != 0) {
-			delete[] array;
-			return pos < 0 ? status_t(pos) : B_IO_ERROR;
-		}
+		BMemoryIO headerIO(identifyBuf, (size_t)headerBytes);
 
 		int32 formatsCount = 0;
 		const translation_format* formats = translator.InputFormats(
@@ -808,13 +858,43 @@ BTranslatorRoster::Private::GetTranslators(BPositionIO* source,
 			hintType, hintMIME);
 
 		translator_info info;
-		if (translator.Identify(source, format, ioExtension, &info, wantType)
+		if (translator.Identify(&headerIO, format, ioExtension, &info, wantType)
 				== B_OK) {
 			info.translator = iterator->first;
 			array[count++] = info;
 		}
 
 		iterator++;
+	}
+
+	if (count == 0) {
+		// Fall back to per-translator reads from the original source for
+		// formats that need more than the buffered header.
+		iterator = fTranslators.begin();
+		while (iterator != fTranslators.end()) {
+			BTranslator& translator = *iterator->second.translator;
+
+			pos = source->Seek(0, SEEK_SET);
+			if (pos != 0) {
+				delete[] array;
+				return pos < 0 ? status_t(pos) : B_IO_ERROR;
+			}
+
+			int32 formatsCount = 0;
+			const translation_format* formats = translator.InputFormats(
+				&formatsCount);
+			const translation_format* format = _CheckHints(formats, formatsCount,
+				hintType, hintMIME);
+
+			translator_info info;
+			if (translator.Identify(source, format, ioExtension, &info, wantType)
+					== B_OK) {
+				info.translator = iterator->first;
+				array[count++] = info;
+			}
+
+			iterator++;
+		}
 	}
 
 	*_info = array;
