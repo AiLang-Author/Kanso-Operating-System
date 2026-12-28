@@ -7,6 +7,10 @@
 # The image seeder registers each as an installed package at the version
 # in /usr/share/kanso/image-kpacs.versions, so a newer store
 # version replaces them the normal way.
+# searxng is part of the base system. It has no menu entry, so the seeder does
+# not register it and it cannot be uninstalled. The service (kanso-searxng)
+# prefers a store copy in /pkg/bin over the image's /usr/bin/searxng.
 iceweasel
 mailhound
 mediawerks
+searxng
