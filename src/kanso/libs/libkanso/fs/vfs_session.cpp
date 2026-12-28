@@ -1,19 +1,12 @@
 // Client for the \0kanso/filetree socket. The rules are in vfs_session.h.
 //
-// The server (FileTreeServe.ailang) closes the socket after each request,
-// so a kept connection is not possible without a server change. What this
-// client does instead:
-//   - buffered reads (a 4 KB recv buffer per exchange, not one byte at a
-//     time), which cuts ~25 000 recv calls to ~300 for a typical folder open;
-//   - the cache mutex is held only around the cache lookup and store, never
-//     across the wire, so read-only operations from different threads run
-//     in parallel;
-//   - a write to attributes (SETATTR, DELATTR) clears only that node's
-//     cached STAT / STATATTR / GETATTR / LISTATTR entries, not everything.
-//     Other write verbs still clear the whole cache.
-//   - gRpc is held only for multi-step write sequences that read-modify-
-//     write (rename, write_attr, copy_attrs, open+create, positioned I/O,
-//     resize, etc.). Pure reads skip it.
+//   - each thread keeps one connection open (gKept) and reuses it; a stale
+//     socket triggers one re-dial. The server loops with a short poll, so
+//     bursts share one accept.
+//   - buffered reads (4 KB recv buffer per exchange).
+//   - gCacheMutex held only around cache lookup/store, never across the wire.
+//   - SETATTR/DELATTR clears only that node's cached entries.
+//   - gRpc held only for multi-step write sequences.
 #include "fs/vfs_session.h"
 
 #include "fs/app_list.h"
@@ -126,6 +119,30 @@ struct ReadBuf {
 	size_t pos = 0;
 	size_t len = 0;
 };
+
+// Per-thread kept connection to the FileTree server.
+struct ThreadSocket {
+	int fd = -1;
+	~ThreadSocket() { if (fd >= 0) ::close(fd); }
+};
+
+static thread_local ThreadSocket gKept;
+
+static void
+keep_fd(int fd)
+{
+	if (gKept.fd >= 0 && gKept.fd != fd)
+		::close(gKept.fd);
+	gKept.fd = fd;
+}
+
+static int
+take_fd()
+{
+	int fd = gKept.fd;
+	gKept.fd = -1;
+	return fd;
+}
 
 // ---- helpers -----------------------------------------------------------
 
@@ -377,54 +394,43 @@ dial()
 
 // ---- wire exchange (no lock held) --------------------------------------
 
-static int
-exchange_wire(const std::string& request, const void* payload, size_t payloadLen,
-	Body body, int plain, Reply* out)
+// Returns true when the exchange completed (even if the server said ERR).
+// Returns false only on a network-level failure (broken socket).
+static bool
+do_exchange(int fd, const std::string& request, const void* payload,
+	size_t payloadLen, Body body, int plain, Reply* out)
 {
-	Socket socket = dial();
-	if (socket.fd < 0) {
-		out->err = EIO;
-		return EIO;
-	}
 	ReadBuf rbuf;
 	rbuf.pos = 0;
 	rbuf.len = 0;
 
 	std::string line = request;
 	line.push_back('\n');
-	if (!write_all(socket.fd, line.data(), line.size())) {
-		out->err = EIO;
-		return EIO;
-	}
+	if (!write_all(fd, line.data(), line.size()))
+		return false;
 	if (payloadLen > 0 && payload != nullptr) {
-		if (!write_all(socket.fd, payload, payloadLen)) {
-			out->err = EIO;
-			return EIO;
-		}
+		if (!write_all(fd, payload, payloadLen))
+			return false;
 	}
-	if (!read_line(socket.fd, &rbuf, &out->line)) {
-		out->err = EIO;
-		return EIO;
-	}
+	if (!read_line(fd, &rbuf, &out->line))
+		return false;
 	if (out->line == "ERR" || out->line.compare(0, 4, "ERR ") == 0) {
 		out->err = errno_of_err_line(out->line, plain);
 		out->answered = true;
-		return out->err;
+		return true;
 	}
 	if (body == Body::Bytes) {
 		int64_t count = 0;
 		if (!last_number(out->line, &count) || count < 0 || count > kVfsIoCap) {
 			out->err = EIO;
-			return EIO;
+			return true;
 		}
 		out->bytes.resize(static_cast<size_t>(count));
 		if (count > 0
-			&& !read_exact(socket.fd, &rbuf, out->bytes.data(), static_cast<size_t>(count))) {
-			out->err = EIO;
-			return EIO;
-		}
+			&& !read_exact(fd, &rbuf, out->bytes.data(), static_cast<size_t>(count)))
+			return false;
 		out->answered = true;
-		return 0;
+		return true;
 	}
 	if (body == Body::Lines) {
 		std::string current = out->line;
@@ -432,23 +438,67 @@ exchange_wire(const std::string& request, const void* payload, size_t payloadLen
 			out->lines.push_back(current);
 			if (out->lines.size() > 4096) {
 				out->err = EIO;
-				return EIO;
+				return true;
 			}
-			if (!read_line(socket.fd, &rbuf, &current)) {
-				out->err = EIO;
-				return EIO;
-			}
+			if (!read_line(fd, &rbuf, &current))
+				return false;
 			if (current == "ERR" || current.compare(0, 4, "ERR ") == 0) {
 				out->err = errno_of_err_line(current, plain);
 				out->answered = true;
-				return out->err;
+				return true;
 			}
 		}
 		out->answered = true;
-		return 0;
+		return true;
 	}
 	out->answered = true;
-	return 0;
+	return true;
+}
+
+static int
+exchange_wire(const std::string& request, const void* payload, size_t payloadLen,
+	Body body, int plain, Reply* out)
+{
+	int fd = take_fd();
+	bool reused = fd >= 0;
+	if (fd < 0) {
+		Socket s = dial();
+		fd = s.fd;
+		s.fd = -1;
+	}
+	if (fd < 0) {
+		out->err = EIO;
+		return EIO;
+	}
+
+	if (do_exchange(fd, request, payload, payloadLen, body, plain, out)) {
+		keep_fd(fd);
+		return out->err;
+	}
+
+	::close(fd);
+	if (!reused) {
+		out->err = EIO;
+		return EIO;
+	}
+
+	*out = Reply{};
+	Socket s = dial();
+	fd = s.fd;
+	s.fd = -1;
+	if (fd < 0) {
+		out->err = EIO;
+		return EIO;
+	}
+
+	if (do_exchange(fd, request, payload, payloadLen, body, plain, out)) {
+		keep_fd(fd);
+		return out->err;
+	}
+
+	::close(fd);
+	out->err = EIO;
+	return EIO;
 }
 
 // ---- generation counter ------------------------------------------------

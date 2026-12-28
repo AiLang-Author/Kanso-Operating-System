@@ -124,6 +124,49 @@ With no window activity Tracker made about 175 system calls a second.
 Order of work: measure, fix one thing, measure again on the PC. No fix lands
 without its before and after numbers.
 
+## Profiling the whole system
+
+Three layers, so every finding comes with a number. Each finding gets a tag:
+inherited from Haiku, from our design (FileTree, PostgreSQL, sockets), or a
+compatibility edge.
+
+1. Counters in our own servers, cheap enough to leave on in dev mode.
+2. A fixed set of actions timed end to end on the PC: login to a usable
+   desktop, Start menu, folders of 10, 100 and 1,000 files, every app's
+   launch (`kanso-app-smoke.sh`), copy a folder, save a file.
+3. CPU profiles with `perf` for the time that never leaves a process. Dev
+   images only.
+
+### Layer 1: FileTree and PostgreSQL counters
+
+`/usr/lib/kanso/kanso-perf on|off|status|report` (root).
+
+- FileTree (`init/FtProbe.ailang`): the switch file `/etc/kanso/ftprobe` now
+  works on a running system. It is looked at every 256 requests while off
+  and at every report while on. Each 5-second line in
+  `/run/kanso/ftprobe.log` (mode 0600) carries, per verb or FUSE opcode,
+  calls, total and worst time, and queries, then the programs that sent the
+  requests by name. A request of 20 ms or more gets its own `slow` line with
+  the program and the request line (socket) or the opcode and node (kernel
+  view). Test: `init/tests/run_ftprobe_check.sh`, ctest `init_ftprobe`.
+- PostgreSQL: Init starts it with the logging collector on. The log goes to
+  `<data>/log/postgres-<hour>.log`, one file per hour of the day, emptied
+  when its hour comes round again, mode 0600, no longer the console.
+  `kanso-perf on` sets `log_min_duration_statement` to 20 ms with
+  `ALTER SYSTEM` and a reload; `off` resets it. `report` sums the slow
+  statements by text.
+- Not yet: `pg_stat_statements` and `auto_explain`. Buildroot builds them only
+  with `BR2_PACKAGE_POSTGRESQL_FULL` (all of contrib and the docs). Add them
+  with the next image change, or build just those two.
+- The FileTree test suite runs PostgreSQL over TCP on 127.0.0.1, and every
+  query there takes about 41 ms. That is the delayed-ACK signature, so the
+  test cluster's timings are not the PC's. On the PC the socket is a Unix
+  socket.
+
+Both run_ftk_tests failures are on main before this work too: `git commit -a`
+in the kernel view, and `socket links` ("stat link") once the git steps are
+let through.
+
 ## Still to measure
 
 - Where Tracker's own time goes inside the 3 s: draw, icon decode, layout.

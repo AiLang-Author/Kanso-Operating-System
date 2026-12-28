@@ -17,6 +17,7 @@ if(EXISTS "${AILANG_COMPILER}")
     set(KANSO_STUB_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-svc-stub")
     set(KANSO_FTK_SERVE_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-ftk-serve")
     set(KANSO_FTSRV_SERVE_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-ftsrv-serve")
+    set(KANSO_FTPROBE_CHECK_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-ftprobe-check")
 
     add_custom_command(
         OUTPUT "${KANSO_STUB_BIN}"
@@ -169,8 +170,19 @@ if(EXISTS "${AILANG_COMPILER}")
             "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/Capabilities.ailang"
         VERBATIM
     )
+    add_custom_command(
+        OUTPUT "${KANSO_FTPROBE_CHECK_BIN}"
+        COMMAND /bin/sh "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" tests/ftprobe_check.ailang -o "${KANSO_FTPROBE_CHECK_BIN}"
+        WORKING_DIRECTORY "${KANSO_INIT_DIR}"
+        DEPENDS
+            tests/ftprobe_check.ailang
+            FtProbe.ailang
+            Util.ailang
+            Syscalls.ailang
+        VERBATIM
+    )
     add_custom_target(kanso_init_bins ALL DEPENDS
-        "${KANSO_INIT_BIN}" "${KANSO_SVC_BIN}" "${KANSO_STUB_BIN}" "${KANSO_SCREEN_BIN}" "${KANSO_BOOTSPLASH_BIN}" "${KANSO_LOGIN_BIN}" "${KANSO_ACCOUNTS_BIN}" "${KANSO_FTK_SERVE_BIN}" "${KANSO_FTSRV_SERVE_BIN}")
+        "${KANSO_INIT_BIN}" "${KANSO_SVC_BIN}" "${KANSO_STUB_BIN}" "${KANSO_SCREEN_BIN}" "${KANSO_BOOTSPLASH_BIN}" "${KANSO_LOGIN_BIN}" "${KANSO_ACCOUNTS_BIN}" "${KANSO_FTK_SERVE_BIN}" "${KANSO_FTSRV_SERVE_BIN}" "${KANSO_FTPROBE_CHECK_BIN}")
 
     if(KANSO_BUILD_TESTS)
         add_test(
@@ -191,6 +203,12 @@ if(EXISTS "${AILANG_COMPILER}")
         set_tests_properties(init_ftk PROPERTIES
             TIMEOUT 120
             REQUIRED_FILES "${KANSO_FTK_SERVE_BIN};${KANSO_FTSRV_SERVE_BIN}")
+        add_test(
+            NAME init_ftprobe
+            COMMAND "${KANSO_INIT_DIR}/tests/run_ftprobe_check.sh" "${KANSO_FTPROBE_CHECK_BIN}")
+        set_tests_properties(init_ftprobe PROPERTIES
+            TIMEOUT 30
+            REQUIRED_FILES "${KANSO_FTPROBE_CHECK_BIN}")
     endif()
 else()
     message(STATUS "ailang.x not found at ${AILANG_COMPILER}; skipping Kanso init")

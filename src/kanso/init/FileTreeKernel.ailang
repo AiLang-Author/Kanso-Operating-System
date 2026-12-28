@@ -2135,6 +2135,11 @@ Function.FtK_ServeOnce {
                 pb = FtProbe_Begin()
                 gone = FtK_Handle(FtK.users_fd, FtK.users_root)
                 FtProbe_End(RDMEM_32(FtK.inbuf, 4), pb)
+                p_op = RDMEM_32(FtK.inbuf, 4)
+                p_node = RDMEM_64(FtK.inbuf, 16)
+                p_pid = RDMEM_32(FtK.inbuf, 32)
+                FtProbe_Client(p_pid)
+                FtProbe_SlowOp(p_op, p_node, p_pid)
                 IfCondition LessThan(gone, 0) ThenBlock: {
                     SystemCall(RkSys.SYS_CLOSE, FtK.users_fd, 0, 0)
                     FtK.users_fd = 0
@@ -2145,6 +2150,11 @@ Function.FtK_ServeOnce {
                 pb2 = FtProbe_Begin()
                 gone2 = FtK_Handle(FtK.shared_fd, FtK.shared_root)
                 FtProbe_End(RDMEM_32(FtK.inbuf, 4), pb2)
+                p_op = RDMEM_32(FtK.inbuf, 4)
+                p_node = RDMEM_64(FtK.inbuf, 16)
+                p_pid = RDMEM_32(FtK.inbuf, 32)
+                FtProbe_Client(p_pid)
+                FtProbe_SlowOp(p_op, p_node, p_pid)
                 IfCondition LessThan(gone2, 0) ThenBlock: {
                     SystemCall(RkSys.SYS_CLOSE, FtK.shared_fd, 0, 0)
                     FtK.shared_fd = 0

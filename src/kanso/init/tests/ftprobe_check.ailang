@@ -1,0 +1,67 @@
+// ftprobe_check.ailang
+// FtProbe (FtProbe.ailang) without a server: the switch file turns counting
+// on and off while the process runs, a slow socket request and a slow
+// kernel op each get a line, and the report names the client by program.
+// run_ftprobe_check.sh builds the switch and log paths and reads the log.
+// Env: KANSO_FTPROBE, KANSO_FTPROBE_LOG.
+
+LibraryImport.Arena
+LibraryImport.Env
+LibraryImport.StringUtils
+LibraryImport.PostgreSQL_Complete
+
+Import.Syscalls
+Import.Util
+Import.FtProbe
+
+// One fake request of us microseconds from pid, socket line req.
+Function.Check_Request {
+    Input: req: Address
+    Input: pid: Integer
+    Input: us: Integer
+    Body: {
+        pb = FtProbe_Begin()
+        slot = FtProbe_VerbSlot(req)
+        FtProbe_End(slot, pb)
+        IfCondition EqualTo(FtProbe.state, 1) ThenBlock: { FtProbe.lastus = us }
+        FtProbe_Client(pid)
+        FtProbe_Slow(req, pid)
+        ReturnValue(0)
+    }
+}
+
+SubRoutine.Main {
+    Arena_Init()
+    me = SystemCall(RkSys.SYS_GETPID, 0, 0, 0)
+    // The switch file exists: counting is on from the first request.
+    Check_Request("RESOLVE /users/a/fast\n", me, 10)
+    Check_Request("STATATTR 15 BEOS:ICON\nPAYLOAD", me, 25000)
+    Check_Request("LIST 12\n", 1, 5)
+    FtProbe.lastus = 30000
+    FtProbe_SlowOp(1, 77, me)
+    FtProbe_Report()
+    PrintMessage("ftprobe: on=")
+    PrintNumber(FtProbe.state)
+    PrintMessage("\n")
+    // Remove the switch: the next report turns counting off.
+    SystemCall(RkSys.SYS_UNLINK, FtProbe_SwitchPath(), 0, 0)
+    FtProbe_Report()
+    PrintMessage("ftprobe: after remove=")
+    PrintNumber(FtProbe.state)
+    PrintMessage("\n")
+    Check_Request("STAT 9\n", me, 40000)
+    // Make it again: counting returns within RECHECK requests.
+    fd = SystemCall(RkSys.SYS_OPEN, FtProbe_SwitchPath(), 577, 384)
+    SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+    i = 0
+    WhileLoop LessEqual(i, FtProbeConst.RECHECK) {
+        Check_Request("STAT 9\n", me, 1)
+        i = Add(i, 1)
+    }
+    PrintMessage("ftprobe: after create=")
+    PrintNumber(FtProbe.state)
+    PrintMessage("\n")
+    SystemCall(RkSys.SYS_EXIT, 0, 0, 0)
+}
+
+RunTask(Main)

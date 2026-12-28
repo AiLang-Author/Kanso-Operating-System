@@ -1,8 +1,10 @@
 // FileTreeServe.ailang
 // PID 1 serves FileTree on the abstract socket \0kanso/filetree.
-// One request per connection, then the socket closes. The text line
-// is the operation. A body, when the line names a size, follows the
-// newline as raw bytes.
+// Multiple requests per connection: after each reply the server polls
+// for 50 ms; a new request arriving in that window is served on the
+// same connection. The client keeps one socket per thread. The text
+// line is the operation. A body, when the line names a size, follows
+// the newline as raw bytes.
 //
 //   RESOLVE path                 -> ID n
 //   LIST id                      -> COUNT n / ENT dir|file|link id name / END
@@ -2006,6 +2008,29 @@ Function.FtSrv_Dispatch {
     }
 }
 
+// 1 when fd has data ready within timeout_ms; 0 on timeout or error.
+Function.FtSrv_PollRead {
+    Input: fd: Integer
+    Input: timeout_ms: Integer
+    Output: Integer
+    Body: {
+        pfd = Allocate(8)
+        MemorySet(pfd, 0, 8)
+        WRMEM_32(pfd, 0, fd)
+        WRMEM_16(pfd, 4, 1)
+        rc = SystemCall(RkSys.SYS_POLL, pfd, 1, timeout_ms)
+        rev = RDMEM_16(pfd, 6)
+        Deallocate(pfd, 8)
+        IfCondition LessEqual(rc, 0) ThenBlock: {
+            ReturnValue(0)
+        }
+        IfCondition NotEqual(rev, 0) ThenBlock: {
+            ReturnValue(1)
+        }
+        ReturnValue(0)
+    }
+}
+
 Function.FtSrv_Accept {
     Input: listen_fd: Integer
     Input: conn: Integer
@@ -2039,30 +2064,37 @@ Function.FtSrv_Accept {
             SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
             ReturnValue(0)
         }
-        // recvmsg keeps descriptors sent with the line (CAPCHECK's
-        // pidfds). Every other verb ignores them; they close below.
-        fds = Allocate(FtCap.FDS_LEN)
-        line = FtCap_ReadLine(client, fds)
-        IfCondition EqualTo(line, 0) ThenBlock: {
+        // Loop: serve multiple requests on this connection. The client
+        // keeps the socket and sends the next request right away; we poll
+        // for 50 ms between requests and close when nothing arrives.
+        WhileLoop EqualTo(1, 1) {
+            fds = Allocate(FtCap.FDS_LEN)
+            line = FtCap_ReadLine(client, fds)
+            IfCondition EqualTo(line, 0) ThenBlock: {
+                FtCap_CloseFds(fds)
+                Deallocate(fds, FtCap.FDS_LEN)
+                BreakLoop
+            }
+            pb = FtProbe_Begin()
+            pslot = FtProbe_VerbSlot(line)
+            cap = FtCap_Is(line)
+            IfCondition EqualTo(cap, 1) ThenBlock: {
+                FtCap_Do(client, conn, line, fds, session_uid)
+            }
+            IfCondition EqualTo(cap, 0) ThenBlock: {
+                FtSrv_Dispatch(client, conn, line)
+            }
+            FtProbe_End(pslot, pb)
+            FtProbe_Client(pid)
+            FtProbe_Slow(line, pid)
             FtCap_CloseFds(fds)
             Deallocate(fds, FtCap.FDS_LEN)
-            FtSrv_Write(client, "ERR\n")
-            SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
-            ReturnValue(0)
+            Deallocate(line, 4096)
+            ready = FtSrv_PollRead(client, 50)
+            IfCondition EqualTo(ready, 0) ThenBlock: {
+                BreakLoop
+            }
         }
-        pb = FtProbe_Begin()
-        pslot = FtProbe_VerbSlot(line)
-        cap = FtCap_Is(line)
-        IfCondition EqualTo(cap, 1) ThenBlock: {
-            FtCap_Do(client, conn, line, fds, session_uid)
-        }
-        IfCondition EqualTo(cap, 0) ThenBlock: {
-            FtSrv_Dispatch(client, conn, line)
-        }
-        FtProbe_End(pslot, pb)
-        FtCap_CloseFds(fds)
-        Deallocate(fds, FtCap.FDS_LEN)
-        Deallocate(line, 4096)
         SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
         ReturnValue(1)
     }

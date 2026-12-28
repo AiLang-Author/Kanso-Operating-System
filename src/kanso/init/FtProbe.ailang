@@ -1,11 +1,17 @@
 // FtProbe: per-request arena accounting for the file-tree servers.
 //
-// On only when /etc/kanso/ftprobe exists the first time a request is
-// counted. Each request records the live arena bytes before and after, by
+// On while /etc/kanso/ftprobe exists: create or remove it on a running
+// system, no restart (FtProbe_On).
+//
+// Each request records the live arena bytes before and after, by
 // kernel op (slot = FUSE opcode, 0..63) or socket verb (slot 64 + index).
 // Every 5 seconds a line goes to /run/kanso/ftprobe.log:
-//   pid=N rss_kb=N live=N large=N | k1 n=calls b=bytes kept us=microseconds q=queries ...
-// n, b, us, and q cover the 5 seconds since the last line. us is
+//   pid=N rss_kb=N live=N large=N | k1 n=calls b=bytes kept us=microseconds q=queries max=us ...
+//     || pid=N comm n=calls us=microseconds ... || other n= us=
+// The || part names the processes that sent the requests. A request of
+// SLOW_US or more also gets its own line at once:
+//   slow us=N pid=N comm req=<socket request line> | op=k<opcode> node=N
+// n, b, us, q, and max cover the 5 seconds since the last line. us is
 // CLOCK_MONOTONIC time spent in the op. q is queries sent through
 // PG_Query, PG_QueryParams, and PG_Execute. live is every arena byte not
 // yet freed, so a leak shows as live growing with the b column of the op
@@ -23,12 +29,27 @@ FixedPool.FtProbe {
     "last":   Initialize=0, CanChange=True
     "line":   Initialize=0, CanChange=True
     "fd":     Initialize=0, CanChange=True
+    "max":    Initialize=0, CanChange=True
+    "lastus": Initialize=0, CanChange=True
+    "skip":   Initialize=0, CanChange=True
+    "clients": Initialize=0, CanChange=True
+    "othern": Initialize=0, CanChange=True
+    "otherus": Initialize=0, CanChange=True
 }
 
 FixedPool.FtProbeConst {
     "SLOTS":    Initialize=128
     "LINE_MAX": Initialize=8192
     "PERIOD":   Initialize=5
+    // Requests served while off between two looks at the switch file.
+    "RECHECK":  Initialize=256
+    // A request this long (microseconds) gets a line of its own.
+    "SLOW_US":  Initialize=20000
+    // Clients counted by pid in one period; the rest add up as "other".
+    "CLIENTS":  Initialize=16
+    // One client: pid, calls, microseconds, program name (24 bytes).
+    "CENTRY":   Initialize=48
+    "REQ_MAX":  Initialize=160
 }
 
 // Arena bytes handed out and not yet freed, by size class.
@@ -87,17 +108,25 @@ Function.FtProbe_Us {
     }
 }
 
-// 1 when counting. Decided once per process.
-Function.FtProbe_On {
-    Output: Integer
+// The switch: counting runs while this file exists. KANSO_FTPROBE in tests.
+Function.FtProbe_SwitchPath {
+    Output: Address
     Body: {
-        IfCondition EqualTo(FtProbe.state, 1) ThenBlock: { ReturnValue(1) }
-        IfCondition EqualTo(FtProbe.state, 2) ThenBlock: { ReturnValue(0) }
-        rc = SystemCall(RkSys.SYS_ACCESS, "/etc/kanso/ftprobe", 0, 0)
-        IfCondition NotEqual(rc, 0) ThenBlock: {
-            FtProbe.state = 2
-            ReturnValue(0)
-        }
+        ReturnValue(Rk_EnvOr("KANSO_FTPROBE", "/etc/kanso/ftprobe"))
+    }
+}
+
+// The log. KANSO_FTPROBE_LOG in tests.
+Function.FtProbe_LogPath {
+    Output: Address
+    Body: {
+        ReturnValue(Rk_EnvOr("KANSO_FTPROBE_LOG", "/run/kanso/ftprobe.log"))
+    }
+}
+
+// The count tables, made the first time counting starts.
+Function.FtProbe_Alloc {
+    Body: {
         size = Multiply(FtProbeConst.SLOTS, 8)
         FtProbe.calls = Allocate(size)
         MemorySet(FtProbe.calls, 0, size)
@@ -107,11 +136,41 @@ Function.FtProbe_On {
         MemorySet(FtProbe.us, 0, size)
         FtProbe.qs = Allocate(size)
         MemorySet(FtProbe.qs, 0, size)
+        FtProbe.max = Allocate(size)
+        MemorySet(FtProbe.max, 0, size)
+        csize = Multiply(FtProbeConst.CLIENTS, FtProbeConst.CENTRY)
+        FtProbe.clients = Allocate(csize)
+        MemorySet(FtProbe.clients, 0, csize)
         FtProbe.line = Allocate(FtProbeConst.LINE_MAX)
+        ReturnValue(0)
+    }
+}
+
+// 1 when counting. The switch file is looked at on the first request,
+// then every RECHECK requests while off and at every report while on, so
+// creating or removing it takes effect without a restart.
+Function.FtProbe_On {
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(FtProbe.state, 1) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(FtProbe.state, 2) ThenBlock: {
+            FtProbe.skip = Add(FtProbe.skip, 1)
+            IfCondition LessThan(FtProbe.skip, FtProbeConst.RECHECK) ThenBlock: { ReturnValue(0) }
+        }
+        FtProbe.skip = 0
+        rc = SystemCall(RkSys.SYS_ACCESS, FtProbe_SwitchPath(), 0, 0)
+        IfCondition NotEqual(rc, 0) ThenBlock: {
+            FtProbe.state = 2
+            ReturnValue(0)
+        }
+        IfCondition EqualTo(FtProbe.calls, 0) ThenBlock: { FtProbe_Alloc() }
         FtProbe.last = FtProbe_Secs()
         PGStat.armed = 1
-        // O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC
-        FtProbe.fd = SystemCall(RkSys.SYS_OPEN, "/run/kanso/ftprobe.log", 525377, 420)
+        IfCondition LessEqual(FtProbe.fd, 0) ThenBlock: {
+            // O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, mode 0600: the
+            // slow lines carry file names.
+            FtProbe.fd = SystemCall(RkSys.SYS_OPEN, FtProbe_LogPath(), 525377, 384)
+        }
         FtProbe.state = 1
         ReturnValue(1)
     }
@@ -133,6 +192,7 @@ Function.FtProbe_End {
     Input: slot: Integer
     Input: before: Integer
     Body: {
+        FtProbe.lastus = 0
         IfCondition NotEqual(FtProbe.state, 1) ThenBlock: { ReturnValue(0) }
         IfCondition LessThan(slot, 0) ThenBlock: { slot = 0 }
         IfCondition GreaterEqual(slot, FtProbeConst.SLOTS) ThenBlock: { slot = 0 }
@@ -146,6 +206,10 @@ Function.FtProbe_End {
         IfCondition LessThan(dq, 0) ThenBlock: { dq = 0 }
         WRMEM_64(FtProbe.us, off, Add(RDMEM_64(FtProbe.us, off), dus))
         WRMEM_64(FtProbe.qs, off, Add(RDMEM_64(FtProbe.qs, off), dq))
+        IfCondition GreaterThan(dus, RDMEM_64(FtProbe.max, off)) ThenBlock: {
+            WRMEM_64(FtProbe.max, off, dus)
+        }
+        FtProbe.lastus = dus
         now = FtProbe_Secs()
         IfCondition GreaterEqual(Subtract(now, FtProbe.last), FtProbeConst.PERIOD) ThenBlock: {
             FtProbe_Report()
@@ -324,16 +388,241 @@ Function.FtProbe_Report {
                 pos = FtProbe_PutNum(pos, RDMEM_64(FtProbe.us, off))
                 pos = FtProbe_Put(pos, " q=")
                 pos = FtProbe_PutNum(pos, RDMEM_64(FtProbe.qs, off))
+                pos = FtProbe_Put(pos, " max=")
+                pos = FtProbe_PutNum(pos, RDMEM_64(FtProbe.max, off))
                 WRMEM_64(FtProbe.calls, off, 0)
                 WRMEM_64(FtProbe.bytes, off, 0)
                 WRMEM_64(FtProbe.us, off, 0)
                 WRMEM_64(FtProbe.qs, off, 0)
+                WRMEM_64(FtProbe.max, off, 0)
             }
             s = Add(s, 1)
         }
+        pos = FtProbe_PutClients(pos)
         WRMEM_8(FtProbe.line, pos, 10)
         pos = Add(pos, 1)
-        SystemCall(RkSys.SYS_WRITE, FtProbe.fd, FtProbe.line, pos)
+        // Removing the switch file stops counting after this line.
+        rc = SystemCall(RkSys.SYS_ACCESS, FtProbe_SwitchPath(), 0, 0)
+        IfCondition NotEqual(rc, 0) ThenBlock: { FtProbe.state = 2 }
+        IfCondition GreaterThan(FtProbe.fd, 0) ThenBlock: {
+            SystemCall(RkSys.SYS_WRITE, FtProbe.fd, FtProbe.line, pos)
+        }
+    }
+}
+
+// Writes the decimal of n (n > 0) into buf at pos. Returns the new pos.
+Function.FtProbe_Digits {
+    Input: buf: Address
+    Input: pos: Integer
+    Input: n: Integer
+    Output: Integer
+    Body: {
+        tmp = Allocate(24)
+        nd = 0
+        x = n
+        WhileLoop GreaterThan(x, 0) {
+            WRMEM_8(tmp, nd, Add(48, Modulo(x, 10)))
+            nd = Add(nd, 1)
+            x = Divide(x, 10)
+        }
+        i = 0
+        WhileLoop LessThan(i, nd) {
+            WRMEM_8(buf, Add(pos, i), RDMEM_8(tmp, Subtract(Subtract(nd, i), 1)))
+            i = Add(i, 1)
+        }
+        Deallocate(tmp, 24)
+        ReturnValue(Add(pos, nd))
+    }
+}
+
+// Fills name (24 bytes) with the program name of pid (/proc/<pid>/comm),
+// spaces as "_", or "?" when the process is gone.
+Function.FtProbe_ReadComm {
+    Input: pid: Integer
+    Input: name: Address
+    Body: {
+        MemorySet(name, 0, 24)
+        WRMEM_8(name, 0, 63)
+        IfCondition LessEqual(pid, 0) ThenBlock: { ReturnValue(0) }
+        path = Allocate(48)
+        MemorySet(path, 0, 48)
+        MemoryCopy(path, "/proc/", 6)
+        at = FtProbe_Digits(path, 6, pid)
+        MemoryCopy(Add(path, at), "/comm", 5)
+        fd = SystemCall(RkSys.SYS_OPEN, path, 524288, 0)
+        Deallocate(path, 48)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        n = SystemCall(RkSys.SYS_READ, fd, name, 16)
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        IfCondition LessEqual(n, 0) ThenBlock: {
+            MemorySet(name, 0, 24)
+            WRMEM_8(name, 0, 63)
+            ReturnValue(0)
+        }
+        i = 0
+        WhileLoop LessThan(i, n) {
+            c = RDMEM_8(name, i)
+            IfCondition EqualTo(c, 10) ThenBlock: { WRMEM_8(name, i, 0) }
+            IfCondition EqualTo(c, 32) ThenBlock: { WRMEM_8(name, i, 95) }
+            i = Add(i, 1)
+        }
+        ReturnValue(0)
+    }
+}
+
+// Appends the program name of pid. Returns the new pos.
+Function.FtProbe_PutComm {
+    Input: pos: Integer
+    Input: pid: Integer
+    Output: Integer
+    Body: {
+        name = Allocate(24)
+        FtProbe_ReadComm(pid, name)
+        pos = FtProbe_Put(pos, name)
+        Deallocate(name, 24)
+        ReturnValue(pos)
+    }
+}
+
+// Appends " || pid=P name n=N us=U" for each client of the period, then
+// the clients that did not fit, and clears the table.
+Function.FtProbe_PutClients {
+    Input: pos: Integer
+    Output: Integer
+    Body: {
+        i = 0
+        WhileLoop LessThan(i, FtProbeConst.CLIENTS) {
+            off = Multiply(i, FtProbeConst.CENTRY)
+            pid = RDMEM_64(FtProbe.clients, off)
+            IfCondition GreaterThan(pid, 0) ThenBlock: {
+                pos = FtProbe_Put(pos, " || pid=")
+                pos = FtProbe_PutNum(pos, pid)
+                pos = FtProbe_Put(pos, " ")
+                pos = FtProbe_Put(pos, Add(FtProbe.clients, Add(off, 24)))
+                pos = FtProbe_Put(pos, " n=")
+                pos = FtProbe_PutNum(pos, RDMEM_64(FtProbe.clients, Add(off, 8)))
+                pos = FtProbe_Put(pos, " us=")
+                pos = FtProbe_PutNum(pos, RDMEM_64(FtProbe.clients, Add(off, 16)))
+            }
+            i = Add(i, 1)
+        }
+        IfCondition GreaterThan(FtProbe.othern, 0) ThenBlock: {
+            pos = FtProbe_Put(pos, " || other n=")
+            pos = FtProbe_PutNum(pos, FtProbe.othern)
+            pos = FtProbe_Put(pos, " us=")
+            pos = FtProbe_PutNum(pos, FtProbe.otherus)
+        }
+        MemorySet(FtProbe.clients, 0, Multiply(FtProbeConst.CLIENTS, FtProbeConst.CENTRY))
+        FtProbe.othern = 0
+        FtProbe.otherus = 0
+        ReturnValue(pos)
+    }
+}
+
+// Counts the request just ended (FtProbe_End) against the process that
+// sent it.
+Function.FtProbe_Client {
+    Input: pid: Integer
+    Body: {
+        IfCondition NotEqual(FtProbe.state, 1) ThenBlock: { ReturnValue(0) }
+        IfCondition LessEqual(pid, 0) ThenBlock: { ReturnValue(0) }
+        found = -1
+        free = -1
+        i = 0
+        WhileLoop LessThan(i, FtProbeConst.CLIENTS) {
+            p = RDMEM_64(FtProbe.clients, Multiply(i, FtProbeConst.CENTRY))
+            IfCondition EqualTo(p, pid) ThenBlock: { found = i }
+            IfCondition And(EqualTo(p, 0), LessThan(free, 0)) ThenBlock: { free = i }
+            i = Add(i, 1)
+        }
+        IfCondition LessThan(found, 0) ThenBlock: { found = free }
+        IfCondition LessThan(found, 0) ThenBlock: {
+            FtProbe.othern = Add(FtProbe.othern, 1)
+            FtProbe.otherus = Add(FtProbe.otherus, FtProbe.lastus)
+            ReturnValue(0)
+        }
+        off = Multiply(found, FtProbeConst.CENTRY)
+        // The name is read once, while the sender still runs.
+        IfCondition EqualTo(RDMEM_64(FtProbe.clients, off), 0) ThenBlock: {
+            FtProbe_ReadComm(pid, Add(FtProbe.clients, Add(off, 24)))
+        }
+        WRMEM_64(FtProbe.clients, off, pid)
+        WRMEM_64(FtProbe.clients, Add(off, 8), Add(RDMEM_64(FtProbe.clients, Add(off, 8)), 1))
+        WRMEM_64(FtProbe.clients, Add(off, 16), Add(RDMEM_64(FtProbe.clients, Add(off, 16)), FtProbe.lastus))
+        ReturnValue(0)
+    }
+}
+
+// Starts a slow line: "slow us=U pid=P comm ". Returns the new pos.
+Function.FtProbe_SlowHead {
+    Input: pid: Integer
+    Output: Integer
+    Body: {
+        pos = FtProbe_Put(0, "slow us=")
+        pos = FtProbe_PutNum(pos, FtProbe.lastus)
+        pos = FtProbe_Put(pos, " pid=")
+        pos = FtProbe_PutNum(pos, pid)
+        pos = FtProbe_Put(pos, " ")
+        pos = FtProbe_PutComm(pos, pid)
+        ReturnValue(FtProbe_Put(pos, " "))
+    }
+}
+
+// Ends a slow line at pos and writes it.
+Function.FtProbe_SlowWrite {
+    Input: pos: Integer
+    Body: {
+        WRMEM_8(FtProbe.line, pos, 10)
+        IfCondition GreaterThan(FtProbe.fd, 0) ThenBlock: {
+            SystemCall(RkSys.SYS_WRITE, FtProbe.fd, FtProbe.line, Add(pos, 1))
+        }
+        ReturnValue(0)
+    }
+}
+
+// A socket request that took SLOW_US or more: one line with the request,
+// up to its newline or REQ_MAX bytes, bytes outside 32..126 as "?".
+Function.FtProbe_Slow {
+    Input: line: Address
+    Input: pid: Integer
+    Body: {
+        IfCondition NotEqual(FtProbe.state, 1) ThenBlock: { ReturnValue(0) }
+        IfCondition LessThan(FtProbe.lastus, FtProbeConst.SLOW_US) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(line, 0) ThenBlock: { ReturnValue(0) }
+        pos = FtProbe_SlowHead(pid)
+        pos = FtProbe_Put(pos, "req=")
+        i = 0
+        going = 1
+        WhileLoop And(EqualTo(going, 1), LessThan(i, FtProbeConst.REQ_MAX)) {
+            c = RDMEM_8(line, i)
+            IfCondition Or(EqualTo(c, 0), EqualTo(c, 10)) ThenBlock: { going = 0 }
+            IfCondition EqualTo(going, 1) ThenBlock: {
+                IfCondition Or(LessThan(c, 32), GreaterThan(c, 126)) ThenBlock: { c = 63 }
+                WRMEM_8(FtProbe.line, pos, c)
+                pos = Add(pos, 1)
+                i = Add(i, 1)
+            }
+        }
+        FtProbe_SlowWrite(pos)
+        ReturnValue(0)
+    }
+}
+
+// A kernel-view request that took SLOW_US or more: its opcode and node.
+Function.FtProbe_SlowOp {
+    Input: op: Integer
+    Input: node: Integer
+    Input: pid: Integer
+    Body: {
+        IfCondition NotEqual(FtProbe.state, 1) ThenBlock: { ReturnValue(0) }
+        IfCondition LessThan(FtProbe.lastus, FtProbeConst.SLOW_US) ThenBlock: { ReturnValue(0) }
+        pos = FtProbe_SlowHead(pid)
+        pos = FtProbe_Put(pos, "op=k")
+        pos = FtProbe_PutNum(pos, op)
+        pos = FtProbe_Put(pos, " node=")
+        pos = FtProbe_PutNum(pos, node)
+        FtProbe_SlowWrite(pos)
+        ReturnValue(0)
     }
 }
 

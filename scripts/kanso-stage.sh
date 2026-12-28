@@ -265,6 +265,9 @@ fi
 put "$(dirname "$0")/kanso-home-setup.sh" /usr/lib/kanso/kanso-home-setup
 put "$(dirname "$0")/kanso-mimescan.sh" /usr/lib/kanso/kanso-mimescan
 
+# The request counters' switch and report (FileTree and PostgreSQL).
+put "$(dirname "$0")/kanso-perf.sh" /usr/lib/kanso/kanso-perf
+
 # Kanso's first_login scripts, run once per user by the first_login service.
 put "$(dirname "$0")/kanso-first-login.sh" /usr/lib/kanso/kanso-first-login
 for f in "$(dirname "$0")"/../src/kanso/data/first_login/*.sh; do
