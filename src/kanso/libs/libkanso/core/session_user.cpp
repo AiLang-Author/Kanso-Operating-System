@@ -20,10 +20,8 @@ ident_byte(unsigned char c, bool first)
 	return false;
 }
 
-}  // namespace
-
 std::string
-SessionUserName()
+read_session_file()
 {
 	const char* path = getenv("KANSO_SESSION_FILE");
 	if (path == nullptr || path[0] == '\0')
@@ -48,6 +46,15 @@ SessionUserName()
 			return {};
 	}
 	return std::string(buf, n);
+}
+
+}  // namespace
+
+std::string
+SessionUserName()
+{
+	static std::string cached = read_session_file();
+	return cached;
 }
 
 }  // namespace kanso

@@ -112,14 +112,16 @@ With no window activity Tracker made about 175 system calls a second.
 
 | # | Fix | Where | Expected gain |
 |---|---|---|---|
-| 1 | Attribute policy with `EXISTS` | `vfs/Schema.ailang` (done, not committed) | `listxattr` from up to 820 ms to under 1 ms per file |
-| 2 | One kept connection per thread, buffered reads, no global lock across the round trip | `libkanso/fs/vfs_session.cpp` | most of the 1,173 dials and 25,000 reads go away |
-| 3 | Clear only the answers about the node that changed, not all of them | `vfs_session.cpp` plus FileTree's change notice | stops the re-asks after each thumbnail write |
-| 4 | Type untyped files in the background when Tracker first shows them, then make the thumbnail | `kits/tracker/Model.cpp` | thumbnails for downloaded and copied images |
-| 5 | One `mimeset` pass over each home after an update or restore | update helper | old untyped files get types once |
-| 6 | Cache `dev_t` to volume | libkanso `fs_stat_dev` / `BVolume` | 350 mount scans per folder open go away |
-| 7 | Load the translator roster once per process; identify a file from one header read | translation kit | fewer add-on loads and header reads |
-| 8 | Find what idle Tracker polls | Tracker | no wakeups at rest |
+| # | Fix | Where | Expected gain | Status |
+|---|---|---|---|---|
+| 1 | Attribute policy with `EXISTS` | `vfs/Schema.ailang` | `listxattr` from up to 820 ms to under 1 ms per file | **done** ac97c5b5 |
+| 2 | One kept connection per thread, buffered reads, no global lock | `libkanso/fs/vfs_session.cpp`, `init/FileTreeServe.ailang` | most of the 1,173 dials and 25,000 reads go away | **done** ffb07a8d |
+| 3 | Clear only the answers about the node that changed | `vfs_session.cpp` plus FileTree's change notice | stops the re-asks after each thumbnail write | **done** ffb07a8d |
+| 4 | Type untyped files in the background | `kits/tracker/Model.cpp` | thumbnails for downloaded and copied images | **already works** — `SniffMimeIfNeeded` sniffs and writes the type; tested 2026-12-28 |
+| 5 | One `mimeset` pass over each home after an update or restore | update helper | old untyped files get types once | deferred (operational) |
+| 6 | Cache `dev_t` to volume | libkanso `fs_stat_dev` / `BVolume` | 350 mount scans per folder open go away | **mostly done** — 500 ms cache reduced 352 reads to 2 |
+| 7 | Load the translator roster once per process; identify a file from one header read | translation kit | fewer add-on loads and header reads | low priority — zero translator loads observed in folder opens after fixes 1–3 |
+| 8 | Find what idle Tracker polls | Tracker | no wakeups at rest | **done** d6f8043d, 258334f8 |
 
 Order of work: measure, fix one thing, measure again on the PC. No fix lands
 without its before and after numbers.
@@ -167,10 +169,52 @@ Both run_ftk_tests failures are on main before this work too: `git commit -a`
 in the kernel view, and `socket links` ("stat link") once the git steps are
 let through.
 
+## After-fix measurements (2026-12-28, same PC)
+
+Fixes 1, 2, 3, 8 applied; session-user cache added; compiler rebuilt from
+merged PRs #5 and #6.
+
+### Folder open (Downloads, 14 files, all typed and thumbnailed)
+
+| Metric | Before | After |
+|---|---|---|
+| FileTree socket requests | 1,294 | ~36 |
+| syscalls (strace -c) | not counted | 4,131 (88 ms real) |
+| `session-user` file reads | 18 | 0 (cached) |
+| `/proc/self/mountinfo` reads | 352 | 2 (500 ms mount cache) |
+| Perceived time | ~3 s | instant |
+
+### Microbenchmarks (100 iterations, `sh` loop)
+
+| Operation | Time | Per call |
+|---|---|---|
+| FileTree stat (`/users/admin/Desktop`) | 0.16 s | 1.6 ms |
+| FileTree listxattr | 0.85 s | 8.5 ms |
+| FileTree readdir (`/users/admin`) | 0.26 s | 2.6 ms |
+| ext4 stat baseline | 0.16 s | 1.6 ms |
+
+FileTree stat is on par with native ext4.
+
+### Idle
+
+| Metric | Before | After |
+|---|---|---|
+| FileManager syscalls / 2 s | ~350 | 39 (28 futex, mostly sleeping) |
+| FileTree requests / 15 s idle | not measured | 0 |
+
+### Boot-time FileTree cost (one-time, not per folder)
+
+| Program | Calls | Total ms | Purpose |
+|---|---|---|---|
+| registrar (roster) | 3,673 | 4,028 | MIME database scan |
+| pw-link | 1,327 | 152 | PipeWire link enumeration |
+| pw-metadata | 890 | 108 | PipeWire metadata |
+
+All three go quiet after startup.
+
 ## Still to measure
 
-- Where Tracker's own time goes inside the 3 s: draw, icon decode, layout.
-  That needs a CPU profile. `perf` is not on the image; it can be added to a dev
-  image only.
-- The desktop at login, the Start menu open, app launch, a 1,000-file folder.
-- The same runs again after fixes 1 and 2.
+- Boot to usable desktop: 32 s from init to login screen (partly GPU driver).
+  Where the time goes inside init's startup sequence.
+- A 1,000-file folder open.
+- CPU profile with `perf` for in-process time (needs a dev image change).
