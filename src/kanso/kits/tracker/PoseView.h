@@ -184,6 +184,7 @@ public:
 	BScrollBar* VScrollBar() const ;
 	BCountView* CountView() const;
 	BTitleView* TitleView() const;
+	void UpdateWindowPulse();
 	void DisableScrollBars();
 	void EnableScrollBars();
 

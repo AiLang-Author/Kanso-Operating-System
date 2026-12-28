@@ -575,18 +575,12 @@ StandAloneTaskLoop::Run()
 			return;
 		}
 
-		// figure out when to run next by checking out when the different
-		// tasks wan't to be woken up, snooze until a little bit before that
-		// time
 		bigtime_t now = system_time();
 		bigtime_t latestRunTime = LatestRunTime() - 1000;
-		bigtime_t afterHeartBeatTime = now + fHeartBeat;
-		bigtime_t snoozeTill = latestRunTime < afterHeartBeatTime ?
-			latestRunTime : afterHeartBeatTime;
 
 		autoLock.Unlock();
 
-		bigtime_t delay = snoozeTill > now ? snoozeTill - now : 1000;
+		bigtime_t delay = latestRunTime > now ? latestRunTime - now : 1000;
 		// Quit while the scan thread is waiting returns false; the next
 		// loop sees fNeedToQuit. Wake() from AddTask returns early.
 		if (!fSleep.WaitForUs(delay))

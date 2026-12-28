@@ -126,6 +126,7 @@ BCountView::EndBarberPole()
 
 	fShowingBarberPole = false;
 	Invalidate();
+	fPoseView->UpdateWindowPulse();
 }
 
 
@@ -138,7 +139,7 @@ BCountView::StartBarberPole()
 
 	fShowingBarberPole = true;
 	fStartSpinningAfter = system_time() + kBarberPoleDelay;
-		// wait a bit before showing the barber pole
+	fPoseView->UpdateWindowPulse();
 }
 
 

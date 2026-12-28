@@ -955,30 +955,40 @@ BPoseView::Pulse()
 		return;
 
 	window->PulseTaskLoop();
-		// make sure task loop gets pulsed properly, if installed
 
-	// update item count view in window if necessary
 	UpdateCount();
 
 	if (fAutoScrollState != kAutoScrollOff)
 		HandleAutoScroll();
 
-	// do we need to update scrollbars?
-	BRect extent = Extent();
-	if ((fLastExtent != extent) || (fLastLeftTop != LeftTop())) {
-		uint32 buttons;
-		BPoint mouse;
-		GetMouse(&mouse, &buttons);
-		if (buttons == 0) {
+	if (fAutoScrollState == kAutoScrollOff) {
+		BRect extent = Extent();
+		if ((fLastExtent != extent) || (fLastLeftTop != LeftTop())) {
 			UpdateScrollRange();
 			fLastExtent = extent;
 			fLastLeftTop = LeftTop();
 		}
 	}
 
-	// Do we have a TextWidget waiting for its double-click check to expire?
 	if (fTextWidgetToCheck != NULL)
 		fTextWidgetToCheck->CheckExpiration();
+}
+
+
+void
+BPoseView::UpdateWindowPulse()
+{
+	if (fAutoScrollState != kAutoScrollOff)
+		return;
+
+	BWindow* window = Window();
+	if (window == NULL)
+		return;
+
+	bool needed = (fTextWidgetToCheck != NULL)
+		|| (fCountView != NULL && fCountView->IsShowingBarberPole());
+
+	window->SetPulseRate(needed ? 500000 : 0);
 }
 
 
@@ -7742,8 +7752,10 @@ BPoseView::MouseDown(BPoint where)
 void
 BPoseView::SetTextWidgetToCheck(BTextWidget* widget, BTextWidget* old)
 {
-	if (old == NULL || fTextWidgetToCheck == old)
+	if (old == NULL || fTextWidgetToCheck == old) {
 		fTextWidgetToCheck = widget;
+		UpdateWindowPulse();
+	}
 }
 
 
@@ -10492,7 +10504,10 @@ BPoseView::HandleAutoScroll()
 
 	if (buttons == 0) {
 		fAutoScrollState = kAutoScrollOff;
-		Window()->SetPulseRate(500000);
+		UpdateScrollRange();
+		fLastExtent = Extent();
+		fLastLeftTop = LeftTop();
+		UpdateWindowPulse();
 		return;
 	}
 

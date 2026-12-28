@@ -60,6 +60,8 @@ public:
 	void CheckCount();
 	void StartBarberPole();
 	void EndBarberPole();
+	bool IsShowingBarberPole() const
+		{ return fShowingBarberPole; }
 
 	bool ShouldHaveDirectoryPopUpMenu();
 
