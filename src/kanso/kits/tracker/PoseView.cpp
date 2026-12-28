@@ -7634,6 +7634,11 @@ BPoseView::MouseLongDown(const BMessage* message)
 	fTrackRightMouseUp = false;
 	fTrackMouseUp = false;
 
+	int32 buttons = 0;
+	message->FindInt32("buttons", &buttons);
+	if (!(buttons & B_SECONDARY_MOUSE_BUTTON))
+		return;
+
 	BPoint where;
 	if (message->FindPoint("where", &where) != B_OK)
 		return;

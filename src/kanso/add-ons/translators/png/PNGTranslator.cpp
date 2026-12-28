@@ -162,7 +162,9 @@ void
 pngcb_read_data(png_structp ppng, png_bytep pdata, png_size_t length)
 {
 	BPositionIO *pio = get_pio(ppng);
-	pio->Read(pdata, static_cast<size_t>(length));
+	ssize_t got = pio->Read(pdata, static_cast<size_t>(length));
+	if (got < (ssize_t)length)
+		png_error(ppng, "read error");
 }
 
 void
@@ -443,11 +445,8 @@ PNGTranslator::translate_from_png_to_bits(BPositionIO *inSource,
 					png_read_row(ppng, prow, NULL);
 					outDestination->Write(prow, width * kbytes);
 				}
-
-				// finish reading, pass NULL for info because I
-				// don't need the extra data
-				png_read_end(ppng, NULL);
 				result = B_OK;
+				png_read_end(ppng, NULL);
 
 				break;
 
@@ -482,7 +481,6 @@ PNGTranslator::translate_from_png_to_bits(BPositionIO *inSource,
 				break;
 			}
 		} catch (std::exception& e) {
-			// An error occured, abort decoding and cleanup
 			break;
 		}
 	}
