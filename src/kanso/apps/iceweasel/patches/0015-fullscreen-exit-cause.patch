@@ -102,17 +102,15 @@ diff --git a/widget/kanso/KansoApplication.cpp b/widget/kanso/KansoApplication.c
 diff --git a/xpcom/base/AppShutdown.cpp b/xpcom/base/AppShutdown.cpp
 --- a/xpcom/base/AppShutdown.cpp
 +++ b/xpcom/base/AppShutdown.cpp
-@@ -6,6 +6,9 @@
- #ifdef XP_WIN
+@@ -7,6 +7,7 @@
  #  include <windows.h>
  #  include "mozilla/PreXULSkeletonUI.h"
-+#else
+ #else
 +#  include <execinfo.h>
-+#  include <unistd.h>
+ #  include <unistd.h>
  #endif
  
- #include "ProfilerControl.h"
-@@ -294,6 +297,14 @@
+@@ -296,6 +297,14 @@
  }
  
  void AppShutdown::DoImmediateExit(int aExitCode) {

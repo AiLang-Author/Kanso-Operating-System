@@ -98,28 +98,6 @@ diff --git a/widget/kanso/nsWindow.cpp b/widget/kanso/nsWindow.cpp
          self->mWidgetListener->RequestWindowClose(self);
        }));
  }
-@@ -999,8 +1034,19 @@
-         event.mDeltaMode = 1;
-         event.mWheelTicksX = aDeltaX;
-         event.mWheelTicksY = aDeltaY;
--        event.mLineOrPageDeltaX = int32_t(aDeltaX);
--        event.mLineOrPageDeltaY = int32_t(aDeltaY);
-+        // A high-resolution step is a fraction of a notch. int32_t() turns
-+        // that into a 0 line count, and the legacy scroll path then treats
-+        // the axis as motionless. Whole notches stay line counts. A fraction
-+        // keeps mDelta (already untruncated) and lets Gecko accumulate it.
-+        const bool fraction =
-+            (aDeltaX != 0.0f && aDeltaX != float(int32_t(aDeltaX))) ||
-+            (aDeltaY != 0.0f && aDeltaY != float(int32_t(aDeltaY)));
-+        if (fraction) {
-+          event.mIsNoLineOrPageDelta = true;
-+        } else {
-+          event.mLineOrPageDeltaX = int32_t(aDeltaX);
-+          event.mLineOrPageDeltaY = int32_t(aDeltaY);
-+        }
-         event.mModifiers = GetGeckoModifiers(aModifiers);
-         event.mTimeStamp = TimeStamp::Now();
- 
 diff --git a/widget/kanso/nsWindow.h b/widget/kanso/nsWindow.h
 --- a/widget/kanso/nsWindow.h
 +++ b/widget/kanso/nsWindow.h
