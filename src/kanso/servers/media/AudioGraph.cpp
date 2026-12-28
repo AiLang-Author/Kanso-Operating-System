@@ -826,10 +826,10 @@ parse_links(const char* text, Link* links, int maxLinks)
 }
 
 bool
-find_sink_port(const char* inputs, const char* sink, const char* suffix,
+find_node_port(const char* ports, const char* wanted, const char* suffix,
 	char* out, size_t size)
 {
-	const char* cursor = inputs;
+	const char* cursor = ports;
 	while (cursor != NULL && *cursor != '\0') {
 		char line[180];
 		size_t n = 0;
@@ -845,7 +845,7 @@ find_sink_port(const char* inputs, const char* sink, const char* suffix,
 		char node[96];
 		port_node(line, node, sizeof(node));
 		const char* got = channel_suffix(line);
-		if (strcmp(node, sink) == 0 && got != NULL && strcmp(got, suffix) == 0) {
+		if (strcmp(node, wanted) == 0 && got != NULL && strcmp(got, suffix) == 0) {
 			snprintf(out, size, "%s", line);
 			return true;
 		}
@@ -957,7 +957,7 @@ follow_port(const char* port, const char* sinkNode, const char* previous,
 	if (mix && strcmp(suffix, "FL") != 0 && strcmp(suffix, "FR") != 0)
 		return;
 	char target[160];
-	if (!find_sink_port(inputs, sinkNode, suffix, target, sizeof(target)))
+	if (!find_node_port(inputs, sinkNode, suffix, target, sizeof(target)))
 		return;
 	bool onTarget = false;
 	bool foreign = false;
@@ -986,10 +986,41 @@ follow_port(const char* port, const char* sinkNode, const char* previous,
 		pw_link_ports(port, target);
 }
 
+// A program that records through ALSA waits, without a time limit, until its
+// stream is linked. OpenAL holds its global lock during that wait, so an
+// unlinked microphone freezes the whole program. A stream that already has a
+// link keeps it: the user may have picked that input by hand.
 void
-link_default(const char* sinkNode)
+follow_capture(const char* port, const char* sourceNode, const Link* links,
+	int linkCount, const char* outputs)
 {
-	if (sinkNode == NULL || sinkNode[0] == '\0')
+	if (strncmp(port, "alsa_capture.", 13) != 0)
+		return;
+	const char* suffix = channel_suffix(port);
+	if (suffix == NULL)
+		return;
+	for (int i = 0; i < linkCount; i++) {
+		if (strcmp(links[i].in, port) == 0)
+			return;
+	}
+	char source[160];
+	if (!find_node_port(outputs, sourceNode, suffix, source, sizeof(source))) {
+		// A mono stream, or a stereo stream on a mono microphone.
+		if (strcmp(suffix, "MONO") != 0 && strcmp(suffix, "FR") != 0)
+			return;
+		if (!find_node_port(outputs, sourceNode, "FL", source, sizeof(source)))
+			return;
+	}
+	pw_link_ports(source, port);
+}
+
+// Either node may be NULL or empty when the machine has no such device.
+void
+link_default(const char* sinkNode, const char* sourceNode)
+{
+	bool haveSink = sinkNode != NULL && sinkNode[0] != '\0';
+	bool haveSource = sourceNode != NULL && sourceNode[0] != '\0';
+	if (!haveSink && !haveSource)
 		return;
 	if (access("/usr/bin/pw-link", X_OK) != 0)
 		return;
@@ -1011,18 +1042,36 @@ link_default(const char* sinkNode)
 	int linkCount = 0;
 	if (linked != NULL)
 		linkCount = parse_links(linked, links, 512);
-	char* cursor = outputs;
-	while (cursor != NULL && *cursor != '\0') {
-		char* next = strchr(cursor, '\n');
-		if (next != NULL)
-			*next++ = '\0';
-		if (cursor[0] != '\0')
-			follow_port(cursor, sinkNode, previous, links, linkCount, inputs);
-		cursor = next;
+	// This pass must leave both lists whole. The playback pass cuts outputs.
+	for (const char* line = inputs; haveSource && *line != '\0';) {
+		size_t n = strcspn(line, "\n");
+		char port[180];
+		if (n > 0 && n < sizeof(port)) {
+			memcpy(port, line, n);
+			port[n] = '\0';
+			follow_capture(port, sourceNode, links, linkCount, outputs);
+		}
+		line += n;
+		if (*line == '\n')
+			line++;
 	}
-	char stored[128];
-	snprintf(stored, sizeof(stored), "%s\n", sinkNode);
-	write_atomic(kanso_session::RuntimeFile("kanso-default.sink").c_str(), stored);
+	if (haveSink) {
+		char* cursor = outputs;
+		while (cursor != NULL && *cursor != '\0') {
+			char* next = strchr(cursor, '\n');
+			if (next != NULL)
+				*next++ = '\0';
+			if (cursor[0] != '\0') {
+				follow_port(cursor, sinkNode, previous, links, linkCount,
+					inputs);
+			}
+			cursor = next;
+		}
+		char stored[128];
+		snprintf(stored, sizeof(stored), "%s\n", sinkNode);
+		write_atomic(kanso_session::RuntimeFile("kanso-default.sink").c_str(),
+			stored);
+	}
 	free(outputs);
 	free(inputs);
 	free(linked);
@@ -1090,19 +1139,45 @@ write_devices_file(const PcmDev* devs, int count)
 	free(text);
 }
 
+bool
+card_is_usb(int card)
+{
+	char path[64];
+	snprintf(path, sizeof(path), "/proc/asound/card%d/usbid", card);
+	return access(path, F_OK) == 0;
+}
+
+// A headset's own microphone goes with its speakers. Next comes a card that
+// can only record, such as a webcam: someone plugged it in to use it. The
+// inputs on the main sound card are last, since often nothing is plugged in.
 const PcmDev*
 capture_for(const RouteCatalog* catalog, const PcmDev* devs, int count)
 {
-	const PcmDev* fallback = NULL;
+	const PcmDev* first = NULL;
+	const PcmDev* sameCard = NULL;
+	const PcmDev* recordOnly = NULL;
 	for (int i = 0; i < count; i++) {
 		if (devs[i].stream != SND_PCM_STREAM_CAPTURE)
 			continue;
-		if (fallback == NULL)
-			fallback = &devs[i];
-		if (catalog->choice.card >= 0 && devs[i].card == catalog->choice.card)
-			return &devs[i];
+		if (first == NULL)
+			first = &devs[i];
+		if (sameCard == NULL && catalog->choice.card >= 0
+			&& devs[i].card == catalog->choice.card)
+			sameCard = &devs[i];
+		bool plays = false;
+		for (int j = 0; j < count; j++) {
+			if (devs[j].stream == SND_PCM_STREAM_PLAYBACK
+				&& devs[j].card == devs[i].card)
+				plays = true;
+		}
+		if (recordOnly == NULL && !plays)
+			recordOnly = &devs[i];
 	}
-	return fallback;
+	if (sameCard != NULL && card_is_usb(sameCard->card))
+		return sameCard;
+	if (recordOnly != NULL)
+		return recordOnly;
+	return sameCard != NULL ? sameCard : first;
 }
 
 }  // namespace
@@ -1140,16 +1215,17 @@ graph_apply(RouteCatalog* catalog, bool hardware)
 	apply_volumes(catalog);
 	if (count > 0 && write_conf(devs, count) == 0)
 		maybe_restart(devs, count);
+	char sinkNode[64];
+	sinkNode[0] = '\0';
 	if (catalog->choice.card >= 0) {
-		char sinkNode[64];
 		node_name(sinkNode, sizeof(sinkNode), SND_PCM_STREAM_PLAYBACK,
 			catalog->choice.card, catalog->choice.device);
 		set_metadata("default.audio.sink", sinkNode);
-		const PcmDev* source = capture_for(catalog, devs, count);
-		if (source != NULL)
-			set_metadata("default.audio.source", source->node);
-		link_default(sinkNode);
 	}
+	const PcmDev* source = capture_for(catalog, devs, count);
+	if (source != NULL)
+		set_metadata("default.audio.source", source->node);
+	link_default(sinkNode, source != NULL ? source->node : NULL);
 }
 
 }  // namespace media
