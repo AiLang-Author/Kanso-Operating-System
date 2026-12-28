@@ -161,14 +161,15 @@ if(KANSO_BUILD_KITS)
     # no /users grant.
     add_subdirectory(src/kanso/apps/depot)
 
-    # The image builds three programs from the App Store checkout: Mail
-    # Hound's launcher (kanso-stage.sh adds the engine), the Assistant and
-    # its workspace. A missing folder is an error, so an image never ships
+    # The image builds four programs from the App Store checkout: Mail
+    # Hound's launcher (kanso-stage.sh adds the engine), the Assistant,
+    # its workspace and First Night. A missing folder is an error, so an image never ships
     # without them by accident.
     foreach(_kanso_store_app
             Internet-Networking/mailhound
             Productivity-Office/assistant
-            Productivity-Office/assistant-workspace)
+            Productivity-Office/assistant-workspace
+            Multimedia-Audio/first-night)
         if(NOT EXISTS "${KANSO_APP_STORE_DIR}/${_kanso_store_app}/CMakeLists.txt")
             message(FATAL_ERROR
                 "${KANSO_APP_STORE_DIR}/${_kanso_store_app} is missing. "
@@ -201,7 +202,7 @@ if(KANSO_BUILD_KITS)
         file(GLOB _kanso_port_files
             "${KANSO_APP_STORE_DIR}/*/*/CMakeLists.txt")
         list(FILTER _kanso_port_files EXCLUDE REGEX
-            "/(Unfinished/[^/]+|mailhound|assistant|assistant-workspace|vision)/CMakeLists.txt$")
+            "/(Unfinished/[^/]+|mailhound|assistant|assistant-workspace|first-night|vision)/CMakeLists.txt$")
         foreach(_kanso_port_file IN LISTS _kanso_port_files)
             get_filename_component(_kanso_port_dir "${_kanso_port_file}" DIRECTORY)
             get_filename_component(_kanso_port_name "${_kanso_port_dir}" NAME)

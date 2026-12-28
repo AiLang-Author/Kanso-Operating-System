@@ -308,6 +308,20 @@ if [ -d "$ASSISTANT_DATA" ]; then
 	done
 fi
 
+# First Night, the video the Assistant offers on a user's first start. Its
+# player reads the drawings and the song from the folder it is in.
+FIRST_NIGHT=${KANSO_APP_STORE_DIR:-$HOME/Kanso-App-Store}/Multimedia-Audio/first-night
+for d in data assets_tvg preview tvgkern.bin; do
+	if [ ! -e "$FIRST_NIGHT/$d" ]; then
+		echo "kanso-stage: $FIRST_NIGHT/$d is missing. Set KANSO_APP_STORE_DIR." >&2
+		exit 1
+	fi
+	(cd "$FIRST_NIGHT" && find "$d" -type f -print) | while read -r f; do
+		install -D -m 0644 "$FIRST_NIGHT/$f" "$DEST/usr/share/kanso/FirstNight/$f"
+	done
+done
+put "$BUILD/ports/first-night/note.x" /usr/share/kanso/FirstNight/note.x
+
 # Login artwork is a tree (wordmark, avatar, icons, cursors). The login
 # program rasters these at the live framebuffer size.
 if [ -d "$ROOT/src/kanso/data/login" ]; then

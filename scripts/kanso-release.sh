@@ -93,7 +93,9 @@ unsquashfs -cat "$IMAGES/rootfs.squashfs" usr/lib/os-release \
 	| grep -qx "BUILD_ID=$short" || die "the image does not carry BUILD_ID=$short"
 for f in usr/lib/iceweasel/libxul.so usr/lib/mailhound/libxul.so \
 	usr/lib/libfontconfig.so.1 usr/lib/libglib-2.0.so.0 usr/lib/libgobject-2.0.so.0 \
-	usr/bin/searxng usr/lib/kanso/kanso-searxng
+	usr/bin/searxng usr/lib/kanso/kanso-searxng \
+	usr/bin/FirstNight usr/share/kanso/FirstNight/note.x \
+	usr/share/kanso/FirstNight/preview/song.mp3
 do
 	unsquashfs -lls "$IMAGES/rootfs.squashfs" "$f" | grep -q "squashfs-root/$f" \
 		|| die "the image has no /$f"
