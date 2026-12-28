@@ -606,12 +606,13 @@ DrawingEngine::CopyRegion(/*const*/ BRegion* region, int32 xOffset,
 	// to. If their "indegree" count reaches zero, put them onto the
 	// stack as well.
 
+	BRegion touched;
 	while (!inDegreeZeroNodes.empty()) {
 		node* n = inDegreeZeroNodes.top();
 		inDegreeZeroNodes.pop();
 
-		BRect touched = CopyRect(n->rect, xOffset, yOffset);
-		fGraphicsCard->Invalidate(touched);
+		BRect rect = CopyRect(n->rect, xOffset, yOffset);
+		touched.Include(rect);
 
 		for (int32 k = 0; k < n->next_pointer; k++) {
 			n->pointers[k]->in_degree--;
@@ -619,6 +620,7 @@ DrawingEngine::CopyRegion(/*const*/ BRegion* region, int32 xOffset,
 				inDegreeZeroNodes.push(n->pointers[k]);
 		}
 	}
+	fGraphicsCard->InvalidateRegion(touched);
 }
 
 

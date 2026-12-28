@@ -47,6 +47,8 @@
 
 #include "AppServer.h"
 #include "ClickTarget.h"
+#include "Compositor.h"
+#include "WindowBuffer.h"
 #include "DecorManager.h"
 #include "DesktopSettingsPrivate.h"
 #include "DrawingEngine.h"
@@ -522,7 +524,8 @@ Desktop::Desktop(uid_t userID, const char* targetScreen)
 
 	fFocus(NULL),
 	fFront(NULL),
-	fBack(NULL)
+	fBack(NULL),
+	fCompositor(NULL)
 {
 	memset(fLastWorkspaceFocus, 0, sizeof(fLastWorkspaceFocus));
 
@@ -547,6 +550,8 @@ Desktop::Desktop(uid_t userID, const char* targetScreen)
 
 Desktop::~Desktop()
 {
+	delete fCompositor;
+
 	delete_area(fSharedReadOnlyArea);
 	delete_port(fMessagePort);
 
@@ -607,6 +612,11 @@ Desktop::Init()
 	}
 
 	HWInterface()->SetDPMSMode(B_DPMS_ON);
+
+	if (HWInterface()->IsDoubleBuffered())
+		fCompositor = new(std::nothrow) Compositor(this);
+	debug_printf("app_server: desktop is %scomposited\n",
+		fCompositor != NULL ? "" : "not ");
 
 	// Restore brightness
 	{
@@ -1720,8 +1730,16 @@ Desktop::ResizeWindowBy(Window* window, float x, float y)
 	// make sure the window cannot mark stuff dirty outside
 	// its visible region...
 	newDirtyRegion.IntersectWith(&window->VisibleRegion());
+
 	// ...because we do this ourselves
 	newDirtyRegion.Include(&previouslyOccupiedRegion);
+
+	if (previouslyOccupiedRegion.CountRects() > 0
+		&& GetDrawingEngine()->LockParallelAccess()) {
+		GetDrawingEngine()->FillRegion(previouslyOccupiedRegion,
+			fWorkspaces[fCurrentWorkspace].Color());
+		GetDrawingEngine()->UnlockParallelAccess();
+	}
 
 	// calculate old expose region as window visible region difference
 	BRegion exposeRegion(previouslyOccupiedRegion);
@@ -3614,6 +3632,9 @@ Desktop::_RebuildClippingForAllWindows(BRegion& stillAvailableOnScreen)
 			stillAvailableOnScreen.Exclude(&window->VisibleRegion());
 		}
 	}
+
+	if (fCompositor != NULL)
+		fCompositor->SceneChanged();
 }
 
 
@@ -3645,7 +3666,9 @@ Desktop::_SetBackground(BRegion& background)
 	dirtyBackground.IntersectWith(&background);
 	fBackgroundRegion = background;
 	if (dirtyBackground.Frame().IsValid()) {
-		if (GetDrawingEngine()->LockParallelAccess()) {
+		if (fCompositor != NULL)
+			fCompositor->Composite(dirtyBackground);
+		else if (GetDrawingEngine()->LockParallelAccess()) {
 			GetDrawingEngine()->FillRegion(dirtyBackground,
 				fWorkspaces[fCurrentWorkspace].Color());
 
@@ -3695,6 +3718,13 @@ Desktop::RebuildAndRedrawAfterWindowChange(Window* changedWindow,
 	_WindowChanged(changedWindow);
 
 	_TriggerWindowRedrawing(dirty, dirty);
+}
+
+
+rgb_color
+Desktop::CurrentBackgroundColor()
+{
+	return fWorkspaces[fCurrentWorkspace].Color();
 }
 
 

@@ -48,6 +48,7 @@
 
 class BMessage;
 
+class Compositor;
 class DecorAddOn;
 class DrawingEngine;
 class HWInterface;
@@ -274,6 +275,13 @@ public:
 			Window*				WindowForClientLooperPort(port_id port);
 
 			StackAndTile*		GetStackAndTile() { return &fStackAndTile; }
+
+			bool				IsComposited() const
+									{ return fCompositor != NULL; }
+			Compositor*			GetCompositor() const
+									{ return fCompositor; }
+			rgb_color			CurrentBackgroundColor();
+
 private:
 			WindowList&			_Windows(int32 index);
 
@@ -389,6 +397,8 @@ private:
 			StackAndTile		fStackAndTile;
 
 			BMessage			fPendingColors;
+
+			Compositor*			fCompositor;
 };
 
 #endif	// DESKTOP_H
