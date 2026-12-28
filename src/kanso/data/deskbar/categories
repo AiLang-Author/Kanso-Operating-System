@@ -147,7 +147,7 @@ system ServicesWatcher
 system SystemInfo
 system TaskManager
 system Terminal
-system Tracker
+system FileManager File Manager
 
 # Desktop applets. The canonical symlink lives in apps/.
 applets Assistant
@@ -192,7 +192,7 @@ preferences Shortcuts
 preferences Sounds
 preferences SuperPrefs
 preferences Time
-preferences TrackerPreferences Tracker
+preferences TrackerPreferences File Manager
 preferences Users
 preferences VirtualMemory
 
@@ -208,7 +208,7 @@ demos Mandelbrot
 demos OverlayImage
 demos Playground
 
-# Not in the menu: background servers, Tracker add-ons, and the parked
+# Not in the menu: background servers, FileManager add-ons, and the parked
 # KansoDepot, SoftwareUpdater, Repositories and ScreenSaver.
 skip AESAddOn-D
 skip app_server
