@@ -11,6 +11,7 @@
 #include <mime/database_support.h>
 
 #include <pthread.h>
+#include <sys/stat.h>
 
 #include <new>
 
@@ -112,6 +113,9 @@ init_default_database_location()
 		directoryPath = path.Path();
 
 		directoryPath += "/mime_db";
+		struct stat st;
+		if (i > 0 && stat(directoryPath.String(), &st) != 0)
+			continue;
 		databaseLocation.AddDirectory(directoryPath);
 	}
 }
