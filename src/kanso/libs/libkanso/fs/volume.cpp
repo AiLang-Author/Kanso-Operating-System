@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -390,6 +391,27 @@ read_mounts(std::vector<Mount>* mounts, int* errorOut)
 	return true;
 }
 
+static std::vector<Mount> gCachedMounts;
+static struct timespec gCacheTime = {0, 0};
+
+static bool
+read_mounts_cached(std::vector<Mount>* mounts, int* errorOut)
+{
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	int64_t elapsed_ms = (now.tv_sec - gCacheTime.tv_sec) * 1000
+		+ (now.tv_nsec - gCacheTime.tv_nsec) / 1000000;
+	if (elapsed_ms < 500 && !gCachedMounts.empty()) {
+		*mounts = gCachedMounts;
+		return true;
+	}
+	if (!read_mounts(mounts, errorOut))
+		return false;
+	gCachedMounts = *mounts;
+	gCacheTime = now;
+	return true;
+}
+
 // True when path is under the registered filetree mount. Relative paths
 // stay on the host device that stat reports.
 static bool
@@ -577,7 +599,7 @@ list_unique_volumes_unlocked(std::vector<ListedVolume>* out)
 {
 	std::vector<Mount> mounts;
 	int error = 0;
-	if (!read_mounts(&mounts, &error))
+	if (!read_mounts_cached(&mounts, &error))
 		return false;
 	out->clear();
 	std::vector<dev_t> seen;
@@ -657,7 +679,7 @@ next_dev(int32* cookie)
 	std::lock_guard<std::mutex> guard(kanso::fs::gMountLock);
 	std::vector<kanso::fs::Mount> mounts;
 	int error = 0;
-	if (!kanso::fs::read_mounts(&mounts, &error)) {
+	if (!kanso::fs::read_mounts_cached(&mounts, &error)) {
 		errno = error;
 		return static_cast<dev_t>(-1);
 	}
@@ -685,7 +707,7 @@ fs_stat_dev(dev_t device, struct fs_info* info)
 	std::lock_guard<std::mutex> guard(kanso::fs::gMountLock);
 	std::vector<kanso::fs::Mount> mounts;
 	int error = 0;
-	if (!kanso::fs::read_mounts(&mounts, &error)) {
+	if (!kanso::fs::read_mounts_cached(&mounts, &error)) {
 		errno = error;
 		return -1;
 	}
@@ -712,7 +734,7 @@ kanso_volume_on_desktop(dev_t device)
 	std::lock_guard<std::mutex> guard(kanso::fs::gMountLock);
 	std::vector<kanso::fs::Mount> mounts;
 	int error = 0;
-	if (!kanso::fs::read_mounts(&mounts, &error))
+	if (!kanso::fs::read_mounts_cached(&mounts, &error))
 		return false;
 	std::vector<kanso::fs::DesktopMountRow> rows;
 	rows.reserve(mounts.size());
