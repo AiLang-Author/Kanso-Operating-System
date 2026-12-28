@@ -399,8 +399,8 @@ Function.FtK_EntryFromRow {
         MemorySet(body, 0, 144)
         ino = FtK_Ino(child, root)
         WRMEM_64(body, 0, ino)
-        WRMEM_64(body, 16, 1)
-        WRMEM_64(body, 24, 1)
+        WRMEM_64(body, 16, 300)
+        WRMEM_64(body, 24, 300)
         FtK_PutAttr(Add(body, 40), ino, row, FtK_OwnerFor(root))
         blen = 128
         IfCondition EqualTo(withopen, 1) ThenBlock: {
@@ -489,7 +489,7 @@ Function.FtK_DoGetattr {
         row = Array.Get(r, 0)
         body = Add(FtK.outbuf, FtKConst.OUT_HDR)
         MemorySet(body, 0, 16)
-        WRMEM_64(body, 0, 1)
+        WRMEM_64(body, 0, 300)
         FtK_PutAttr(Add(body, 16), node, row, FtK_OwnerFor(root))
         PG_DestroyResult(r)
         FtK_Reply(fd, unique, 0, 104)

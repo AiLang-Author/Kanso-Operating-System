@@ -4,7 +4,7 @@
 //
 // PID 1 writes one fixed record per change into a pipe it never blocks
 // on: the write end is O_NONBLOCK, and a full pipe drops the record (the
-// kernel's own one-second timeouts still bound how stale a view is). The
+// kernel's own five-minute timeouts still bound how stale a view is). The
 // notifier (FileTreeKernel.ailang, FtK_Notifier) reads the records and
 // writes FUSE_NOTIFY_INVAL_INODE / INVAL_ENTRY to the mounts. That write
 // can wait on a folder lock held by a request the server has not answered
