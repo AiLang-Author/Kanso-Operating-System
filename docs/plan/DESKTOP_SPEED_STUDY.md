@@ -122,6 +122,7 @@ With no window activity Tracker made about 175 system calls a second.
 | 6 | Cache `dev_t` to volume | libkanso `fs_stat_dev` / `BVolume` | 350 mount scans per folder open go away | **mostly done** — 500 ms cache reduced 352 reads to 2 |
 | 7 | Load the translator roster once per process; identify a file from one header read | translation kit | fewer add-on loads and header reads | low priority — zero translator loads observed in folder opens after fixes 1–3 |
 | 8 | Find what idle Tracker polls | Tracker | no wakeups at rest | **done** d6f8043d, 258334f8 |
+| 9 | Skip non-existent MIME database directories | `kits/storage/mime/database_support.cpp` | registrar boot: 4 s → 67 ms | **done** f2f91b7b |
 
 Order of work: measure, fix one thing, measure again on the PC. No fix lands
 without its before and after numbers.
@@ -206,7 +207,7 @@ FileTree stat is on par with native ext4.
 
 | Program | Calls | Total ms | Purpose |
 |---|---|---|---|
-| registrar (roster) | 3,673 | 4,028 | MIME database scan |
+| registrar (roster) | 3,673 → 30 | 4,028 → 67 | MIME database scan (**fixed** f2f91b7b) |
 | pw-link | 1,327 | 152 | PipeWire link enumeration |
 | pw-metadata | 890 | 108 | PipeWire metadata |
 
