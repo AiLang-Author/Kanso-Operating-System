@@ -263,6 +263,7 @@ fi
 
 # The account's home in FileTree: links to tool state, documents moved in.
 put "$(dirname "$0")/kanso-home-setup.sh" /usr/lib/kanso/kanso-home-setup
+put "$(dirname "$0")/kanso-mimescan.sh" /usr/lib/kanso/kanso-mimescan
 
 # Kanso's first_login scripts, run once per user by the first_login service.
 put "$(dirname "$0")/kanso-first-login.sh" /usr/lib/kanso/kanso-first-login

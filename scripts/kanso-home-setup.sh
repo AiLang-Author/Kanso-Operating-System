@@ -186,4 +186,9 @@ for src in "$data"/*; do
 	mv "$src" "$moved/" || echo "kanso-home-setup: cannot move $src aside" >&2
 done
 [ -n "$moved" ] && echo "kanso-home-setup: documents moved into $home; originals in $moved"
+
+scan=/usr/lib/kanso/kanso-mimescan
+if [ -x "$scan" ] && [ ! -f "$home/.config/kanso/.mimescan-done" ]; then
+	"$scan" "$name" &
+fi
 exit 0
