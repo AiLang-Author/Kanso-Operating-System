@@ -1548,13 +1548,16 @@ Function.Init_HomeSetup {
     }
 }
 
-// Set the session on the glass aside: revoke its input files, keep its
-// display file in its row, and freeze its cgroup. Returns the row, or -1.
+// Set the session on the glass aside: its daemon gives up the services
+// that hold devices or machine-wide names, then revoke its input files,
+// keep its display file in its row, and freeze its cgroup. Returns the
+// row, or -1.
 Function.Init_SetAside {
     Output: Integer
     Body: {
         cur = Sess_Active()
         IfCondition LessThan(cur, 0) ThenBlock: { ReturnValue(-1) }
+        Init_SessionServices(cur, "RELEASE")
         n = Dev_RevokeInputs()
         PrintMessage("[INIT] switch: revoked ")
         PrintNumber(n)
@@ -1566,8 +1569,25 @@ Function.Init_SetAside {
     }
 }
 
+// RELEASE or RESUME to row i's kanso-svc. Five services at up to a
+// second each to stop: 10 s is the most PID 1 waits.
+Function.Init_SessionServices {
+    Input: i: Integer
+    Input: word: Address
+    Body: {
+        uid = Sess_Uid(i)
+        ctl = Sess_CtlName(uid)
+        ok = Ctrl_SendWait(ctl, word, 10000)
+        PrintMessage("[INIT] switch: ")
+        PrintString(word)
+        IfCondition EqualTo(ok, 1) ThenBlock: { PrintMessage(" done\n") }
+        IfCondition EqualTo(ok, 0) ThenBlock: { PrintMessage(" not answered\n") }
+    }
+}
+
 // Bring row i back to the glass: thaw it, give its display file back to
-// PID 1 and set master on it. Returns the row's console.
+// PID 1 and set master on it, and have its daemon start the services it
+// gave up. Returns the row's console.
 Function.Init_BringBack {
     Input: i: Integer
     Output: Integer
@@ -1577,6 +1597,7 @@ Function.Init_BringBack {
         Sess_SetCard(i, -1)
         Sess_Freeze(i, 0)
         Dev_SetMaster()
+        Init_SessionServices(i, "RESUME")
         ReturnValue(Sess_Vt(i))
     }
 }

@@ -45,6 +45,9 @@ Import.Control
 // app_server was relaunched before app_server listened, died at once,
 // and was never tried again: no keyboard or mouse.
 //
+// RELEASE stops every on_switch 'release' service and holds it; RESUME
+// starts them again. PID 1 sends them around Switch user.
+//
 // RESTART <name> on the control socket stops that service, clears its
 // restart count, and starts it now. Only a slot whose run_as was
 // '@session' is accepted. That mark is one byte in SvcState.sess, not a
@@ -59,6 +62,16 @@ FixedPool.SvcState {
     "listen_fd":  Initialize=-1, CanChange=True
     "scope":      Initialize=0, CanChange=True
     "sess":       Initialize=0, CanChange=True
+    "glass":      Initialize=0, CanChange=True
+}
+
+// SvcState.glass, one byte per entry: the service stays through Switch
+// user, is given up at a switch, or has been given up and waits for
+// RESUME.
+FixedPool.SvcGlass {
+    "KEEP":     Initialize=0
+    "RELEASE":  Initialize=1
+    "RELEASED": Initialize=2
 }
 
 // SvcState.scope values.
@@ -85,7 +98,7 @@ Function.Svc_ReadScope {
 Function.Svc_ScopeQuery {
     Output: Address
     Body: {
-        base = "SELECT name, binary_path, restart_policy, depends_on, run_as, env_vars FROM services WHERE autostart = true AND enabled = true"
+        base = "SELECT name, binary_path, restart_policy, depends_on, run_as, env_vars, on_switch FROM services WHERE autostart = true AND enabled = true"
         tail = " ORDER BY priority ASC"
         mid = ""
         IfCondition EqualTo(SvcState.scope, SvcScope.MACHINE) ThenBlock: {
@@ -651,6 +664,22 @@ Function.Svc_MarkSession {
     }
 }
 
+// Byte at index is RELEASE when this row's on_switch is 'release'.
+Function.Svc_MarkGlass {
+    Input: index: Integer
+    Input: word: Address
+    Body: {
+        IfCondition EqualTo(SvcState.glass, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition LessThan(index, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterEqual(index, 32) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(word, 0) ThenBlock: { ReturnValue(0) }
+        hit = Rk_StrEq(word, "release")
+        IfCondition EqualTo(hit, 1) ThenBlock: {
+            WRMEM_8(SvcState.glass, index, SvcGlass.RELEASE)
+        }
+    }
+}
+
 Function.Svc_Consider {
     Input: row: Address
     Input: settled: Address
@@ -666,6 +695,7 @@ Function.Svc_Consider {
                 runas = Svc_RowStr(row, "run_as")
                 envv = Svc_RowStr(row, "env_vars")
                 pol = Svc_RowStr(row, "restart_policy")
+                sw = Svc_RowStr(row, "on_switch")
                 rec = Svc_RunAsRecord(runas)
                 IfCondition EqualTo(rec, 0) ThenBlock: {
                     msg = StringConcat("run_as failed ", name)
@@ -681,6 +711,7 @@ Function.Svc_Consider {
                         Svc_Insert(name, path, uid, gid, pid, pol)
                         last = Subtract(SvcState.count, 1)
                         Svc_MarkSession(last, runas)
+                        Svc_MarkGlass(last, sw)
                         e2 = Svc_Entry(last)
                         kept_env = Svc_Copy(envv)
                         WRMEM_64(e2, 56, kept_env)
@@ -696,6 +727,7 @@ Function.Svc_Consider {
                         Svc_Insert(name, path, uid, gid, 0, pol)
                         last = Subtract(SvcState.count, 1)
                         Svc_MarkSession(last, runas)
+                        Svc_MarkGlass(last, sw)
                         e2 = Svc_Entry(last)
                         kept_env = Svc_Copy(envv)
                         WRMEM_64(e2, 56, kept_env)
@@ -1171,6 +1203,91 @@ Function.Svc_FinishRestart {
     }
 }
 
+// The glass byte of entry index, or KEEP.
+Function.Svc_GlassFlag {
+    Input: index: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(SvcState.glass, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition LessThan(index, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterEqual(index, 32) ThenBlock: { ReturnValue(0) }
+        b = RDMEM_8(SvcState.glass, index)
+        ReturnValue(b)
+    }
+}
+
+// RELEASE: stop every on_switch 'release' service, last started first,
+// and hold it, so the account switched to can open the devices and the
+// service names. A pending restart is held too. Returns the count.
+Function.Svc_Release {
+    Output: Integer
+    Body: {
+        n = 0
+        i = SvcState.count
+        WhileLoop GreaterThan(i, 0) {
+            i = Subtract(i, 1)
+            flag = Svc_GlassFlag(i)
+            IfCondition EqualTo(flag, SvcGlass.RELEASE) ThenBlock: {
+                e = Svc_Entry(i)
+                pid = RDMEM_64(e, 0)
+                name = RDMEM_64(e, 8)
+                IfCondition GreaterThan(pid, 0) ThenBlock: {
+                    msg = StringConcat("release ", name)
+                    Svc_Note(msg)
+                    Svc_StopOne(pid)
+                }
+                WRMEM_64(e, 0, 0)
+                WRMEM_64(e, 72, 0)
+                WRMEM_8(SvcState.glass, i, SvcGlass.RELEASED)
+                n = Add(n, 1)
+            }
+        }
+        ReturnValue(n)
+    }
+}
+
+// RESUME: start every held service again, in launch order, with a clean
+// restart count. A failed start is scheduled like any other exit.
+Function.Svc_Resume {
+    Output: Integer
+    Body: {
+        n = 0
+        i = 0
+        WhileLoop LessThan(i, SvcState.count) {
+            flag = Svc_GlassFlag(i)
+            IfCondition EqualTo(flag, SvcGlass.RELEASED) ThenBlock: {
+                WRMEM_8(SvcState.glass, i, SvcGlass.RELEASE)
+                e = Svc_Entry(i)
+                WRMEM_64(e, 48, 0)
+                np = Svc_StartNow(e)
+                IfCondition LessEqual(np, 0) ThenBlock: {
+                    Svc_Schedule(e)
+                }
+                n = Add(n, 1)
+            }
+            i = Add(i, 1)
+        }
+        ReturnValue(n)
+    }
+}
+
+// Svc_HandleCtl left the client open in SvcReq.fd for RELEASE (act 3) or
+// RESUME (act 4). The reply goes out once the services are stopped or
+// started, so PID 1 freezes the session only after they let go.
+Function.Svc_FinishSwitch {
+    Input: act: Integer
+    Body: {
+        fd = SvcReq.fd
+        SvcReq.fd = -1
+        IfCondition EqualTo(act, 3) ThenBlock: { Svc_Release() }
+        IfCondition EqualTo(act, 4) ThenBlock: { Svc_Resume() }
+        IfCondition GreaterEqual(fd, 0) ThenBlock: {
+            Ctrl_Write(fd, "OK\n")
+            SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        }
+    }
+}
+
 // Reap every child that has exited, not one per loop.
 Function.Svc_Reap {
     Body: {
@@ -1247,6 +1364,8 @@ Function.Svc_Main {
         MemorySet(SvcState.table, 0, 3072)
         SvcState.sess = Allocate(32)
         MemorySet(SvcState.sess, 0, 32)
+        SvcState.glass = Allocate(32)
+        MemorySet(SvcState.glass, 0, 32)
         conn = Svc_Connect()
         IfCondition EqualTo(conn, 0) ThenBlock: {
             Svc_Note("postgres connect failed")
@@ -1275,6 +1394,9 @@ Function.Svc_Main {
                 }
                 IfCondition EqualTo(act, 2) ThenBlock: {
                     Svc_FinishRestart()
+                }
+                IfCondition GreaterEqual(act, 3) ThenBlock: {
+                    Svc_FinishSwitch(act)
                 }
             }
             Svc_Reap()

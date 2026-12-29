@@ -348,8 +348,9 @@ Function.Svc_RestartName {
 // or KANSO_SESSION_UID. The session daemon runs as root, so the
 // signed-in user is that third check; another account is refused.
 // STOP returns 1. RESTART <name> stashes the name and returns 2; the
-// daemon finishes it and writes OK or ERR. Anything else is ERR unknown
-// command and returns 0.
+// daemon finishes it and writes OK or ERR. RELEASE returns 3 and RESUME
+// returns 4, with the client kept in SvcReq.fd for the daemon's OK.
+// Anything else is ERR unknown command and returns 0.
 Function.Svc_HandleCtl {
     Input: listen_fd: Integer
     Output: Integer
@@ -388,6 +389,18 @@ Function.Svc_HandleCtl {
             Deallocate(line, 64)
             ReturnValue(2)
         }
+        is_rel = Rk_StrEq(line, "RELEASE")
+        is_res = Rk_StrEq(line, "RESUME")
+        IfCondition EqualTo(is_rel, 1) ThenBlock: {
+            SvcReq.fd = client
+            Deallocate(line, 64)
+            ReturnValue(3)
+        }
+        IfCondition EqualTo(is_res, 1) ThenBlock: {
+            SvcReq.fd = client
+            Deallocate(line, 64)
+            ReturnValue(4)
+        }
         is_stop = Rk_StrEq(line, "STOP")
         IfCondition EqualTo(is_stop, 0) ThenBlock: {
             Ctrl_Write(client, "ERR unknown command\n")
@@ -399,6 +412,38 @@ Function.Svc_HandleCtl {
         Deallocate(line, 64)
         SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
         ReturnValue(1)
+    }
+}
+
+// word (RELEASE or RESUME) to a session's kanso-svc. The daemon answers
+// once its services are stopped or started, which takes up to a second
+// each, so the first byte may take wait_ms. Returns 1 on OK.
+Function.Ctrl_SendWait {
+    Input: path: Address
+    Input: word: Address
+    Input: wait_ms: Integer
+    Output: Integer
+    Body: {
+        sock = Socket.Create(RkConst.AF_UNIX, RkConst.SOCK_STREAM)
+        IfCondition LessThan(sock, 0) ThenBlock: { ReturnValue(0) }
+        rc = Socket.ConnectUnix(sock, path)
+        IfCondition LessThan(rc, 0) ThenBlock: {
+            SystemCall(RkSys.SYS_CLOSE, sock, 0, 0)
+            ReturnValue(0)
+        }
+        Ctrl_Write(sock, word)
+        Ctrl_Write(sock, "\n")
+        good = 0
+        ready = Ctrl_Poll(sock, wait_ms)
+        IfCondition EqualTo(ready, 1) ThenBlock: {
+            line = Ctrl_ReadLine(sock)
+            IfCondition NotEqual(line, 0) ThenBlock: {
+                good = Rk_StrEq(line, "OK")
+                Deallocate(line, 64)
+            }
+        }
+        SystemCall(RkSys.SYS_CLOSE, sock, 0, 0)
+        ReturnValue(good)
     }
 }
 

@@ -47,6 +47,9 @@ Function.Schema_Bootstrap {
         Schema_Exec(conn, "ALTER TABLE services ADD COLUMN IF NOT EXISTS enabled BOOLEAN DEFAULT true")
         Schema_Exec(conn, "ALTER TABLE services ADD COLUMN IF NOT EXISTS service_type TEXT DEFAULT 'daemon'")
         Schema_Exec(conn, "ALTER TABLE services ADD COLUMN IF NOT EXISTS env_vars TEXT DEFAULT ''")
+        // on_switch 'release': at Switch user the session gives the service
+        // up before it is frozen, and starts it again when it is back.
+        Schema_Exec(conn, "ALTER TABLE services ADD COLUMN IF NOT EXISTS on_switch TEXT DEFAULT 'keep'")
 
         Schema_Exec(conn, "CREATE TABLE IF NOT EXISTS service_status (service_name TEXT PRIMARY KEY)")
         Schema_Exec(conn, "ALTER TABLE service_status ADD COLUMN IF NOT EXISTS pid INTEGER DEFAULT 0")
@@ -152,6 +155,12 @@ Function.Schema_Bootstrap {
         // account the render nodes, sound devices and cameras.
         Schema_Exec(conn, "UPDATE services SET run_as = '@session', env_vars = '' WHERE name IN ('pipewire', 'kanso-audio-policy', 'media_server', 'media_presenter') AND run_as = 'root'")
         Schema_Exec(conn, "UPDATE services SET env_vars = '' WHERE name IN ('Deskbar', 'FileManager') AND env_vars = 'XDG_RUNTIME_DIR=/run/user/0'")
+
+        // These hold the sound device, the camera, or a name on the
+        // machine-wide service sockets. The account at the screen has them;
+        // a frozen session keeps none.
+        Schema_Exec(conn, "UPDATE services SET on_switch = 'release' WHERE name IN ('pipewire', 'media_server', 'media_presenter', 'kanso-camera', 'kanso_filepicker')")
+        Schema_Exec(conn, "UPDATE services SET on_switch = 'keep' WHERE name NOT IN ('pipewire', 'media_server', 'media_presenter', 'kanso-camera', 'kanso_filepicker')")
 
         PrintMessage("[SCHEMA] services seeded\n")
         ReturnValue(1)
