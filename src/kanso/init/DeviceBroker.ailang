@@ -175,6 +175,8 @@ Function.Dev_PathFor {
     Body: {
         card = Dev_Numbered(path, "/dev/dri/card")
         IfCondition EqualTo(card, 1) ThenBlock: { ReturnValue(path) }
+        fb = Dev_Numbered(path, "/dev/fb")
+        IfCondition EqualTo(fb, 1) ThenBlock: { ReturnValue(path) }
         ev = Dev_Numbered(path, "/dev/input/event")
         IfCondition EqualTo(ev, 1) ThenBlock: { ReturnValue(path) }
         tty = Rk_StrEq(path, "/dev/tty0")
@@ -467,7 +469,8 @@ Function.Dev_GiveSession {
         c = Dev_OwnMatching("/dev/", "video", u)
         d = Dev_OwnMatching("/dev/", "media", u)
         k = Dev_OwnMatching("/dev/", "kvm", u)
-        n = Add(Add(Add(a, b), Add(c, d)), k)
+        f = Dev_OwnMatching("/dev/", "fb", u)
+        n = Add(Add(Add(a, b), Add(c, d)), Add(k, f))
         PrintMessage("[INIT] session devices ")
         PrintNumber(n)
         PrintMessage(" to uid ")

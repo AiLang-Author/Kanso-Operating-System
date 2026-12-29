@@ -1,9 +1,9 @@
 /*
  * Game Kit smoke test — fullscreen BWindowScreen + BSimpleGameSound.
  *
- * Opens a fullscreen window, fills the framebuffer with a color wash,
- * generates a 440 Hz sine wave as a BSimpleGameSound, plays it for
- * 2 seconds, then exits cleanly.
+ * Opens a fullscreen window, fills the framebuffer with a color wash
+ * once ScreenConnected(true) fires, generates a 440 Hz sine wave as
+ * a BSimpleGameSound, plays it for 2 seconds, then exits cleanly.
  *
  * Run in the QEMU dev guest (needs app_server for the window and
  * ALSA for the sound output via media_presenter).
@@ -44,6 +44,51 @@ GenerateSineWave(int16* buffer, int64 frames)
 }
 
 
+class SmokeScreen : public BWindowScreen {
+public:
+	SmokeScreen()
+		:
+		BWindowScreen("Game Smoke", B_32_BIT_640x480, &fError)
+	{
+	}
+
+	status_t InitError() const { return fError; }
+
+	virtual void ScreenConnected(bool active)
+	{
+		if (!active)
+			return;
+
+		printf("game_smoke: ScreenConnected — filling framebuffer\n");
+		graphics_card_info* info = CardInfo();
+		if (info == NULL || info->frame_buffer == NULL) {
+			printf("game_smoke: no framebuffer access "
+				"(info=%p, fb=%p)\n", info,
+				info ? info->frame_buffer : NULL);
+			return;
+		}
+
+		uint32* pixels = (uint32*)info->frame_buffer;
+		int32 stride = info->bytes_per_row / 4;
+		for (int32 y = 0; y < info->height; y++) {
+			for (int32 x = 0; x < info->width; x++) {
+				uint8 r = (uint8)(x * 255 / info->width);
+				uint8 g = (uint8)(y * 255 / info->height);
+				uint8 b = 128;
+				pixels[y * stride + x] = (0xFF << 24) | (r << 16)
+					| (g << 8) | b;
+			}
+		}
+		printf("game_smoke: framebuffer filled (%dx%d, %d bpp, "
+			"stride %d)\n", info->width, info->height,
+			info->bits_per_pixel, info->bytes_per_row);
+	}
+
+private:
+	status_t fError;
+};
+
+
 class GameSmokeApp : public BApplication {
 public:
 	GameSmokeApp(bool fullscreen)
@@ -60,35 +105,13 @@ public:
 
 		if (fFullscreen) {
 			printf("game_smoke: creating BWindowScreen...\n");
-			status_t error;
-			fScreen = new BWindowScreen("Game Smoke", B_32_BIT_640x480,
-				&error);
-			if (error != B_OK) {
+			fScreen = new SmokeScreen();
+			if (fScreen->InitError() != B_OK) {
 				printf("game_smoke: BWindowScreen init failed: %s\n",
-					strerror(error));
+					strerror(fScreen->InitError()));
 			} else {
 				fScreen->Show();
-				printf("game_smoke: fullscreen active, filling framebuffer\n");
-
-				graphics_card_info* info = fScreen->CardInfo();
-				if (info && info->frame_buffer) {
-					uint32* pixels = (uint32*)info->frame_buffer;
-					int32 stride = info->bytes_per_row / 4;
-					for (int32 y = 0; y < info->height; y++) {
-						for (int32 x = 0; x < info->width; x++) {
-							uint8 r = (uint8)(x * 255 / info->width);
-							uint8 g = (uint8)(y * 255 / info->height);
-							uint8 b = 128;
-							pixels[y * stride + x] = (0xFF << 24) | (r << 16)
-								| (g << 8) | b;
-						}
-					}
-					printf("game_smoke: framebuffer filled (%dx%d, %d bpp)\n",
-						info->width, info->height, info->bits_per_pixel);
-				} else {
-					printf("game_smoke: no framebuffer access "
-						"(CardInfo=%p)\n", info);
-				}
+				printf("game_smoke: fullscreen Show() called\n");
 			}
 		}
 
@@ -140,7 +163,7 @@ public:
 
 private:
 	bool			fFullscreen;
-	BWindowScreen*	fScreen;
+	SmokeScreen*	fScreen;
 };
 
 

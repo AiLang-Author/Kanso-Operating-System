@@ -70,6 +70,7 @@ public:
 	int WaitVSync();
 
 	bool IsOpen() const { return fd_ >= 0; }
+	int Fd() const { return fd_; }
 
 private:
 	int fd_;

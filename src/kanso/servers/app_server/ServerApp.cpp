@@ -3517,6 +3517,14 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 				status = fDesktop->UnlockDirectScreen(ClientTeam());
 
 			fLink.StartMessage(status);
+			if (lock && status == B_OK) {
+				int fbFd = fDesktop->HWInterface()->DupFramebufferFd();
+				fLink.Attach<int32>(fbFd >= 0 ? 1 : 0);
+				if (fbFd >= 0) {
+					fLink.AttachFile(fbFd);
+					close(fbFd);
+				}
+			}
 			fLink.Flush();
 			break;
 		}

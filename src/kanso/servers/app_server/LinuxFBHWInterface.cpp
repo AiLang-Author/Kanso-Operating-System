@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -460,6 +461,16 @@ LinuxFBHWInterface::GetBrightness(float* brightness)
 {
 	(void)brightness;
 	return B_NOT_SUPPORTED;
+}
+
+
+int
+LinuxFBHWInterface::DupFramebufferFd() const
+{
+	const kanso::FBDevice& dev = Device();
+	if (!dev.IsOpen())
+		return -1;
+	return ::fcntl(dev.Fd(), F_DUPFD_CLOEXEC, 0);
 }
 
 

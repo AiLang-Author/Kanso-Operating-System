@@ -97,6 +97,13 @@ HWInterface::GetDriverPath(BString &path)
 }
 
 
+int
+HWInterface::DupFramebufferFd() const
+{
+	return -1;
+}
+
+
 status_t
 HWInterface::GetPreferredMode(display_mode* mode)
 {

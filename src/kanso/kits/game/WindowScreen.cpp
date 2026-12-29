@@ -16,6 +16,15 @@
 #include <string.h>
 #include <pthread.h>
 
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/fb.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
 #include <Application.h>
 #include <Screen.h>
 
@@ -28,6 +37,67 @@
 
 
 using BPrivate::AppServerLink;
+
+
+static int
+open_fb_via_broker(const char* path)
+{
+	static const char kBrokerName[] = "kanso/init/devices";
+
+	char request[96];
+	int len = snprintf(request, sizeof(request), "OPEN w %s\n", path);
+	if (len <= 0 || len > 63)
+		return -1;
+
+	int sock = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (sock < 0)
+		return -1;
+
+	struct timeval tv = { 3, 0 };
+	setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+	struct sockaddr_un addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sun_family = AF_UNIX;
+	memcpy(addr.sun_path + 1, kBrokerName, sizeof(kBrokerName) - 1);
+	socklen_t addrLen = (socklen_t)(offsetof(struct sockaddr_un, sun_path)
+		+ sizeof(kBrokerName));
+
+	if (connect(sock, (struct sockaddr*)&addr, addrLen) != 0) {
+		close(sock);
+		return -1;
+	}
+	if (write(sock, request, (size_t)len) != len) {
+		close(sock);
+		return -1;
+	}
+
+	unsigned char reply[2] = { 0, 0 };
+	struct iovec iov = { reply, sizeof(reply) };
+	alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(int))];
+	memset(control, 0, sizeof(control));
+	struct msghdr msg;
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = control;
+	msg.msg_controllen = sizeof(control);
+
+	ssize_t got = recvmsg(sock, &msg, MSG_CMSG_CLOEXEC);
+	close(sock);
+	if (got <= 0 || reply[0] != 'K')
+		return -1;
+
+	int fd = -1;
+	for (struct cmsghdr* c = CMSG_FIRSTHDR(&msg); c != NULL;
+			c = CMSG_NXTHDR(&msg, c)) {
+		if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS
+			&& c->cmsg_len >= CMSG_LEN(sizeof(int))) {
+			memcpy(&fd, CMSG_DATA(c), sizeof(int));
+		}
+	}
+	return fd;
+}
 
 
 BWindowScreen::BWindowScreen(const char* title, uint32 space, status_t* error,
@@ -307,6 +377,12 @@ BWindowScreen::_InitData(uint32 space, uint32 attributes)
 	fModeCount = 0;
 	fActivateState = false;
 	fWorkState = false;
+	fFbFd = -1;
+	fFbMap = MAP_FAILED;
+	fFbMapLen = 0;
+
+	memset(&fCardInfo, 0, sizeof(fCardInfo));
+	memset(&fFrameBufferInfo, 0, sizeof(fFrameBufferInfo));
 
 	status_t status = B_ERROR;
 	try {
@@ -355,6 +431,17 @@ BWindowScreen::_DisposeData()
 {
 	Disconnect();
 
+	if (fFbMap != MAP_FAILED && fFbMap != NULL) {
+		munmap(fFbMap, fFbMapLen);
+		fFbMap = MAP_FAILED;
+		fFbMapLen = 0;
+	}
+	if (fFbFd >= 0) {
+		close(fFbFd);
+		fFbFd = -1;
+	}
+	fCardInfo.frame_buffer = NULL;
+
 	pthread_mutex_destroy(&fDebugMutex);
 
 	if (fDebugState)
@@ -386,8 +473,20 @@ BWindowScreen::_LockScreen(bool lock)
 	link.Attach<bool>(lock);
 
 	status_t status = B_ERROR;
-	if (link.FlushWithReply(status) == B_OK && status == B_OK)
+	if (link.FlushWithReply(status) == B_OK && status == B_OK) {
 		fActivateState = lock;
+		if (lock) {
+			int32 hasFd = 0;
+			if (link.Read<int32>(&hasFd) == B_OK && hasFd != 0) {
+				int fd = -1;
+				if (link.ReadFile(&fd) == B_OK && fd >= 0) {
+					if (fFbFd >= 0)
+						close(fFbFd);
+					fFbFd = fd;
+				}
+			}
+		}
+	}
 
 	return status;
 }
@@ -497,8 +596,44 @@ BWindowScreen::_GetCardInfo()
 	if (mode.flags & B_PARALLEL_ACCESS)
 		fCardInfo.flags |= B_PARALLEL_BUFFER_ACCESS;
 
+	if (fFbMap != MAP_FAILED && fFbMap != NULL) {
+		munmap(fFbMap, fFbMapLen);
+		fFbMap = MAP_FAILED;
+		fFbMapLen = 0;
+	}
+
 	fCardInfo.frame_buffer = NULL;
 	fCardInfo.bytes_per_row = mode.virtual_width * (bitsPerPixel / 8);
+
+	int fd = fFbFd;
+	bool ownFd = false;
+	if (fd < 0) {
+		fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+		if (fd < 0)
+			fd = open_fb_via_broker("/dev/fb0");
+		ownFd = true;
+	}
+	if (fd >= 0) {
+		struct fb_fix_screeninfo fix;
+		memset(&fix, 0, sizeof(fix));
+		if (ioctl(fd, FBIOGET_FSCREENINFO, &fix) == 0
+			&& fix.smem_len > 0 && fix.line_length > 0) {
+			void* map = mmap(NULL, fix.smem_len, PROT_READ | PROT_WRITE,
+				MAP_SHARED, fd, 0);
+			if (map != MAP_FAILED) {
+				if (ownFd)
+					fFbFd = fd;
+				fFbMap = map;
+				fFbMapLen = fix.smem_len;
+				fCardInfo.frame_buffer = map;
+				fCardInfo.bytes_per_row = fix.line_length;
+			} else if (ownFd) {
+				close(fd);
+			}
+		} else if (ownFd) {
+			close(fd);
+		}
+	}
 
 	fFrameBufferInfo.bits_per_pixel = bitsPerPixel;
 	fFrameBufferInfo.bytes_per_row = fCardInfo.bytes_per_row;

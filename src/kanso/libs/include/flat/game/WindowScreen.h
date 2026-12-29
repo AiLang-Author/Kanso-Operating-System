@@ -97,7 +97,11 @@ private:
 			uint32		fModeCount;
 	display_mode*		fModeList;
 
-			uint32		_reserved[32];
+			int			fFbFd;
+			void*		fFbMap;
+			size_t		fFbMapLen;
+
+			uint32		_reserved[28];
 };
 
 #endif
