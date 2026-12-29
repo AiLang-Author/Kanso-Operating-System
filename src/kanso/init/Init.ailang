@@ -1766,6 +1766,7 @@ Function.Init_EndActiveSession {
         Sess_Drop(i)
         Rk_WriteFile("/run/kanso/active-uid", "")
         Dev_GiveSession(0)
+        Dev_ReleaseCard()
         InitRun.session = 0
         InitRun.session_uid = -1
         PrintMessage("[INIT] signed out ")
@@ -1775,9 +1776,10 @@ Function.Init_EndActiveSession {
     }
 }
 
-// End the session on the glass and show the login picture. The next
-// account gets a new session. A uid below 1000 is refused, the same way
-// a switch refuses one. The machine daemon stays up.
+// End the session on the glass and show the login picture. An account
+// whose session is frozen behind a switch gets that session back; any
+// other account gets a new session. A uid below 1000 is refused, the
+// same way a switch refuses one. The machine daemon stays up.
 Function.Init_SignOut {
     Body: {
         ended = Init_EndActiveSession()
@@ -1797,6 +1799,17 @@ Function.Init_SignOut {
         IfCondition LessThan(nuid, 1000) ThenBlock: {
             PrintMessage("[INIT] sign out: account refused\n")
             ReturnValue(0)
+        }
+        // The account's cgroup is still frozen with its desktop in it.
+        // A new session there would freeze too.
+        t = Sess_FindUid(nuid)
+        IfCondition GreaterEqual(t, 0) ThenBlock: {
+            PrintMessage("[INIT] sign in: back to ")
+            PrintString(name)
+            PrintMessage("\n")
+            vt = Init_BringBack(t)
+            Init_ConsoleHome(vt)
+            ReturnValue(1)
         }
         row = Init_StartSession(name, nuid)
         IfCondition LessThan(row, 0) ThenBlock: {

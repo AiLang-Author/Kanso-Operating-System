@@ -117,6 +117,20 @@ Function.Dev_SetMaster {
     }
 }
 
+// Let go of the display file of a session that has ended. Its desktop
+// was killed, so nothing else gives up master. Master goes first, so
+// the login picture can claim the screen. Then the file closes, so the
+// ended session's framebuffers go with it and the next account opens a
+// fresh file.
+Function.Dev_ReleaseCard {
+    Body: {
+        IfCondition LessThan(DevRun.card, 0) ThenBlock: { ReturnValue(0) }
+        Dev_DropMaster()
+        SystemCall(RkSys.SYS_CLOSE, DevRun.card, 0, 0)
+        DevRun.card = -1
+    }
+}
+
 // A new display file replaces the kept one. The old one gives up master
 // first, so the new open becomes master.
 Function.Dev_KeepCard {
