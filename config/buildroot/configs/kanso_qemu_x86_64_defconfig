@@ -160,7 +160,7 @@ BR2_PACKAGE_LIBVORBIS=y
 # Root filesystem: ext4 (user xattrs on by default) for attribute tests
 BR2_TARGET_ROOTFS_EXT2=y
 BR2_TARGET_ROOTFS_EXT2_4=y
-BR2_TARGET_ROOTFS_EXT2_SIZE="2G"
+BR2_TARGET_ROOTFS_EXT2_SIZE="2560M"
 # ea_inode: Kanso attributes (MIME types, app icons) can exceed one 4K block.
 BR2_TARGET_ROOTFS_EXT2_MKFS_OPTIONS="-O ^64bit,ea_inode"
 # BR2_TARGET_ROOTFS_TAR is not set

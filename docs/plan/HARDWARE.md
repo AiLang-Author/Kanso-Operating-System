@@ -20,7 +20,7 @@ GPT, disk GUID `52454e4b-3333-4333-8333-333333333333`.
 |---|------|------|-------|------|----------|
 | 1 | BIOS boot | `21686148-6449-6E6F-744E-656564454649` | 1 MiB | 1 MiB | `52454e4b-0000-4000-8000-000000000001` |
 | 2 | ESP (FAT) | EFI System | 2 MiB | 128 MiB | `52454e4b-1111-4111-8111-111111111111` |
-| 3 | root (ext4) | Linux filesystem | 130 MiB | rest of the image (2 GiB filesystem) | `52454e4b-2222-4222-8222-222222222222` |
+| 3 | root (ext4) | Linux filesystem | 130 MiB | rest of the image (2.5 GiB filesystem) | `52454e4b-2222-4222-8222-222222222222` |
 
 The root is GPT partition 3. Partition 1 has no filesystem: the hidden BIOS
 `core.img` is stored there, and `boot.img` is patched into the image file
