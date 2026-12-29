@@ -363,19 +363,27 @@ CPU passthrough for the kernel probe): kernel serial output ends at ~12 s,
 desktop up around 15–20 s (Haiku's userland boot does not write to
 serial; estimated from CPU settling). idle CPU at desktop: ~18%.
 
-| System | QEMU boot to login/desktop | Memory (guest used) |
-|---|---|---|
-| Alpine Linux 3.20 (OpenRC, CLI) | 10.3 s | ~30 MB |
-| Haiku nightly hrev60740 (desktop) | ~15–20 s (estimated) | ~627 MB |
-| Kanso warm boot (login screen) | 17.4 s | 52 MB |
-| Kanso cold boot (first PG init) | 21.6 s | 54 MB |
+### QEMU memory comparison (2026-12-29, same hrev60740)
 
-Kanso at the login screen uses 52 MB — far less than Haiku's 627 MB
-desktop, but Kanso's desktop session has not started yet. On the PC at
-idle desktop, Kanso uses 685 MB (PSS 651 MB), comparable to Haiku.
-The difference is where it goes: Kanso's cost is media_presenter (271 MB),
-init (109 MB PSS), and PostgreSQL shared buffers; Haiku's cost is in-kernel
-VM caches and BFS node monitoring.
+Measured from the QEMU host process (VmRSS minus ~100 MB QEMU overhead).
+Haiku booted from the anyboot ISO as a live CD, 2 GB RAM, KVM, 4 CPUs.
+Kanso booted from rootfs.ext2, same 2 GB / KVM / 4 CPUs.
+
+| System | QEMU boot to login/desktop | Memory (QEMU VmRSS) | Guest est. |
+|---|---|---|---|
+| Alpine Linux 3.20 (OpenRC, CLI) | 10.3 s | — | ~30 MB |
+| Haiku nightly hrev60740 (desktop) | ~15–20 s (estimated) | 794 MB | ~670 MB |
+| Kanso cold boot (login screen) | ~29 s | 384 MB | ~280 MB |
+| Kanso warm boot (login screen) | 17.4 s | — | 52 MB |
+
+**On the PC at idle desktop (2026-12-29 after optimizations):**
+Kanso uses **193 MB** (down from 685 MB before optimizations).
+Haiku nightly uses ~627 MB at desktop.
+
+The main Kanso savings since the speed study started:
+- media_presenter: 271→8 MB PSS (BSoundPlayer ALSA fix)
+- PG shared_buffers: 128→32 MB
+- Schema stamp: DDL skipped on warm boot
 
 ## 1,000-file folder benchmark (PC, current code without xattr cache)
 
@@ -449,12 +457,12 @@ were the cause. Total system idle RAM: 617 MB (down from 685 MB).
 
 ## Still to measure
 
-- CPU profile with `perf` for in-process time (needs perf added to the image).
-- Haiku nightly QEMU boot comparison (download in progress).
-- Tracker opening a 1,000-file folder end to end (not just xattr calls).
+- CPU profile with `perf` for in-process time (needs `BR2_PACKAGE_LINUX_TOOLS_PERF=y` and image rebuild).
+- ~~Haiku nightly QEMU boot comparison.~~ (In progress.)
+- ~~Tracker opening a 1,000-file folder end to end.~~ Done. See below.
 - ~~Schema version stamp to skip redundant DDL on warm boot.~~ Done (2c5d43a2).
 - ~~media_presenter: trace the 130+64+64 MB allocations.~~ Resolved by BSoundPlayer fix (1f2b5a1d); 271→19 MB PSS.
-- ~~Deploy new init to PC and re-run xattr benchmark.~~ Done. See below.
+- ~~Deploy new init to PC and re-run xattr benchmark.~~ Done. See xattr section.
 - ~~PG shared_buffers reduced 128→32 MB.~~ Done (80450472): saves ~96 MB shared memory.
 - PG backends: 6 client + 5 internal = 11; connections are justified, no waste.
 - Init processes: 3 × 87 MB RSS (30 MB PSS each), all in one shared AILang arena mapping — runtime cost, not reducible without compiler changes.
@@ -481,3 +489,62 @@ PG-query savings within the daemon. The PC `getfattr` benchmark includes
 the full FUSE stack overhead per file. For real Tracker usage (which reads
 multiple attributes per file in one OPENDIR session), the cache prevents
 the PG round-trip that was the bottleneck in finding #1.
+
+## Tracker 1,000-file folder open (2026-12-29, PC)
+
+Test directory: `speed_b3` on Desktop, 1,000 `.txt` files with BEOS:TYPE
+set by `mimeset`. Measured with strace on the running FileManager, opening
+a folder that has never been opened before.
+
+### Results
+
+| Metric | Value |
+|---|---|
+| Wall time (folder render complete) | ~10 s |
+| Syscalls (strace -c, 8 s window) | 33,818 |
+| Syscall time (excluding poll/futex/restart) | ~160 ms |
+| FileTree socket requests (sendto) | 6,210 |
+| FileTree responses (recvfrom) | 6,566 |
+| IPC to app_server (sendmsg) | 1,091 |
+| New threads spawned (clone3) | 4 |
+| SETATTR calls (re-typing files) | 34 |
+
+### Per-file FileTree request breakdown
+
+For each of ~1,000 files, Tracker sends **~13 socket roundtrips**:
+
+| Verb | Per file | Total | Purpose |
+|---|---|---|---|
+| STAT | ~1 | 537 | file size, timestamps |
+| WALK | ~2 | 985 | path resolution |
+| RESOLVE | ~1 | 487 | inode lookup |
+| STATATTR | ~6 | 2,854 | check if attr exists + size |
+| GETATTR | ~3 | 1,490 | read attr value |
+
+STATATTR attributes per file: BEOS:ICON, BEOS:M:STD_ICON, BEOS:TYPE,
+SYS:NAME, BEOS:PREF_APP, Media:Thumbnail.
+GETATTR attributes per file: BEOS:TYPE, _trk/pinfo_le, _trk/pinfo.
+
+### Key finding: FtKXC xattr cache does not help Tracker
+
+Tracker reads attributes through the FileTree **socket protocol**
+(STATATTR/GETATTR verbs), not through FUSE `fgetxattr`/`flistxattr`
+syscalls. The FtKXC prefetch cache only intercepts FUSE-path xattr
+calls. Tools like `getfattr`, `cp`, and Linux programs benefit from
+FtKXC; Tracker does not.
+
+### Next optimization: batch protocol
+
+The ~13,000 socket roundtrips for 1,000 files are the dominant cost.
+Each roundtrip takes ~0.075 ms (491 ms / 6,566 recvfrom). A batch
+command that returns file metadata + selected attributes for every child
+in one reply would cut this from ~13,000 to ~1 roundtrip. Expected wall
+time: under 1 second for 1,000 files.
+
+Candidates:
+1. `READDIR_FULL <dir_id> <attr_list>` — one request, returns everything
+   Tracker needs for every child.
+2. `STAT_MULTI <id1> <id2> ...` — batch stat for N inodes.
+3. Make Tracker use FUSE xattr calls instead of the socket protocol,
+   benefiting from FtKXC. Smallest code change but still ~1,000 FUSE
+   hops.
