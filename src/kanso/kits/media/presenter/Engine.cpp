@@ -500,18 +500,11 @@ pipewire_thread(void* arg)
 			PwBackend* backend = NULL;
 			if (pw_backend_open(&backend, mix_fill, on_clock, gClock) == B_OK) {
 				gPw = backend;
+				pw_backend_set_active(gPw, true);
 				fprintf(stderr, "media_presenter: PipeWire connected\n");
 			}
 		}
-		if (gPw != NULL) {
-			pthread_mutex_lock(&gRingLock);
-			bool active = gBeepPlaying.load();
-			for (int i = 0; i < kMaxRings && !active; i++)
-				active = gRings[i].used;
-			pthread_mutex_unlock(&gRingLock);
-			pw_backend_set_active(gPw, active);
-		}
-		usleep(250000);
+		usleep(500000);
 	}
 	return NULL;
 }
