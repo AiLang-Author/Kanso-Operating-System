@@ -391,6 +391,14 @@ Opportunity: if the schema version hasn't changed, skip the DDL+seed pass
 entirely (write a version stamp to a PG table or a file, check it at boot).
 This would save most of the boot time gap vs Alpine.
 
+**Fixed in 2c5d43a2.** VFS_Schema_VersionCheck does one SELECT against
+`_schema_version`; if version '30' matches, Schema_Bootstrap and
+VFS_Schema_Bootstrap are skipped. On cold boot or schema change the full
+DDL runs and re-stamps. Also removed the redundant double SeedData call
+(VFS_Schema_Bootstrap calls it internally, Init_Boot called it again).
+QEMU measured: warm boot init phase 11.7 s vs 12.4 s with DDL — ~0.7 s
+and 452 SQL round-trips saved per warm boot.
+
 ## media_presenter memory
 
 At idle with no audio or video playing, media_presenter holds **267 MB**
@@ -411,5 +419,5 @@ smaller initial pools would save 200+ MB.
 - CPU profile with `perf` for in-process time (needs perf added to the image).
 - Haiku nightly QEMU boot comparison (download in progress).
 - Tracker opening a 1,000-file folder end to end (not just xattr calls).
-- Schema version stamp to skip redundant DDL on warm boot.
+- ~~Schema version stamp to skip redundant DDL on warm boot.~~ Done (2c5d43a2).
 - media_presenter: trace the 130+64+64 MB allocations.
