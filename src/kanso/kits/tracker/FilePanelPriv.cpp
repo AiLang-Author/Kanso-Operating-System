@@ -368,6 +368,9 @@ TFilePanel::MessageDropFilter(BMessage* message, BHandler**, BMessageFilter* fil
 				const_cast<const entry_ref*>(&ref), const_cast<const node_ref*>(&child)),
 			ref == *panel->TargetModel()->EntryRef() ? 0 : 100000, 200000, 5000000);
 
+		// a filtered message is never dispatched, so start the pulse here
+		panel->PoseView()->UpdateWindowPulse();
+
 		// also set the save name to the dragged in entry
 		if (panel->IsSavePanel())
 			panel->SetSaveText(path.Leaf());
@@ -558,6 +561,21 @@ TFilePanel::SwitchDirectory(const entry_ref* ref)
 	if (!entry.Exists())
 		return;
 
+	// stay where we are if the folder can't be read
+	status_t status = BDirectory(&entry).InitCheck();
+	if (status != B_OK) {
+		if (!IsHidden()) {
+			BString text(B_TRANSLATE("Could not open \"%name\" (%error)."));
+			text.ReplaceFirst("%name", setToRef.name);
+			text.ReplaceFirst("%error", strerror(status));
+			BAlert* alert = new BAlert("", text.String(), B_TRANSLATE("OK"), 0, 0,
+				B_WIDTH_AS_USUAL, B_WARNING_ALERT);
+			alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
+			alert->Go(NULL);
+		}
+		return;
+	}
+
 	PoseView()->SetIsDesktop(isDesktop);
 	_inherited::SwitchDirectory(&setToRef);
 		// calls AddPosesCompleted() for the rest
@@ -570,10 +588,10 @@ TFilePanel::SwitchDirectory(const entry_ref* ref)
 	fDirMenu->Populate(&entry, 0, true, true, false, true);
 
 	ModelMenuItem* item = dynamic_cast<ModelMenuItem*>(fDirMenuField->MenuBar()->ItemAt(0));
-	ASSERT(item != NULL);
 
 	// set dir menu to the new directory
-	item->SetEntry(&entry);
+	if (item != NULL)
+		item->SetEntry(&entry);
 }
 
 
