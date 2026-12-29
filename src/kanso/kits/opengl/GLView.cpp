@@ -47,6 +47,8 @@ ReportOnce(bool* flag, const char* text)
 struct BGLView::State {
 	EGLDisplay	display;
 	EGLContext	context;
+	EGLSurface	surface;
+	EGLConfig	eglConfig;
 	GLuint		fbo;
 	GLuint		color;
 	GLuint		depth;
@@ -61,11 +63,14 @@ struct BGLView::State {
 	bool		directReported;
 	bool		vsyncReported;
 	bool		presentPosted;
+	bool		usePbuffer;
 
 	State()
 		:
 		display(EGL_NO_DISPLAY),
 		context(EGL_NO_CONTEXT),
+		surface(EGL_NO_SURFACE),
+		eglConfig(NULL),
 		fbo(0),
 		color(0),
 		depth(0),
@@ -78,7 +83,8 @@ struct BGLView::State {
 		owner(0),
 		directReported(false),
 		vsyncReported(false),
-		presentPosted(false)
+		presentPosted(false),
+		usePbuffer(false)
 	{
 		pthread_mutexattr_t attr;
 		pthread_mutexattr_init(&attr);
@@ -123,30 +129,19 @@ DestroyGl(BGLView::State* state)
 	}
 	eglMakeCurrent(state->display, EGL_NO_SURFACE, EGL_NO_SURFACE,
 		EGL_NO_CONTEXT);
+	if (state->surface != EGL_NO_SURFACE) {
+		eglDestroySurface(state->display, state->surface);
+		state->surface = EGL_NO_SURFACE;
+	}
 	eglDestroyContext(state->display, state->context);
 	state->context = EGL_NO_CONTEXT;
 }
 
 status_t
-AllocateSurface(BGLView::State* state, int width, int height)
+AllocateBitmap(BGLView::State* state, int width, int height)
 {
-	if (state->context == EGL_NO_CONTEXT)
-		return state->status;
-
-	eglMakeCurrent(state->display, EGL_NO_SURFACE, EGL_NO_SURFACE,
-		state->context);
-	if (state->fbo != 0) {
-		glDeleteFramebuffers(1, &state->fbo);
-		glDeleteRenderbuffers(1, &state->color);
-		if (state->depth != 0)
-			glDeleteRenderbuffers(1, &state->depth);
-		state->fbo = 0;
-		state->color = 0;
-		state->depth = 0;
-	}
 	delete state->bitmap;
 	state->bitmap = NULL;
-
 	state->bitmap = new(std::nothrow) BBitmap(
 		BRect(0, 0, width - 1, height - 1), 0, B_RGBA32);
 	if (state->bitmap == NULL || state->bitmap->InitCheck() != B_OK) {
@@ -160,6 +155,65 @@ AllocateSurface(BGLView::State* state, int width, int height)
 		fprintf(stderr, "BGLView: BBitmap %dx%d failed\n", width, height);
 		return B_NO_MEMORY;
 	}
+	return B_OK;
+}
+
+status_t
+AllocateSurface(BGLView::State* state, int width, int height)
+{
+	if (state->context == EGL_NO_CONTEXT)
+		return state->status;
+
+	if (state->usePbuffer) {
+		// Pbuffer path: recreate the pbuffer with the new size.
+		// The default framebuffer (FBO 0) is backed by the pbuffer.
+		eglMakeCurrent(state->display, EGL_NO_SURFACE, EGL_NO_SURFACE,
+			EGL_NO_CONTEXT);
+		if (state->surface != EGL_NO_SURFACE) {
+			eglDestroySurface(state->display, state->surface);
+			state->surface = EGL_NO_SURFACE;
+		}
+		const EGLint pbAttrs[] = {
+			EGL_WIDTH, width, EGL_HEIGHT, height, EGL_NONE
+		};
+		state->surface = eglCreatePbufferSurface(state->display,
+			state->eglConfig, pbAttrs);
+		if (state->surface == EGL_NO_SURFACE) {
+			fprintf(stderr, "BGLView: pbuffer %dx%d failed (%#x)\n",
+				width, height, eglGetError());
+			return B_NO_MEMORY;
+		}
+		if (!eglMakeCurrent(state->display, state->surface, state->surface,
+				state->context)) {
+			fprintf(stderr, "BGLView: eglMakeCurrent pbuffer failed\n");
+			return B_ERROR;
+		}
+		status_t err = AllocateBitmap(state, width, height);
+		if (err != B_OK)
+			return err;
+		glViewport(0, 0, width, height);
+		eglMakeCurrent(state->display, EGL_NO_SURFACE, EGL_NO_SURFACE,
+			EGL_NO_CONTEXT);
+		state->width = width;
+		state->height = height;
+		return B_OK;
+	}
+
+	// Surfaceless FBO path (fallback)
+	eglMakeCurrent(state->display, EGL_NO_SURFACE, EGL_NO_SURFACE,
+		state->context);
+	if (state->fbo != 0) {
+		glDeleteFramebuffers(1, &state->fbo);
+		glDeleteRenderbuffers(1, &state->color);
+		if (state->depth != 0)
+			glDeleteRenderbuffers(1, &state->depth);
+		state->fbo = 0;
+		state->color = 0;
+		state->depth = 0;
+	}
+	status_t err = AllocateBitmap(state, width, height);
+	if (err != B_OK)
+		return err;
 
 	glGenFramebuffers(1, &state->fbo);
 	glBindFramebuffer(GL_FRAMEBUFFER, state->fbo);
@@ -337,7 +391,10 @@ Present(BGLView* view, BGLView::State* state)
 {
 	if (state->status != B_OK || state->bitmap == NULL)
 		return;
-	glBindFramebuffer(GL_FRAMEBUFFER, state->fbo);
+	if (state->usePbuffer)
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+	else
+		glBindFramebuffer(GL_FRAMEBUFFER, state->fbo);
 	ReadInto(state, 0, 0, state->width, state->height, state->bitmap, 0, 0);
 	RequestPresent(view, state);
 }
@@ -365,10 +422,14 @@ CreateContext(BGLView::State* state, uint32 options, int width, int height)
 		return state->status;
 	}
 
-	state->display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,
-		EGL_DEFAULT_DISPLAY, NULL);
+	// Try the default EGL display first (works with hardware drivers).
+	// Fall back to surfaceless Mesa if that fails.
+	state->display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+	if (state->display == EGL_NO_DISPLAY)
+		state->display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,
+			EGL_DEFAULT_DISPLAY, NULL);
 	if (state->display == EGL_NO_DISPLAY) {
-		fprintf(stderr, "BGLView: EGL surfaceless display is not available\n");
+		fprintf(stderr, "BGLView: no EGL display available\n");
 		state->status = B_ERROR;
 		return state->status;
 	}
@@ -386,10 +447,10 @@ CreateContext(BGLView::State* state, uint32 options, int width, int height)
 		return state->status;
 	}
 
-	// Surfaceless configs have no window surface. The EGL default for
-	// EGL_SURFACE_TYPE is EGL_WINDOW_BIT, which matches nothing here.
-	const EGLint attrs[] = {
-		EGL_SURFACE_TYPE, EGL_DONT_CARE,
+	// Try a pbuffer config first — gives a real default framebuffer
+	// (FBO 0) that apps can draw to, and GL_DOUBLEBUFFER reports 1.
+	const EGLint pbAttrs[] = {
+		EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
 		EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT,
 		EGL_RED_SIZE, 8,
 		EGL_GREEN_SIZE, 8,
@@ -401,13 +462,48 @@ CreateContext(BGLView::State* state, uint32 options, int width, int height)
 	};
 	EGLConfig config;
 	EGLint count = 0;
-	if (!eglChooseConfig(state->display, attrs, &config, 1, &count)
-			|| count < 1) {
-		fprintf(stderr, "BGLView: eglChooseConfig failed for options %#x\n",
-			options);
-		state->status = B_UNSUPPORTED;
-		return state->status;
+	bool gotPbuffer = false;
+	if (eglChooseConfig(state->display, pbAttrs, &config, 1, &count)
+			&& count >= 1) {
+		const EGLint surfAttrs[] = {
+			EGL_WIDTH, width, EGL_HEIGHT, height, EGL_NONE
+		};
+		state->surface = eglCreatePbufferSurface(state->display, config,
+			surfAttrs);
+		if (state->surface != EGL_NO_SURFACE) {
+			gotPbuffer = true;
+			state->usePbuffer = true;
+			fprintf(stderr, "BGLView: using pbuffer %dx%d\n", width, height);
+		}
 	}
+
+	if (!gotPbuffer) {
+		// Fall back to surfaceless + our own FBO
+		const EGLint slAttrs[] = {
+			EGL_SURFACE_TYPE, EGL_DONT_CARE,
+			EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT,
+			EGL_RED_SIZE, 8,
+			EGL_GREEN_SIZE, 8,
+			EGL_BLUE_SIZE, 8,
+			EGL_ALPHA_SIZE, (options & BGL_ALPHA) ? 8 : 0,
+			EGL_DEPTH_SIZE, (options & BGL_DEPTH) ? 24 : 0,
+			EGL_STENCIL_SIZE, (options & BGL_STENCIL) ? 8 : 0,
+			EGL_NONE
+		};
+		count = 0;
+		if (!eglChooseConfig(state->display, slAttrs, &config, 1, &count)
+				|| count < 1) {
+			fprintf(stderr, "BGLView: eglChooseConfig failed for %#x\n",
+				options);
+			state->status = B_UNSUPPORTED;
+			return state->status;
+		}
+		state->usePbuffer = false;
+		fprintf(stderr, "BGLView: using surfaceless + FBO\n");
+	}
+
+	state->eglConfig = config;
+
 	EGLint gotAlpha = 0;
 	EGLint gotDepth = 0;
 	EGLint gotStencil = 0;
@@ -433,23 +529,28 @@ CreateContext(BGLView::State* state, uint32 options, int width, int height)
 		state->status = B_ERROR;
 		return state->status;
 	}
-	if (!eglMakeCurrent(state->display, EGL_NO_SURFACE, EGL_NO_SURFACE,
+
+	EGLSurface drawSurf = state->usePbuffer ? state->surface : EGL_NO_SURFACE;
+	if (!eglMakeCurrent(state->display, drawSurf, drawSurf,
 			state->context)) {
-		fprintf(stderr,
-			"BGLView: eglMakeCurrent surfaceless failed (%#x)\n",
+		fprintf(stderr, "BGLView: eglMakeCurrent failed (%#x)\n",
 			eglGetError());
 		state->status = B_ERROR;
 		return state->status;
 	}
 
-	// QEMU's Mesa is swrast (llvmpipe or softpipe). A hardware driver
-	// still wins when Mesa binds one. The pixels are read back and
-	// drawn through app_server, so this path exercises KMS either way.
 	const GLubyte* renderer = glGetString(GL_RENDERER);
 	fprintf(stderr, "BGLView: GL_RENDERER %s\n",
 		renderer != NULL ? (const char*)renderer : "none");
 
-	state->status = AllocateSurface(state, width, height);
+	if (state->usePbuffer) {
+		state->width = width;
+		state->height = height;
+		state->status = AllocateBitmap(state, width, height);
+		glViewport(0, 0, width, height);
+	} else {
+		state->status = AllocateSurface(state, width, height);
+	}
 	eglMakeCurrent(state->display, EGL_NO_SURFACE, EGL_NO_SURFACE,
 		EGL_NO_CONTEXT);
 	return state->status;
@@ -504,9 +605,11 @@ BGLView::LockGL()
 		fState->owner = pthread_self();
 	fState->locks++;
 	if (fState->locks == 1 && fState->context != EGL_NO_CONTEXT) {
-		eglMakeCurrent(fState->display, EGL_NO_SURFACE, EGL_NO_SURFACE,
-			fState->context);
-		glBindFramebuffer(GL_FRAMEBUFFER, fState->fbo);
+		EGLSurface surf = fState->usePbuffer ? fState->surface
+			: EGL_NO_SURFACE;
+		eglMakeCurrent(fState->display, surf, surf, fState->context);
+		if (!fState->usePbuffer && fState->fbo != 0)
+			glBindFramebuffer(GL_FRAMEBUFFER, fState->fbo);
 		glViewport(0, 0, fState->width, fState->height);
 	}
 }
