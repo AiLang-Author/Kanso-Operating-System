@@ -245,6 +245,7 @@ public:
 	PiggybackTaskLoop(bigtime_t heartBeat = 100000);
 	~PiggybackTaskLoop();
 	virtual void PulseMe();
+	bool NeedsPulse() const { return fPulseMe; }
 private:
 	virtual bool KeepPulsingWhenEmpty() const;
 	virtual void StartPulsingIfNeeded();

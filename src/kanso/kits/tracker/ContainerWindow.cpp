@@ -4163,6 +4163,25 @@ BContainerWindow::SetPathWatchingEnabled(bool enable)
 
 
 void
+BContainerWindow::DispatchMessage(BMessage* message, BHandler* handler)
+{
+	_inherited::DispatchMessage(message, handler);
+
+	// The window has no pulse at rest, so whatever this message changed
+	// has to reach the item count and the scroll bars now.
+	if (fPoseView != NULL)
+		fPoseView->UpdateAfterMessage();
+}
+
+
+bool
+BContainerWindow::HasDelayedTasks() const
+{
+	return fTaskLoop != NULL && fTaskLoop->NeedsPulse();
+}
+
+
+void
 BContainerWindow::PulseTaskLoop()
 {
 	if (fTaskLoop)

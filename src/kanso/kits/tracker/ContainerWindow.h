@@ -121,6 +121,7 @@ public:
 	virtual uint32 ShowDropContextMenu(BPoint, BPoseView* source = NULL);
 	virtual void MenusBeginning();
 	virtual void MenusEnded();
+	virtual void DispatchMessage(BMessage*, BHandler*);
 	virtual void MessageReceived(BMessage*);
 	virtual void FrameResized(float, float);
 	virtual void FrameMoved(BPoint);
@@ -188,6 +189,7 @@ public:
 	PiggybackTaskLoop* DelayedTaskLoop();
 		// use for RunLater queueing
 	void PulseTaskLoop();
+	bool HasDelayedTasks() const;
 		// called by some view that has pulse, either BackgroundView
 		// or BPoseView
 

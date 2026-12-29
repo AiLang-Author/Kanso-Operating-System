@@ -985,10 +985,41 @@ BPoseView::UpdateWindowPulse()
 	if (window == NULL)
 		return;
 
+	BContainerWindow* containerWindow = ContainerWindow();
 	bool needed = (fTextWidgetToCheck != NULL)
-		|| (fCountView != NULL && fCountView->IsShowingBarberPole());
+		|| (fCountView != NULL && fCountView->IsShowingBarberPole())
+		|| (containerWindow != NULL && containerWindow->HasDelayedTasks());
 
 	window->SetPulseRate(needed ? 500000 : 0);
+}
+
+
+void
+BPoseView::UpdateAfterMessage()
+{
+	if (Window() == NULL)
+		return;
+
+	UpdateCount();
+
+	if (fAutoScrollState != kAutoScrollOff)
+		return;
+
+	BRect extent = Extent();
+	if (fLastExtent != extent || fLastLeftTop != LeftTop()) {
+		// Leave the range alone while a scroll bar is being dragged; the
+		// mouse up message brings us back here.
+		uint32 buttons;
+		BPoint mouse;
+		GetMouse(&mouse, &buttons, false);
+		if (buttons == 0) {
+			UpdateScrollRange();
+			fLastExtent = extent;
+			fLastLeftTop = LeftTop();
+		}
+	}
+
+	UpdateWindowPulse();
 }
 
 

@@ -185,6 +185,7 @@ public:
 	BCountView* CountView() const;
 	BTitleView* TitleView() const;
 	void UpdateWindowPulse();
+	void UpdateAfterMessage();
 	void DisableScrollBars();
 	void EnableScrollBars();
 
