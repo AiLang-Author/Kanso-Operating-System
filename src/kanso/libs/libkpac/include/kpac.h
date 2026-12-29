@@ -100,7 +100,7 @@ int kpac_signature_key_id(const kpac *pkg, const uint8_t **id, size_t *len);
 
 /* Append an Ed25519 KSIG trailer over the bytes [0, old size). The key id
    written is kanso-packages-2026. seed is the 32-byte private key. A file
-   that already has a signature is KPAC_ERR_FORMAT and is left unchanged.
+   that already has a signature is KPAC_ERR_META and is left unchanged.
    The passphrase never reaches this function. */
 kpac_status kpac_sign(const char *path, const uint8_t seed[32]);
 

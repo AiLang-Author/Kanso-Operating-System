@@ -294,6 +294,17 @@ pass_cb(char *buf, int size, int rwflag, void *userdata)
 	return g_pass_len;
 }
 
+static bool
+already_signed(const char *path)
+{
+	kpac *pkg = nullptr;
+	if (kpac_open(path, &pkg) != KPAC_OK)
+		return false;
+	bool present = kpac_signature_present(pkg);
+	kpac_close(pkg);
+	return present;
+}
+
 static int
 cmd_sign(int argc, char **argv)
 {
@@ -330,6 +341,12 @@ cmd_sign(int argc, char **argv)
 			continue;
 		}
 		st = kpac_sign(argv[i], seed);
+		if (st == KPAC_ERR_META && already_signed(argv[i])) {
+			fprintf(stderr, "kpac: %s: already signed, left unchanged\n",
+				argv[i]);
+			rc = (int)st;
+			break;
+		}
 		if (st != KPAC_OK) {
 			rc = fail(st, argv[i]);
 			break;
