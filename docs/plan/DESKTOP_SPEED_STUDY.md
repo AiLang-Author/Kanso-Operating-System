@@ -412,6 +412,11 @@ This appears to be pre-allocated frame/codec buffers. It is the single
 biggest RAM target on the system. Reducing it to demand-allocated or
 smaller initial pools would save 200+ MB.
 
+**Update 2026-12-29:** After BSoundPlayer ALSA direct path removal
+(1f2b5a1d), media_presenter PSS dropped to **19 MB** idle (from 271 MB).
+The 130+64+64 MB anonymous mappings are gone. The old ALSA mmap buffers
+were the cause. Total system idle RAM: 617 MB (down from 685 MB).
+
 ## Still to measure
 
 - Reboot the PC with the new init (fb7c4502) and re-run the 1,000-file
@@ -420,4 +425,8 @@ smaller initial pools would save 200+ MB.
 - Haiku nightly QEMU boot comparison (download in progress).
 - Tracker opening a 1,000-file folder end to end (not just xattr calls).
 - ~~Schema version stamp to skip redundant DDL on warm boot.~~ Done (2c5d43a2).
-- media_presenter: trace the 130+64+64 MB allocations.
+- ~~media_presenter: trace the 130+64+64 MB allocations.~~ Resolved by BSoundPlayer fix (1f2b5a1d); 271→19 MB PSS.
+- Deploy new init to PC and re-run xattr benchmark (xattr prefetch cache not in current PC binary).
+- PG shared_buffers reduced 128→32 MB (80450472): saves ~96 MB shared memory.
+- PG backends: 6 client + 5 internal = 11; connections are justified, no waste.
+- Init processes: 3 × 87 MB RSS (30 MB PSS each), all in one shared AILang arena mapping — runtime cost, not reducible without compiler changes.
