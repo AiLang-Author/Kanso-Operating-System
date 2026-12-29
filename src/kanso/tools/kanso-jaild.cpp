@@ -11,7 +11,8 @@
 //      A CLI <package>, ARG, CWD, ENV, CMD, END request is a command-line
 //      package: the pty slave arrives with the bytes, and the program is
 //      the package blob, not the catalog binary;
-//   3. makes the jail cgroup beside the session's apps cgroup;
+//   3. makes the jail cgroup beside the session's apps cgroup and loads
+//      the internet fence for it (jail_fence.h);
 //   4. unshares PID, IPC and UTS namespaces and forks the reaper.
 // The reaper is PID 1 of the jail. It unshares its own mount namespace,
 // builds the root from an allowlist on a fresh tmpfs, pivots into it,
@@ -30,6 +31,7 @@
 //   EXIT <status>      the jail ended (status as from waitpid)
 // The client may send TERM; closing the connection kills the jail.
 
+#include "jail_fence.h"
 #include "jail_nonet.h"
 #include "jail_share.h"
 #include "kanso-jaild-cli.h"
@@ -1378,6 +1380,13 @@ Worker(int conn)
 	}
 	if (plan.row.no_net)
 		NoNetSupervise(conn, plan);
+	if (!kanso::jail::FenceLoad(&why)) {
+		Log("%s not started: %s", plan.row.id.c_str(), why.c_str());
+		Refuse(conn, EIO, why);
+		RemoveCgroup(plan.cgroup);
+		rmdir(plan.newroot.c_str());
+		_exit(1);
+	}
 	// The gate stays in the host namespaces: fork it before unsharing.
 	pid_t gate = StartGate(&plan, &why);
 	if (gate < 0) {

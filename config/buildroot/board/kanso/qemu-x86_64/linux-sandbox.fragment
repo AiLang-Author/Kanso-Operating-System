@@ -35,5 +35,9 @@ CONFIG_NFT_REJECT_INET=y
 CONFIG_NF_CONNTRACK=y
 CONFIG_NF_NAT=y
 
+# The internet fence (src/kanso/tools/jail_fence.cpp) matches the cgroup a
+# socket was made in. Without this kanso-jaild refuses to start a jail.
+CONFIG_NFT_SOCKET=y
+
 # J2 memory limits: memory.max on each jail cgroup.
 CONFIG_MEMCG=y

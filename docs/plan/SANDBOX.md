@@ -154,6 +154,20 @@ may reach private ranges; no row reaches the host. The kernel needs
 `VETH`, `NF_TABLES`, NAT and the memory controller: one config change,
 one kernel rebuild, in J2.
 
+### Built first: the internet fence
+
+Until the jail has its own namespace, `src/kanso/tools/jail_fence.cpp`
+loads the same policy as nftables output rules that match the jail's
+cgroup (`CONFIG_NFT_SOCKET`). `kanso-jaild` loads them before the program
+starts and refuses to start it when they do not load. Two differences
+from the list above: the web search on `127.0.0.1:8888` is allowed, and
+the home network is a switch per account (`kanso-lan`, off by default).
+
+It does not cover abstract unix sockets, which nftables never sees, and it
+has no input rules. The addresses are read when a jail starts, so a
+network joined later counts as home only if its range is private or after
+the next start.
+
 ## The jail gate (J2, J3)
 
 Kanso programs reach app_server and the registrar over abstract

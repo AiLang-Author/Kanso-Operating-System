@@ -10,6 +10,7 @@
 //   lower \n name \n password
 //   setup \n admin-name \n password
 //   dev \n on|off \n password
+//   lan \n on|off \n password
 //   clock \n seconds-since-1970
 //   zone \n tzdata-name
 //
@@ -17,6 +18,8 @@
 // setup is finished. list prints one "name 0" or "name 1" line per account.
 // dev switches DEV MODE for the session account (kanso-home-setup.sh):
 // the chair only, with its own password, every time.
+// lan lets the session account's jailed apps reach the home network
+// (kanso-lan): the chair only, with its own password.
 // clock sets the system and hardware clocks, zone the system time zone
 // (ClockSet.ailang): the chair only.
 // own runs on the {session}_user connection. The other commands run on the
@@ -518,6 +521,56 @@ Function.Acct_Tools {
     }
 }
 
+// The home-network marker for the session account: KANSO_LAN_DIR (default
+// /data/kanso/lan) holds a file named after the account while kanso-lan is
+// on. This helper runs as root, so the marker and its folder are root's.
+// kanso-jaild reads it when it loads the internet fence (jail_fence.h).
+Function.Acct_Lan {
+    Input: conn: Integer
+    Input: mode: Address
+    Input: password: Address
+    Body: {
+        chair = Acct_Chair(conn)
+        IfCondition EqualTo(chair, 0) ThenBlock: {
+            Acct_No()
+            ReturnValue(0)
+        }
+        is_on = Rk_StrEq(mode, "on")
+        is_off = Rk_StrEq(mode, "off")
+        IfCondition EqualTo(BitwiseOr(is_on, is_off), 0) ThenBlock: {
+            Acct_No()
+            ReturnValue(0)
+        }
+        good = Login_Validate(conn, Acct.session, password)
+        IfCondition EqualTo(good, 0) ThenBlock: {
+            note = StringConcat("[accounts] lan: wrong password for ", Acct.session)
+            note = StringConcat(note, "\n")
+            SystemCall(RkSys.SYS_WRITE, 2, note, StringLength(note))
+            Acct_No()
+            ReturnValue(0)
+        }
+        dir = Rk_EnvOr("KANSO_LAN_DIR", "/data/kanso/lan")
+        // The folder's parent first: /data/kanso on a fresh disk.
+        Rk_Mkdir("/data/kanso")
+        Rk_Mkdir(dir)
+        path = StringConcat(dir, "/")
+        path = StringConcat(path, Acct.session)
+        IfCondition EqualTo(is_on, 1) ThenBlock: {
+            wrote = Rk_WriteFile(path, "on\n")
+            IfCondition EqualTo(wrote, 0) ThenBlock: {
+                Acct_No()
+                ReturnValue(0)
+            }
+            SystemCall(RkSys.SYS_CHMOD, path, RkConst.MODE_FILE, 0)
+        }
+        IfCondition EqualTo(is_off, 1) ThenBlock: {
+            SystemCall(RkSys.SYS_UNLINK, path, 0, 0)
+        }
+        PrintMessage("ok\n")
+        ReturnValue(1)
+    }
+}
+
 Function.Acct_Run {
     Input: cmd: Address
     Input: a: Address
@@ -549,11 +602,14 @@ Function.Acct_Run {
         IfCondition EqualTo(is_dev, 1) ThenBlock: { Acct_Dev(conn, a, b) }
         is_tools = Rk_StrEq(cmd, "tools")
         IfCondition EqualTo(is_tools, 1) ThenBlock: { Acct_Tools(conn, a, b) }
+        is_lan = Rk_StrEq(cmd, "lan")
+        IfCondition EqualTo(is_lan, 1) ThenBlock: { Acct_Lan(conn, a, b) }
         is_clock = Rk_StrEq(cmd, "clock")
         IfCondition EqualTo(is_clock, 1) ThenBlock: { Acct_Clock(conn, a) }
         is_zone = Rk_StrEq(cmd, "zone")
         IfCondition EqualTo(is_zone, 1) ThenBlock: { Acct_Zone(conn, a) }
         known = BitwiseOr(is_status, BitwiseOr(is_list, BitwiseOr(is_add, BitwiseOr(is_remove, BitwiseOr(is_lower, BitwiseOr(is_setup, BitwiseOr(is_dev, is_tools)))))))
+        known = BitwiseOr(known, is_lan)
         known = BitwiseOr(known, is_clock)
         known = BitwiseOr(known, is_zone)
         IfCondition EqualTo(known, 0) ThenBlock: { Acct_No() }

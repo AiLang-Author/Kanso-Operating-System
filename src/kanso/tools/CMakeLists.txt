@@ -30,7 +30,7 @@ endif()
 # JAIL-001: the jail launcher, the hostile probe, and a load_image runner.
 # The launcher and the probe use glibc only.
 add_executable(kanso-jaild kanso-jaild.cpp kanso-jaild-cli.cpp jail_share.cpp
-	jail_nonet.cpp)
+	jail_nonet.cpp jail_fence.cpp)
 target_compile_features(kanso-jaild PRIVATE cxx_std_17)
 target_compile_options(kanso-jaild PRIVATE -Wall -Wextra)
 target_include_directories(kanso-jaild PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -91,6 +91,20 @@ target_compile_features(kanso-dev PRIVATE cxx_std_17)
 target_compile_options(kanso-dev PRIVATE -Wall -Wextra)
 target_compile_features(kanso-tools PRIVATE cxx_std_17)
 target_compile_options(kanso-tools PRIVATE -Wall -Wextra)
+
+add_executable(kanso-lan kanso-lan.cpp)
+target_compile_features(kanso-lan PRIVATE cxx_std_17)
+target_compile_options(kanso-lan PRIVATE -Wall -Wextra)
+
+if(KANSO_BUILD_TESTS AND TARGET GTest::gtest_main)
+	add_executable(kanso_jail_fence_tests
+		tests/JailFenceTest.cpp jail_fence.cpp)
+	target_include_directories(kanso_jail_fence_tests PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR})
+	target_compile_features(kanso_jail_fence_tests PRIVATE cxx_std_17)
+	target_link_libraries(kanso_jail_fence_tests PRIVATE GTest::gtest_main)
+	gtest_discover_tests(kanso_jail_fence_tests)
+endif()
 
 add_executable(kanso-jailrun kanso-jailrun.cpp)
 target_link_libraries(kanso-jailrun PRIVATE kanso)
