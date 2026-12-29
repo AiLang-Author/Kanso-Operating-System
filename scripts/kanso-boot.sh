@@ -131,43 +131,7 @@ if [ -x /usr/bin/llama-server ] && [ -f "$model" ] && ! pidof llama-server >/dev
 		>/var/log/llama-server.log 2>&1 &
 fi
 
-# The door. Clients use 127.0.0.1:8765. It runs as the account on the
-# glass (admin or user1), never root. A root door has no HOME and
-# cannot open that account's host socket. The name is written to
-# /run/kanso/session-user after login, which is later than this script.
-if [ -x /usr/bin/assistant-api ]; then
-	(
-		i=0
-		name=""
-		while [ "$i" -lt 180 ]; do
-			if [ -s /run/kanso/session-user ]; then
-				name=$(tr -cd 'A-Za-z0-9_-' < /run/kanso/session-user)
-				break
-			fi
-			i=$((i + 1))
-			sleep 1
-		done
-		case "$name" in
-		[A-Za-z]*) ;;
-		*) exit 0 ;;
-		esac
-		uid=$(id -u "$name" 2>/dev/null) || exit 0
-		if [ "$uid" -lt 1000 ]; then
-			exit 0
-		fi
-		home=$(awk -F: -v u="$name" '$1==u { print $6; exit }' /etc/passwd)
-		case "$home" in
-		/*) ;;
-		*) home="/users/$name" ;;
-		esac
-		if pidof assistant-api >/dev/null 2>&1; then
-			exit 0
-		fi
-		mkdir -p "/run/user/$uid"
-		chown "$name:$name" "/run/user/$uid" 2>/dev/null || true
-		setsid su -s /bin/sh "$name" -c "exec env HOME=$home USER=$name LOGNAME=$name XDG_RUNTIME_DIR=/run/user/$uid KANSO_SESSION_USER=$name PATH=/usr/bin:/bin /usr/bin/assistant-api" \
-			</dev/null >>/var/log/assistant-api.log 2>&1 &
-	) </dev/null >/dev/null 2>&1 &
-fi
+# The Assistant's door (assistant-api) is the session service assistant_api:
+# kanso-svc starts it as the account on the glass and stops it at sign-out.
 
 wait

@@ -86,6 +86,12 @@ Function.Schema_Bootstrap {
         // 127.0.0.1:8888. It reads pages from the internet, so it has its
         // own account. The program is the store package searxng.
         Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('searxng', 'Web search', '/usr/lib/kanso/kanso-searxng', true, 'always', '', 'searxng', 60, true, '') ON CONFLICT (name) DO UPDATE SET display_name = EXCLUDED.display_name, binary_path = EXCLUDED.binary_path, autostart = EXCLUDED.autostart, restart_policy = EXCLUDED.restart_policy, depends_on = EXCLUDED.depends_on, run_as = EXCLUDED.run_as, priority = EXCLUDED.priority, env_vars = EXCLUDED.env_vars")
+        // The Assistant's door on 127.0.0.1:8765, as the account on the
+        // glass. Session scope: it reads that account's key file and starts
+        // that account's assistant-host, so it ends with the session and
+        // gives the port up at Switch user. The program is the store
+        // package assistant; without it the service is noted missing.
+        Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('assistant_api', 'Assistant door', '/usr/bin/assistant-api', true, 'always', '', '@session', 70, true, '') ON CONFLICT (name) DO UPDATE SET display_name = EXCLUDED.display_name, binary_path = EXCLUDED.binary_path, autostart = EXCLUDED.autostart, restart_policy = EXCLUDED.restart_policy, depends_on = EXCLUDED.depends_on, run_as = EXCLUDED.run_as, priority = EXCLUDED.priority, env_vars = EXCLUDED.env_vars")
         // PipeWire owns the playback device. The policy reads jack sense and
         // ELD, writes the output list, and restarts PipeWire when the sink
         // path changes. pipewire-alsa is the ALSA default. The old
@@ -159,8 +165,8 @@ Function.Schema_Bootstrap {
         // These hold the sound device, the camera, or a name on the
         // machine-wide service sockets. The account at the screen has them;
         // a frozen session keeps none.
-        Schema_Exec(conn, "UPDATE services SET on_switch = 'release' WHERE name IN ('pipewire', 'media_server', 'media_presenter', 'kanso-camera', 'kanso_filepicker')")
-        Schema_Exec(conn, "UPDATE services SET on_switch = 'keep' WHERE name NOT IN ('pipewire', 'media_server', 'media_presenter', 'kanso-camera', 'kanso_filepicker')")
+        Schema_Exec(conn, "UPDATE services SET on_switch = 'release' WHERE name IN ('pipewire', 'media_server', 'media_presenter', 'kanso-camera', 'kanso_filepicker', 'assistant_api')")
+        Schema_Exec(conn, "UPDATE services SET on_switch = 'keep' WHERE name NOT IN ('pipewire', 'media_server', 'media_presenter', 'kanso-camera', 'kanso_filepicker', 'assistant_api')")
 
         PrintMessage("[SCHEMA] services seeded\n")
         ReturnValue(1)
