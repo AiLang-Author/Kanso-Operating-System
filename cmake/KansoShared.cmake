@@ -106,20 +106,11 @@ kanso_add_resources(kanso_be
 	"${KANSO_SOURCE_DIR}/kits/libbe/Icons.rdef"
 	"${KANSO_SOURCE_DIR}/kits/libbe/LanguageFlags.rdef")
 
-find_package(PkgConfig QUIET)
-if(PkgConfig_FOUND AND NOT KANSO_AUDIO_ALSA_FOUND)
-	pkg_check_modules(KANSO_AUDIO_ALSA alsa)
-endif()
-
 kanso_shared_library(kanso_media_so media)
 kanso_whole_archive(kanso_media_so kanso_media)
 kanso_catalog_stub(kanso_media_so)
 target_link_libraries(kanso_media_so PRIVATE
 	kanso_media_plugin kanso_be kanso Threads::Threads)
-if(KANSO_AUDIO_ALSA_FOUND)
-	target_include_directories(kanso_media PRIVATE ${KANSO_AUDIO_ALSA_INCLUDE_DIRS})
-	target_link_libraries(kanso_media_so PRIVATE ${KANSO_AUDIO_ALSA_LIBRARIES})
-endif()
 
 kanso_shared_library(kanso_translation_so translation)
 kanso_whole_archive(kanso_translation_so kanso_translation kanso_textencoding)

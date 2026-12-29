@@ -23,9 +23,7 @@
 
 #include "MediaDebug.h"
 
-#include <alsa/asoundlib.h>
-#include <pthread.h>
-#include <atomic>
+#include <cstdio>
 
 
 // Flags used internally in BSoundPlayer
@@ -34,116 +32,9 @@ enum {
 	F_HAS_DATA			= (1 << 1),
 	F_IS_STARTED		= (1 << 2),
 	F_MUST_RELEASE_MIXER = (1 << 3),
-	F_ALSA_DIRECT		= (1 << 4),
 };
 
 
-struct BSoundPlayer::AlsaDirectState {
-	snd_pcm_t*					pcm;
-	pthread_t					thread;
-	std::atomic<bool>			running;
-	BSoundPlayer*				player;
-	unsigned					frameSize;
-	unsigned					periodFrames;
-};
-
-void*
-BSoundPlayer::_AlsaPlaybackThread(void* arg)
-{
-	AlsaDirectState* st = static_cast<AlsaDirectState*>(arg);
-	BSoundPlayer* player = st->player;
-	size_t bufBytes = st->periodFrames * st->frameSize;
-	void* buf = malloc(bufBytes);
-	if (buf == NULL)
-		return NULL;
-
-	while (st->running.load(std::memory_order_acquire)) {
-		memset(buf, 0, bufBytes);
-		player->PlayBuffer(buf, bufBytes, player->fAlsaFormat);
-
-		const char* cursor = static_cast<const char*>(buf);
-		snd_pcm_uframes_t left = st->periodFrames;
-		int xruns = 0;
-		while (left > 0 && st->running.load(std::memory_order_relaxed)) {
-			snd_pcm_sframes_t wrote = snd_pcm_writei(st->pcm, cursor, left);
-			if (wrote == -EPIPE) {
-				if (++xruns > 8)
-					break;
-				snd_pcm_prepare(st->pcm);
-				continue;
-			}
-			if (wrote < 0)
-				break;
-			cursor += wrote * st->frameSize;
-			left -= wrote;
-		}
-	}
-
-	free(buf);
-	return NULL;
-}
-
-static void
-_alsa_unmute()
-{
-	snd_ctl_t* ctl = NULL;
-	int err = snd_ctl_open(&ctl, "default", 0);
-	if (err < 0)
-		err = snd_ctl_open(&ctl, "hw:0", 0);
-	if (err < 0)
-		return;
-
-	snd_ctl_elem_list_t* list = NULL;
-	snd_ctl_elem_list_alloca(&list);
-	err = snd_ctl_elem_list(ctl, list);
-	int count = err >= 0 ? snd_ctl_elem_list_get_count(list) : 0;
-	if (err >= 0 && count > 0)
-		err = snd_ctl_elem_list_alloc_space(list, count);
-	if (err >= 0 && count > 0)
-		err = snd_ctl_elem_list(ctl, list);
-	if (err < 0) {
-		snd_ctl_close(ctl);
-		return;
-	}
-
-	for (int i = 0; i < count; i++) {
-		snd_ctl_elem_id_t* id = NULL;
-		snd_ctl_elem_id_alloca(&id);
-		snd_ctl_elem_list_get_id(list, i, id);
-		const char* name = snd_ctl_elem_id_get_name(id);
-		if (name == NULL || strstr(name, "Capture") != NULL)
-			continue;
-		if (strstr(name, "Playback") == NULL)
-			continue;
-
-		snd_ctl_elem_info_t* info = NULL;
-		snd_ctl_elem_info_alloca(&info);
-		snd_ctl_elem_info_set_id(info, id);
-		if (snd_ctl_elem_info(ctl, info) < 0
-			|| !snd_ctl_elem_info_is_writable(info))
-			continue;
-
-		unsigned int values = snd_ctl_elem_info_get_count(info);
-		snd_ctl_elem_value_t* value = NULL;
-		snd_ctl_elem_value_alloca(&value);
-		snd_ctl_elem_value_set_id(value, id);
-		snd_ctl_elem_type_t type = snd_ctl_elem_info_get_type(info);
-		if (type == SND_CTL_ELEM_TYPE_BOOLEAN) {
-			for (unsigned int v = 0; v < values; v++)
-				snd_ctl_elem_value_set_boolean(value, v, 1);
-		} else if (type == SND_CTL_ELEM_TYPE_INTEGER) {
-			long max = snd_ctl_elem_info_get_max(info);
-			for (unsigned int v = 0; v < values; v++)
-				snd_ctl_elem_value_set_integer(value, v, max);
-		} else {
-			continue;
-		}
-		snd_ctl_elem_write(ctl, value);
-	}
-
-	snd_ctl_elem_list_free_space(list);
-	snd_ctl_close(ctl);
-}
 
 
 static BSoundPlayer::play_id sCurrentPlayID = 1;
@@ -219,11 +110,6 @@ BSoundPlayer::~BSoundPlayer()
 		Stop(true, false);
 	}
 
-	if ((fFlags & F_ALSA_DIRECT) != 0) {
-		_StopAlsa();
-		return;
-	}
-
 	status_t err;
 	BMediaRoster* roster = BMediaRoster::Roster();
 	if (roster == NULL) {
@@ -270,9 +156,6 @@ BSoundPlayer::Format() const
 {
 	CALLED();
 
-	if ((fFlags & F_ALSA_DIRECT) != 0)
-		return fAlsaFormat;
-
 	if ((fFlags & F_NODES_CONNECTED) == 0)
 		return media_raw_audio_format::wildcard;
 
@@ -287,23 +170,6 @@ BSoundPlayer::Start()
 
 	if ((fFlags & F_IS_STARTED) != 0)
 		return B_OK;
-
-	if ((fFlags & F_ALSA_DIRECT) != 0) {
-		if (fAlsaState == NULL)
-			return B_NO_INIT;
-		fAlsaState->running.store(true, std::memory_order_release);
-		int err = pthread_create(&fAlsaState->thread, NULL,
-			_AlsaPlaybackThread, fAlsaState);
-		if (err != 0) {
-			fAlsaState->running.store(false, std::memory_order_release);
-			return B_ERROR;
-		}
-		if (fNotifierFunc != NULL)
-			fNotifierFunc(fCookie, B_STARTED, this);
-		SetHasData(true);
-		atomic_or(&fFlags, F_IS_STARTED);
-		return B_OK;
-	}
 
 	if ((fFlags & F_NODES_CONNECTED) == 0)
 		return B_NO_INIT;
@@ -342,18 +208,6 @@ BSoundPlayer::Stop(bool block, bool flush)
 	CALLED();
 
 	TRACE("BSoundPlayer::Stop: block %d, flush %d\n", (int)block, (int)flush);
-
-	if ((fFlags & F_ALSA_DIRECT) != 0) {
-		if ((fFlags & F_IS_STARTED) != 0 && fAlsaState != NULL) {
-			fAlsaState->running.store(false, std::memory_order_release);
-			if (block)
-				pthread_join(fAlsaState->thread, NULL);
-			atomic_and(&fFlags, ~F_IS_STARTED);
-		}
-		if (fNotifierFunc)
-			fNotifierFunc(fCookie, B_STOPPED, this);
-		return;
-	}
 
 	if ((fFlags & F_NODES_CONNECTED) == 0)
 		return;
@@ -869,13 +723,10 @@ BSoundPlayer::_Init(const media_node* node,
 	fVolumeSlider = NULL;
 	fLastVolumeUpdate = 0;
 
-	fAlsaState = NULL;
-	memset(&fAlsaFormat, 0, sizeof(fAlsaFormat));
-
 	BMediaRoster* roster = BMediaRoster::Roster();
 	if (roster == NULL) {
-		TRACE("BSoundPlayer::_Init: Couldn't get BMediaRoster, trying ALSA\n");
-		_InitAlsa(format, playerFunction, eventNotifierFunction, cookie);
+		fprintf(stderr, "BSoundPlayer: media_server is not running\n");
+		fInitStatus = B_MEDIA_SYSTEM_FAILURE;
 		return;
 	}
 
@@ -885,9 +736,8 @@ BSoundPlayer::_Init(const media_node* node,
 	} else {
 		fInitStatus = roster->GetAudioMixer(&inputNode);
 		if (fInitStatus != B_OK) {
-			TRACE("BSoundPlayer::_Init: Couldn't GetAudioMixer (%" B_PRId32
-				"), trying ALSA\n", fInitStatus);
-			_InitAlsa(format, playerFunction, eventNotifierFunction, cookie);
+			fprintf(stderr, "BSoundPlayer: no audio mixer registered "
+				"(media_server has no mixer node)\n");
 			return;
 		}
 		fFlags |= F_MUST_RELEASE_MIXER;
@@ -1081,167 +931,4 @@ sound_error::what() const throw()
 }
 
 
-// #pragma mark - ALSA direct output
-
-
-void
-BSoundPlayer::_InitAlsa(const media_multi_audio_format* format,
-	BufferPlayerFunc playerFunction, EventNotifierFunc eventNotifierFunction,
-	void* cookie)
-{
-	TRACE("BSoundPlayer::_InitAlsa: opening ALSA device\n");
-
-	_alsa_unmute();
-
-	snd_pcm_t* pcm = NULL;
-	int err = snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0);
-	if (err < 0)
-		err = snd_pcm_open(&pcm, "plughw:0,0", SND_PCM_STREAM_PLAYBACK, 0);
-	if (err < 0)
-		err = snd_pcm_open(&pcm, "hw:0,0", SND_PCM_STREAM_PLAYBACK, 0);
-	if (err < 0) {
-		TRACE("BSoundPlayer::_InitAlsa: snd_pcm_open failed: %s\n",
-			snd_strerror(err));
-		fInitStatus = B_ERROR;
-		return;
-	}
-
-	snd_pcm_hw_params_t* hw = NULL;
-	snd_pcm_hw_params_alloca(&hw);
-	err = snd_pcm_hw_params_any(pcm, hw);
-	if (err >= 0)
-		err = snd_pcm_hw_params_set_access(pcm, hw,
-			SND_PCM_ACCESS_RW_INTERLEAVED);
-
-	snd_pcm_format_t alsaFmt = SND_PCM_FORMAT_FLOAT_LE;
-	uint32 beFmt = media_raw_audio_format::B_AUDIO_FLOAT;
-	unsigned bpp = 4;
-	if (format != NULL) {
-		switch (format->format) {
-		case media_raw_audio_format::B_AUDIO_SHORT:
-			alsaFmt = SND_PCM_FORMAT_S16_LE;
-			beFmt = media_raw_audio_format::B_AUDIO_SHORT;
-			bpp = 2;
-			break;
-		case media_raw_audio_format::B_AUDIO_INT:
-			alsaFmt = SND_PCM_FORMAT_S32_LE;
-			beFmt = media_raw_audio_format::B_AUDIO_INT;
-			bpp = 4;
-			break;
-		case media_raw_audio_format::B_AUDIO_FLOAT:
-		default:
-			break;
-		}
-	}
-	if (err >= 0)
-		err = snd_pcm_hw_params_set_format(pcm, hw, alsaFmt);
-
-	unsigned channels = 2;
-	if (format != NULL && format->channel_count > 0)
-		channels = format->channel_count;
-	if (err >= 0)
-		err = snd_pcm_hw_params_set_channels(pcm, hw, channels);
-
-	unsigned rate = 48000;
-	if (format != NULL && format->frame_rate > 0)
-		rate = static_cast<unsigned>(format->frame_rate);
-	if (err >= 0)
-		err = snd_pcm_hw_params_set_rate(pcm, hw, rate, 0);
-
-	snd_pcm_uframes_t period = 1024;
-	if (format != NULL && format->buffer_size > 0)
-		period = format->buffer_size / (channels * bpp);
-	if (period == 0)
-		period = 1024;
-	int dir = 0;
-	if (err >= 0)
-		err = snd_pcm_hw_params_set_period_size_near(pcm, hw, &period, &dir);
-	unsigned int periods = 4;
-	dir = 0;
-	if (err >= 0)
-		err = snd_pcm_hw_params_set_periods_near(pcm, hw, &periods, &dir);
-	if (err >= 0)
-		err = snd_pcm_hw_params(pcm, hw);
-	if (err < 0) {
-		TRACE("BSoundPlayer::_InitAlsa: hw_params failed: %s\n",
-			snd_strerror(err));
-		snd_pcm_close(pcm);
-		fInitStatus = B_ERROR;
-		return;
-	}
-
-	snd_pcm_hw_params_get_period_size(hw, &period, NULL);
-	unsigned int gotRate = 0;
-	unsigned int gotChannels = 0;
-	snd_pcm_hw_params_get_rate(hw, &gotRate, NULL);
-	snd_pcm_hw_params_get_channels(hw, &gotChannels);
-
-	snd_pcm_sw_params_t* sw = NULL;
-	snd_pcm_sw_params_alloca(&sw);
-	err = snd_pcm_sw_params_current(pcm, sw);
-	if (err >= 0)
-		err = snd_pcm_sw_params_set_start_threshold(pcm, sw, period);
-	if (err >= 0)
-		err = snd_pcm_sw_params_set_avail_min(pcm, sw, period);
-	if (err >= 0)
-		err = snd_pcm_sw_params(pcm, sw);
-	if (err >= 0)
-		err = snd_pcm_prepare(pcm);
-	if (err < 0) {
-		TRACE("BSoundPlayer::_InitAlsa: sw_params/prepare failed: %s\n",
-			snd_strerror(err));
-		snd_pcm_close(pcm);
-		fInitStatus = B_ERROR;
-		return;
-	}
-
-	memset(&fAlsaFormat, 0, sizeof(fAlsaFormat));
-	fAlsaFormat.frame_rate = static_cast<float>(gotRate);
-	fAlsaFormat.channel_count = gotChannels;
-	fAlsaFormat.format = beFmt;
-	fAlsaFormat.byte_order = B_MEDIA_LITTLE_ENDIAN;
-	fAlsaFormat.buffer_size = static_cast<size_t>(period) * gotChannels * bpp;
-
-	AlsaDirectState* st = new(std::nothrow) AlsaDirectState;
-	if (st == NULL) {
-		snd_pcm_close(pcm);
-		fInitStatus = B_NO_MEMORY;
-		return;
-	}
-
-	st->pcm = pcm;
-	st->running.store(false, std::memory_order_relaxed);
-	st->player = this;
-	st->frameSize = gotChannels * bpp;
-	st->periodFrames = static_cast<unsigned>(period);
-
-	fAlsaState = st;
-	fFlags |= F_ALSA_DIRECT;
-	fInitStatus = B_OK;
-
-	TRACE("BSoundPlayer::_InitAlsa: ready, %uHz %uch %u frames/period\n",
-		gotRate, gotChannels, st->periodFrames);
-}
-
-
-void
-BSoundPlayer::_StopAlsa()
-{
-	if (fAlsaState == NULL)
-		return;
-
-	if (fAlsaState->running.load(std::memory_order_acquire)) {
-		fAlsaState->running.store(false, std::memory_order_release);
-		pthread_join(fAlsaState->thread, NULL);
-	}
-
-	if (fAlsaState->pcm != NULL) {
-		snd_pcm_drain(fAlsaState->pcm);
-		snd_pcm_close(fAlsaState->pcm);
-	}
-
-	delete fAlsaState;
-	fAlsaState = NULL;
-	atomic_and(&fFlags, ~(F_ALSA_DIRECT | F_IS_STARTED));
-}
 

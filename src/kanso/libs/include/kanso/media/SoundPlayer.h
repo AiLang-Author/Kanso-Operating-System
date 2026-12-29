@@ -200,21 +200,7 @@ private:
 			bigtime_t			fLastVolumeUpdate;
 			BParameterWeb*		fParameterWeb;
 
-			// Direct ALSA output — used when the media node graph
-			// has no audio mixer registered.
-			struct AlsaDirectState;
-			AlsaDirectState*	fAlsaState;
-			media_raw_audio_format fAlsaFormat;
-
-			void				_InitAlsa(
-									const media_multi_audio_format* format,
-									BufferPlayerFunc playerFunction,
-									EventNotifierFunc eventNotifierFunction,
-									void* cookie);
-			void				_StopAlsa();
-	static	void*				_AlsaPlaybackThread(void* arg);
-
-			uint32				_reserved[10];
+			uint32				_reserved[15];
 };
 
 #endif // _SOUND_PLAYER_H
