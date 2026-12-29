@@ -845,7 +845,7 @@ SoundPlayNode::QueueAhead()
 	if (!fOutputEnabled || fBufferGroup == NULL
 		|| fOutput.destination == media_destination::null)
 		return;
-	for (int i = 0; i < 8; i++) {
+	for (int i = 0; i < 4; i++) {
 		BBuffer* buffer = FillNextBuffer(fStartTime);
 		if (buffer == NULL)
 			return;

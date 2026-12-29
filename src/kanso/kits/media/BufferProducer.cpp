@@ -547,20 +547,8 @@ publish_samples(const media_source& source, const void* data, size_t size,
 		size_t chunk = publishSize - offset;
 		if (chunk > kRingStride)
 			chunk = kRingStride;
-		status_t published = B_WOULD_BLOCK;
-		for (int attempt = 0; attempt < 40 && published == B_WOULD_BLOCK;
-				attempt++) {
-			published = kanso::media::ring_publish(&slot->ring,
-				srcBytes + offset, chunk);
-			if (published != B_WOULD_BLOCK)
-				break;
-			pthread_mutex_unlock(&gRingLock);
-			struct timespec delay;
-			delay.tv_sec = 0;
-			delay.tv_nsec = 2000000;
-			nanosleep(&delay, NULL);
-			pthread_mutex_lock(&gRingLock);
-		}
+		status_t published = kanso::media::ring_publish(&slot->ring,
+			srcBytes + offset, chunk);
 		if (published != B_OK)
 			break;
 		offset += chunk;
