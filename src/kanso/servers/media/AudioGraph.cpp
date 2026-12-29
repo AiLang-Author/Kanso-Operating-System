@@ -747,9 +747,20 @@ set_metadata(const char* key, const char* name)
 	run_argv(argv);
 }
 
+// Ports are kept as "ID node:port", as "pw-link -I" lists them. Two streams of
+// one program have the same name, so only the ID tells them apart.
+const char*
+port_name(const char* port)
+{
+	port += strspn(port, " \t");
+	port += strspn(port, "0123456789");
+	return port + strspn(port, " \t");
+}
+
 void
 port_node(const char* port, char* node, size_t size)
 {
+	port = port_name(port);
 	const char* colon = strrchr(port, ':');
 	if (colon == NULL || colon == port || size == 0) {
 		if (size > 0)
@@ -846,7 +857,7 @@ find_node_port(const char* ports, const char* wanted, const char* suffix,
 		port_node(line, node, sizeof(node));
 		const char* got = channel_suffix(line);
 		if (strcmp(node, wanted) == 0 && got != NULL && strcmp(got, suffix) == 0) {
-			snprintf(out, size, "%s", line);
+			snprintf(out, size, "%s", line + strspn(line, " \t"));
 			return true;
 		}
 	}
@@ -854,10 +865,20 @@ find_node_port(const char* ports, const char* wanted, const char* suffix,
 }
 
 void
+port_id(const char* port, char* id, size_t size)
+{
+	snprintf(id, size, "%.*s", (int)strspn(port, "0123456789"), port);
+}
+
+void
 pw_unlink(const char* out, const char* in)
 {
+	char outId[16];
+	char inId[16];
+	port_id(out, outId, sizeof(outId));
+	port_id(in, inId, sizeof(inId));
 	char* argv[] = {
-		(char*)"/usr/bin/pw-link", (char*)"-d", (char*)out, (char*)in, NULL
+		(char*)"/usr/bin/pw-link", (char*)"-d", outId, inId, NULL
 	};
 	run_argv(argv);
 }
@@ -865,8 +886,12 @@ pw_unlink(const char* out, const char* in)
 void
 pw_link_ports(const char* out, const char* in)
 {
+	char outId[16];
+	char inId[16];
+	port_id(out, outId, sizeof(outId));
+	port_id(in, inId, sizeof(inId));
 	char* argv[] = {
-		(char*)"/usr/bin/pw-link", (char*)out, (char*)in, NULL
+		(char*)"/usr/bin/pw-link", outId, inId, NULL
 	};
 	run_argv(argv);
 }
@@ -991,8 +1016,9 @@ follow_port(const char* port, const char* sinkNode, const char* previous,
 {
 	if (strstr(port, "monitor") != NULL)
 		return;
-	bool mix = strncmp(port, "kanso-playback:", 15) == 0;
-	bool alsa = strncmp(port, "alsa_playback.", 14) == 0;
+	const char* name = port_name(port);
+	bool mix = strncmp(name, "kanso-playback:", 15) == 0;
+	bool alsa = strncmp(name, "alsa_playback.", 14) == 0;
 	if (!mix && !alsa)
 		return;
 	const char* suffix = channel_suffix(port);
@@ -1042,7 +1068,7 @@ void
 follow_capture(const char* port, const char* sourceNode, const Link* links,
 	int linkCount, const char* outputs)
 {
-	if (strncmp(port, "alsa_capture.", 13) != 0)
+	if (strncmp(port_name(port), "alsa_capture.", 13) != 0)
 		return;
 	const char* suffix = channel_suffix(port);
 	if (suffix == NULL)
@@ -1077,9 +1103,9 @@ link_default(const char* sinkNode, const char* sourceNode)
 	if (read_file(kanso_session::RuntimeFile("kanso-default.sink").c_str(), previous, sizeof(previous))
 		>= 0)
 		previous[strcspn(previous, "\r\n")] = '\0';
-	char* outputs = read_pipe("/usr/bin/pw-link -o");
-	char* inputs = read_pipe("/usr/bin/pw-link -i");
-	char* linked = read_pipe("/usr/bin/pw-link -l");
+	char* outputs = read_pipe("/usr/bin/pw-link -I -o");
+	char* inputs = read_pipe("/usr/bin/pw-link -I -i");
+	char* linked = read_pipe("/usr/bin/pw-link -I -l");
 	if (outputs == NULL || inputs == NULL) {
 		free(outputs);
 		free(inputs);
@@ -1092,6 +1118,7 @@ link_default(const char* sinkNode, const char* sourceNode)
 		linkCount = parse_links(linked, links, 512);
 	// This pass must leave both lists whole. The playback pass cuts outputs.
 	for (const char* line = inputs; haveSource && *line != '\0';) {
+		line += strspn(line, " \t");
 		size_t n = strcspn(line, "\n");
 		char port[180];
 		if (n > 0 && n < sizeof(port)) {
@@ -1109,6 +1136,7 @@ link_default(const char* sinkNode, const char* sourceNode)
 			char* next = strchr(cursor, '\n');
 			if (next != NULL)
 				*next++ = '\0';
+			cursor += strspn(cursor, " \t");
 			if (cursor[0] != '\0') {
 				follow_port(cursor, sinkNode, previous, links, linkCount,
 					inputs);
