@@ -170,6 +170,9 @@ ask(int fd, const Jail& jail, bool many)
 		+ (many ? ": choose files" : ": choose a file");
 	if (panel->Window()->Lock()) {
 		panel->Window()->SetTitle(title.c_str());
+		// This service has no Deskbar entry. Behind the app's window the
+		// panel would be lost, and the app would wait for it.
+		panel->Window()->SetFeel(B_FLOATING_ALL_WINDOW_FEEL);
 		panel->Window()->Unlock();
 	}
 	panel->Show();
