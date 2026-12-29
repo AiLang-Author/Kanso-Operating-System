@@ -1,0 +1,266 @@
+diff --git a/widget/kanso/nsFilePicker.cpp b/widget/kanso/nsFilePicker.cpp
+--- a/widget/kanso/nsFilePicker.cpp
++++ b/widget/kanso/nsFilePicker.cpp
+@@ -3,12 +3,25 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "nsFilePicker.h"
++
++#include <errno.h>
++#include <limits.h>
++#include <pthread.h>
++#include <stddef.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++#include "mozilla/Atomics.h"
+ #include "KansoUtils.h"
+ #include "KansoView.h"
+ 
+ #include "nsArrayEnumerator.h"
+ #include "nsComponentManagerUtils.h"
+ #include "nsNetUtil.h"
++#include "nsProxyRelease.h"
+ #include "nsReadableUtils.h"
+ #include "nsThreadUtils.h"
+ 
+@@ -19,6 +32,138 @@
+   nsTArray<nsCString> mPaths;
+ };
+ 
++// One request to kanso-filepicker, which shows the file window outside the
++// jail and puts copies of the picked files in the jail's /tmp. A panel drawn
++// here would list only the jail's own folders. Protocol, one datagram each:
++//   "OPEN one" or "OPEN many"
++//   "OK <n>" then n times "FILE <path>", or "CANCEL", or "ERR <reason>"
++// Hanging up closes the window.
++class FileWindowRequest final {
++ public:
++  NS_INLINE_DECL_THREADSAFE_REFCOUNTING(FileWindowRequest)
++
++  FileWindowRequest(nsFilePicker* aPicker, bool aMany)
++      : mPicker(new nsMainThreadPtrHolder<nsFilePicker>(
++            "FileWindowRequest::mPicker", aPicker)),
++        mMany(aMany),
++        mSocket(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0)) {}
++
++  // The person may take minutes, so the wait has its own thread. It is not a
++  // Gecko thread: shutdown would join that and hang on an open window.
++  bool Start() {
++    if (mSocket < 0) {
++      return false;
++    }
++    pthread_attr_t attr;
++    pthread_attr_init(&attr);
++    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++    pthread_t thread;
++    AddRef();
++    int error = pthread_create(&thread, &attr, Run, this);
++    pthread_attr_destroy(&attr);
++    if (error != 0) {
++      Release();
++      return false;
++    }
++    return true;
++  }
++
++  // Safe while the thread waits: the descriptor stays open until the last
++  // reference is gone.
++  void Cancel() {
++    mCancelled = true;
++    shutdown(mSocket, SHUT_RDWR);
++  }
++
++ private:
++  static constexpr size_t kMaxFiles = 500;  // the service's own limit
++
++  ~FileWindowRequest() {
++    if (mSocket >= 0) {
++      close(mSocket);
++    }
++  }
++
++  static void* Run(void* aSelf) {
++    RefPtr<FileWindowRequest> self =
++        dont_AddRef(static_cast<FileWindowRequest*>(aSelf));
++    PickerResultData data;
++    bool answered = self->Ask(data);
++    NS_DispatchToMainThread(NS_NewRunnableFunction(
++        "nsFilePicker::OnFileWindowDone",
++        [self = std::move(self), answered, data = std::move(data)]() {
++          RefPtr<nsFilePicker> picker = self->mPicker.get();
++          picker->OnFileWindowDone(self, answered, data);
++        }));
++    return nullptr;
++  }
++
++  bool Receive(nsCString& aText) {
++    char buffer[PATH_MAX + 16];
++    ssize_t size;
++    do {
++      size = recv(mSocket, buffer, sizeof(buffer), MSG_TRUNC);
++    } while (size < 0 && errno == EINTR);
++    if (size <= 0 || static_cast<size_t>(size) > sizeof(buffer)) {
++      return false;
++    }
++    aText.Assign(buffer, size);
++    return true;
++  }
++
++  // False when no file window service will serve this process. aData stays
++  // "cancelled" unless every picked file arrived.
++  bool Ask(PickerResultData& aData) {
++    static const char kName[] = "kanso/system/service/file_picker";
++    sockaddr_un address = {};
++    address.sun_family = AF_UNIX;
++    memcpy(address.sun_path + 1, kName, sizeof(kName) - 1);
++    socklen_t length = offsetof(sockaddr_un, sun_path) + sizeof(kName);
++    if (connect(mSocket, reinterpret_cast<sockaddr*>(&address), length) != 0) {
++      return false;
++    }
++    // Cancel() before the connection had nothing to shut down.
++    if (mCancelled) {
++      return true;
++    }
++    const char* request = mMany ? "OPEN many" : "OPEN one";
++    if (send(mSocket, request, strlen(request), MSG_NOSIGNAL) < 0) {
++      return true;
++    }
++
++    nsCString text;
++    if (!Receive(text)) {
++      return true;
++    }
++    // The service serves only jailed programs.
++    if (text.EqualsLiteral("ERR peer")) {
++      return false;
++    }
++    if (!StringBeginsWith(text, "OK "_ns)) {
++      return true;
++    }
++    size_t count = strtoul(text.get() + 3, nullptr, 10);
++    if (count == 0 || count > (mMany ? kMaxFiles : 1)) {
++      return true;
++    }
++    nsTArray<nsCString> paths;
++    for (size_t i = 0; i < count; i++) {
++      if (!Receive(text) || !StringBeginsWith(text, "FILE /tmp/"_ns)) {
++        return true;
++      }
++      paths.AppendElement(Substring(text, 5));
++    }
++    aData.mPaths = std::move(paths);
++    aData.mResult = nsIFilePicker::returnOK;
++    return true;
++  }
++
++  const nsMainThreadPtrHandle<nsFilePicker> mPicker;
++  const bool mMany;
++  const int mSocket;
++  Atomic<bool> mCancelled{false};
++};
++
+ class FilePanelLooper : public BLooper {
+  public:
+   explicit FilePanelLooper(nsFilePicker* aPicker)
+@@ -141,6 +286,48 @@
+ 
+   mCallback = aCallback;
+ 
++  if (mRequest) {
++    mRequest->Cancel();
++    mRequest = nullptr;
++  }
++
++  if (mMode == modeOpen || mMode == modeOpenMultiple) {
++    mRequest = new FileWindowRequest(this, mMode == modeOpenMultiple);
++    RecordLastShownTime();
++    if (mRequest->Start()) {
++      return NS_OK;
++    }
++    mRequest = nullptr;
++  }
++
++  OpenPanel();
++  return NS_OK;
++}
++
++void nsFilePicker::OnFileWindowDone(FileWindowRequest* aRequest, bool aAnswered,
++                                    const PickerResultData& aData) {
++  MOZ_ASSERT(NS_IsMainThread());
++
++  // A newer Open() replaced this request.
++  if (mRequest != aRequest) {
++    return;
++  }
++  mRequest = nullptr;
++
++  // An older Kanso has no such service, and outside a jail none is needed.
++  if (!aAnswered) {
++    OpenPanel();
++    return;
++  }
++  // A page must not turn a key held down by accident into a picked file.
++  if (IsPickerInputProtected()) {
++    OnPanelClosed(PickerResultData());
++    return;
++  }
++  OnPanelClosed(aData);
++}
++
++void nsFilePicker::OpenPanel() {
+   if (mPanel) {
+     delete mPanel;
+     mPanel = nullptr;
+@@ -181,7 +368,7 @@
+         mCallback->Done(returnCancel);
+         mCallback = nullptr;
+       }
+-      return NS_OK;
++      return;
+   }
+ 
+   mLooper = new FilePanelLooper(this);
+@@ -234,8 +421,6 @@
+ 
+   RecordLastShownTime();
+   mPanel->Show();
+-
+-  return NS_OK;
+ }
+ 
+ void nsFilePicker::OnPanelClosed(const PickerResultData& aData) {
+diff --git a/widget/kanso/nsFilePicker.h b/widget/kanso/nsFilePicker.h
+--- a/widget/kanso/nsFilePicker.h
++++ b/widget/kanso/nsFilePicker.h
+@@ -15,6 +15,7 @@
+ class BMessage;
+ class BFilePanel;
+ class FilePanelLooper;
++class FileWindowRequest;
+ struct PickerResultData;
+ 
+ #define NS_FILEPICKER_CID \
+@@ -40,6 +41,9 @@
+   NS_IMETHOD GetFilterIndex(int32_t* aFilterIndex) override;
+   NS_IMETHOD SetFilterIndex(int32_t aFilterIndex) override;
+ 
++  MOZ_CAN_RUN_SCRIPT_BOUNDARY void OnFileWindowDone(
++      FileWindowRequest* aRequest, bool aAnswered,
++      const PickerResultData& aData);
+   void OnPanelClosed(const PickerResultData& aData);
+   bool HasFiles() const { return mFiles.Count() > 0; }
+ 
+@@ -49,6 +53,9 @@
+   void InitNative(nsIWidget* aParent, const nsAString& aTitle) override;
+ 
+  private:
++  MOZ_CAN_RUN_SCRIPT void OpenPanel();
++
++  RefPtr<FileWindowRequest> mRequest;
+   nsCOMPtr<nsIWidget> mParentWidget;
+   nsCOMPtr<nsIFilePickerShownCallback> mCallback;
+   nsString mTitle;
