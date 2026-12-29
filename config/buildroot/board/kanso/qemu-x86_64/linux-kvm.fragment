@@ -1,0 +1,11 @@
+# KVM, built in, for QEMU from the App Store. AMD (SVM) and Intel (VMX)
+# are both in the kernel. On a CPU without either, or with the feature
+# switched off in the BIOS, the vendor part does not start, /dev/kvm does
+# not appear, and QEMU runs guests in software instead.
+#
+# devtmpfs makes /dev/kvm root-only. AOS Init hands it to the session uid
+# with the render and sound nodes (Dev_GiveSession in DeviceBroker).
+CONFIG_VIRTUALIZATION=y
+CONFIG_KVM=y
+CONFIG_KVM_AMD=y
+CONFIG_KVM_INTEL=y

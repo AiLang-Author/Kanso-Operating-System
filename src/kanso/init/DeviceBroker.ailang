@@ -455,7 +455,8 @@ Function.Dev_OwnMatching {
     }
 }
 
-// Render nodes, sound devices and cameras to uid. uid 0 takes them back.
+// Render nodes, sound devices, cameras and KVM to uid. uid 0 takes them
+// back. /dev/kvm exists only when the CPU has AMD-V or VT-x switched on.
 Function.Dev_GiveSession {
     Input: uid: Integer
     Body: {
@@ -465,7 +466,8 @@ Function.Dev_GiveSession {
         b = Dev_OwnMatching("/dev/snd/", "", u)
         c = Dev_OwnMatching("/dev/", "video", u)
         d = Dev_OwnMatching("/dev/", "media", u)
-        n = Add(Add(a, b), Add(c, d))
+        k = Dev_OwnMatching("/dev/", "kvm", u)
+        n = Add(Add(Add(a, b), Add(c, d)), k)
         PrintMessage("[INIT] session devices ")
         PrintNumber(n)
         PrintMessage(" to uid ")

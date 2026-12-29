@@ -51,7 +51,7 @@ BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_CUSTOM_VERSION=y
 BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="6.6.18"
 BR2_LINUX_KERNEL_USE_ARCH_DEFAULT_CONFIG=y
-BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-wired.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-display.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-wifi.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-sandbox.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-camera.fragment"
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-wired.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-display.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-wifi.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-sandbox.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-camera.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-kvm.fragment"
 BR2_LINUX_KERNEL_NEEDS_HOST_LIBELF=y
 
 # OpenGL (G28). Keep these rows together; G26 and G29 also edit this file.
@@ -113,6 +113,10 @@ BR2_PACKAGE_POSTGRESQL=y
 # The image ships them, built with the image's toolchain.
 BR2_PACKAGE_FONTCONFIG=y
 BR2_PACKAGE_LIBGLIB2=y
+# QEMU from the App Store draws with pixman and runs user networking
+# with libslirp. The image ships both, built with the image's toolchain.
+BR2_PACKAGE_PIXMAN=y
+BR2_PACKAGE_SLIRP=y
 
 # KPac solver. Stock libsolv. The pool does not use solv/repo_haiku.h.
 BR2_PACKAGE_LIBSOLV=y
