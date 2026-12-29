@@ -58,6 +58,7 @@ FixedPool.RkSys {
     "SYS_SYNC":        Initialize=162
     "SYS_GETXATTR":    Initialize=191
     "SYS_MOUNT":       Initialize=165
+    "SYS_UMOUNT2":     Initialize=166
     "SYS_REBOOT":      Initialize=169
     "SYS_SETHOSTNAME": Initialize=170
     "SYS_CLOCK_GETTIME": Initialize=228
@@ -149,6 +150,9 @@ FixedPool.RkConst {
     "MODE_PRIV":     Initialize=448
     "EXIT_RUNAS":    Initialize=126
     "EXIT_EXEC":     Initialize=127
+    "MNT_DETACH":    Initialize=2
+    "MS_RDONLY":     Initialize=1
+    "MS_REMOUNT":    Initialize=32
     "REBOOT_MAGIC1": Initialize=4276215469
     "REBOOT_MAGIC2": Initialize=672274793
     "RB_AUTOBOOT":   Initialize=19088743

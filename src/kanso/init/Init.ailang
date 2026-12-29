@@ -1176,7 +1176,6 @@ Function.Init_Shutdown {
             Init_StopPostgres(InitRun.pg_pid)
             InitRun.pg_pid = 0
         }
-        SystemCall(RkSys.SYS_SYNC, 0, 0, 0)
         IfCondition EqualTo(InitRun.test_mode, 1) ThenBlock: {
             word = "POWEROFF"
             IfCondition EqualTo(act, 2) ThenBlock: {
@@ -1192,12 +1191,49 @@ Function.Init_Shutdown {
             PrintMessage("[INIT] refusing reboot: not pid 1\n")
             SystemCall(RkSys.SYS_EXIT, 1, 0, 0)
         }
+        // SIGTERM remaining processes (skip pid 1), wait up to 5 s.
+        SystemCall(RkSys.SYS_KILL, -1, RkConst.SIGTERM, 0)
+        Init_ShutdownWait(50)
+        // SIGKILL stragglers.
+        SystemCall(RkSys.SYS_KILL, -1, RkConst.SIGKILL, 0)
+        Init_ShutdownWait(10)
+        // Unmount the FUSE views so no process holds them.
+        SystemCall(RkSys.SYS_UMOUNT2, "/users", RkConst.MNT_DETACH, 0)
+        SystemCall(RkSys.SYS_UMOUNT2, "/shared", RkConst.MNT_DETACH, 0)
+        SystemCall(RkSys.SYS_SYNC, 0, 0, 0)
+        // Remount root read-only so the journal is clean.
+        ro = BitwiseOr(RkConst.MS_REMOUNT, RkConst.MS_RDONLY)
+        rc = SystemCall(RkSys.SYS_MOUNT, "", "/", "", ro, "")
+        IfCondition LessThan(rc, 0) ThenBlock: {
+            PrintMessage("[INIT] remount / read-only failed\n")
+            SystemCall(RkSys.SYS_SYNC, 0, 0, 0)
+        }
         cmd = RkConst.RB_POWER_OFF
         IfCondition EqualTo(act, 2) ThenBlock: {
             cmd = RkConst.RB_AUTOBOOT
         }
         SystemCall(RkSys.SYS_REBOOT, RkConst.REBOOT_MAGIC1, RkConst.REBOOT_MAGIC2, cmd, 0)
         SystemCall(RkSys.SYS_EXIT, 1, 0, 0)
+    }
+}
+
+// Drain zombies for up to ticks * 100 ms.
+Function.Init_ShutdownWait {
+    Input: ticks: Integer
+    Body: {
+        i = 0
+        WhileLoop LessThan(i, ticks) {
+            ws = Allocate(8)
+            MemorySet(ws, 0, 8)
+            pid = SystemCall(RkSys.SYS_WAIT4, -1, ws, RkConst.WNOHANG, 0)
+            Deallocate(ws, 8)
+            IfCondition LessEqual(pid, 0) ThenBlock: {
+                i = ticks
+            } ElseBlock: {
+                Rk_SleepMs(100)
+                i = Add(i, 1)
+            }
+        }
     }
 }
 
