@@ -655,6 +655,8 @@ Function.Init_StartPostgres {
         WRMEM_64(argv, 144, "log_truncate_on_rotation=on")
         WRMEM_64(argv, 152, "-c")
         WRMEM_64(argv, 160, "log_file_mode=0600")
+        WRMEM_64(argv, 168, "-c")
+        WRMEM_64(argv, 176, "shared_buffers=32MB")
         envp = Allocate(32)
         MemorySet(envp, 0, 32)
         WRMEM_64(envp, 0, "HOME=/var/lib/pgsql")
