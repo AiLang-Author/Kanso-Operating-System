@@ -191,11 +191,8 @@ private:
 			BLocker				fLocker;
 			float				fVolumeDB;
 			media_input			fMediaInput;
-				// Usually the system mixer
 			media_output		fMediaOutput;
-				// The playback node
 			void*				fCookie;
-				// Opaque handle passed to hooks
 			int32				fFlags;
 
 			status_t			fInitStatus;
@@ -203,7 +200,21 @@ private:
 			bigtime_t			fLastVolumeUpdate;
 			BParameterWeb*		fParameterWeb;
 
-			uint32				_reserved[15];
+			// Direct ALSA output — used when the media node graph
+			// has no audio mixer registered.
+			struct AlsaDirectState;
+			AlsaDirectState*	fAlsaState;
+			media_raw_audio_format fAlsaFormat;
+
+			void				_InitAlsa(
+									const media_multi_audio_format* format,
+									BufferPlayerFunc playerFunction,
+									EventNotifierFunc eventNotifierFunction,
+									void* cookie);
+			void				_StopAlsa();
+	static	void*				_AlsaPlaybackThread(void* arg);
+
+			uint32				_reserved[10];
 };
 
 #endif // _SOUND_PLAYER_H
