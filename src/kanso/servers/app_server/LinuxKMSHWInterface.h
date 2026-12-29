@@ -52,6 +52,10 @@ public:
 	virtual	status_t			SetBrightness(float brightness);
 	virtual	status_t			GetBrightness(float* brightness);
 
+	virtual	int					DupFramebufferFd() const;
+	virtual	int32				FramebufferStride() const;
+	virtual	int32				FramebufferMapLength() const;
+
 	virtual	RenderingBuffer*	FrontBuffer() const;
 	virtual	RenderingBuffer*	BackBuffer() const;
 	virtual	bool				IsDoubleBuffered() const;

@@ -377,7 +377,7 @@ SoundPlayNode::PrepareToConnect(const media_source& what,
 	default_format.u.raw_audio.frame_rate = frame_rate > 0 ? frame_rate : 44100;
 	default_format.u.raw_audio.channel_count = channel_count > 0
 		? channel_count : 2;
-	default_format.u.raw_audio.format = media_raw_audio_format::B_AUDIO_FLOAT;
+	default_format.u.raw_audio.format = media_raw_audio_format::B_AUDIO_SHORT;
 	default_format.u.raw_audio.byte_order = B_MEDIA_HOST_ENDIAN;
 	default_format.u.raw_audio.buffer_size = 0;
 	format->SpecializeTo(&default_format);

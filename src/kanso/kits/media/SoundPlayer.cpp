@@ -24,6 +24,7 @@
 #include "MediaDebug.h"
 
 #include <cstdio>
+#include <unistd.h>
 
 
 // Flags used internally in BSoundPlayer
@@ -735,6 +736,12 @@ BSoundPlayer::_Init(const media_node* node,
 		inputNode = *node;
 	} else {
 		fInitStatus = roster->GetAudioMixer(&inputNode);
+		if (fInitStatus != B_OK) {
+			for (int i = 0; i < 30 && fInitStatus != B_OK; i++) {
+				usleep(100000);
+				fInitStatus = roster->GetAudioMixer(&inputNode);
+			}
+		}
 		if (fInitStatus != B_OK) {
 			fprintf(stderr, "BSoundPlayer: no audio mixer registered "
 				"(media_server has no mixer node)\n");

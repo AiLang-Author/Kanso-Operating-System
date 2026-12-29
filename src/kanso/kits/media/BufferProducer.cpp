@@ -17,8 +17,11 @@
 #include "ServiceFd.h"
 
 #include <AppMisc.h>
+#include <MediaDefs.h>
 #include <OS.h>
 
+#include <math.h>
+#include <new>
 #include <pthread.h>
 #include <string.h>
 #include <time.h>
@@ -457,11 +460,43 @@ pthread_mutex_t gRingLock = PTHREAD_MUTEX_INITIALIZER;
 PublishedRing gRings[32];
 int gRingCount = 0;
 
+static inline int16_t
+clamp16(float sample)
+{
+	int32_t v = static_cast<int32_t>(sample * 32767.0f);
+	if (v > 32767)
+		return 32767;
+	if (v < -32768)
+		return -32768;
+	return static_cast<int16_t>(v);
+}
+
 void
-publish_samples(const media_source& source, const void* data, size_t size)
+publish_samples(const media_source& source, const void* data, size_t size,
+	uint32 sampleFormat)
 {
 	if (data == nullptr || size == 0)
 		return;
+
+	// The ring protocol and the mixer both work in int16. Convert float
+	// to int16 here so producers can negotiate any format they want.
+	const uint8_t* srcBytes = static_cast<const uint8_t*>(data);
+	uint8_t* converted = nullptr;
+	size_t publishSize = size;
+
+	if (sampleFormat == media_raw_audio_format::B_AUDIO_FLOAT) {
+		size_t floatSamples = size / sizeof(float);
+		publishSize = floatSamples * sizeof(int16_t);
+		converted = new(std::nothrow) uint8_t[publishSize];
+		if (converted == nullptr)
+			return;
+		const float* src = static_cast<const float*>(data);
+		int16_t* dst = reinterpret_cast<int16_t*>(converted);
+		for (size_t i = 0; i < floatSamples; i++)
+			dst[i] = clamp16(src[i]);
+		srcBytes = converted;
+	}
+
 	pthread_mutex_lock(&gRingLock);
 	PublishedRing* slot = nullptr;
 	for (int i = 0; i < gRingCount; i++) {
@@ -472,11 +507,9 @@ publish_samples(const media_source& source, const void* data, size_t size)
 	}
 	if (slot == nullptr && gRingCount < 32) {
 		slot = &gRings[gRingCount];
-		// 256 frames is 5.3 ms. Two slots are smaller than the guest's
-		// schedule jitter, so the player drops buffers and the mixer plays
-		// silence. 16 slots is about 85 ms.
 		if (kanso::media::ring_create(16, kRingStride, &slot->ring) != B_OK) {
 			pthread_mutex_unlock(&gRingLock);
+			delete[] converted;
 			return;
 		}
 		slot->sourceId = source.id;
@@ -486,6 +519,7 @@ publish_samples(const media_source& source, const void* data, size_t size)
 	}
 	if (slot == nullptr) {
 		pthread_mutex_unlock(&gRingLock);
+		delete[] converted;
 		return;
 	}
 	if (!slot->sent) {
@@ -502,27 +536,22 @@ publish_samples(const media_source& source, const void* data, size_t size)
 			int fds[2] = { slot->ring.memfd, slot->ring.eventfd };
 			if (kanso::media::service_send_fds(conn, &hello, sizeof(hello),
 					fds, 2) == 0) {
-				// The mixer drops the ring when this socket closes.
 				slot->conn = conn;
 				slot->sent = true;
 			} else
 				close(conn);
 		}
 	}
-	// One media buffer is several mixer periods. Publish every byte.
-	// A full ring used to drop the period, which is a click on both channels.
-	// The hello goes out first so a wait has a consumer on the other side.
-	const uint8_t* bytes = static_cast<const uint8_t*>(data);
 	size_t offset = 0;
-	while (offset < size) {
-		size_t chunk = size - offset;
+	while (offset < publishSize) {
+		size_t chunk = publishSize - offset;
 		if (chunk > kRingStride)
 			chunk = kRingStride;
 		status_t published = B_WOULD_BLOCK;
 		for (int attempt = 0; attempt < 40 && published == B_WOULD_BLOCK;
 				attempt++) {
 			published = kanso::media::ring_publish(&slot->ring,
-				bytes + offset, chunk);
+				srcBytes + offset, chunk);
 			if (published != B_WOULD_BLOCK)
 				break;
 			pthread_mutex_unlock(&gRingLock);
@@ -537,6 +566,7 @@ publish_samples(const media_source& source, const void* data, size_t size)
 		offset += chunk;
 	}
 	pthread_mutex_unlock(&gRingLock);
+	delete[] converted;
 }
 
 }  // namespace
@@ -553,8 +583,18 @@ BBufferProducer::SendBuffer(BBuffer* buffer, const media_source& source,
 	if (buffer == NULL)
 		return B_BAD_VALUE;
 
-	if (buffer->Header()->type == B_MEDIA_RAW_AUDIO)
-		publish_samples(source, buffer->Data(), buffer->SizeUsed());
+	if (buffer->Header()->type == B_MEDIA_RAW_AUDIO) {
+		uint32 sampleFmt = media_raw_audio_format::B_AUDIO_SHORT;
+		int32 cookie = 0;
+		media_output out;
+		while (GetNextOutput(&cookie, &out) == B_OK) {
+			if (out.source == source) {
+				sampleFmt = out.format.u.raw_audio.format;
+				break;
+			}
+		}
+		publish_samples(source, buffer->Data(), buffer->SizeUsed(), sampleFmt);
+	}
 
 	consumer_buffer_received_command command;
 	command.buffer = buffer->ID();

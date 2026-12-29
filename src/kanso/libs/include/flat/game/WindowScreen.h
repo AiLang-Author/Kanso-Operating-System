@@ -100,8 +100,10 @@ private:
 			int			fFbFd;
 			void*		fFbMap;
 			size_t		fFbMapLen;
+			int32		fFbStride;
+			int32		fFbMapHint;
 
-			uint32		_reserved[28];
+			uint32		_reserved[26];
 };
 
 #endif

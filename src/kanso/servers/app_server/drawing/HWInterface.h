@@ -104,6 +104,8 @@ public:
 	virtual status_t			GetDriverPath(BString& path);
 
 	virtual	int					DupFramebufferFd() const;
+	virtual	int32				FramebufferStride() const;
+	virtual	int32				FramebufferMapLength() const;
 
 	// cursor handling (these do their own Read/Write locking)
 			ServerCursorReference Cursor() const;

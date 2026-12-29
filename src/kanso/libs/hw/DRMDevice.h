@@ -101,6 +101,10 @@ public:
 	// has not finished. Desktop presents wait instead of covering it.
 	bool ScanningImported() const;
 
+	int ExportDisplayedFd() const;
+	int DisplayedStride() const;
+	uint64_t DisplayedSize() const;
+
 	int WaitVBlank();
 
 	// Kanso DPMS bits (B_DPMS_ON and the rest). -ENOTSUP when the connector

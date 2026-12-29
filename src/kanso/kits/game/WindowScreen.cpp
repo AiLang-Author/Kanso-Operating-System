@@ -380,6 +380,8 @@ BWindowScreen::_InitData(uint32 space, uint32 attributes)
 	fFbFd = -1;
 	fFbMap = MAP_FAILED;
 	fFbMapLen = 0;
+	fFbStride = 0;
+	fFbMapHint = 0;
 
 	memset(&fCardInfo, 0, sizeof(fCardInfo));
 	memset(&fFrameBufferInfo, 0, sizeof(fFrameBufferInfo));
@@ -484,6 +486,11 @@ BWindowScreen::_LockScreen(bool lock)
 						close(fFbFd);
 					fFbFd = fd;
 				}
+				int32 stride = 0, mapHint = 0;
+				link.Read<int32>(&stride);
+				link.Read<int32>(&mapHint);
+				fFbStride = stride;
+				fFbMapHint = mapHint;
 			}
 		}
 	}
@@ -616,17 +623,27 @@ BWindowScreen::_GetCardInfo()
 	if (fd >= 0) {
 		struct fb_fix_screeninfo fix;
 		memset(&fix, 0, sizeof(fix));
-		if (ioctl(fd, FBIOGET_FSCREENINFO, &fix) == 0
-			&& fix.smem_len > 0 && fix.line_length > 0) {
-			void* map = mmap(NULL, fix.smem_len, PROT_READ | PROT_WRITE,
+		bool haveFix = ioctl(fd, FBIOGET_FSCREENINFO, &fix) == 0
+			&& fix.smem_len > 0 && fix.line_length > 0;
+		size_t mapLen = 0;
+		int32 stride = 0;
+		if (haveFix) {
+			mapLen = fix.smem_len;
+			stride = (int32)fix.line_length;
+		} else if (fFbStride > 0 && fFbMapHint > 0) {
+			stride = fFbStride;
+			mapLen = (size_t)fFbMapHint;
+		}
+		if (mapLen > 0 && stride > 0) {
+			void* map = mmap(NULL, mapLen, PROT_READ | PROT_WRITE,
 				MAP_SHARED, fd, 0);
 			if (map != MAP_FAILED) {
 				if (ownFd)
 					fFbFd = fd;
 				fFbMap = map;
-				fFbMapLen = fix.smem_len;
+				fFbMapLen = mapLen;
 				fCardInfo.frame_buffer = map;
-				fCardInfo.bytes_per_row = fix.line_length;
+				fCardInfo.bytes_per_row = stride;
 			} else if (ownFd) {
 				close(fd);
 			}

@@ -3518,10 +3518,13 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 
 			fLink.StartMessage(status);
 			if (lock && status == B_OK) {
-				int fbFd = fDesktop->HWInterface()->DupFramebufferFd();
+				HWInterface* hw = fDesktop->HWInterface();
+				int fbFd = hw->DupFramebufferFd();
 				fLink.Attach<int32>(fbFd >= 0 ? 1 : 0);
 				if (fbFd >= 0) {
 					fLink.AttachFile(fbFd);
+					fLink.Attach<int32>(hw->FramebufferStride());
+					fLink.Attach<int32>(hw->FramebufferMapLength());
 					close(fbFd);
 				}
 			}

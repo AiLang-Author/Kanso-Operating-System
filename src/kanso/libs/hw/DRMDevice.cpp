@@ -547,6 +547,31 @@ void* DRMDevice::Target() const {
 	return buf_[which].map;
 }
 
+int DRMDevice::ExportDisplayedFd() const {
+	if (fd_ < 0 || displayed_ < 0 || displayed_ > 1)
+		return -1;
+	uint32_t handle = buf_[displayed_].handle;
+	if (handle == 0)
+		return -1;
+	int dmabuf = -1;
+	int rc = drmPrimeHandleToFD(fd_, handle, DRM_CLOEXEC | DRM_RDWR, &dmabuf);
+	if (rc != 0)
+		return -1;
+	return dmabuf;
+}
+
+int DRMDevice::DisplayedStride() const {
+	if (displayed_ < 0 || displayed_ > 1)
+		return 0;
+	return (int)buf_[displayed_].pitch;
+}
+
+uint64_t DRMDevice::DisplayedSize() const {
+	if (displayed_ < 0 || displayed_ > 1)
+		return 0;
+	return buf_[displayed_].size;
+}
+
 void DRMDevice::OnFlip() {
 	if (flipIgnore_) {
 		// A probe that timed out already chose the buffer the ioctl

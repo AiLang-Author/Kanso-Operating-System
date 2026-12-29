@@ -104,6 +104,20 @@ HWInterface::DupFramebufferFd() const
 }
 
 
+int32
+HWInterface::FramebufferStride() const
+{
+	return 0;
+}
+
+
+int32
+HWInterface::FramebufferMapLength() const
+{
+	return 0;
+}
+
+
 status_t
 HWInterface::GetPreferredMode(display_mode* mode)
 {

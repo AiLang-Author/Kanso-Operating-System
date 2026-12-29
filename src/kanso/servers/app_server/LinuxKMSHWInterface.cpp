@@ -532,6 +532,36 @@ LinuxKMSHWInterface::GetBrightness(float* brightness)
 }
 
 
+int
+LinuxKMSHWInterface::DupFramebufferFd() const
+{
+	if (fInitStatus != B_OK)
+		return -1;
+	return fDevice.ExportDisplayedFd();
+}
+
+
+int32
+LinuxKMSHWInterface::FramebufferStride() const
+{
+	if (fInitStatus != B_OK)
+		return 0;
+	return (int32)fDevice.DisplayedStride();
+}
+
+
+int32
+LinuxKMSHWInterface::FramebufferMapLength() const
+{
+	if (fInitStatus != B_OK)
+		return 0;
+	uint64_t size = fDevice.DisplayedSize();
+	if (size > 0x7fffffff)
+		return 0;
+	return (int32)size;
+}
+
+
 RenderingBuffer*
 LinuxKMSHWInterface::FrontBuffer() const
 {
