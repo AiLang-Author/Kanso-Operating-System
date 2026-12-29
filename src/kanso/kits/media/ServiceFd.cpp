@@ -127,21 +127,18 @@ service_peer_session(int fd, int* pidfd)
 	socklen_t len = sizeof(cred);
 	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0)
 		return -1;
+	if (cred.uid != 0) {
+		uid_t session = 0;
+		if (session_uid(&session) != 0 || cred.uid != session)
+			return -1;
+	}
 	int peer = -1;
 	len = sizeof(peer);
 	if (getsockopt(fd, SOL_SOCKET, SO_PEERPIDFD, &peer, &len) != 0 || peer < 0)
 		return -1;
-	// The pidfd still names the process that connected.
-	if (pidfd_send_signal(peer, 0, nullptr, 0) != 0) {
+	if (cred.uid != 0 && pidfd_send_signal(peer, 0, nullptr, 0) != 0) {
 		close(peer);
 		return -1;
-	}
-	if (cred.uid != 0) {
-		uid_t session = 0;
-		if (session_uid(&session) != 0 || cred.uid != session) {
-			close(peer);
-			return -1;
-		}
 	}
 	if (pidfd != nullptr)
 		*pidfd = peer;

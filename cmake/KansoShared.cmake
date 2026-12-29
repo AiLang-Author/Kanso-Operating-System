@@ -106,6 +106,12 @@ kanso_add_resources(kanso_be
 	"${KANSO_SOURCE_DIR}/kits/libbe/Icons.rdef"
 	"${KANSO_SOURCE_DIR}/kits/libbe/LanguageFlags.rdef")
 
+kanso_shared_library(kanso_media_so media)
+kanso_whole_archive(kanso_media_so kanso_media)
+kanso_catalog_stub(kanso_media_so)
+target_link_libraries(kanso_media_so PRIVATE
+	kanso_media_plugin kanso_be kanso Threads::Threads)
+
 kanso_shared_library(kanso_translation_so translation)
 kanso_whole_archive(kanso_translation_so kanso_translation kanso_textencoding)
 kanso_catalog_stub(kanso_translation_so)
