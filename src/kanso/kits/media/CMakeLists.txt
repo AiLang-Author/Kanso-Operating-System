@@ -30,6 +30,7 @@ list(FILTER SOURCES EXCLUDE REGEX "/tools/")
 # The presenter executable owns the device. Its sources stay out of this
 # archive so a sound library is not a link-probe dependency.
 list(FILTER SOURCES EXCLUDE REGEX "/presenter/")
+list(FILTER SOURCES EXCLUDE REGEX "SoundPlayNode\\.cpp$")
 add_library(kanso_media STATIC ${SOURCES})
 target_include_directories(kanso_media PRIVATE
 	${KANSO_SOURCE_DIR}/libs/include/flat
@@ -40,6 +41,12 @@ target_include_directories(kanso_media PRIVATE
 )
 kanso_configure_kit(kanso_media)
 target_link_libraries(kanso_media PUBLIC kanso_interface kanso_media_plugin)
+if(KANSO_AUDIO_PW_FOUND)
+	target_compile_definitions(kanso_media PRIVATE KANSO_HAVE_PIPEWIRE)
+	target_include_directories(kanso_media PRIVATE ${KANSO_AUDIO_PW_INCLUDE_DIRS})
+	target_link_directories(kanso_media PUBLIC ${KANSO_AUDIO_PW_LIBRARY_DIRS})
+	target_link_libraries(kanso_media PUBLIC ${KANSO_AUDIO_PW_LIBRARIES})
+endif()
 
 find_library(KANSO_ASOUND asound)
 if(KANSO_ASOUND)

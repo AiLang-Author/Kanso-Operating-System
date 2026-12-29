@@ -26,6 +26,8 @@ pkg_check_modules(KANSO_FT REQUIRED freetype2)
 pkg_check_modules(KANSO_DRM REQUIRED libdrm)
 pkg_check_modules(KANSO_CURL REQUIRED libcurl)
 pkg_check_modules(KANSO_BLKID REQUIRED blkid)
+pkg_check_modules(KANSO_AUDIO_PW libpipewire-0.3)
+pkg_check_modules(KANSO_AUDIO_ALSA alsa)
 find_package(Threads REQUIRED)
 
 function(kanso_shared_library target soname)
@@ -111,6 +113,12 @@ kanso_whole_archive(kanso_media_so kanso_media)
 kanso_catalog_stub(kanso_media_so)
 target_link_libraries(kanso_media_so PRIVATE
 	kanso_media_plugin kanso_be kanso Threads::Threads)
+if(KANSO_AUDIO_PW_FOUND)
+	target_link_directories(kanso_media_so PRIVATE
+		${KANSO_AUDIO_PW_LIBRARY_DIRS})
+	target_link_libraries(kanso_media_so PRIVATE
+		${KANSO_AUDIO_PW_LIBRARIES})
+endif()
 
 kanso_shared_library(kanso_translation_so translation)
 kanso_whole_archive(kanso_translation_so kanso_translation kanso_textencoding)
@@ -275,13 +283,6 @@ if(TARGET media_server)
 		kanso_media kanso_be kanso Threads::Threads)
 endif()
 
-# ALSA and PipeWire stay in these executables. A static archive that
-# referenced them would fail the link probe.
-find_package(PkgConfig QUIET)
-if(PkgConfig_FOUND)
-	pkg_check_modules(KANSO_AUDIO_ALSA alsa)
-	pkg_check_modules(KANSO_AUDIO_PW libpipewire-0.3)
-endif()
 if(TARGET media_presenter)
 	kanso_program(media_presenter)
 	target_include_directories(media_presenter PRIVATE

@@ -8,17 +8,11 @@
 
 #include <exception>
 
-#include <BufferProducer.h>
 #include <Locker.h>
 #include <MediaDefs.h>
 
 
-class BContinuousParameter;
-class BParameterWeb;
 class BSound;
-namespace BPrivate {
-	class SoundPlayNode;
-}
 
 
 class sound_error : public std::exception {
@@ -27,6 +21,9 @@ public:
 								sound_error(const char* string);
 			const char*			what() const throw();
 };
+
+
+struct PwPlayerState;
 
 
 class BSoundPlayer {
@@ -109,8 +106,6 @@ public:
 			void 				SetVolume(float volume);
 
 			// -xx - +xx (see GetVolumeInfo())
-			// If 'forcePoll' is false, a cached value will be used if new
-			// enough.
 			float				VolumeDB(bool forcePoll = false);
 			void				SetVolumeDB(float dB);
 			status_t			GetVolumeInfo(media_node* _node,
@@ -121,8 +116,6 @@ public:
 	virtual	bool				HasData();
 			void				SetHasData(bool hasData);
 
-	// TODO: Needs Perform() method for FBC!
-
 protected:
 
 			void				SetInitError(status_t error);
@@ -132,7 +125,6 @@ private:
 									void* buffer, size_t size,
 									const media_raw_audio_format& format);
 
-	// FBC padding
 	virtual	status_t			_Reserved_SoundPlayer_0(void*, ...);
 	virtual	status_t			_Reserved_SoundPlayer_1(void*, ...);
 	virtual	status_t			_Reserved_SoundPlayer_2(void*, ...);
@@ -142,24 +134,22 @@ private:
 	virtual	status_t			_Reserved_SoundPlayer_6(void*, ...);
 	virtual	status_t			_Reserved_SoundPlayer_7(void*, ...);
 
-			void				_Init(const media_node* node,
-									const media_multi_audio_format* format,
-									const char* name, const media_input* input,
+			void				_Init(
+									const media_raw_audio_format* format,
+									const char* name,
 									BufferPlayerFunc playerFunction,
 									EventNotifierFunc eventNotifierFunction,
 									void* cookie);
-			void				_GetVolumeSlider();
 
 			void				_NotifySoundDone(play_id sound, bool gotToPlay);
 
-	// TODO: those two shouldn't be virtual
 	virtual	void				Notify(sound_player_notification what, ...);
 	virtual	void				PlayBuffer(void* buffer, size_t size,
 									const media_raw_audio_format& format);
 
-private:
-	friend class BPrivate::SoundPlayNode;
+	friend void pw_on_process(void*);
 
+private:
 	struct playing_sound {
 		playing_sound*	next;
 		off_t			current_offset;
@@ -180,7 +170,7 @@ private:
 		float			volume;
 	};
 
-			BPrivate::SoundPlayNode* fPlayerNode;
+			PwPlayerState*		fPwState;
 
 			playing_sound*		fPlayingSounds;
 			waiting_sound*		fWaitingSounds;
@@ -190,15 +180,13 @@ private:
 
 			BLocker				fLocker;
 			float				fVolumeDB;
-			media_input			fMediaInput;
-			media_output		fMediaOutput;
+			float				fGain;
+			media_raw_audio_format fFormat;
 			void*				fCookie;
 			int32				fFlags;
 
 			status_t			fInitStatus;
-			BContinuousParameter* fVolumeSlider;
-			bigtime_t			fLastVolumeUpdate;
-			BParameterWeb*		fParameterWeb;
+			bigtime_t			fStartTime;
 
 			uint32				_reserved[15];
 };

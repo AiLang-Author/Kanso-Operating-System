@@ -5,6 +5,8 @@
  * Authors:
  *		Marcus Overhagen
  *		Jérôme Duval
+ *
+ * Rewritten for Kanso: direct PipeWire shim, no media graph.
  */
 
 
@@ -12,46 +14,138 @@
 
 #include <math.h>
 #include <string.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <time.h>
 
 #include <Autolock.h>
-#include <MediaRoster.h>
-#include <ParameterWeb.h>
+#include <MediaNode.h>
 #include <Sound.h>
-#include <TimeSource.h>
 
-#include "SoundPlayNode.h"
+#include <KansoSessionPaths.h>
+
+#ifdef KANSO_HAVE_PIPEWIRE
+#include <pipewire/pipewire.h>
+#include <spa/param/audio/format-utils.h>
+#endif
 
 #include "MediaDebug.h"
 
-#include <cstdio>
-#include <unistd.h>
 
-
-// Flags used internally in BSoundPlayer
 enum {
-	F_NODES_CONNECTED	= (1 << 0),
-	F_HAS_DATA			= (1 << 1),
-	F_IS_STARTED		= (1 << 2),
-	F_MUST_RELEASE_MIXER = (1 << 3),
+	F_HAS_DATA		= (1 << 1),
+	F_IS_STARTED	= (1 << 2),
+	F_PW_READY		= (1 << 3),
 };
 
 
-
-
 static BSoundPlayer::play_id sCurrentPlayID = 1;
+
+
+// ---- PipeWire state, hidden from the header ----
+
+struct PwPlayerState {
+#ifdef KANSO_HAVE_PIPEWIRE
+	pw_thread_loop*	loop;
+	pw_context*		context;
+	pw_core*		core;
+	pw_stream*		stream;
+	spa_hook		coreListener;
+	int				lost;
+#endif
+	BSoundPlayer*	player;
+};
+
+
+#ifdef KANSO_HAVE_PIPEWIRE
+
+namespace {
+
+void
+on_core_error(void* userdata, uint32_t id, int seq, int res,
+	const char* message)
+{
+	(void)seq;
+	(void)res;
+	(void)message;
+	PwPlayerState* state = static_cast<PwPlayerState*>(userdata);
+	if (id == PW_ID_CORE)
+		__atomic_store_n(&state->lost, 1, __ATOMIC_RELEASE);
+}
+
+const pw_core_events*
+core_events()
+{
+	static pw_core_events events;
+	static bool ready = false;
+	if (!ready) {
+		memset(&events, 0, sizeof(events));
+		events.version = PW_VERSION_CORE_EVENTS;
+		events.error = on_core_error;
+		ready = true;
+	}
+	return &events;
+}
+
+}  // namespace
+
+#endif  // KANSO_HAVE_PIPEWIRE
+
+
+void
+pw_on_process(void* userdata)
+{
+#ifdef KANSO_HAVE_PIPEWIRE
+	PwPlayerState* state = static_cast<PwPlayerState*>(userdata);
+	BSoundPlayer* player = state->player;
+	pw_buffer* buf = pw_stream_dequeue_buffer(state->stream);
+	if (buf == NULL)
+		return;
+	spa_data* data = &buf->buffer->datas[0];
+	if (data->data == NULL) {
+		pw_stream_queue_buffer(state->stream, buf);
+		return;
+	}
+
+	uint32_t stride = 4;  // int16 stereo
+	uint32_t frames = data->maxsize / stride;
+	if (buf->requested > 0 && buf->requested < frames)
+		frames = (uint32_t)buf->requested;
+	size_t size = frames * stride;
+
+	if (player->HasData())
+		player->PlayBuffer(data->data, size, player->Format());
+	else
+		memset(data->data, 0, size);
+
+	float gain = player->fGain;
+	if (gain < 0.999f) {
+		int16_t* samples = static_cast<int16_t*>(data->data);
+		for (uint32_t i = 0; i < frames * 2; i++)
+			samples[i] = (int16_t)(samples[i] * gain);
+	}
+
+	if (data->chunk != NULL) {
+		data->chunk->offset = 0;
+		data->chunk->stride = (int32_t)stride;
+		data->chunk->size = frames * stride;
+	}
+	pw_stream_queue_buffer(state->stream, buf);
+#else
+	(void)userdata;
+#endif
+}
+
+
+// ---- BSoundPlayer ----
 
 
 BSoundPlayer::BSoundPlayer(const char* name, BufferPlayerFunc playerFunction,
 	EventNotifierFunc eventNotifierFunction, void* cookie)
 {
 	CALLED();
-
-	TRACE("BSoundPlayer::BSoundPlayer: default constructor used\n");
-
-	media_multi_audio_format format = media_multi_audio_format::wildcard;
-
-	_Init(NULL, &format, name, NULL, playerFunction, eventNotifierFunction,
-		cookie);
+	media_raw_audio_format format = media_raw_audio_format::wildcard;
+	_Init(&format, name, playerFunction, eventNotifierFunction, cookie);
 }
 
 
@@ -60,21 +154,12 @@ BSoundPlayer::BSoundPlayer(const media_raw_audio_format* _format,
 	EventNotifierFunc eventNotifierFunction, void* cookie)
 {
 	CALLED();
-
-	TRACE("BSoundPlayer::BSoundPlayer: raw audio format constructor used\n");
-
-	media_multi_audio_format format = media_multi_audio_format::wildcard;
-	*(media_raw_audio_format*)&format = *_format;
-
-#if DEBUG > 0
-	char buf[100];
-	media_format tmp; tmp.type = B_MEDIA_RAW_AUDIO; tmp.u.raw_audio = format;
-	string_for_format(tmp, buf, sizeof(buf));
-	TRACE("BSoundPlayer::BSoundPlayer: format %s\n", buf);
-#endif
-
-	_Init(NULL, &format, name, NULL, playerFunction, eventNotifierFunction,
-		cookie);
+	media_raw_audio_format format;
+	if (_format != NULL)
+		format = *_format;
+	else
+		format = media_raw_audio_format::wildcard;
+	_Init(&format, name, playerFunction, eventNotifierFunction, cookie);
 }
 
 
@@ -84,21 +169,14 @@ BSoundPlayer::BSoundPlayer(const media_node& toNode,
 	EventNotifierFunc eventNotifierFunction, void* cookie)
 {
 	CALLED();
-
-	TRACE("BSoundPlayer::BSoundPlayer: multi audio format constructor used\n");
-
-	if ((toNode.kind & B_BUFFER_CONSUMER) == 0)
-		debugger("BSoundPlayer: toNode must have B_BUFFER_CONSUMER kind!\n");
-
-#if DEBUG > 0
-	char buf[100];
-	media_format tmp; tmp.type = B_MEDIA_RAW_AUDIO; tmp.u.raw_audio = *format;
-	string_for_format(tmp, buf, sizeof(buf));
-	TRACE("BSoundPlayer::BSoundPlayer: format %s\n", buf);
-#endif
-
-	_Init(&toNode, format, name, input, playerFunction, eventNotifierFunction,
-		cookie);
+	(void)toNode;
+	(void)input;
+	media_raw_audio_format raw;
+	if (format != NULL)
+		raw = *(const media_raw_audio_format*)format;
+	else
+		raw = media_raw_audio_format::wildcard;
+	_Init(&raw, name, playerFunction, eventNotifierFunction, cookie);
 }
 
 
@@ -106,41 +184,24 @@ BSoundPlayer::~BSoundPlayer()
 {
 	CALLED();
 
-	if ((fFlags & F_IS_STARTED) != 0) {
-		// block, but don't flush
+	if ((fFlags & F_IS_STARTED) != 0)
 		Stop(true, false);
-	}
 
-	status_t err;
-	BMediaRoster* roster = BMediaRoster::Roster();
-	if (roster == NULL) {
-		TRACE("BSoundPlayer::~BSoundPlayer: Couldn't get BMediaRoster\n");
-		goto cleanup;
+#ifdef KANSO_HAVE_PIPEWIRE
+	if (fPwState != NULL) {
+		if (fPwState->loop != NULL)
+			pw_thread_loop_stop(fPwState->loop);
+		if (fPwState->stream != NULL)
+			pw_stream_destroy(fPwState->stream);
+		if (fPwState->core != NULL)
+			pw_core_disconnect(fPwState->core);
+		if (fPwState->context != NULL)
+			pw_context_destroy(fPwState->context);
+		if (fPwState->loop != NULL)
+			pw_thread_loop_destroy(fPwState->loop);
+		delete fPwState;
 	}
-
-	if ((fFlags & F_NODES_CONNECTED) != 0) {
-		err = roster->Disconnect(fMediaOutput, fMediaInput);
-		if (err != B_OK) {
-			TRACE("BSoundPlayer::~BSoundPlayer: Error disconnecting nodes: "
-				"%" B_PRId32 " (%s)\n", err, strerror(err));
-		}
-	}
-
-	if ((fFlags & F_MUST_RELEASE_MIXER) != 0) {
-		err = roster->ReleaseNode(fMediaInput.node);
-		if (err != B_OK) {
-			TRACE("BSoundPlayer::~BSoundPlayer: Error releasing input node: "
-				"%" B_PRId32 " (%s)\n", err, strerror(err));
-		}
-	}
-
-cleanup:
-	if (fPlayerNode != NULL && fPlayerNode->Release() != NULL) {
-		TRACE("BSoundPlayer::~BSoundPlayer: Error the producer node "
-			"appears to be acquired by someone else than us!");
-	}
-
-	delete fParameterWeb;
+#endif
 }
 
 
@@ -156,11 +217,7 @@ media_raw_audio_format
 BSoundPlayer::Format() const
 {
 	CALLED();
-
-	if ((fFlags & F_NODES_CONNECTED) == 0)
-		return media_raw_audio_format::wildcard;
-
-	return fPlayerNode->Format();
+	return fFormat;
 }
 
 
@@ -171,32 +228,22 @@ BSoundPlayer::Start()
 
 	if ((fFlags & F_IS_STARTED) != 0)
 		return B_OK;
-
-	if ((fFlags & F_NODES_CONNECTED) == 0)
+	if (fInitStatus != B_OK)
 		return B_NO_INIT;
 
-	BMediaRoster* roster = BMediaRoster::Roster();
-	if (!roster) {
-		TRACE("BSoundPlayer::Start: Couldn't get BMediaRoster\n");
-		return B_ERROR;
+#ifdef KANSO_HAVE_PIPEWIRE
+	if (fPwState != NULL && fPwState->stream != NULL) {
+		pw_thread_loop_lock(fPwState->loop);
+		pw_stream_set_active(fPwState->stream, true);
+		pw_thread_loop_unlock(fPwState->loop);
 	}
-
-	if (!fPlayerNode->TimeSource()->IsRunning()) {
-		roster->StartTimeSource(fPlayerNode->TimeSource()->Node(),
-			fPlayerNode->TimeSource()->RealTime());
-	}
-
-	status_t err = roster->StartNode(fPlayerNode->Node(),
-		fPlayerNode->TimeSource()->Now() + Latency() + 5000);
-	if (err != B_OK) {
-		TRACE("BSoundPlayer::Start: StartNode failed, %" B_PRId32, err);
-		return err;
-	}
+#endif
 
 	if (fNotifierFunc != NULL)
 		fNotifierFunc(fCookie, B_STARTED, this);
 
 	SetHasData(true);
+	fStartTime = system_time();
 	atomic_or(&fFlags, F_IS_STARTED);
 
 	return B_OK;
@@ -207,38 +254,26 @@ void
 BSoundPlayer::Stop(bool block, bool flush)
 {
 	CALLED();
+	(void)flush;
 
-	TRACE("BSoundPlayer::Stop: block %d, flush %d\n", (int)block, (int)flush);
-
-	if ((fFlags & F_NODES_CONNECTED) == 0)
+	if ((fFlags & F_IS_STARTED) == 0)
 		return;
 
-	if ((fFlags & F_IS_STARTED) != 0) {
-		BMediaRoster* roster = BMediaRoster::Roster();
-		if (roster == NULL) {
-			TRACE("BSoundPlayer::Stop: Couldn't get BMediaRoster\n");
-			return;
-		}
-
-		roster->StopNode(fPlayerNode->Node(), 0, true);
-
-		atomic_and(&fFlags, ~F_IS_STARTED);
+#ifdef KANSO_HAVE_PIPEWIRE
+	if (fPwState != NULL && fPwState->stream != NULL) {
+		pw_thread_loop_lock(fPwState->loop);
+		pw_stream_set_active(fPwState->stream, false);
+		pw_thread_loop_unlock(fPwState->loop);
 	}
+#endif
 
-	if (block) {
-		int tries;
-		for (tries = 250; fPlayerNode->IsPlaying() && tries != 0; tries--)
-			snooze(2000);
+	atomic_and(&fFlags, ~F_IS_STARTED);
 
-		DEBUG_ONLY(if (tries == 0)
-			TRACE("BSoundPlayer::Stop: waiting for node stop failed\n"));
-
-		snooze(Latency() + 2000);
-	}
+	if (block)
+		usleep(10000);
 
 	if (fNotifierFunc)
 		fNotifierFunc(fCookie, B_STOPPED, this);
-
 }
 
 
@@ -246,27 +281,7 @@ bigtime_t
 BSoundPlayer::Latency()
 {
 	CALLED();
-
-	if ((fFlags & F_NODES_CONNECTED) == 0)
-		return 0;
-
-	BMediaRoster *roster = BMediaRoster::Roster();
-	if (!roster) {
-		TRACE("BSoundPlayer::Latency: Couldn't get BMediaRoster\n");
-		return 0;
-	}
-
-	bigtime_t latency;
-	status_t err = roster->GetLatencyFor(fMediaOutput.node, &latency);
-	if (err != B_OK) {
-		TRACE("BSoundPlayer::Latency: GetLatencyFor failed %" B_PRId32
-			" (%s)\n", err, strerror(err));
-		return 0;
-	}
-
-	TRACE("BSoundPlayer::Latency: latency is %" B_PRId64 "\n", latency);
-
-	return latency;
+	return 5333;  // ~256 frames at 48kHz
 }
 
 
@@ -302,7 +317,6 @@ BSoundPlayer::SetBufferPlayer(BufferPlayerFunc playerFunction)
 {
 	CALLED();
 	BAutolock _(fLocker);
-
 	fPlayBufferFunc = playerFunction;
 }
 
@@ -320,7 +334,6 @@ BSoundPlayer::SetNotifier(EventNotifierFunc eventNotifierFunction)
 {
 	CALLED();
 	BAutolock _(fLocker);
-
 	fNotifierFunc = eventNotifierFunction;
 }
 
@@ -338,7 +351,6 @@ BSoundPlayer::SetCookie(void *cookie)
 {
 	CALLED();
 	BAutolock _(fLocker);
-
 	fCookie = cookie;
 }
 
@@ -349,39 +361,27 @@ BSoundPlayer::SetCallbacks(BufferPlayerFunc playerFunction,
 {
 	CALLED();
 	BAutolock _(fLocker);
-
 	SetBufferPlayer(playerFunction);
 	SetNotifier(eventNotifierFunction);
 	SetCookie(cookie);
 }
 
 
-/*!	The BeBook is inaccurate about the meaning of this function.
-	The probably best interpretation is to return the time that
-	has elapsed since playing was started, whichs seems to match
-	"CurrentTime() returns the current media time"
-*/
 bigtime_t
 BSoundPlayer::CurrentTime()
 {
-	if ((fFlags & F_NODES_CONNECTED) == 0)
+	if (fInitStatus != B_OK)
 		return 0;
-
-	return fPlayerNode->CurrentTime();
+	return system_time() - fStartTime;
 }
 
 
-/*!	Returns the current performance time of the sound player node
-	being used by the BSoundPlayer. Will return B_ERROR if the
-	BSoundPlayer object hasn't been properly initialized.
-*/
 bigtime_t
 BSoundPlayer::PerformanceTime()
 {
-	if ((fFlags & F_NODES_CONNECTED) == 0)
-		return (bigtime_t) B_ERROR;
-
-	return fPlayerNode->TimeSource()->Now();
+	if (fInitStatus != B_OK)
+		return (bigtime_t)B_ERROR;
+	return system_time();
 }
 
 
@@ -389,24 +389,7 @@ status_t
 BSoundPlayer::Preroll()
 {
 	CALLED();
-
-	if ((fFlags & F_NODES_CONNECTED) == 0)
-		return B_NO_INIT;
-
-	BMediaRoster* roster = BMediaRoster::Roster();
-	if (roster == NULL) {
-		TRACE("BSoundPlayer::Preroll: Couldn't get BMediaRoster\n");
-		return B_ERROR;
-	}
-
-	status_t err = roster->PrerollNode(fMediaOutput.node);
-	if (err != B_OK) {
-		TRACE("BSoundPlayer::Preroll: Error while PrerollNode: %"
-			B_PRId32 " (%s)\n", err, strerror(err));
-		return err;
-	}
-
-	return B_OK;
+	return fInitStatus == B_OK ? B_OK : B_NO_INIT;
 }
 
 
@@ -421,8 +404,8 @@ BSoundPlayer::play_id
 BSoundPlayer::StartPlaying(BSound* sound, bigtime_t atTime, float withVolume)
 {
 	CALLED();
+	(void)atTime;
 
-	// TODO: support the at_time and with_volume parameters
 	playing_sound* item = (playing_sound*)malloc(sizeof(playing_sound));
 	if (item == NULL)
 		return B_NO_MEMORY;
@@ -463,7 +446,6 @@ BSoundPlayer::SetSoundVolume(play_id id, float newVolume)
 			fLocker.Unlock();
 			return B_OK;
 		}
-
 		item = item->next;
 	}
 
@@ -485,7 +467,6 @@ BSoundPlayer::IsPlaying(play_id id)
 			fLocker.Unlock();
 			return true;
 		}
-
 		item = item->next;
 	}
 
@@ -545,7 +526,6 @@ BSoundPlayer::WaitForSound(play_id id)
 			fLocker.Unlock();
 			return acquire_sem(waitSem);
 		}
-
 		item = item->next;
 	}
 
@@ -558,7 +538,7 @@ float
 BSoundPlayer::Volume()
 {
 	CALLED();
-	return pow(10.0, VolumeDB(true) / 20.0);
+	return fGain;
 }
 
 
@@ -566,7 +546,10 @@ void
 BSoundPlayer::SetVolume(float newVolume)
 {
 	CALLED();
-	SetVolumeDB(20.0 * log10(newVolume));
+	if (newVolume < 0.0f) newVolume = 0.0f;
+	if (newVolume > 1.0f) newVolume = 1.0f;
+	fGain = newVolume;
+	fVolumeDB = 20.0f * log10f(newVolume > 0.0001f ? newVolume : 0.0001f);
 }
 
 
@@ -574,20 +557,8 @@ float
 BSoundPlayer::VolumeDB(bool forcePoll)
 {
 	CALLED();
-	if (!fVolumeSlider)
-		return -94.0f; // silence
-
-	if (!forcePoll && system_time() - fLastVolumeUpdate < 500000)
-		return fVolumeDB;
-
-	int32 count = fVolumeSlider->CountChannels();
-	float values[count];
-	size_t size = count * sizeof(float);
-	fVolumeSlider->GetValue(&values, &size, NULL);
-	fLastVolumeUpdate = system_time();
-	fVolumeDB = values[0];
-
-	return values[0];
+	(void)forcePoll;
+	return fVolumeDB;
 }
 
 
@@ -595,24 +566,10 @@ void
 BSoundPlayer::SetVolumeDB(float volumeDB)
 {
 	CALLED();
-	if (!fVolumeSlider)
-		return;
-
-	float minDB = fVolumeSlider->MinValue();
-	float maxDB = fVolumeSlider->MaxValue();
-	if (volumeDB < minDB)
-		volumeDB = minDB;
-	if (volumeDB > maxDB)
-		volumeDB = maxDB;
-
-	int count = fVolumeSlider->CountChannels();
-	float values[count];
-	for (int i = 0; i < count; i++)
-		values[i] = volumeDB;
-	fVolumeSlider->SetValue(values, sizeof(float) * count, 0);
-
+	if (volumeDB < -94.0f) volumeDB = -94.0f;
+	if (volumeDB > 0.0f) volumeDB = 0.0f;
 	fVolumeDB = volumeDB;
-	fLastVolumeUpdate = system_time();
+	fGain = powf(10.0f, volumeDB / 20.0f);
 }
 
 
@@ -621,23 +578,19 @@ BSoundPlayer::GetVolumeInfo(media_node* _node, int32* _parameterID,
 	float* _minDB, float* _maxDB)
 {
 	CALLED();
-	if (fVolumeSlider == NULL)
-		return B_NO_INIT;
-
 	if (_node != NULL)
-		*_node = fMediaInput.node;
+		memset(_node, 0, sizeof(*_node));
 	if (_parameterID != NULL)
-		*_parameterID = fVolumeSlider->ID();
+		*_parameterID = 0;
 	if (_minDB != NULL)
-		*_minDB = fVolumeSlider->MinValue();
+		*_minDB = -94.0f;
 	if (_maxDB != NULL)
-		*_maxDB = fVolumeSlider->MaxValue();
-
+		*_maxDB = 0.0f;
 	return B_OK;
 }
 
 
-// #pragma mark - protected BSoundPlayer
+// #pragma mark - protected
 
 
 void
@@ -648,14 +601,13 @@ BSoundPlayer::SetInitError(status_t error)
 }
 
 
-// #pragma mark - private BSoundPlayer
+// #pragma mark - private
 
 
 void
 BSoundPlayer::_SoundPlayBufferFunc(void *cookie, void *buffer, size_t size,
 	const media_raw_audio_format &format)
 {
-	// TODO: support more than one sound and make use of the format parameter
 	BSoundPlayer *player = (BSoundPlayer *)cookie;
 	if (!player->fLocker.Lock()) {
 		memset(buffer, 0, size);
@@ -672,7 +624,6 @@ BSoundPlayer::_SoundPlayBufferFunc(void *cookie, void *buffer, size_t size,
 
 	size_t used = 0;
 	if (!sound->sound->GetDataAt(sound->current_offset, buffer, size, &used)) {
-		// will take care of removing the item and notifying others
 		player->StopPlaying(sound->id);
 		player->fLocker.Unlock();
 		memset(buffer, 0, size);
@@ -698,16 +649,21 @@ status_t BSoundPlayer::_Reserved_SoundPlayer_7(void*, ...) { return B_ERROR; }
 
 
 void
-BSoundPlayer::_Init(const media_node* node,
-	const media_multi_audio_format* format, const char* name,
-	const media_input* input, BufferPlayerFunc playerFunction,
+BSoundPlayer::_Init(const media_raw_audio_format* format,
+	const char* name, BufferPlayerFunc playerFunction,
 	EventNotifierFunc eventNotifierFunction, void* cookie)
 {
 	CALLED();
+
+	fPwState = NULL;
 	fPlayingSounds = NULL;
 	fWaitingSounds = NULL;
+	fFlags = 0;
+	fInitStatus = B_ERROR;
+	fVolumeDB = 0.0f;
+	fGain = 1.0f;
+	fStartTime = 0;
 
-	fPlayerNode = NULL;
 	if (playerFunction == NULL) {
 		fPlayBufferFunc = _SoundPlayBufferFunc;
 		fCookie = this;
@@ -715,139 +671,128 @@ BSoundPlayer::_Init(const media_node* node,
 		fPlayBufferFunc = playerFunction;
 		fCookie = cookie;
 	}
-
 	fNotifierFunc = eventNotifierFunction;
-	fVolumeDB = 0.0f;
-	fFlags = 0;
-	fInitStatus = B_ERROR;
-	fParameterWeb = NULL;
-	fVolumeSlider = NULL;
-	fLastVolumeUpdate = 0;
 
-	BMediaRoster* roster = BMediaRoster::Roster();
-	if (roster == NULL) {
-		fprintf(stderr, "BSoundPlayer: media_server is not running\n");
-		fInitStatus = B_MEDIA_SYSTEM_FAILURE;
+	fFormat.format = media_raw_audio_format::B_AUDIO_SHORT;
+	fFormat.channel_count = 2;
+	fFormat.frame_rate = 48000.0f;
+	fFormat.byte_order = B_MEDIA_LITTLE_ENDIAN;
+	fFormat.buffer_size = 1024;  // 256 frames * 4 bytes
+
+	if (format != NULL) {
+		if (format->frame_rate > 0)
+			fFormat.frame_rate = format->frame_rate;
+		if (format->channel_count > 0)
+			fFormat.channel_count = format->channel_count;
+	}
+
+#ifdef KANSO_HAVE_PIPEWIRE
+	kanso_session::EnsureRuntimeEnv();
+	pw_init(NULL, NULL);
+
+	PwPlayerState* state = new PwPlayerState();
+	memset(state, 0, sizeof(*state));
+	state->player = this;
+
+	state->loop = pw_thread_loop_new("kanso-sound", NULL);
+	if (state->loop == NULL) {
+		fprintf(stderr, "BSoundPlayer: pw_thread_loop_new failed\n");
+		delete state;
 		return;
 	}
 
-	media_node inputNode;
-	if (node) {
-		inputNode = *node;
-	} else {
-		fInitStatus = roster->GetAudioMixer(&inputNode);
-		if (fInitStatus != B_OK) {
-			for (int i = 0; i < 30 && fInitStatus != B_OK; i++) {
-				usleep(100000);
-				fInitStatus = roster->GetAudioMixer(&inputNode);
-			}
-		}
-		if (fInitStatus != B_OK) {
-			fprintf(stderr, "BSoundPlayer: no audio mixer registered "
-				"(media_server has no mixer node)\n");
-			return;
-		}
-		fFlags |= F_MUST_RELEASE_MIXER;
-	}
-
-	media_output _output;
-	media_input _input;
-	int32 inputCount;
-	int32 outputCount;
-	media_format tryFormat;
-
-	// Create the player node and register it
-	fPlayerNode = new BPrivate::SoundPlayNode(name, this);
-	fInitStatus = roster->RegisterNode(fPlayerNode);
-	if (fInitStatus != B_OK) {
-		TRACE("BSoundPlayer::_Init: Couldn't RegisterNode: %s\n",
-			strerror(fInitStatus));
+	state->context = pw_context_new(pw_thread_loop_get_loop(state->loop),
+		NULL, 0);
+	if (state->context == NULL) {
+		fprintf(stderr, "BSoundPlayer: pw_context_new failed\n");
+		pw_thread_loop_destroy(state->loop);
+		delete state;
 		return;
 	}
 
-	// set the producer's time source to be the "default" time source,
-	// which the system audio mixer uses too.
-	media_node timeSource;
-	fInitStatus = roster->GetTimeSource(&timeSource);
-	if (fInitStatus != B_OK) {
-		TRACE("BSoundPlayer::_Init: Couldn't GetTimeSource: %s\n",
-			strerror(fInitStatus));
-		return;
-	}
-	fInitStatus = roster->SetTimeSourceFor(fPlayerNode->Node().node,
-		timeSource.node);
-	if (fInitStatus != B_OK) {
-		TRACE("BSoundPlayer::_Init: Couldn't SetTimeSourceFor: %s\n",
-			strerror(fInitStatus));
+	state->core = pw_context_connect(state->context, NULL, 0);
+	if (state->core == NULL) {
+		fprintf(stderr, "BSoundPlayer: pw_context_connect failed "
+			"(is PipeWire running?)\n");
+		pw_context_destroy(state->context);
+		pw_thread_loop_destroy(state->loop);
+		delete state;
 		return;
 	}
 
-	// find a free media_input
-	if (!input) {
-		fInitStatus = roster->GetFreeInputsFor(inputNode, &_input, 1,
-			&inputCount, B_MEDIA_RAW_AUDIO);
-		if (fInitStatus != B_OK) {
-			TRACE("BSoundPlayer::_Init: Couldn't GetFreeInputsFor: %s\n",
-				strerror(fInitStatus));
-			return;
-		}
-		if (inputCount < 1) {
-			TRACE("BSoundPlayer::_Init: Couldn't find a free input\n");
-			fInitStatus = B_ERROR;
-			return;
-		}
-	} else {
-		_input = *input;
-	}
+	pw_core_add_listener(state->core, &state->coreListener, core_events(),
+		state);
 
-	// find a free media_output
-	fInitStatus = roster->GetFreeOutputsFor(fPlayerNode->Node(), &_output, 1,
-		&outputCount, B_MEDIA_RAW_AUDIO);
-	if (fInitStatus != B_OK) {
-		TRACE("BSoundPlayer::_Init: Couldn't GetFreeOutputsFor: %s\n",
-			strerror(fInitStatus));
-		return;
-	}
-	if (outputCount < 1) {
-		TRACE("BSoundPlayer::_Init: Couldn't find a free output\n");
-		fInitStatus = B_ERROR;
-		return;
-	}
+	// Stream events
+	pw_stream_events* streamEvents = new pw_stream_events;
+	memset(streamEvents, 0, sizeof(*streamEvents));
+	streamEvents->version = PW_VERSION_STREAM_EVENTS;
+	streamEvents->process = pw_on_process;
 
-	// Set an appropriate run mode for the producer
-	fInitStatus = roster->SetRunModeNode(fPlayerNode->Node(),
-		BMediaNode::B_INCREASE_LATENCY);
-	if (fInitStatus != B_OK) {
-		TRACE("BSoundPlayer::_Init: Couldn't SetRunModeNode: %s\n",
-			strerror(fInitStatus));
+	pw_properties* props = pw_properties_new(
+		PW_KEY_MEDIA_TYPE, "Audio",
+		PW_KEY_MEDIA_CATEGORY, "Playback",
+		PW_KEY_MEDIA_ROLE, "Music",
+		PW_KEY_APP_NAME, "Kanso",
+		PW_KEY_NODE_NAME, name ? name : "BSoundPlayer",
+		PW_KEY_NODE_LATENCY, "256/48000",
+		NULL);
+
+	state->stream = pw_stream_new_simple(
+		pw_thread_loop_get_loop(state->loop),
+		name ? name : "BSoundPlayer",
+		props, streamEvents, state);
+
+	if (state->stream == NULL) {
+		fprintf(stderr, "BSoundPlayer: pw_stream_new_simple failed\n");
+		pw_core_disconnect(state->core);
+		pw_context_destroy(state->context);
+		pw_thread_loop_destroy(state->loop);
+		delete streamEvents;
+		delete state;
 		return;
 	}
 
-	// setup our requested format (can still have many wildcards)
-	tryFormat.type = B_MEDIA_RAW_AUDIO;
-	tryFormat.u.raw_audio = *format;
+	// Build the SPA format pod
+	uint8_t pod[1024];
+	spa_pod_builder builder = SPA_POD_BUILDER_INIT(pod, sizeof(pod));
+	spa_audio_info_raw info;
+	memset(&info, 0, sizeof(info));
+	info.format = SPA_AUDIO_FORMAT_S16_LE;
+	info.channels = (uint32_t)fFormat.channel_count;
+	info.rate = (uint32_t)fFormat.frame_rate;
+	if (info.channels >= 1)
+		info.position[0] = SPA_AUDIO_CHANNEL_FL;
+	if (info.channels >= 2)
+		info.position[1] = SPA_AUDIO_CHANNEL_FR;
+	const spa_pod* params[1];
+	params[0] = spa_format_audio_raw_build(&builder, SPA_PARAM_EnumFormat,
+		&info);
 
-#if DEBUG > 0
-	char buf[100];
-	string_for_format(tryFormat, buf, sizeof(buf));
-	TRACE("BSoundPlayer::_Init: trying to connect with format %s\n", buf);
+	int flags = PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS
+		| PW_STREAM_FLAG_RT_PROCESS | PW_STREAM_FLAG_INACTIVE;
+
+	if (pw_stream_connect(state->stream, PW_DIRECTION_OUTPUT, PW_ID_ANY,
+			(pw_stream_flags)flags, params, 1) < 0) {
+		fprintf(stderr, "BSoundPlayer: pw_stream_connect failed\n");
+		pw_stream_destroy(state->stream);
+		pw_core_disconnect(state->core);
+		pw_context_destroy(state->context);
+		pw_thread_loop_destroy(state->loop);
+		delete streamEvents;
+		delete state;
+		return;
+	}
+
+	pw_thread_loop_start(state->loop);
+
+	fPwState = state;
+	fInitStatus = B_OK;
+	fFlags |= F_PW_READY;
+#else
+	fprintf(stderr, "BSoundPlayer: built without PipeWire support\n");
+	fInitStatus = B_NOT_SUPPORTED;
 #endif
-
-	// and connect the nodes
-	fInitStatus = roster->Connect(_output.source, _input.destination,
-		&tryFormat, &fMediaOutput, &fMediaInput);
-	if (fInitStatus != B_OK) {
-		TRACE("BSoundPlayer::_Init: Couldn't Connect: %s\n",
-			strerror(fInitStatus));
-		return;
-	}
-
-	fFlags |= F_NODES_CONNECTED;
-
-	_GetVolumeSlider();
-
-	TRACE("BSoundPlayer node %" B_PRId32 " has timesource %" B_PRId32 "\n",
-		fPlayerNode->Node().node, fPlayerNode->TimeSource()->Node().node);
 }
 
 
@@ -856,45 +801,6 @@ BSoundPlayer::_NotifySoundDone(play_id id, bool gotToPlay)
 {
 	CALLED();
 	Notify(B_SOUND_DONE, id, gotToPlay);
-}
-
-
-void
-BSoundPlayer::_GetVolumeSlider()
-{
-	CALLED();
-
-	ASSERT(fVolumeSlider == NULL);
-
-	BMediaRoster *roster = BMediaRoster::CurrentRoster();
-	if (!roster) {
-		TRACE("BSoundPlayer::_GetVolumeSlider failed to get BMediaRoster");
-		return;
-	}
-
-	if (!fParameterWeb && roster->GetParameterWebFor(fMediaInput.node, &fParameterWeb) < B_OK) {
-		TRACE("BSoundPlayer::_GetVolumeSlider couldn't get parameter web");
-		return;
-	}
-
-	int count = fParameterWeb->CountParameters();
-	for (int i = 0; i < count; i++) {
-		BParameter *parameter = fParameterWeb->ParameterAt(i);
-		if (parameter->Type() != BParameter::B_CONTINUOUS_PARAMETER)
-			continue;
-		if ((parameter->ID() >> 16) != fMediaInput.destination.id)
-			continue;
-		if  (strcmp(parameter->Kind(), B_GAIN) != 0)
-			continue;
-		fVolumeSlider = (BContinuousParameter *)parameter;
-		break;
-	}
-
-#if DEBUG >0
-	if (!fVolumeSlider) {
-		TRACE("BSoundPlayer::_GetVolumeSlider couldn't find volume control");
-	}
-#endif
 }
 
 
@@ -922,7 +828,7 @@ BSoundPlayer::PlayBuffer(void* buffer, size_t size,
 }
 
 
-// #pragma mark - public sound_error
+// #pragma mark - sound_error
 
 
 sound_error::sound_error(const char* string)
@@ -936,6 +842,3 @@ sound_error::what() const throw()
 {
 	return m_str_const;
 }
-
-
-
