@@ -206,6 +206,13 @@ kanso_whole_archive(mount_server kanso_mount)
 target_link_libraries(mount_server PRIVATE
 	kanso_be kanso ${KANSO_BLKID_LIBRARIES} Threads::Threads)
 
+# The file window for jailed apps. BFilePanel is in libtracker.
+kanso_program(kanso-filepicker)
+kanso_adopt_build(kanso-filepicker kanso_filepicker)
+kanso_whole_archive(kanso-filepicker kanso_filepicker)
+target_link_libraries(kanso-filepicker PRIVATE
+	kanso_tracker_so kanso_be kanso Threads::Threads)
+
 if(TARGET print_server)
 	kanso_program(print_server)
 	kanso_adopt_build(print_server kanso_print_server)
