@@ -263,9 +263,153 @@ name data, 256 KB of value data.
 | getxattr TYPE per file (cached) | 450 us | 17 us |
 | stat | 1.5 ms | 1.1 ms (kernel cached) |
 
+## Memory baseline (2026-12-29, PC idle at login screen)
+
+Total system: 685 MB used of 16 GB (PSS 651 MB, RSS 1,099 MB).
+Zero measurable CPU over a 5-second sample at idle desktop.
+
+| Process | RSS (MB) | PSS (MB) | Notes |
+|---|---|---|---|
+| media_presenter | 276 | 271 | by far the biggest consumer |
+| init (PID 1) | 86 | 33 | main init process |
+| init (PID 820, FileTree gate) | 86 | 33 | FUSE mount server |
+| init (PID 821, FileTree kernel) | 86 | 43 | FUSE kernel view |
+| app_server | 64 | 49 | display server |
+| PostgreSQL (all workers) | ~260 RSS | ~52 PSS | 9 processes, shared_buffers=128 MB |
+| FileManager | 23 | 12 | |
+| Deskbar | 22 | 11 | |
+| input_server | 16 | 5 | |
+| registrar (roster) | 15 | 4 | |
+| media_server | 14 | 4 | |
+| net_server | 14 | 3 | |
+| pipewire | 12 | 8 | |
+| mount_server | 14 | 4 | |
+
+Kernel: 788 MB slab (717 MB reclaimable), 157 MB shmem, 7 MB page tables.
+
+Three init processes share the same 86 MB address space (fork of the same
+binary). PSS splits the shared pages, so the real footprint of all three
+is about 109 MB. PG's 128 MB shared_buffers is the shared memory segment.
+
+**Big targets**: media_presenter at 271 MB PSS is the single biggest win.
+The three init processes together at 109 MB PSS are second. PG at 52 MB
+PSS is third but most of that is shared_buffers doing its job.
+
+## Boot timeline
+
+### PC (Phenom II, SATA SSD, amdgpu Hawaii)
+
+| Phase | dmesg timestamp | Duration |
+|---|---|---|
+| Kernel start | 0.0 s | |
+| BIOS to kernel | 0–7.8 s | ~7.8 s (BIOS POST + GRUB) |
+| Run /sbin/init | 7.8 s | |
+| amdgpu init | 8.1–10.4 s | 2.3 s (GPU firmware load, modesetting) |
+| WiFi firmware | 11.1–11.6 s | 0.5 s |
+| Ethernet link up | 23.1 s | 12.7 s wait (PHY negotiation) |
+| Login screen showing | 40.3 s | |
+| Login done (auto-login) | 45.8 s | |
+
+The 16.6 s gap from eth link-up (23 s) to login screen (40 s) is init's
+PostgreSQL startup + schema bootstrap. On first boot initdb adds another
+~4 s. The GPU and WiFi firmware loads overlap with init's early work.
+
+### QEMU (KVM, host CPU, 2 GB, virtio, same code)
+
+| Boot | Time to login screen |
+|---|---|
+| Cold (first boot, initdb) | 21.6 s |
+| Warm (PG data exists) | 17.4 s |
+| Alpine Linux 3.20 (OpenRC, no desktop) | 10.3 s |
+
+Kanso warm boot: 17.4 s. Alpine minimal: 10.3 s. The 7.1 s gap is
+PostgreSQL start + schema bootstrap (runs every boot even when tables
+exist). The schema seeder checks every table with IF NOT EXISTS but still
+does 20+ DDL statements, pgcrypto, roles, row security, and two seeding
+passes.
+
+Haiku nightly (hrev60740, same QEMU config, IDE disk, e1000 NIC, no KVM
+CPU passthrough for the kernel probe): kernel serial output ends at ~12 s,
+desktop up around 15–20 s (Haiku's userland boot does not write to
+serial; estimated from CPU settling). idle CPU at desktop: ~18%.
+
+| System | QEMU boot to login/desktop | Memory (guest used) |
+|---|---|---|
+| Alpine Linux 3.20 (OpenRC, CLI) | 10.3 s | ~30 MB |
+| Haiku nightly hrev60740 (desktop) | ~15–20 s (estimated) | ~627 MB |
+| Kanso warm boot (login screen) | 17.4 s | 52 MB |
+| Kanso cold boot (first PG init) | 21.6 s | 54 MB |
+
+Kanso at the login screen uses 52 MB — far less than Haiku's 627 MB
+desktop, but Kanso's desktop session has not started yet. On the PC at
+idle desktop, Kanso uses 685 MB (PSS 651 MB), comparable to Haiku.
+The difference is where it goes: Kanso's cost is media_presenter (271 MB),
+init (109 MB PSS), and PostgreSQL shared buffers; Haiku's cost is in-kernel
+VM caches and BFS node monitoring.
+
+## 1,000-file folder benchmark (PC, current code without xattr cache)
+
+Test directory: `/users/admin/Desktop/speed-test-1k/`, 1,000 `.txt` files
+created through FileTree. Measured with Python `os.listxattr` / `os.getxattr`
+/ `os.stat`. Files have no BEOS:TYPE (newly created).
+
+| Operation | Time | Per file |
+|---|---|---|
+| stat (all 1,000) | 8 ms | 8 us (kernel cached) |
+| readdir | 10 ms | — |
+| listxattr (cold) | 454 ms | 454 us |
+| listxattr (warm) | 440 ms | 440 us |
+| getxattr TYPE (miss, falls to PG) | 2,496 ms | 2.5 ms |
+
+getxattr with no matching attribute is 2.5 ms/file because every miss goes
+through to PostgreSQL. With the prefetch cache (committed but not yet
+rebooted on the PC), warm listxattr should drop to ~16 ms and getxattr
+hits to ~17 ms. Misses still fall through.
+
+## Schema bootstrap analysis
+
+The schema seeder (VFS_Schema.ailang + Schema.ailang) runs ~452 SQL
+statements on every boot: CREATE TABLE IF NOT EXISTS, ALTER TABLE ADD
+COLUMN IF NOT EXISTS, CREATE POLICY, GRANT, seed INSERTs, etc. Each
+round trip costs:
+
+| Operation type | Avg per query (QEMU) |
+|---|---|
+| SELECT 1 | 0.6 ms |
+| SELECT count(*) | 2.2 ms |
+| CREATE TABLE IF NOT EXISTS | 2.6 ms |
+| ALTER TABLE ADD COLUMN | 3.2 ms |
+| ALTER TABLE DROP COLUMN | 7.7 ms |
+| CREATE EXTENSION IF NOT EXISTS | 0.9 ms |
+
+452 queries × ~2 ms avg ≈ **~1 second of SQL**, but the AILang PG
+library connects fresh for each init function call and the seeder does
+two full passes. The real cost is higher. PG initdb on first boot adds
+~4 s.
+
+Opportunity: if the schema version hasn't changed, skip the DDL+seed pass
+entirely (write a version stamp to a PG table or a file, check it at boot).
+This would save most of the boot time gap vs Alpine.
+
+## media_presenter memory
+
+At idle with no audio or video playing, media_presenter holds **267 MB**
+anonymous heap:
+- One 130 MB mapping
+- Two 64 MB mappings
+- 23 threads, 121 open fds (many memfd shared areas)
+- ~610 s of CPU time over 9 hours of uptime — essentially idle
+
+This appears to be pre-allocated frame/codec buffers. It is the single
+biggest RAM target on the system. Reducing it to demand-allocated or
+smaller initial pools would save 200+ MB.
+
 ## Still to measure
 
-- Boot to usable desktop: 32 s from init to login screen (partly GPU driver).
-  Where the time goes inside init's startup sequence.
-- A 1,000-file folder open in Tracker (xattr cache measured in C benchmark).
-- CPU profile with `perf` for in-process time (needs a dev image change).
+- Reboot the PC with the new init (fb7c4502) and re-run the 1,000-file
+  benchmark with the xattr cache hot.
+- CPU profile with `perf` for in-process time (needs perf added to the image).
+- Haiku nightly QEMU boot comparison (download in progress).
+- Tracker opening a 1,000-file folder end to end (not just xattr calls).
+- Schema version stamp to skip redundant DDL on warm boot.
+- media_presenter: trace the 130+64+64 MB allocations.
