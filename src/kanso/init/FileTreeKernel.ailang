@@ -106,6 +106,21 @@ FixedPool.FtKX {
     "REPLACE":    Initialize=2
 }
 
+// Xattr prefetch cache: when OPENDIR lists a directory, batch-fetch all
+// children's attribute names so LISTXATTR serves from memory.
+// Index entry: file_id(8) + buf_offset(8) + buf_size(8) = 24 bytes.
+FixedPool.FtKXC {
+    "buf":     Initialize=0, CanChange=True
+    "idx":     Initialize=0, CanChange=True
+    "BUF_SZ":  Initialize=262144
+    "IDX_ENT": Initialize=24
+    "MAX_ENT": Initialize=4096
+    "count":   Initialize=0, CanChange=True
+    "used":    Initialize=0, CanChange=True
+    "dir":     Initialize=0, CanChange=True
+    "gen":     Initialize=0, CanChange=True
+}
+
 // fuse_setattr_in valid bits, and utimensat's special nanoseconds.
 FixedPool.FtKSet {
     "MODE":      Initialize=1
@@ -584,6 +599,7 @@ Function.FtK_DirHold {
         IfCondition EqualTo(FtK.dirs, 0) ThenBlock: { ReturnValue(0) }
         rows = FileTree_ListDir(FtK.conn, id)
         IfCondition EqualTo(rows, 0) ThenBlock: { ReturnValue(0) }
+        FtKXC_Prefetch(id)
         i = 0
         WhileLoop LessThan(i, 32) {
             slot = Add(FtK.dirs, Multiply(i, 16))
@@ -1574,6 +1590,117 @@ Function.FtK_XNameOf {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Xattr prefetch cache
+// ---------------------------------------------------------------------------
+
+Function.FtKXC_Flush {
+    Body: {
+        FtKXC.count = 0
+        FtKXC.used = 0
+        FtKXC.dir = 0
+    }
+}
+
+Function.FtKXC_Prefetch {
+    Input: dir_id: Integer
+    Body: {
+        FtKXC_Flush()
+        IfCondition EqualTo(FtKXC.buf, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(FtG.page, 0) ThenBlock: { ReturnValue(0) }
+        gen0 = RDMEM_64(FtG.page, 0)
+        id_s = NumberToString(dir_id)
+        r = FT_Text1(FtK.conn, "SELECT fa.file_id,fa.name FROM file_attributes fa WHERE fa.file_id IN (SELECT id FROM files WHERE parent_id=$1) ORDER BY fa.file_id,fa.name", id_s)
+        FT_FreeStr(id_s)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        n = Array.Size(r)
+        last_fid = 0
+        entry_start = 0
+        ci = 0
+        full = 0
+        i = 0
+        WhileLoop And(LessThan(i, n), And(LessThan(ci, FtKXC.MAX_ENT), EqualTo(full, 0))) {
+            IfCondition GreaterEqual(FtKXC.used, Subtract(FtKXC.BUF_SZ, 300)) ThenBlock: {
+                full = 1
+            }
+            IfCondition EqualTo(full, 0) ThenBlock: {
+                row = Array.Get(r, i)
+                fid_s = Hash.Get(row, "file_id")
+                fid = StringToNumber(fid_s)
+                nm = Hash.Get(row, "name")
+                IfCondition NotEqual(fid, last_fid) ThenBlock: {
+                    IfCondition NotEqual(last_fid, 0) ThenBlock: {
+                        slot = Add(FtKXC.idx, Multiply(ci, FtKXC.IDX_ENT))
+                        WRMEM_64(slot, 16, Subtract(FtKXC.used, entry_start))
+                        ci = Add(ci, 1)
+                    }
+                    IfCondition LessThan(ci, FtKXC.MAX_ENT) ThenBlock: {
+                        slot = Add(FtKXC.idx, Multiply(ci, FtKXC.IDX_ENT))
+                        WRMEM_64(slot, 0, fid)
+                        WRMEM_64(slot, 8, FtKXC.used)
+                        entry_start = FtKXC.used
+                    }
+                    last_fid = fid
+                }
+                IfCondition NotEqual(nm, 0) ThenBlock: {
+                    put = FtK_XNameOf(nm, Add(FtKXC.buf, FtKXC.used))
+                    FtKXC.used = Add(FtKXC.used, put)
+                }
+            }
+            i = Add(i, 1)
+        }
+        IfCondition And(NotEqual(last_fid, 0), EqualTo(full, 0)) ThenBlock: {
+            IfCondition LessThan(ci, FtKXC.MAX_ENT) ThenBlock: {
+                slot = Add(FtKXC.idx, Multiply(ci, FtKXC.IDX_ENT))
+                WRMEM_64(slot, 16, Subtract(FtKXC.used, entry_start))
+                ci = Add(ci, 1)
+            }
+        }
+        IfCondition EqualTo(full, 1) ThenBlock: {
+            FtKXC.used = entry_start
+        }
+        FtKXC.count = ci
+        FtKXC.dir = dir_id
+        FtKXC.gen = gen0
+        PG_DestroyResult(r)
+        ReturnValue(0)
+    }
+}
+
+Function.FtKXC_Find {
+    Input: file_id: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(FtKXC.dir, 0) ThenBlock: { ReturnValue(-1) }
+        IfCondition EqualTo(FtKXC.count, 0) ThenBlock: { ReturnValue(-1) }
+        IfCondition NotEqual(FtG.page, 0) ThenBlock: {
+            gen0 = RDMEM_64(FtG.page, 0)
+            IfCondition NotEqual(gen0, FtKXC.gen) ThenBlock: {
+                FtKXC_Flush()
+                ReturnValue(-1)
+            }
+        }
+        lo = 0
+        hi = Subtract(FtKXC.count, 1)
+        found = Subtract(0, 1)
+        WhileLoop And(LessEqual(lo, hi), LessThan(found, 0)) {
+            mid = Divide(Add(lo, hi), 2)
+            slot = Add(FtKXC.idx, Multiply(mid, FtKXC.IDX_ENT))
+            mid_id = RDMEM_64(slot, 0)
+            IfCondition EqualTo(mid_id, file_id) ThenBlock: {
+                found = mid
+            } ElseBlock: {
+                IfCondition LessThan(mid_id, file_id) ThenBlock: {
+                    lo = Add(mid, 1)
+                } ElseBlock: {
+                    hi = Subtract(mid, 1)
+                }
+            }
+        }
+        ReturnValue(found)
+    }
+}
+
 // Reply to a size-0 query (getxattr_out: the size, padding) or with
 // the bytes at body when they fit in asked.
 Function.FtK_SizedReply {
@@ -1718,6 +1845,7 @@ Function.FtK_DoSetxattr {
         }
         IfCondition EqualTo(err, 0) ThenBlock: {
             err = FtK_XStore(id, aname, kind, value, vsize)
+            IfCondition EqualTo(err, 0) ThenBlock: { FtKXC_Flush() }
         }
         Deallocate(aname, 256)
         FtK_Reply(fd, unique, err, 0)
@@ -1737,6 +1865,18 @@ Function.FtK_DoListxattr {
         gate = FT_Gate(FtK.conn, id, "read")
         IfCondition EqualTo(gate, 0) ThenBlock: {
             FtK_Reply(fd, unique, FtKErr.EACCES, 0)
+            ReturnValue(0)
+        }
+        ci = FtKXC_Find(id)
+        IfCondition GreaterEqual(ci, 0) ThenBlock: {
+            cslot = Add(FtKXC.idx, Multiply(ci, FtKXC.IDX_ENT))
+            coff = RDMEM_64(cslot, 8)
+            csz = RDMEM_64(cslot, 16)
+            cbody = Add(FtK.outbuf, FtKConst.OUT_HDR)
+            IfCondition GreaterThan(csz, 0) ThenBlock: {
+                MemoryCopy(cbody, Add(FtKXC.buf, coff), csz)
+            }
+            FtK_SizedReply(fd, unique, asked, csz)
             ReturnValue(0)
         }
         rows = FileTree_ListAttrs(FtK.conn, id)
@@ -1786,6 +1926,7 @@ Function.FtK_DoRemovexattr {
         IfCondition EqualTo(err, 0) ThenBlock: {
             rc = FileTree_RemoveAttr(FtK.conn, id, aname)
             IfCondition LessThan(rc, 0) ThenBlock: { err = FtKErr.EIO }
+            IfCondition GreaterEqual(rc, 0) ThenBlock: { FtKXC_Flush() }
         }
         Deallocate(aname, 256)
         FtK_Reply(fd, unique, err, 0)
@@ -2070,6 +2211,8 @@ Function.FtK_Serve {
         MemorySet(FtK.dirs, 0, 512)
         FtK.files = Allocate(1024)
         MemorySet(FtK.files, 0, 1024)
+        FtKXC.buf = Allocate(FtKXC.BUF_SZ)
+        FtKXC.idx = Allocate(Multiply(FtKXC.IDX_ENT, FtKXC.MAX_ENT))
         FtK.started = FtK_WallSecs()
         pfd = Allocate(24)
         running = 1
@@ -2092,6 +2235,12 @@ Function.FtK_Serve {
         IfCondition NotEqual(FtK.dirs, 0) ThenBlock: {
             Deallocate(FtK.dirs, 512)
             FtK.dirs = 0
+        }
+        IfCondition NotEqual(FtKXC.buf, 0) ThenBlock: {
+            Deallocate(FtKXC.buf, FtKXC.BUF_SZ)
+            Deallocate(FtKXC.idx, Multiply(FtKXC.IDX_ENT, FtKXC.MAX_ENT))
+            FtKXC.buf = 0
+            FtKXC.idx = 0
         }
         i = 1
         WhileLoop LessEqual(i, 32) {

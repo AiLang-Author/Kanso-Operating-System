@@ -123,6 +123,8 @@ With no window activity Tracker made about 175 system calls a second.
 | 7 | Load the translator roster once per process; identify a file from one header read | translation kit | fewer add-on loads and header reads | low priority — zero translator loads observed in folder opens after fixes 1–3 |
 | 8 | Find what idle Tracker polls | Tracker | no wakeups at rest | **done** d6f8043d, 258334f8 |
 | 9 | Skip non-existent MIME database directories | `kits/storage/mime/database_support.cpp` | registrar boot: 4 s → 67 ms | **done** f2f91b7b |
+| 10 | FUSE kernel cache 1 s → 300 s | `init/FileTreeKernel.ailang` | stat stays cached between ops; safe with INVAL_INODE | **done** a2119830 |
+| 11 | Xattr prefetch on OPENDIR | `init/FileTreeKernel.ailang` | listxattr 1000 files: 530 ms → 19 ms (28×) | **done** |
 
 Order of work: measure, fix one thing, measure again on the PC. No fix lands
 without its before and after numbers.
@@ -213,9 +215,55 @@ FileTree stat is on par with native ext4.
 
 All three go quiet after startup.
 
+### FUSE cache timeout (fix #10, a2119830)
+
+entry_valid and attr_valid changed from 1 s to 300 s. The kernel view
+already pushes FUSE_NOTIFY_INVAL_INODE/ENTRY when data changes (through
+the socket or the kernel path), so the timeout is a fallback, not the
+primary freshness mechanism.
+
+| Operation (1,000 files) | Before (1 s) | After (300 s) |
+|---|---|---|
+| stat (xargs) cold | 154 ms | 122 ms |
+| stat (xargs) warm | — | 42 ms |
+| stat (ls -l) | — | 18 ms |
+| readdir | 13 ms | 13 ms |
+| **listxattr (C, per file)** | — | **530 us** |
+| **getxattr TYPE (C, per file)** | — | **450 us** |
+
+stat is now on par with ext4 (1.5 us/file, kernel-cached from READDIRPLUS).
+listxattr and getxattr are uncached by the FUSE kernel — every request
+goes to the daemon and does a PG query. That is the remaining bottleneck
+for large folders (530 ms for 1,000 files).
+
+### Xattr prefetch cache (fix #11)
+
+When OPENDIR fetches the directory listing, one batch PG query also
+fetches every child's attribute names:
+```sql
+SELECT fa.file_id, fa.name FROM file_attributes fa
+WHERE fa.file_id IN (SELECT id FROM files WHERE parent_id=$1)
+ORDER BY fa.file_id, fa.name
+```
+LISTXATTR serves from the cache (binary search, memcpy). The cache is
+invalidated by SETXATTR/REMOVEXATTR through the FUSE path, and by the
+socket server's change counter through the shared page. Up to 4,096
+files, 256 KB of name data.
+
+| Operation (1,000 files, C benchmark) | Before | After |
+|---|---|---|
+| listxattr (first open, cold) | 530 ms | 337 ms (batch query) |
+| listxattr (cached) | 530 ms | 19 ms (28×) |
+| listxattr per file (cached) | 530 us | 19 us |
+| getxattr TYPE | 450 ms | 455 ms (not yet cached) |
+| stat | 1.5 ms | 1.4 ms (kernel cached) |
+
 ## Still to measure
 
 - Boot to usable desktop: 32 s from init to login screen (partly GPU driver).
   Where the time goes inside init's startup sequence.
-- A 1,000-file folder open.
+- A 1,000-file folder open in Tracker (xattr cache measured in C benchmark).
+- GETXATTR per-file cost: still one PG query per request (fix #11 covers
+  LISTXATTR only). A GETXATTR prefetch could save another 450 ms on
+  a 1,000-file folder.
 - CPU profile with `perf` for in-process time (needs a dev image change).
