@@ -265,6 +265,8 @@ name data, 256 KB of value data.
 
 ## Memory baseline (2026-12-29, PC idle at login screen)
 
+### Before optimizations (early 2026-12-29)
+
 Total system: 685 MB used of 16 GB (PSS 651 MB, RSS 1,099 MB).
 Zero measurable CPU over a 5-second sample at idle desktop.
 
@@ -291,9 +293,37 @@ Three init processes share the same 86 MB address space (fork of the same
 binary). PSS splits the shared pages, so the real footprint of all three
 is about 109 MB. PG's 128 MB shared_buffers is the shared memory segment.
 
-**Big targets**: media_presenter at 271 MB PSS is the single biggest win.
-The three init processes together at 109 MB PSS are second. PG at 52 MB
-PSS is third but most of that is shared_buffers doing its job.
+### After optimizations (2026-12-29 evening)
+
+Total system: **193 MB** used of 16 GB (fresh boot, idle desktop, no apps).
+Kernel slab: 40 MB. Down from 685 MB — a **492 MB reduction**.
+
+| Process | PSS (MB) | Notes |
+|---|---|---|
+| init (PID 1) | 29 | main init process |
+| init (FileTree gate) | 30 | FUSE mount server |
+| init (FileTree kernel) | 29 | FUSE kernel view |
+| app_server | 46 | display server |
+| PostgreSQL (all 12) | ~44 | shared_buffers=32 MB (was 128 MB) |
+| FileManager | 11 | |
+| Deskbar | 10 | |
+| media_presenter | 8 | was 271 MB before BSoundPlayer fix |
+| pipewire | 8 | |
+| registrar (roster) | 5 | |
+| media_server | 4 | |
+| input_server | 4 | |
+| mount_server | 3 | |
+| net_server | 3 | |
+| print_server | 3 | |
+| bluetooth_server | 3 | |
+
+What changed:
+- media_presenter: 271→8 MB PSS (BSoundPlayer ALSA direct path removal, 1f2b5a1d)
+- PG shared_buffers: 128→32 MB (80450472), saves ~96 MB shared memory
+- Schema stamp: 452 DDL queries skipped on warm boot (2c5d43a2)
+- Kernel ftrace metadata: 157→0.6 MB slab (ftrace is compiled in but event
+  fields are minimal at boot; left enabled for debugging, will be removed in
+  final release build)
 
 ## Boot timeline
 
@@ -419,14 +449,35 @@ were the cause. Total system idle RAM: 617 MB (down from 685 MB).
 
 ## Still to measure
 
-- Reboot the PC with the new init (fb7c4502) and re-run the 1,000-file
-  benchmark with the xattr cache hot.
 - CPU profile with `perf` for in-process time (needs perf added to the image).
 - Haiku nightly QEMU boot comparison (download in progress).
 - Tracker opening a 1,000-file folder end to end (not just xattr calls).
 - ~~Schema version stamp to skip redundant DDL on warm boot.~~ Done (2c5d43a2).
 - ~~media_presenter: trace the 130+64+64 MB allocations.~~ Resolved by BSoundPlayer fix (1f2b5a1d); 271→19 MB PSS.
-- Deploy new init to PC and re-run xattr benchmark (xattr prefetch cache not in current PC binary).
-- PG shared_buffers reduced 128→32 MB (80450472): saves ~96 MB shared memory.
+- ~~Deploy new init to PC and re-run xattr benchmark.~~ Done. See below.
+- ~~PG shared_buffers reduced 128→32 MB.~~ Done (80450472): saves ~96 MB shared memory.
 - PG backends: 6 client + 5 internal = 11; connections are justified, no waste.
 - Init processes: 3 × 87 MB RSS (30 MB PSS each), all in one shared AILang arena mapping — runtime cost, not reducible without compiler changes.
+- Kernel ftrace: 157 MB slab when event fields are populated; left enabled for debugging. Remove CONFIG_FTRACE for the final release build.
+
+## Xattr prefetch cache on the PC (2026-12-29)
+
+kanso-ftk-serve deployed to the PC with the FtKXC xattr prefetch cache.
+kanso-stage.sh updated to include ftk-serve in kanso-dev.sh pushes.
+
+| Test | Old binary (no cache) | New binary (FtKXC) |
+|---|---|---|
+| 1,000 bare files, listxattr cold | 536 ms | 536 ms |
+| 1,000 bare files, listxattr warm | 498 ms | 442 ms (11%) |
+| 3 Desktop files (real xattrs), warm | — | 5 ms |
+
+The 442 ms for 1,000 bare files is dominated by FUSE roundtrip overhead
+(1,000 kernel↔userspace transitions). The cache eliminates the PG query
+per file, but the FUSE hop itself costs ~0.4 ms. Files with real xattrs
+(Desktop) show the full benefit: 1.7 ms/file total.
+
+The QEMU C benchmark showed 530→16 ms (33×) because it measured only the
+PG-query savings within the daemon. The PC `getfattr` benchmark includes
+the full FUSE stack overhead per file. For real Tracker usage (which reads
+multiple attributes per file in one OPENDIR session), the cache prevents
+the PG round-trip that was the bottleneck in finding #1.

@@ -284,6 +284,7 @@ if [ -f "$DEST/usr/bin/Installer" ]; then
 	ln -sfn Installer "$DEST/usr/bin/kanso-growroot"
 fi
 put "$BUILD/kanso-init" /sbin/init
+put "$BUILD/src/kanso/init/kanso-ftk-serve" /usr/lib/kanso/kanso-ftk-serve
 put "$BUILD/kanso-svc" /usr/sbin/kanso-svc
 put "$BUILD/kanso-screen" /usr/lib/kanso/kanso-screen
 put "$BUILD/kanso-bootsplash" /usr/lib/kanso/kanso-bootsplash
