@@ -79,4 +79,6 @@ private:
 			uint32				_reserved[4];
 };
 
+void		set_mouse_position(int32 x, int32 y);
+
 #endif	// _INPUT_H

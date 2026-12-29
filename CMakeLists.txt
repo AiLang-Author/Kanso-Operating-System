@@ -69,6 +69,9 @@ if(KANSO_BUILD_KITS)
     # --- Interface Kit (depends on app) ---
     add_subdirectory(src/kanso/kits/interface)
 
+    # --- Game Kit (depends on interface; folded into libbe.so) ---
+    add_subdirectory(src/kanso/kits/game)
+
     # --- Media Kit (depends on interface) ---
     add_subdirectory(src/kanso/kits/media)
 

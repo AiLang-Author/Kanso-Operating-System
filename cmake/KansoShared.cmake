@@ -80,7 +80,7 @@ kanso_shared_library(kanso_be be)
 # Those go with translation and tracker. The rest only need libbe.
 kanso_whole_archive(kanso_be
 	kanso_support kanso_storage kanso_app kanso_interface
-	kanso_locale kanso_icon kanso_agg)
+	kanso_locale kanso_icon kanso_agg kanso_game)
 set(_shared_obj_dir
 	"${CMAKE_BINARY_DIR}/src/kanso/kits/shared/CMakeFiles/kanso_shared.dir")
 set(_be_shared "${KANSO_LIB_DIR}/libkanso_shared_be.a")
@@ -360,6 +360,17 @@ kanso_whole_archive(Terminal kanso_terminal)
 # BFilePanel lives in libtracker, same as upstream.
 target_link_libraries(Terminal PRIVATE
 	kanso_be kanso_translation_so kanso_tracker_so kanso)
+
+if(KANSO_LINK_PROGRAMS)
+	add_executable(game_smoke
+		"${KANSO_SOURCE_DIR}/kits/game/tests/game_smoke.cpp")
+	set_target_properties(game_smoke PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/kanso")
+	target_link_options(game_smoke PRIVATE "-Wl,-z,defs")
+	kanso_configure_kit(game_smoke)
+	kanso_catalog_stub(game_smoke)
+	target_link_libraries(game_smoke PRIVATE kanso_be kanso m)
+endif()
 
 kanso_finish_ported_apps()
 kanso_finish_ported_addons()

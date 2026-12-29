@@ -78,6 +78,10 @@ if [ -d "$BUILD/kanso-addons/input_server" ]; then
 	done
 fi
 
+if [ -f "$BUILD/lib/kanso/game_smoke" ]; then
+	put "$BUILD/lib/kanso/game_smoke" /usr/lib/kanso/game_smoke
+fi
+
 for t in kanso-fbtest kanso-evtest kanso-hwdemo; do
 	put "$BUILD/src/kanso/tools/$t" "/usr/bin/$t"
 done
