@@ -1283,9 +1283,12 @@ Function.Init_AccountsRefresh {
     }
 }
 
+// Reaps every child that has exited, not one per pass: a session that
+// signs out leaves its whole desktop to Init at once.
 Function.Init_Reap {
     Body: {
-        IfCondition EqualTo(InitRun.stopping, 0) ThenBlock: {
+        rc = 1
+        WhileLoop And(GreaterThan(rc, 0), EqualTo(InitRun.stopping, 0)) {
             ws = Allocate(8)
             MemorySet(ws, 0, 8)
             rc = SystemCall(RkSys.SYS_WAIT4, -1, ws, RkConst.WNOHANG, 0)
@@ -1814,7 +1817,7 @@ Function.Init_EndActiveSession {
         IfCondition EqualTo(wrote, 0) ThenBlock: {
             PrintMessage("[INIT] signed-out write failed\n")
         }
-        Sess_RemoveTree(i)
+        Init_ReapSession(i)
         conn = Sess_Conn(i)
         IfCondition NotEqual(conn, 0) ThenBlock: {
             IfCondition EqualTo(InitRun.sys_conn, conn) ThenBlock: {
@@ -1832,6 +1835,28 @@ Function.Init_EndActiveSession {
         PrintNumber(uid)
         PrintMessage("\n")
         ReturnValue(1)
+    }
+}
+
+// The killed processes are Init's children now, and a zombie still
+// holds the session cgroup. Reap until the cgroup is gone, for at most
+// two seconds, before the login picture waits for a name.
+Function.Init_ReapSession {
+    Input: i: Integer
+    Body: {
+        gone = 0
+        tries = 0
+        WhileLoop And(EqualTo(gone, 0), LessThan(tries, 100)) {
+            Init_Reap()
+            gone = Sess_TryRemove(i)
+            IfCondition EqualTo(gone, 0) ThenBlock: {
+                Rk_SleepMs(20)
+            }
+            tries = Add(tries, 1)
+        }
+        IfCondition EqualTo(gone, 0) ThenBlock: {
+            Sess_RemoveTree(i)
+        }
     }
 }
 

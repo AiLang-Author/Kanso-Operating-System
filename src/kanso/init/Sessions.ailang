@@ -536,6 +536,23 @@ Function.Sess_RemoveTree {
     }
 }
 
+// Remove apps, then the session directory, quietly. Returns 1 once
+// the session directory is gone.
+Function.Sess_TryRemove {
+    Input: i: Integer
+    Output: Integer
+    Body: {
+        row = Sess_Row(i)
+        cg = RDMEM_64(row, 64)
+        IfCondition EqualTo(cg, 0) ThenBlock: { ReturnValue(1) }
+        apps = StringConcat(cg, "/apps")
+        SystemCall(RkSys.SYS_RMDIR, apps, 0, 0)
+        rc = SystemCall(RkSys.SYS_RMDIR, cg, 0, 0)
+        IfCondition GreaterEqual(rc, 0) ThenBlock: { ReturnValue(1) }
+        ReturnValue(0)
+    }
+}
+
 // Take the row out of the table. The last row moves into the hole.
 Function.Sess_Drop {
     Input: i: Integer
