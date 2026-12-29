@@ -112,11 +112,15 @@ FixedPool.FtKX {
 FixedPool.FtKXC {
     "buf":     Initialize=0, CanChange=True
     "idx":     Initialize=0, CanChange=True
+    "vbuf":    Initialize=0, CanChange=True
     "BUF_SZ":  Initialize=262144
-    "IDX_ENT": Initialize=24
+    "VB_SZ":   Initialize=262144
+    "IDX_ENT": Initialize=40
     "MAX_ENT": Initialize=4096
+    "VAL_CAP": Initialize=256
     "count":   Initialize=0, CanChange=True
     "used":    Initialize=0, CanChange=True
+    "vused":   Initialize=0, CanChange=True
     "dir":     Initialize=0, CanChange=True
     "gen":     Initialize=0, CanChange=True
 }
@@ -1598,6 +1602,7 @@ Function.FtKXC_Flush {
     Body: {
         FtKXC.count = 0
         FtKXC.used = 0
+        FtKXC.vused = 0
         FtKXC.dir = 0
     }
 }
@@ -1610,12 +1615,13 @@ Function.FtKXC_Prefetch {
         IfCondition EqualTo(FtG.page, 0) ThenBlock: { ReturnValue(0) }
         gen0 = RDMEM_64(FtG.page, 0)
         id_s = NumberToString(dir_id)
-        r = FT_Text1(FtK.conn, "SELECT fa.file_id,fa.name FROM file_attributes fa WHERE fa.file_id IN (SELECT id FROM files WHERE parent_id=$1) ORDER BY fa.file_id,fa.name", id_s)
+        r = FT_Text1(FtK.conn, "SELECT fa.file_id,fa.name,fa.type_code,CASE WHEN octet_length(fa.value)<=256 THEN fa.value ELSE NULL END AS val FROM file_attributes fa WHERE fa.file_id IN (SELECT id FROM files WHERE parent_id=$1) ORDER BY fa.file_id,fa.name", id_s)
         FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
         n = Array.Size(r)
         last_fid = 0
-        entry_start = 0
+        nstart = 0
+        vstart = 0
         ci = 0
         full = 0
         i = 0
@@ -1631,14 +1637,17 @@ Function.FtKXC_Prefetch {
                 IfCondition NotEqual(fid, last_fid) ThenBlock: {
                     IfCondition NotEqual(last_fid, 0) ThenBlock: {
                         slot = Add(FtKXC.idx, Multiply(ci, FtKXC.IDX_ENT))
-                        WRMEM_64(slot, 16, Subtract(FtKXC.used, entry_start))
+                        WRMEM_64(slot, 16, Subtract(FtKXC.used, nstart))
+                        WRMEM_64(slot, 24, vstart)
+                        WRMEM_64(slot, 32, Subtract(FtKXC.vused, vstart))
                         ci = Add(ci, 1)
                     }
                     IfCondition LessThan(ci, FtKXC.MAX_ENT) ThenBlock: {
                         slot = Add(FtKXC.idx, Multiply(ci, FtKXC.IDX_ENT))
                         WRMEM_64(slot, 0, fid)
                         WRMEM_64(slot, 8, FtKXC.used)
-                        entry_start = FtKXC.used
+                        nstart = FtKXC.used
+                        vstart = FtKXC.vused
                     }
                     last_fid = fid
                 }
@@ -1646,18 +1655,40 @@ Function.FtKXC_Prefetch {
                     put = FtK_XNameOf(nm, Add(FtKXC.buf, FtKXC.used))
                     FtKXC.used = Add(FtKXC.used, put)
                 }
+                hex = Hash.Get(row, "val")
+                IfCondition And(NotEqual(nm, 0), NotEqual(hex, 0)) ThenBlock: {
+                    nlen = StringLength(nm)
+                    nstore = Add(nlen, 1)
+                    tc_s = Hash.Get(row, "type_code")
+                    tc = 0
+                    IfCondition NotEqual(tc_s, 0) ThenBlock: { tc = StringToNumber(tc_s) }
+                    need = Add(Add(nstore, 11), FtKXC.VAL_CAP)
+                    IfCondition LessThan(FtKXC.vused, Subtract(FtKXC.VB_SZ, need)) ThenBlock: {
+                        vp = Add(FtKXC.vbuf, FtKXC.vused)
+                        WRMEM_16(vp, 0, nstore)
+                        MemoryCopy(Add(vp, 2), nm, nstore)
+                        WRMEM_32(vp, Add(2, nstore), tc)
+                        dec = FT_HexDecode(hex, Add(vp, Add(10, nstore)), FtKXC.VAL_CAP)
+                        IfCondition LessThan(dec, 0) ThenBlock: { dec = 0 }
+                        WRMEM_32(vp, Add(6, nstore), dec)
+                        FtKXC.vused = Add(FtKXC.vused, Add(10, Add(nstore, dec)))
+                    }
+                }
             }
             i = Add(i, 1)
         }
         IfCondition And(NotEqual(last_fid, 0), EqualTo(full, 0)) ThenBlock: {
             IfCondition LessThan(ci, FtKXC.MAX_ENT) ThenBlock: {
                 slot = Add(FtKXC.idx, Multiply(ci, FtKXC.IDX_ENT))
-                WRMEM_64(slot, 16, Subtract(FtKXC.used, entry_start))
+                WRMEM_64(slot, 16, Subtract(FtKXC.used, nstart))
+                WRMEM_64(slot, 24, vstart)
+                WRMEM_64(slot, 32, Subtract(FtKXC.vused, vstart))
                 ci = Add(ci, 1)
             }
         }
         IfCondition EqualTo(full, 1) ThenBlock: {
-            FtKXC.used = entry_start
+            FtKXC.used = nstart
+            FtKXC.vused = vstart
         }
         FtKXC.count = ci
         FtKXC.dir = dir_id
@@ -1695,6 +1726,49 @@ Function.FtKXC_Find {
                 } ElseBlock: {
                     hi = Subtract(mid, 1)
                 }
+            }
+        }
+        ReturnValue(found)
+    }
+}
+
+// Look up a single attribute value in the prefetch cache.
+// Returns the value size on hit (bytes written to dst), -1 on miss.
+// type_out receives the type code on hit.
+Function.FtKXC_GetVal {
+    Input: file_id: Integer
+    Input: aname: Address
+    Input: dst: Address
+    Input: dmax: Integer
+    Input: type_out: Address
+    Output: Integer
+    Body: {
+        idx = FtKXC_Find(file_id)
+        IfCondition LessThan(idx, 0) ThenBlock: { ReturnValue(-1) }
+        slot = Add(FtKXC.idx, Multiply(idx, FtKXC.IDX_ENT))
+        voff = RDMEM_64(slot, 24)
+        vsz = RDMEM_64(slot, 32)
+        IfCondition EqualTo(vsz, 0) ThenBlock: { ReturnValue(-1) }
+        p = Add(FtKXC.vbuf, voff)
+        end = Add(p, vsz)
+        found = Subtract(0, 1)
+        WhileLoop And(LessThan(p, end), LessThan(found, 0)) {
+            nlen = RDMEM_16(p, 0)
+            rec_name = Add(p, 2)
+            match = StringCompare(rec_name, aname)
+            IfCondition EqualTo(match, 0) ThenBlock: {
+                tc = RDMEM_32(p, Add(2, nlen))
+                vlen = RDMEM_32(p, Add(6, nlen))
+                WRMEM_64(type_out, 0, tc)
+                IfCondition LessEqual(vlen, dmax) ThenBlock: {
+                    MemoryCopy(dst, Add(p, Add(10, nlen)), vlen)
+                }
+                found = vlen
+            }
+            IfCondition LessThan(found, 0) ThenBlock: {
+                skip_nlen = RDMEM_16(p, 0)
+                skip_vlen = RDMEM_32(p, Add(6, skip_nlen))
+                p = Add(p, Add(10, Add(skip_nlen, skip_vlen)))
             }
         }
         ReturnValue(found)
@@ -1752,9 +1826,14 @@ Function.FtK_DoGetxattr {
         got = Subtract(0, 1)
         vbuf = Add(body, head)
         vmax = Subtract(FtKX.VALUE_MAX, head)
-        conn = FtK.conn
         IfCondition EqualTo(gate, 1) ThenBlock: {
-            got = FileTree_GetAttr(conn, id, aname, vbuf, vmax, tc)
+            got = FtKXC_GetVal(id, aname, vbuf, vmax, tc)
+        }
+        IfCondition LessThan(got, 0) ThenBlock: {
+            conn = FtK.conn
+            IfCondition EqualTo(gate, 1) ThenBlock: {
+                got = FileTree_GetAttr(conn, id, aname, vbuf, vmax, tc)
+            }
         }
         typecode = RDMEM_64(tc, 0)
         Deallocate(tc, 8)
@@ -2213,6 +2292,7 @@ Function.FtK_Serve {
         MemorySet(FtK.files, 0, 1024)
         FtKXC.buf = Allocate(FtKXC.BUF_SZ)
         FtKXC.idx = Allocate(Multiply(FtKXC.IDX_ENT, FtKXC.MAX_ENT))
+        FtKXC.vbuf = Allocate(FtKXC.VB_SZ)
         FtK.started = FtK_WallSecs()
         pfd = Allocate(24)
         running = 1
@@ -2239,8 +2319,10 @@ Function.FtK_Serve {
         IfCondition NotEqual(FtKXC.buf, 0) ThenBlock: {
             Deallocate(FtKXC.buf, FtKXC.BUF_SZ)
             Deallocate(FtKXC.idx, Multiply(FtKXC.IDX_ENT, FtKXC.MAX_ENT))
+            Deallocate(FtKXC.vbuf, FtKXC.VB_SZ)
             FtKXC.buf = 0
             FtKXC.idx = 0
+            FtKXC.vbuf = 0
         }
         i = 1
         WhileLoop LessEqual(i, 32) {

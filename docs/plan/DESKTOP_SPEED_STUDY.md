@@ -238,32 +238,34 @@ for large folders (530 ms for 1,000 files).
 
 ### Xattr prefetch cache (fix #11)
 
-When OPENDIR fetches the directory listing, one batch PG query also
-fetches every child's attribute names:
+When OPENDIR fetches the directory listing, one batch PG query fetches
+every child's attribute names and small values (≤ 256 bytes):
 ```sql
-SELECT fa.file_id, fa.name FROM file_attributes fa
+SELECT fa.file_id, fa.name, fa.type_code,
+       CASE WHEN octet_length(fa.value) <= 256
+            THEN fa.value ELSE NULL END AS val
+FROM file_attributes fa
 WHERE fa.file_id IN (SELECT id FROM files WHERE parent_id=$1)
 ORDER BY fa.file_id, fa.name
 ```
-LISTXATTR serves from the cache (binary search, memcpy). The cache is
-invalidated by SETXATTR/REMOVEXATTR through the FUSE path, and by the
-socket server's change counter through the shared page. Up to 4,096
-files, 256 KB of name data.
+LISTXATTR and GETXATTR serve from the cache (binary search on file_id,
+linear scan on attribute name). The cache is invalidated by
+SETXATTR/REMOVEXATTR through the FUSE path, and by the socket server's
+change counter through the shared page. Up to 4,096 files, 256 KB of
+name data, 256 KB of value data.
 
 | Operation (1,000 files, C benchmark) | Before | After |
 |---|---|---|
-| listxattr (first open, cold) | 530 ms | 337 ms (batch query) |
-| listxattr (cached) | 530 ms | 19 ms (28×) |
-| listxattr per file (cached) | 530 us | 19 us |
-| getxattr TYPE | 450 ms | 455 ms (not yet cached) |
-| stat | 1.5 ms | 1.4 ms (kernel cached) |
+| listxattr (first open, cold) | 530 ms | 93 ms (batch query) |
+| listxattr (cached) | 530 ms | 16 ms (33×) |
+| listxattr per file (cached) | 530 us | 16 us |
+| getxattr TYPE (first open) | 450 ms | 17 ms (27×) |
+| getxattr TYPE per file (cached) | 450 us | 17 us |
+| stat | 1.5 ms | 1.1 ms (kernel cached) |
 
 ## Still to measure
 
 - Boot to usable desktop: 32 s from init to login screen (partly GPU driver).
   Where the time goes inside init's startup sequence.
 - A 1,000-file folder open in Tracker (xattr cache measured in C benchmark).
-- GETXATTR per-file cost: still one PG query per request (fix #11 covers
-  LISTXATTR only). A GETXATTR prefetch could save another 450 ms on
-  a 1,000-file folder.
 - CPU profile with `perf` for in-process time (needs a dev image change).
