@@ -15,6 +15,22 @@ Import.OS.FileTree
 Import.OS.Capabilities
 
 // =============================================================================
+// SCHEMA VERSION — skip DDL on warm boot when the stamp matches
+// =============================================================================
+Function.VFS_Schema_VersionCheck {
+    Input: conn: Integer
+    Output: Integer
+    Body: {
+        r = PG_Query(conn, "SELECT 1 FROM _schema_version WHERE version = '30' LIMIT 1")
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        n = Array.Size(r)
+        PG_DestroyResult(r)
+        IfCondition GreaterThan(n, 0) ThenBlock: { ReturnValue(1) }
+        ReturnValue(0)
+    }
+}
+
+// =============================================================================
 // SCHEMA BOOTSTRAP — called by Init after PG is ready
 // Creates all tables, adds columns, seeds default data.
 // =============================================================================
@@ -442,7 +458,14 @@ Function.VFS_Schema_Bootstrap {
         // =====================================================================
         VFS_Schema_SeedData(conn)
 
-        PrintMessage("[SCHEMA] Bootstrap complete.\n")
+        r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS _schema_version (version TEXT PRIMARY KEY)")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        r = PG_Query(conn, "DELETE FROM _schema_version")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        r = PG_Query(conn, "INSERT INTO _schema_version (version) VALUES ('30')")
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+
+        PrintMessage("[SCHEMA] Bootstrap complete, stamped version 30.\n")
         ReturnValue(1)
     }
 }

@@ -2222,9 +2222,14 @@ Function.Init_Boot {
             PrintMessage("[INIT] schema bootstrap skipped\n")
         }
         IfCondition NotEqual(conn, 0) ThenBlock: {
-            Schema_Bootstrap(conn)
-            VFS_Schema_Bootstrap(conn)
-            VFS_Schema_SeedData(conn)
+            skip = VFS_Schema_VersionCheck(conn)
+            IfCondition EqualTo(skip, 0) ThenBlock: {
+                Schema_Bootstrap(conn)
+                VFS_Schema_Bootstrap(conn)
+            }
+            IfCondition EqualTo(skip, 1) ThenBlock: {
+                PrintMessage("[INIT] schema version 30 current, skipping DDL\n")
+            }
             AppList_Load(conn)
             Pw_Sync(conn)
             Pw_PgIdent(conn)
