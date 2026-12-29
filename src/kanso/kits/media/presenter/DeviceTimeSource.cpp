@@ -18,6 +18,8 @@ namespace media {
 namespace {
 
 constexpr uint32_t kTimeSourceMagic = 0x54535243;
+// More than the jitter of a playback callback.
+constexpr bigtime_t kClockJump = 100000;
 
 }  // namespace
 
@@ -27,18 +29,31 @@ DeviceTimeSource::DeviceTimeSource()
 	BMediaNode("Device clock"),
 	BTimeSource(),
 	BMediaEventLooper(),
+	fLastDevice(-1),
 	fLastPerformance(-1),
-	fLastReal(-1)
+	fLastReal(-1),
+	fOffset(0)
 {
 	AddNodeKind(B_TIME_SOURCE);
 }
 
 
 void
-DeviceTimeSource::Publish(bigtime_t performance, bigtime_t real)
+DeviceTimeSource::Publish(bigtime_t device, bigtime_t real)
 {
-	if (performance == fLastPerformance || real == fLastReal)
+	if (device == fLastDevice || real == fLastReal)
 		return;
+	// The device stands still while nothing plays, and starts again at 0
+	// with a new stream. Clients run on from the last publish meanwhile, so
+	// a clock that fell back would hold their sound for that long.
+	if (fLastReal >= 0) {
+		bigtime_t expected = fLastPerformance + (real - fLastReal);
+		bigtime_t jump = device + fOffset - expected;
+		if (jump > kClockJump || jump < -kClockJump)
+			fOffset = expected - device;
+	}
+	fLastDevice = device;
+	bigtime_t performance = device + fOffset;
 	fLastPerformance = performance;
 	fLastReal = real;
 	PublishTime(performance, real, 1.0f);

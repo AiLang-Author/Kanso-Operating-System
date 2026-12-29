@@ -1,4 +1,5 @@
-// Device clock. Performance time is frames the device has consumed.
+// Device clock. Performance time is frames the device has consumed, plus the
+// time it stood still.
 // Clients in other teams import the page from service timesource-<id>.
 #ifndef KANSO_DEVICE_TIME_SOURCE_H
 #define KANSO_DEVICE_TIME_SOURCE_H
@@ -14,9 +15,9 @@ class DeviceTimeSource : public BTimeSource, public BMediaEventLooper {
 public:
 								DeviceTimeSource();
 
-			// Skips a publish whose performance time or real time did not
+			// Skips a publish whose device time or real time did not
 			// move, so PublishTime is not asked to record a zero drift.
-			void				Publish(bigtime_t performance,
+			void				Publish(bigtime_t device,
 									bigtime_t real);
 
 	// BMediaNode is a virtual base of both parents. These are the
@@ -38,8 +39,10 @@ private:
 	static	void*				Serve(void* self);
 			void				ServeArea();
 
+			bigtime_t			fLastDevice;
 			bigtime_t			fLastPerformance;
 			bigtime_t			fLastReal;
+			bigtime_t			fOffset;
 };
 
 }  // namespace media
