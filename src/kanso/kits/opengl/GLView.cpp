@@ -788,11 +788,9 @@ void
 BGLView::MessageReceived(BMessage* message)
 {
 	if (message->what == kGLPresent && fState != NULL) {
-		LockGL();
 		fState->presentPosted = false;
 		if (fState->bitmap != NULL && Window() != NULL)
 			DrawBitmap(fState->bitmap, Bounds());
-		UnlockGL();
 		return;
 	}
 	BView::MessageReceived(message);
