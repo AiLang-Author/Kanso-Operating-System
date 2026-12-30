@@ -119,6 +119,38 @@ RemoveFamily(BNetworkInterface& interface, int family)
 }
 
 
+/* Tells whether the peer on a service connection may use this server: root
+   or a login account (uid 1000 and up), outside every jail. A store
+   package runs in a jail cgroup on the host network, so it reaches the
+   abstract socket; it gets nothing here, neither the saved Wi-Fi
+   passwords nor the interface settings. A peer that cannot be read is
+   refused. */
+static bool
+PeerAllowed(int client)
+{
+	struct ucred cred;
+	socklen_t length = sizeof(cred);
+	if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &cred, &length) != 0
+		|| cred.pid <= 0) {
+		return false;
+	}
+	if (cred.uid != 0 && cred.uid < 1000)
+		return false;
+
+	char path[64];
+	snprintf(path, sizeof(path), "/proc/%d/cgroup", (int)cred.pid);
+	FILE* file = fopen(path, "r");
+	if (file == NULL)
+		return false;
+	char line[512];
+	bool read = fgets(line, sizeof(line), file) != NULL;
+	fclose(file);
+	if (!read)
+		return false;
+	return strstr(line, "/jail-") == NULL;
+}
+
+
 /* Tells whether interface settings hold an address entry for a family. */
 static bool
 NamesFamily(const BMessage& settings, int family)
@@ -234,7 +266,16 @@ NetServer::AcceptLoop()
 
 		std::vector<char> incoming(256 * 1024);
 		ssize_t got = recv(client, &incoming[0], incoming.size(), 0);
-		if (got > 0) {
+		if (got > 0 && !PeerAllowed(client)) {
+			BMessage refused(B_REPLY);
+			refused.AddInt32("status", B_NOT_ALLOWED);
+			ssize_t flatSize = refused.FlattenedSize();
+			std::vector<char> outgoing(flatSize > 0 ? (size_t)flatSize : 0);
+			if (flatSize > 0
+				&& refused.Flatten(&outgoing[0], flatSize) == B_OK) {
+				send(client, &outgoing[0], outgoing.size(), MSG_NOSIGNAL);
+			}
+		} else if (got > 0) {
 			BMessage message;
 			if (message.Unflatten(&incoming[0], (size_t)got) == B_OK) {
 				BMessage reply(B_REPLY);
@@ -538,7 +579,9 @@ NetServer::ConfigureInterface(BMessage& message, bool& startDhcp,
 
 
 /* Stores one interface's settings, the panel's choice, and clears the
-   addresses of each family it names. Consider() then applies them. */
+   addresses of each family it names. Consider() then applies them.
+   Settings without an address entry remove the stored entry: the
+   interface goes back to the default, DHCP. */
 status_t
 NetServer::SetInterface(BMessage& message, std::string& device)
 {
@@ -553,6 +596,9 @@ NetServer::SetInterface(BMessage& message, std::string& device)
 	StopDhcp(name);
 
 	std::lock_guard<std::recursive_mutex> guard(fLock);
+	if (!message.HasMessage("address"))
+		return ForgetInterface(name, device);
+
 	BMessage settings(message);
 	settings.what = 0;
 	if (!NamesFamily(settings, AF_INET)) {
@@ -578,6 +624,29 @@ NetServer::SetInterface(BMessage& message, std::string& device)
 		}
 	}
 
+	device = name;
+	return B_OK;
+}
+
+
+/* Removes an interface's stored settings and the addresses of each family
+   they named. The caller holds fLock. */
+status_t
+NetServer::ForgetInterface(const char* name, std::string& device)
+{
+	BMessage stored;
+	fSettings.GetInterface(name, stored);
+	status_t status = fSettings.RemoveInterface(name);
+	if (status != B_OK && status != B_ENTRY_NOT_FOUND)
+		return status;
+
+	BNetworkInterface interface(name);
+	if (interface.Exists()) {
+		if (NamesFamily(stored, AF_INET))
+			RemoveFamily(interface, AF_INET);
+		if (NamesFamily(stored, AF_INET6))
+			RemoveFamily(interface, AF_INET6);
+	}
 	device = name;
 	return B_OK;
 }

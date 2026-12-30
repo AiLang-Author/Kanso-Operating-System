@@ -45,6 +45,8 @@ private:
 									bool& startDhcp, std::string& stopDevice);
 			status_t			SetInterface(BMessage& message,
 									std::string& device);
+			status_t			ForgetInterface(const char* name,
+									std::string& device);
 			status_t			ConfigureResolver(BMessage& message);
 			status_t			JoinNetwork(BMessage& message);
 			status_t			LeaveNetwork(BMessage& message);

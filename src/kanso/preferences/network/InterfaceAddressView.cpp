@@ -163,7 +163,16 @@ InterfaceAddressView::MessageReceived(BMessage* message)
 status_t
 InterfaceAddressView::Revert()
 {
-	return _Store(fOriginalSettings);
+	if (!fOriginalSettings.IsEmpty())
+		return _Store(fOriginalSettings);
+
+	// There were no settings: net_server drops the entry it now has.
+	BMessage none;
+	none.AddString("device", fInterface.Name());
+	status_t status = BNetworkRoster::Default().SetInterfaceSettings(none);
+	if (status == B_OK)
+		fSettings.RemoveInterface(fInterface.Name());
+	return status;
 }
 
 
