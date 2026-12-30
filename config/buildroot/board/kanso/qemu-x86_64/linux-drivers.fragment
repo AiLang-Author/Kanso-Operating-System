@@ -8,6 +8,15 @@
 # sof-firmware package and "kanso-coldplug --watch"; without either of them
 # those laptops are silent.
 
+# Processor speed and idle states. The x86 default leaves the speed fixed
+# ("userspace"): an idle PC stays at full speed.
+# CONFIG_CPU_FREQ_DEFAULT_GOV_USERSPACE is not set
+CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y
+CONFIG_CPU_FREQ_GOV_POWERSAVE=y
+CONFIG_CPU_FREQ_GOV_CONSERVATIVE=y
+CONFIG_X86_AMD_PSTATE=y
+CONFIG_INTEL_IDLE=y
+
 # Menus the drivers below sit in.
 CONFIG_X86_PLATFORM_DRIVERS_DELL=y
 CONFIG_X86_PLATFORM_DRIVERS_HP=y
