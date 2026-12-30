@@ -320,6 +320,7 @@ MediaWindow::_InitMedia(bool first)
 	_AddNodeItems(fAudioInputs, MediaListItem::AUDIO_TYPE);
 
 	fAudioView->AddOutputNodes(fAudioOutputs);
+	fAudioView->AddAutomaticOutput();
 	fAudioView->AddInputNodes(fAudioInputs);
 	fVideoView->AddOutputNodes(fVideoOutputs);
 	fVideoView->AddInputNodes(fVideoInputs);
@@ -363,6 +364,8 @@ MediaWindow::_InitMedia(bool first)
 			break;
 		}
 	}
+	if (!PwDeviceList::HasChosenSink())
+		fAudioView->MarkAutomaticOutput();
 
 	if (first)
 		fListView->Select(fListView->IndexOf(audio));

@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <KansoSessionPaths.h>
 
@@ -80,15 +81,33 @@ PwDeviceList::GetDefaultSource()
 
 
 void
-PwDeviceList::SetDefaultSink(const char* nodeName)
+PwDeviceList::SetChosenSink(const char* nodeName)
 {
-	kanso_session::EnsureRuntimeEnv();
-	std::string path = kanso_session::RuntimeFile("kanso-default.sink");
-	FILE* f = fopen(path.c_str(), "w");
-	if (f != NULL) {
-		fprintf(f, "%s\n", nodeName);
-		fclose(f);
-	}
+	// kanso-audio-policy reads this file and moves the sound. It alone writes
+	// kanso-default.sink, which tells it where the streams are linked now.
+	std::string path = kanso_session::AudioFile("override");
+	std::string tmp = path + ".kanso-new";
+	FILE* f = fopen(tmp.c_str(), "w");
+	if (f == NULL)
+		return;
+	bool ok = fprintf(f, "%s\n", nodeName != NULL ? nodeName : "-") > 0;
+	if (fclose(f) != 0 || !ok || rename(tmp.c_str(), path.c_str()) != 0)
+		unlink(tmp.c_str());
+}
+
+
+bool
+PwDeviceList::HasChosenSink()
+{
+	FILE* f = fopen(kanso_session::AudioFile("override").c_str(), "r");
+	if (f == NULL)
+		return false;
+	char buf[256];
+	buf[0] = '\0';
+	if (fgets(buf, sizeof(buf), f) != NULL)
+		buf[strcspn(buf, "\r\n")] = '\0';
+	fclose(f);
+	return buf[0] != '\0' && strcmp(buf, "-") != 0;
 }
 
 
@@ -144,6 +163,8 @@ PwDeviceList::_EnumerateNodes()
 {
 	std::vector<PwNodeEntry> result;
 
+	// pw-cli finds the daemon through XDG_RUNTIME_DIR.
+	kanso_session::EnsureRuntimeEnv();
 	FILE* pipe = popen("pw-cli ls Node 2>/dev/null", "r");
 	if (pipe == NULL)
 		return result;

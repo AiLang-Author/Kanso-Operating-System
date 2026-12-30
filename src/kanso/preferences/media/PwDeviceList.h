@@ -32,7 +32,9 @@ public:
 
 	static	std::string	GetDefaultSink();
 	static	std::string	GetDefaultSource();
-	static	void		SetDefaultSink(const char* nodeName);
+	// The output picked by hand. NULL goes back to the automatic choice.
+	static	void		SetChosenSink(const char* nodeName);
+	static	bool		HasChosenSink();
 	static	void		SetDefaultSource(const char* nodeName);
 
 	static	const char*	NodeNameFromInfo(const dormant_node_info* info);

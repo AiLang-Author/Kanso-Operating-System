@@ -1,0 +1,8 @@
+config BR2_PACKAGE_SOF_FIRMWARE
+	bool "sof-firmware"
+	help
+	  Sound Open Firmware for Intel's sound DSPs, signed by Intel, with
+	  the topology files that describe each laptop's sound chips. The
+	  kernel's SND_SOC_SOF_* drivers load both.
+
+	  https://github.com/thesofproject/sof-bin
