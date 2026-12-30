@@ -108,6 +108,10 @@ put "$(dirname "$0")/kanso-searxng" /usr/lib/kanso/kanso-searxng
 if [ -f "$BUILD/lib/kanso/phone_server" ]; then
 	put "$BUILD/lib/kanso/phone_server" /usr/lib/kanso/phone_server
 fi
+# Sound on Bluetooth speakers and headsets.
+if [ -f "$BUILD/lib/kanso/bluetooth_audio" ]; then
+	put "$BUILD/lib/kanso/bluetooth_audio" /usr/lib/kanso/bluetooth_audio
+fi
 # The printer service and the settings of the CUPS it runs. Only with it: the
 # base system without CUPS has no use for the files.
 if [ -f "$BUILD/lib/kanso/kanso-printers" ]; then

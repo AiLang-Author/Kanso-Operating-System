@@ -5,7 +5,8 @@
 
 #include <vector>
 
-// Tells other devices what this PC offers: it takes files. Only root may
+// Tells other devices what this PC offers: it takes files and
+// plays sound. Only root may
 // listen for these questions, so it is here and not in the session.
 class SdpServer {
 public:

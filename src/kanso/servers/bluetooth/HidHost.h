@@ -39,5 +39,8 @@ private:
 
 // A listening socket. Without paired, any device may call.
 int ListenL2cap(uint16 psm, bool paired);
+int AcceptL2cap(int listener, std::string* address);
+// Opens an encrypted channel to a paired device. -1 when that fails.
+int DialL2cap(const std::string& address, uint16 psm);
 
 #endif

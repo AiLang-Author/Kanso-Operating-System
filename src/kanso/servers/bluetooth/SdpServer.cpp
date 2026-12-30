@@ -21,6 +21,7 @@ namespace {
 typedef std::vector<uint8> Bytes;
 
 const uint32 kFilesHandle = 0x00010001;
+const uint32 kSoundHandle = 0x00010002;
 const uint8 kErrorHandle = 0x02;
 const uint8 kErrorSyntax = 0x03;
 const uint8 kErrorContinuation = 0x05;
@@ -32,6 +33,14 @@ const nfds_t kClientCap = 8;
 struct Entry {
 	uint16			id;
 	Bytes			value;
+};
+
+struct Record {
+	uint32			handle;
+	// Every service and protocol a device can look for it by.
+	std::vector<uint16> uuids;
+	// In the order of the attribute numbers.
+	std::vector<Entry> entries;
 };
 
 
@@ -77,11 +86,11 @@ Text(const char* text)
 }
 
 
-// Object push, in the order of the attribute numbers.
-const std::vector<Entry>&
-FilesRecord()
+const std::vector<Record>&
+Records()
 {
-	static const std::vector<Entry> record = {
+	// Object push.
+	static const std::vector<Entry> files = {
 		{ 0x0000, U32(kFilesHandle) },
 		{ 0x0001, Sequence(Uuid(0x1105)) },
 		{ 0x0004, Sequence(Join({
@@ -95,12 +104,31 @@ FilesRecord()
 		// Every kind of file.
 		{ 0x0303, Sequence(U8(0xff)) }
 	};
-	return record;
+	// Plays sound to a speaker or headset, over AVDTP 1.3. Some headsets
+	// only call a PC that says so.
+	static const std::vector<Entry> sound = {
+		{ 0x0000, U32(kSoundHandle) },
+		{ 0x0001, Sequence(Uuid(0x110a)) },
+		{ 0x0004, Sequence(Join({
+			Sequence(Join({ Uuid(0x0100), U16(25) })),
+			Sequence(Join({ Uuid(0x0019), U16(0x0103) })) })) },
+		{ 0x0005, Sequence(Uuid(0x1002)) },
+		{ 0x0006, Sequence(Join({ U16(0x656e), U16(0x006a), U16(0x0100) })) },
+		{ 0x0009, Sequence(Sequence(Join({ Uuid(0x110d), U16(0x0103) }))) },
+		{ 0x0100, Text("Sound") },
+		// What it is: a player.
+		{ 0x0311, U16(0x0001) }
+	};
+	static const std::vector<Record> records = {
+		{ kFilesHandle, { 0x1105, 0x1002, 0x0100, 0x0003, 0x0008 }, files },
+		{ kSoundHandle, { 0x110a, 0x110d, 0x1002, 0x0100, 0x0019 }, sound }
+	};
+	return records;
 }
 
 
 bool
-KnownUuid(const Element& id)
+HasUuid(const Record& record, const Element& id)
 {
 	static const uint8 kBase[12] = {
 		0, 0, 0x10, 0, 0x80, 0, 0, 0x80, 0x5f, 0x9b, 0x34, 0xfb
@@ -112,46 +140,42 @@ KnownUuid(const Element& id)
 			return false;
 		head.data.end = id.data.at + 4;
 	}
-	switch (Value(head)) {
-		case 0x1105:
-		case 0x1002:
-		case 0x0100:
-		case 0x0003:
-		case 0x0008:
-			return true;
-		default:
-			return false;
-	}
+	return std::find(record.uuids.begin(), record.uuids.end(), Value(head))
+		!= record.uuids.end();
 }
 
 
-// True when the record has every service the pattern asks for.
+// Finds the records that have every service the pattern asks for.
 bool
-Matches(Span* body, bool* match)
+Search(Span* body, std::vector<const Record*>* found)
 {
 	Element pattern;
 	if (!Next(body, &pattern) || pattern.type != kSdpSequence)
 		return false;
 	Element id;
 	int count = 0;
-	*match = true;
+	for (const Record& record : Records())
+		found->push_back(&record);
 	while (Next(&pattern.data, &id)) {
 		if (id.type != kSdpUuid || ++count > 12)
 			return false;
-		if (!KnownUuid(id))
-			*match = false;
+		found->erase(std::remove_if(found->begin(), found->end(),
+			[&id](const Record* record) { return !HasUuid(*record, id); }),
+			found->end());
 	}
 	return count > 0 && pattern.data.at == pattern.data.end;
 }
 
 
+typedef std::vector<std::pair<uint32, uint32>> Ranges;
+
+
 bool
-Attributes(Span* body, Bytes* out)
+TakeRanges(Span* body, Ranges* ranges)
 {
 	Element wanted;
 	if (!Next(body, &wanted) || wanted.type != kSdpSequence)
 		return false;
-	std::vector<std::pair<uint32, uint32>> ranges;
 	Element one;
 	while (Next(&wanted.data, &one)) {
 		size_t size = one.data.end - one.data.at;
@@ -159,12 +183,19 @@ Attributes(Span* body, Bytes* out)
 			return false;
 		uint32 value = Value(one);
 		if (size == 2)
-			ranges.push_back({ value, value });
+			ranges->push_back({ value, value });
 		else
-			ranges.push_back({ value >> 16, value & 0xffff });
+			ranges->push_back({ value >> 16, value & 0xffff });
 	}
+	return true;
+}
+
+
+Bytes
+Attributes(const Record& record, const Ranges& ranges)
+{
 	Bytes inner;
-	for (const Entry& entry : FilesRecord()) {
+	for (const Entry& entry : record.entries) {
 		for (const std::pair<uint32, uint32>& range : ranges) {
 			if (entry.id < range.first || entry.id > range.second)
 				continue;
@@ -174,8 +205,7 @@ Attributes(Span* body, Bytes* out)
 			break;
 		}
 	}
-	*out = Sequence(inner);
-	return true;
+	return Sequence(inner);
 }
 
 
@@ -209,17 +239,18 @@ SdpAnswer(const uint8* request, size_t size, size_t room)
 		return reply;
 	};
 
-	bool match = false;
+	std::vector<const Record*> found;
+	Ranges ranges;
 	uint16 most = 0;
 	Bytes answer;
 	if (kind == 0x02) {
-		if (!Matches(&body, &match) || !Take16(&body, &most) || most == 0
+		if (!Search(&body, &found) || !Take16(&body, &most) || most == 0
 			|| body.at == body.end)
 			return fail(kErrorSyntax);
-		uint8 count = match ? 1 : 0;
+		uint8 count = (uint8)std::min(found.size(), (size_t)most);
 		reply.insert(reply.end(), { 0, count, 0, count });
-		if (match) {
-			Bytes handle = U32(kFilesHandle);
+		for (uint8 i = 0; i < count; i++) {
+			Bytes handle = U32(found[i]->handle);
 			reply.insert(reply.end(), handle.begin() + 1, handle.end());
 		}
 		reply.push_back(0);
@@ -230,16 +261,24 @@ SdpAnswer(const uint8* request, size_t size, size_t room)
 		uint16 high;
 		uint16 low;
 		if (!Take16(&body, &high) || !Take16(&body, &low)
-			|| !Take16(&body, &most) || !Attributes(&body, &answer))
+			|| !Take16(&body, &most) || !TakeRanges(&body, &ranges))
 			return fail(kErrorSyntax);
-		if (((uint32)high << 16 | low) != kFilesHandle)
+		for (const Record& record : Records()) {
+			if (((uint32)high << 16 | low) == record.handle)
+				answer = Attributes(record, ranges);
+		}
+		if (answer.empty())
 			return fail(kErrorHandle);
 	} else if (kind == 0x06) {
-		Bytes record;
-		if (!Matches(&body, &match) || !Take16(&body, &most)
-			|| !Attributes(&body, &record))
+		if (!Search(&body, &found) || !Take16(&body, &most)
+			|| !TakeRanges(&body, &ranges))
 			return fail(kErrorSyntax);
-		answer = Sequence(match ? record : Bytes());
+		Bytes lists;
+		for (const Record* record : found) {
+			Bytes list = Attributes(*record, ranges);
+			lists.insert(lists.end(), list.begin(), list.end());
+		}
+		answer = Sequence(lists);
 	} else
 		return fail(kErrorSyntax);
 

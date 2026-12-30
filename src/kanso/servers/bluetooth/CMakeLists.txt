@@ -1,6 +1,8 @@
 add_library(kanso_bluetooth_server STATIC
+	AudioHost.cpp
 	BluetoothServerApp.cpp
 	BondStore.cpp
+	DeviceNames.cpp
 	HidHost.cpp
 	MgmtLink.cpp
 	PanLink.cpp
@@ -8,9 +10,12 @@ add_library(kanso_bluetooth_server STATIC
 	SdpServer.cpp
 	${KANSO_SOURCE_DIR}/kits/bluetooth/BluetoothSocket.cpp
 	${KANSO_SOURCE_DIR}/kits/bluetooth/SdpRecord.cpp
+	${KANSO_SOURCE_DIR}/kits/media/ServiceFd.cpp
 )
 target_include_directories(kanso_bluetooth_server PUBLIC
 	${CMAKE_CURRENT_SOURCE_DIR}
+	${CMAKE_CURRENT_SOURCE_DIR}/../bluetooth_audio
+	${KANSO_SOURCE_DIR}/kits/media
 	${KANSO_SOURCE_DIR}/libs/include/flat
 	${KANSO_SOURCE_DIR}/kits/bluetooth
 )

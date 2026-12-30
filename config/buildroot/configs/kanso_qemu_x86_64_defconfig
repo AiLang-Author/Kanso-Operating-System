@@ -125,6 +125,13 @@ BR2_PACKAGE_LIBSOLV=y
 # has no udev, and PipeWire's package disables the hardware plugin then.
 BR2_PACKAGE_ALSA_LIB=y
 BR2_PACKAGE_PIPEWIRE=y
+# Encodes sound for Bluetooth speakers and headsets.
+BR2_PACKAGE_SBC=y
+# The IEEE list of hardware makers, to name Bluetooth devices that do not.
+BR2_PACKAGE_HWDATA=y
+BR2_PACKAGE_HWDATA_IAB_OUI_TXT=y
+# BR2_PACKAGE_HWDATA_PCI_IDS is not set
+# BR2_PACKAGE_HWDATA_USB_IDS is not set
 
 # Dev access and debugging
 BR2_PACKAGE_DROPBEAR=y

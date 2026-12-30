@@ -1,5 +1,5 @@
 // One place that names every output and picks the default.
-// The rule is kanso-audio-route's: a live analog output jack, else a
+// The rule is kanso-audio-route's: a Bluetooth speaker that is on, else a live analog output jack, else a
 // USB device, else an HDMI/DP jack whose display takes audio, else the
 // built-in analog card. A saved override wins while that output is
 // still in the list, whatever its jack reports: sensing can be wrong. Jack text is the audio_route fixture format.
@@ -16,6 +16,7 @@ enum {
 	kRouteMaxControls = 512,
 	kRouteMaxEld = 32,
 	kRouteMaxUsb = 16,
+	kRouteMaxBluetooth = 8,
 	kRouteMaxOutputs = 64,
 	kRouteName = 96
 };
@@ -24,7 +25,9 @@ enum RouteKind {
 	kRouteAnalog = 1,
 	kRouteHdmi = 2,
 	kRouteUsb = 3,
-	kRouteBuiltin = 4
+	kRouteBuiltin = 4,
+	// Not a sound card: card and device are -1.
+	kRouteBluetooth = 5
 };
 
 struct RouteControl {
@@ -43,6 +46,11 @@ struct RouteEld {
 
 struct RouteUsb {
 	int		card;
+	char	name[kRouteName];
+};
+
+struct RouteBluetooth {
+	char	address[24];
 	char	name[kRouteName];
 };
 
@@ -76,6 +84,8 @@ struct RouteSnapshot {
 	int				eldCount;
 	RouteUsb		usbs[kRouteMaxUsb];
 	int				usbCount;
+	RouteBluetooth	bluetooths[kRouteMaxBluetooth];
+	int				bluetoothCount;
 };
 
 struct RouteCatalog {
@@ -87,13 +97,13 @@ struct RouteCatalog {
 
 // Fixture text. A control line is card, index, on, name, separated by
 // tabs. An ELD line is "eld", card, pcm, audio, name. A USB line is
-// "usb", card, name. audio is 0 when the display does not take audio.
+// "usb", card, name. A Bluetooth line is "bluetooth", address, name. audio is 0 when the display does not take audio.
 void route_parse(const char* text, RouteSnapshot* out);
 
 // Fills outputs. Does not pick one.
 void route_list(const RouteSnapshot* snap, RouteCatalog* catalog);
 
-// The automatic rule. Returns 0, or -1 when the snapshot has no card.
+// The automatic rule for sound cards. Returns 0, or -1 when the snapshot has no card.
 int route_decide(const RouteSnapshot* snap, int* card, int* device,
 	int* hdmiSlot, const char** why);
 
@@ -106,6 +116,10 @@ void route_choose(const RouteSnapshot* snap, const char* overrideId,
 // id, or a node name "kanso-play-C-D" as Media preferences writes it. Call it
 // again after adding outputs. Returns false when the output is not listed.
 bool route_apply_saved(RouteCatalog* catalog, const char* overrideId);
+
+// The name of the PipeWire node of a Bluetooth output, from the catalog id
+// or the bare address.
+void route_bluetooth_node(const char* id, char* out, size_t outSize);
 
 // "hw:C,D slot S (why)". Empty when decide fails.
 void route_choice_line(const RouteChoice* choice, char* out, size_t outSize);

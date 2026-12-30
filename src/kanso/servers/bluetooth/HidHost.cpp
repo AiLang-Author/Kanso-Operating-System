@@ -182,6 +182,20 @@ ListenL2cap(uint16 psm, bool paired)
 }
 
 
+int
+AcceptL2cap(int listener, std::string* address)
+{
+	return AcceptChannel(listener, address);
+}
+
+
+int
+DialL2cap(const std::string& address, uint16 psm)
+{
+	return DialChannel(address, psm, kSecurityMedium);
+}
+
+
 HidHost::HidHost(BondStore* store)
 	:
 	fStore(store),

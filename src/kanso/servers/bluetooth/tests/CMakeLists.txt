@@ -2,6 +2,7 @@
 add_executable(kanso_bluetooth_tests
 	BluetoothTest.cpp
 	../BondStore.cpp
+	../DeviceNames.cpp
 	../HidHost.cpp
 	../PanLink.cpp
 	../Sdp.cpp
