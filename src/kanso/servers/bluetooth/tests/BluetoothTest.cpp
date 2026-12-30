@@ -1,3 +1,4 @@
+#include "DeviceNames.h"
 #include "BondStore.h"
 #include "Sdp.h"
 #include "PanLink.h"
@@ -225,4 +226,43 @@ TEST(PanLink, JoinsOnlyWhenThePhoneAgrees) {
 	EXPECT_EQ(JoinWith({ 1, 2, 0, 4 }), 4);
 	EXPECT_EQ(JoinWith({ 1, 2 }), -1);
 	EXPECT_EQ(JoinWith({}), -1);
+}
+
+
+TEST(DeviceNames, MakerListNamesANamelessDevice)
+{
+	char path[] = "/tmp/makersXXXXXX";
+	int fd = mkstemp(path);
+	ASSERT_GE(fd, 0);
+	const char list[] = "OUI/MA-L\t\tOrganization\r\n"
+		"5C-44-3E   (hex)\t\tSkullcandy\r\n"
+		"5C443E     (base 16)\t\tSkullcandy\r\n"
+		"00-03-93   (hex)\t\tApple, Inc.\r\n"
+		"00-00-F0   (hex)\t\tSamsung Electronics Co. Ltd\r\n";
+	ASSERT_EQ(write(fd, list, sizeof(list) - 1), (ssize_t)sizeof(list) - 1);
+	close(fd);
+	EXPECT_EQ(MakerOf("5C:44:3E:00:00:01", path), "Skullcandy");
+	EXPECT_EQ(MakerOf("00:03:93:00:00:01", path), "Apple");
+	EXPECT_EQ(MakerOf("00:00:F0:00:00:01", path), "Samsung Electronics");
+	EXPECT_EQ(MakerOf("12:34:56:00:00:01", path), "");
+	EXPECT_EQ(MakerOf("", path), "");
+	unlink(path);
+	EXPECT_EQ(MakerOf("5C:44:3E:00:00:01", path), "");
+
+	EXPECT_EQ(DescribeDevice("Skullcandy", 0x240418), "Skullcandy headphones");
+	EXPECT_EQ(DescribeDevice("Skullcandy", 0), "Skullcandy device");
+	EXPECT_EQ(DescribeDevice("", 0x240404), "Headset");
+	EXPECT_EQ(DescribeDevice("", 0x000508), "Controller");
+	EXPECT_EQ(DescribeDevice("", 0), "");
+}
+
+
+TEST(DeviceNames, OnlyTheFlagRulesOutClassicBluetooth)
+{
+	const uint8 both[] = { 2, 0x01, 0x02, 3, 0x03, 0x2c, 0xfe };
+	const uint8 lowEnergy[] = { 3, 0x03, 0x2c, 0xfe, 2, 0x01, 0x06 };
+	EXPECT_FALSE(LowEnergyOnly(both, sizeof(both)));
+	EXPECT_TRUE(LowEnergyOnly(lowEnergy, sizeof(lowEnergy)));
+	EXPECT_FALSE(LowEnergyOnly(lowEnergy, 6));
+	EXPECT_FALSE(LowEnergyOnly(NULL, 0));
 }

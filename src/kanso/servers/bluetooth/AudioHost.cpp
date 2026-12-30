@@ -90,6 +90,12 @@ AudioHost::_Pass(const std::string& address, int channel, bool dialled)
 	Bond bond;
 	if (!fStore->Find(address, &bond))
 		return false;
+	// A device tells its name as it connects, and the main thread reads that
+	// once a second.
+	for (int i = 0; i < 20 && bond.name.empty(); i++) {
+		usleep(100000);
+		fStore->Find(address, &bond);
+	}
 	BluetoothAudioChannel message = {};
 	snprintf(message.address, sizeof(message.address), "%s", address.c_str());
 	snprintf(message.name, sizeof(message.name), "%s", bond.name.c_str());

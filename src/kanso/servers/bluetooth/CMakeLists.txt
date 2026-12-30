@@ -2,6 +2,7 @@ add_library(kanso_bluetooth_server STATIC
 	AudioHost.cpp
 	BluetoothServerApp.cpp
 	BondStore.cpp
+	DeviceNames.cpp
 	HidHost.cpp
 	MgmtLink.cpp
 	PanLink.cpp

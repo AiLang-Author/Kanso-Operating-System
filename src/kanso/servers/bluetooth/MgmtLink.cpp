@@ -2,6 +2,8 @@
 
 #include <bt_server.h>
 
+#include "DeviceNames.h"
+
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -489,13 +491,36 @@ MgmtLink::ComposeDetail()
 }
 
 
+// The name the device gave, or the best that is known without it.
+std::string
+MgmtLink::Label(const Remote* remote) const
+{
+	if (remote->name[0] != '\0')
+		return remote->name;
+	std::string text = DescribeDevice(remote->maker, remote->deviceClass);
+	return text.empty() ? remote->address : text;
+}
+
+
+void
+MgmtLink::KeepName(const Remote* remote)
+{
+	Bond bond;
+	if (remote->type == 0 && remote->name[0] != '\0'
+		&& fStore->Find(remote->address, &bond) && bond.name != remote->name) {
+		bond.name = remote->name;
+		fStore->Put(bond);
+	}
+}
+
+
 void
 MgmtLink::RewriteLine(Remote* remote)
 {
 	const char* state = remote->connected ? "Connected"
 		: remote->paired ? "Paired, not connected" : "Not paired";
 	snprintf(remote->line, sizeof(remote->line), "%s  \xe2\x80\x94  %s",
-		remote->name[0] != '\0' ? remote->name : remote->address, state);
+		Label(remote).c_str(), state);
 }
 
 
@@ -521,6 +546,9 @@ MgmtLink::EnsureRemote(const uint8* raw, uint8 type)
 	Remote* remote = FindRemote(address, type);
 	if (remote != NULL)
 		return remote;
+	// Classic Bluetooth stands for both radios of a device.
+	if (type == 0)
+		DropRemote(address, 1);
 	if (fRemoteCount >= kRemoteCap)
 		return NULL;
 	remote = &fRemote[fRemoteCount];
@@ -529,6 +557,11 @@ MgmtLink::EnsureRemote(const uint8* raw, uint8 type)
 	memcpy(remote->raw, raw, 6);
 	snprintf(remote->address, sizeof(remote->address), "%s", address);
 	remote->type = type;
+	// A random address belongs to nobody.
+	if (type != 2) {
+		snprintf(remote->maker, sizeof(remote->maker), "%s",
+			MakerOf(address).c_str());
+	}
 	return remote;
 }
 
@@ -638,6 +671,21 @@ MgmtLink::NoteLink(const uint8* body, uint16 len, bool up)
 	if (remote == NULL)
 		return;
 	remote->connected = up;
+	// addr(6) type(1) flags(4) eir_len(2) eir. The kernel asks a device for
+	// its name when it connects.
+	if (up && len >= 13) {
+		uint16 eirLen = Get16(body + 11);
+		if (13 + eirLen > len)
+			eirLen = (uint16)(len - 13);
+		char name[128];
+		NameFromEir(body + 13, eirLen, name, sizeof(name));
+		if (name[0] != '\0')
+			snprintf(remote->name, sizeof(remote->name), "%s", name);
+		uint32 deviceClass = ClassFromEir(body + 13, eirLen);
+		if (deviceClass != 0)
+			remote->deviceClass = deviceClass;
+		KeepName(remote);
+	}
 	RewriteLine(remote);
 }
 
@@ -659,14 +707,11 @@ MgmtLink::NoteDevice(const uint8* body, uint16 len)
 	char name[128];
 	NameFromEir(body + 14, eirLen, name, sizeof(name));
 
-	// A phone answers on both radios with one address. Type 0 is classic
-	// Bluetooth, the one Kanso pairs with, and it stands for both.
-	char address[18];
-	FormatAddress(address, sizeof(address), body);
-	if (type == 1 && FindRemote(address, 0) != NULL)
-		return;
-	if (type == 0)
-		DropRemote(address, 1);
+	// A phone or a headset answers on both radios with one address, and may
+	// only be heard on low energy. Type 0 is classic Bluetooth, the one Kanso
+	// pairs with, and it stands for both.
+	if (type == 1 && !LowEnergyOnly(body + 14, eirLen))
+		type = 0;
 
 	Remote* remote = EnsureRemote(body, type);
 	if (remote == NULL)
@@ -678,12 +723,7 @@ MgmtLink::NoteDevice(const uint8* body, uint16 len)
 	if (deviceClass != 0)
 		remote->deviceClass = deviceClass;
 	RewriteLine(remote);
-	Bond bond;
-	if (type == 0 && remote->name[0] != '\0'
-		&& fStore->Find(address, &bond) && bond.name != remote->name) {
-		bond.name = remote->name;
-		fStore->Put(bond);
-	}
+	KeepName(remote);
 
 	// The kernel holds this device until it hears whether the name is known.
 	if ((body[8] & 0x01) != 0) {
@@ -1423,6 +1463,12 @@ MgmtLink::Pair(const char* address, uint8 type)
 		SetDetail("That is not a device address.");
 		return B_BAD_VALUE;
 	}
+	// Nothing here speaks to these, and their keys are not kept.
+	if (type != 0) {
+		SetNote("This device only has Bluetooth Low Energy. Kanso cannot use "
+			"those yet.");
+		return B_NOT_SUPPORTED;
+	}
 	uint16 index = 0;
 	if (!NeedAdapter(&index))
 		return fFd < 0 ? B_ERROR : B_NAME_NOT_FOUND;
@@ -1441,7 +1487,7 @@ MgmtLink::Pair(const char* address, uint8 type)
 	Remote* remote = FindRemote(address, type);
 	snprintf(fPairTarget, sizeof(fPairTarget), "%s", address);
 	snprintf(fPairNote, sizeof(fPairNote), "Pairing with %s.",
-		remote != NULL && remote->name[0] != '\0' ? remote->name : address);
+		remote != NULL ? Label(remote).c_str() : address);
 	fPairing = true;
 	uint8 param[8];
 	PackAddr(param, raw, type);

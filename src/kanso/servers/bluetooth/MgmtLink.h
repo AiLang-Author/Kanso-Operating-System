@@ -94,6 +94,7 @@ private:
 				bool			connected;
 				bool			paired;
 				uint32			deviceClass;
+				char			maker[48];
 				char			line[160];
 			};
 
@@ -122,6 +123,8 @@ private:
 			void				NoteLink(const uint8* body, uint16 len, bool up);
 			void				NotePairDone(uint8 status);
 			void				ApplyConnections(const uint8* data, uint16 len);
+			std::string			Label(const Remote* remote) const;
+			void				KeepName(const Remote* remote);
 			void				RewriteLine(Remote* remote);
 			Remote*				FindRemote(const char* address, uint8 type);
 			Remote*				EnsureRemote(const uint8* raw, uint8 type);
