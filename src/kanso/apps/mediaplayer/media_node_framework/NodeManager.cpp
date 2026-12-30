@@ -13,15 +13,13 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <MediaRoster.h>
-#include <scheduler.h>
-#include <TimeSource.h>
+#include <Bitmap.h>
+#include <OS.h>
+#include <SoundPlayer.h>
 
-#include "AudioProducer.h"
 #include "AudioSupplier.h"
-#include "VideoConsumer.h"
-#include "VideoProducer.h"
 #include "VideoSupplier.h"
+#include "VideoTarget.h"
 
 
 // debugging
@@ -37,33 +35,23 @@
 #define print_error(str, status) printf(str ", error: %s\n", strerror(status))
 
 
-NodeManager::Connection::Connection()
-	:
-	connected(false)
-{
-}
-
-
-// #pragma mark -
-
-
 NodeManager::NodeManager()
 	:
 	PlaybackManager(),
-	fMediaRoster(NULL),
-	fAudioProducer(NULL),
-	fVideoConsumer(NULL),
-	fVideoProducer(NULL),
-	fTimeSource(media_node::null),
-	fAudioConnection(),
-	fVideoConnection(),
 	fPerformanceTimeBase(0),
 	fStatus(B_NO_INIT),
 	fVideoTarget(NULL),
 	fAudioSupplier(NULL),
 	fVideoSupplier(NULL),
 	fVideoBounds(0, 0, -1, -1),
-	fPeakListener(NULL)
+	fPeakListener(NULL),
+	fSoundPlayer(NULL),
+	fAudioFramesSent(0),
+	fNoAudio(false),
+	fVideoThread(-1),
+	fVideoRunning(false),
+	fVideoBitmap(NULL),
+	fVideoColorSpace(B_NO_COLOR_SPACE)
 {
 }
 
@@ -110,16 +98,7 @@ NodeManager::InitCheck()
 void
 NodeManager::SetPlayMode(int32 mode, bool continuePlaying)
 {
-	if (fVideoConsumer != NULL && fMediaRoster != NULL) {
-		BMediaNode::run_mode runMode = mode > 0 ?
-			BMediaNode::B_DROP_DATA : BMediaNode::B_OFFLINE;
-		status_t ret = fMediaRoster->SetRunModeNode(fVideoConnection.consumer,
-			runMode);
-		if (ret != B_OK) {
-			printf("NodeManager::SetPlayMode(%" B_PRId32 "), setting run mode "
-				"failed: %s\n", mode, strerror(ret));
-		}
-	}
+	// video run mode is managed by the video rendering thread
 
 	PlaybackManager::SetPlayMode(mode, continuePlaying);
 }
@@ -174,31 +153,14 @@ NodeManager::FormatChanged(BRect videoBounds, float videoFrameRate,
 bigtime_t
 NodeManager::RealTimeForTime(bigtime_t time) const
 {
-	bigtime_t result = 0;
-	if (fVideoProducer) {
-		result = fVideoProducer->TimeSource()->RealTimeFor(
-			fPerformanceTimeBase + time, 0);
-	} else if (fAudioProducer) {
-		result = fAudioProducer->TimeSource()->RealTimeFor(
-			fPerformanceTimeBase + time, 0);
-	}
-//printf("NodeManager::RealTimeForTime(%lld) -> %lld\n", time, result);
-	return result;
+	return fPerformanceTimeBase + time;
 }
 
 
 bigtime_t
 NodeManager::TimeForRealTime(bigtime_t time) const
 {
-	bigtime_t result = 0;
-	if (fVideoProducer) {
-		result = fVideoProducer->TimeSource()->PerformanceTimeFor(time)
-			- fPerformanceTimeBase;
-	} else if (fAudioProducer) {
-		result = fAudioProducer->TimeSource()->PerformanceTimeFor(time)
-			- fPerformanceTimeBase;
-	}
-	return result;
+	return time - fPerformanceTimeBase;
 }
 
 
@@ -207,8 +169,7 @@ NodeManager::SetCurrentAudioTime(bigtime_t time)
 {
 //printf("NodeManager::SetCurrentAudioTime(%lld)\n", time);
 	PlaybackManager::SetCurrentAudioTime(time);
-	if (!fVideoProducer) {
-		// running without video, update video time as well
+	if (!fVideoBitmap) {
 		PlaybackManager::SetCurrentVideoTime(time);
 	}
 }
@@ -234,11 +195,8 @@ NodeManager::VideoBounds() const
 void
 NodeManager::SetVideoTarget(VideoTarget* videoTarget)
 {
-	if (videoTarget != fVideoTarget) {
+	if (videoTarget != fVideoTarget)
 		fVideoTarget = videoTarget;
-		if (fVideoConsumer)
-			fVideoConsumer->SetTarget(fVideoTarget);
-	}
 }
 
 
@@ -252,8 +210,8 @@ NodeManager::GetVideoTarget() const
 void
 NodeManager::SetVolume(float percent)
 {
-	// TODO: would be nice to set the volume on the system mixer input of
-	// our audio node...
+	if (fSoundPlayer)
+		fSoundPlayer->SetVolume(percent);
 }
 
 
@@ -261,12 +219,83 @@ void
 NodeManager::SetPeakListener(BHandler* handler)
 {
 	fPeakListener = handler;
-	if (fAudioProducer)
-		fAudioProducer->SetPeakListener(fPeakListener);
 }
 
 
 // #pragma mark -
+
+
+void
+NodeManager::_SoundPlayerCallback(void* cookie, void* buffer, size_t size,
+	const media_raw_audio_format& format)
+{
+	NodeManager* manager = static_cast<NodeManager*>(cookie);
+	AudioSupplier* supplier = manager->fAudioSupplier;
+
+	size_t sampleSize = format.format & media_raw_audio_format::B_AUDIO_SIZE_MASK;
+	size_t numSamples = size / sampleSize;
+	int64 frameCount = numSamples / format.channel_count;
+
+	bigtime_t startTime = bigtime_t(double(manager->fAudioFramesSent)
+		* 1000000.0 / format.frame_rate);
+	bigtime_t endTime = bigtime_t(double(manager->fAudioFramesSent + frameCount)
+		* 1000000.0 / format.frame_rate);
+
+	if (supplier == NULL || supplier->InitCheck() != B_OK
+		|| supplier->GetFrames(buffer, frameCount, startTime, endTime) != B_OK) {
+		memset(buffer, 0, size);
+	}
+
+	manager->fAudioFramesSent += frameCount;
+}
+
+
+int32
+NodeManager::_VideoThreadEntry(void* cookie)
+{
+	static_cast<NodeManager*>(cookie)->_VideoLoop();
+	return 0;
+}
+
+
+void
+NodeManager::_VideoLoop()
+{
+	bigtime_t frameInterval = bigtime_t(1000000.0 / FramesPerSecond());
+	int64 frameNumber = 0;
+
+	while (fVideoRunning) {
+		if (fVideoSupplier && fVideoBitmap && fVideoTarget) {
+			media_raw_video_format vidFormat = {};
+			vidFormat.display.format = fVideoColorSpace;
+			vidFormat.display.line_width = uint32(fVideoBounds.IntegerWidth() + 1);
+			vidFormat.display.line_count = uint32(fVideoBounds.IntegerHeight() + 1);
+			vidFormat.display.bytes_per_row = fVideoBitmap->BytesPerRow();
+			vidFormat.field_rate = FramesPerSecond();
+
+			bool wasCached = false;
+			status_t err = fVideoSupplier->FillBuffer(frameNumber,
+				fVideoBitmap->Bits(), vidFormat, false, wasCached);
+			if (err == B_OK) {
+				fVideoTarget->SetBitmap(fVideoBitmap);
+			}
+		}
+
+		bigtime_t targetTime = fPerformanceTimeBase
+			+ bigtime_t(double(frameNumber + 1) * 1000000.0 / FramesPerSecond());
+		bigtime_t now = system_time();
+		bigtime_t waitTime = targetTime - now;
+		if (waitTime > 0 && waitTime < frameInterval * 2)
+			snooze(waitTime);
+		else if (waitTime < -frameInterval) {
+			if (LockWithTimeout(10000) == B_OK) {
+				FrameDropped();
+				Unlock();
+			}
+		}
+		frameNumber++;
+	}
+}
 
 
 status_t
@@ -274,34 +303,25 @@ NodeManager::_SetUpNodes(color_space preferredVideoFormat, uint32 enabledNodes,
 	bool useOverlays, float audioFrameRate, uint32 audioChannels)
 {
 	TRACE("NodeManager::_SetUpNodes()\n");
-
-	// find the media roster
 	fStatus = B_OK;
-	fMediaRoster = BMediaRoster::Roster(&fStatus);
-	if (fStatus != B_OK) {
-		print_error("Can't find the media roster", fStatus);
-		fMediaRoster = NULL;
-		return fStatus;
-	}
 
-	// find the time source
-	fStatus = fMediaRoster->GetTimeSource(&fTimeSource);
-	if (fStatus != B_OK) {
-		print_error("Can't get a time source", fStatus);
-		return fStatus;
-	}
-
-	// setup the video nodes
+	// setup direct video rendering
 	if (enabledNodes != AUDIO_ONLY) {
-		fStatus = _SetUpVideoNodes(preferredVideoFormat, useOverlays);
-		if (fStatus != B_OK) {
-			print_error("Error setting up video nodes", fStatus);
-			return fStatus;
+		fVideoColorSpace = preferredVideoFormat;
+		if (fVideoColorSpace == B_NO_COLOR_SPACE)
+			fVideoColorSpace = B_RGB32;
+		delete fVideoBitmap;
+		fVideoBitmap = new BBitmap(fVideoBounds, fVideoColorSpace);
+		if (fVideoBitmap->InitCheck() != B_OK) {
+			print_error("Can't create video bitmap", fVideoBitmap->InitCheck());
+			delete fVideoBitmap;
+			fVideoBitmap = NULL;
+			return B_NO_MEMORY;
 		}
 	} else
 		printf("running without video node\n");
 
-	// setup the audio nodes
+	// setup audio via BSoundPlayer (no BMediaRoster needed)
 	if (enabledNodes != VIDEO_ONLY) {
 		fStatus = _SetUpAudioNodes(audioFrameRate, audioChannels);
 		if (fStatus != B_OK) {
@@ -319,210 +339,34 @@ NodeManager::_SetUpNodes(color_space preferredVideoFormat, uint32 enabledNodes,
 
 
 status_t
-NodeManager::_SetUpVideoNodes(color_space preferredVideoFormat,
-	bool useOverlays)
-{
-	// create the video producer node
-	fVideoProducer = new VideoProducer(NULL, "MediaPlayer video out", 0,
-		this, fVideoSupplier);
-
-	// register the producer node
-	fStatus = fMediaRoster->RegisterNode(fVideoProducer);
-	if (fStatus != B_OK) {
-		print_error("Can't register the video producer", fStatus);
-		return fStatus;
-	}
-
-	// make sure the Media Roster knows that we're using the node
-//	fMediaRoster->GetNodeFor(fVideoProducer->Node().node,
-//		&fVideoConnection.producer);
-	fVideoConnection.producer = fVideoProducer->Node();
-
-	// create the video consumer node
-	fVideoConsumer = new VideoConsumer("MediaPlayer video in", NULL, 0, this,
-		fVideoTarget);
-
-	// register the consumer node
-	fStatus = fMediaRoster->RegisterNode(fVideoConsumer);
-	if (fStatus != B_OK) {
-		print_error("Can't register the video consumer", fStatus);
-		return fStatus;
-	}
-
-	// make sure the Media Roster knows that we're using the node
-//	fMediaRoster->GetNodeFor(fVideoConsumer->Node().node,
-//		&fVideoConnection.consumer);
-	fVideoConnection.consumer = fVideoConsumer->Node();
-
-	// find free producer output
-	media_input videoInput;
-	media_output videoOutput;
-	int32 count = 1;
-	fStatus = fMediaRoster->GetFreeOutputsFor(fVideoConnection.producer,
-		&videoOutput, 1, &count, B_MEDIA_RAW_VIDEO);
-	if (fStatus != B_OK || count < 1) {
-		fStatus = B_RESOURCE_UNAVAILABLE;
-		print_error("Can't find an available video stream", fStatus);
-		return fStatus;
-	}
-
-	// find free consumer input
-	count = 1;
-	fStatus = fMediaRoster->GetFreeInputsFor(fVideoConnection.consumer,
-		&videoInput, 1, &count, B_MEDIA_RAW_VIDEO);
-	if (fStatus != B_OK || count < 1) {
-		fStatus = B_RESOURCE_UNAVAILABLE;
-		print_error("Can't find an available connection to the video window",
-			fStatus);
-		return fStatus;
-	}
-
-	// connect the nodes
-	media_format format;
-	format.type = B_MEDIA_RAW_VIDEO;
-	media_raw_video_format videoFormat = {
-		FramesPerSecond(), 1, 0,
-		(uint32)fVideoBounds.IntegerWidth(),
-		B_VIDEO_TOP_LEFT_RIGHT, 1, 1,
-		{
-			preferredVideoFormat,
-			(uint32)(fVideoBounds.IntegerWidth() + 1),
-			(uint32)(fVideoBounds.IntegerHeight() + 1),
-			0, 0, 0
-		}
-	};
-	format.u.raw_video = videoFormat;
-
-	// connect video producer to consumer (hopefully using overlays)
-	fVideoConsumer->SetTryOverlay(useOverlays);
-	fStatus = fMediaRoster->Connect(videoOutput.source, videoInput.destination,
-		&format, &videoOutput, &videoInput);
-
-	if (fStatus != B_OK) {
-		print_error("Can't connect the video source to the video window... "
-			"trying without overlays", fStatus);
-
-		uint32 flags = 0;
-		bool supported = bitmaps_support_space(
-			format.u.raw_video.display.format, &flags);
-		if (!supported || (flags & B_VIEWS_SUPPORT_DRAW_BITMAP) == 0) {
-			// cannot create bitmaps with such a color space
-			// or BViews don't support drawing it, fallback to B_RGB32
-			format.u.raw_video.display.format = B_RGB32;
-			printf("NodeManager::_SetupVideoNodes() - falling back to "
-				"B_RGB32\n");
-		}
-
-		fVideoConsumer->SetTryOverlay(false);
-		// connect video producer to consumer (not using overlays and using
-		// a colorspace that BViews support drawing)
-		fStatus = fMediaRoster->Connect(videoOutput.source,
-			videoInput.destination, &format, &videoOutput, &videoInput);
-	}
-	// bail if second attempt failed too
-	if (fStatus != B_OK) {
-		print_error("Can't connect the video source to the video window",
-			fStatus);
-		return fStatus;
-	}
-
-	// the inputs and outputs might have been reassigned during the
-	// nodes' negotiation of the Connect().  That's why we wait until
-	// after Connect() finishes to save their contents.
-	fVideoConnection.format = format;
-	fVideoConnection.source = videoOutput.source;
-	fVideoConnection.destination = videoInput.destination;
-	fVideoConnection.connected = true;
-
-	// set time sources
-	fStatus = fMediaRoster->SetTimeSourceFor(fVideoConnection.producer.node,
-		fTimeSource.node);
-	if (fStatus != B_OK) {
-		print_error("Can't set the timesource for the video source", fStatus);
-		return fStatus;
-	}
-
-	fStatus = fMediaRoster->SetTimeSourceFor(fVideoConsumer->ID(),
-		fTimeSource.node);
-	if (fStatus != B_OK) {
-		print_error("Can't set the timesource for the video window", fStatus);
-		return fStatus;
-	}
-
-	return fStatus;
-}
-
-
-status_t
 NodeManager::_SetUpAudioNodes(float audioFrameRate, uint32 audioChannels)
 {
-	fAudioProducer = new AudioProducer("MediaPlayer audio out", fAudioSupplier);
-	fAudioProducer->SetPeakListener(fPeakListener);
-	fStatus = fMediaRoster->RegisterNode(fAudioProducer);
-	if (fStatus != B_OK) {
-		print_error("unable to register audio producer node!\n", fStatus);
-		return fStatus;
-	}
-	// make sure the Media Roster knows that we're using the node
-//	fMediaRoster->GetNodeFor(fAudioProducer->Node().node,
-//							 &fAudioConnection.producer);
-	fAudioConnection.producer = fAudioProducer->Node();
+	media_raw_audio_format format;
+	format.frame_rate = audioFrameRate;
+	format.channel_count = audioChannels;
+	format.format = media_raw_audio_format::B_AUDIO_FLOAT;
+	format.byte_order = B_MEDIA_HOST_ENDIAN;
+	format.buffer_size = 4096;
 
-	// connect to the mixer
-	fStatus = fMediaRoster->GetAudioMixer(&fAudioConnection.consumer);
+	fSoundPlayer = new BSoundPlayer(&format, "MediaPlayer",
+		_SoundPlayerCallback, NULL, this);
+	fStatus = fSoundPlayer->InitCheck();
 	if (fStatus != B_OK) {
-		print_error("unable to get the system mixer", fStatus);
-		return fStatus;
-	}
-
-	fMediaRoster->SetTimeSourceFor(fAudioConnection.producer.node,
-		fTimeSource.node);
-
-	// got the nodes; now we find the endpoints of the connection
-	media_input mixerInput;
-	media_output soundOutput;
-	int32 count = 1;
-	fStatus = fMediaRoster->GetFreeOutputsFor(fAudioConnection.producer,
-		&soundOutput, 1, &count);
-	if (fStatus != B_OK) {
-		print_error("unable to get a free output from the producer node",
-			fStatus);
-		return fStatus;
-	}
-	count = 1;
-	fStatus = fMediaRoster->GetFreeInputsFor(fAudioConnection.consumer,
-		&mixerInput, 1, &count);
-	if (fStatus != B_OK) {
-		print_error("unable to get a free input to the mixer", fStatus);
+		print_error("unable to create BSoundPlayer", fStatus);
+		delete fSoundPlayer;
+		fSoundPlayer = NULL;
 		return fStatus;
 	}
 
-	// got the endpoints; now we connect it!
-	media_format audioFormat;
-	audioFormat.type = B_MEDIA_RAW_AUDIO;
-	audioFormat.u.raw_audio = media_raw_audio_format::wildcard;
-	audioFormat.u.raw_audio.frame_rate = audioFrameRate;
-	audioFormat.u.raw_audio.channel_count = audioChannels;
-	fStatus = fMediaRoster->Connect(soundOutput.source, mixerInput.destination,
-		&audioFormat, &soundOutput, &mixerInput);
-	if (fStatus != B_OK) {
-		print_error("unable to connect audio nodes", fStatus);
-		return fStatus;
-	}
+	media_format mediaFormat;
+	memset(&mediaFormat, 0, sizeof(mediaFormat));
+	mediaFormat.type = B_MEDIA_RAW_AUDIO;
+	static_cast<media_raw_audio_format&>(mediaFormat.u.raw_audio) =
+		fSoundPlayer->Format();
+	fAudioSupplier->SetFormat(mediaFormat);
+	fAudioFramesSent = 0;
 
-	// the inputs and outputs might have been reassigned during the
-	// nodes' negotiation of the Connect().  That's why we wait until
-	// after Connect() finishes to save their contents.
-	fAudioConnection.format = audioFormat;
-	fAudioConnection.source = soundOutput.source;
-	fAudioConnection.destination = mixerInput.destination;
-	fAudioConnection.connected = true;
-
-	// Set an appropriate run mode for the producer
-	fMediaRoster->SetRunModeNode(fAudioConnection.producer,
-		BMediaNode::B_INCREASE_LATENCY);
-
-	return fStatus;
+	return B_OK;
 }
 
 
@@ -530,178 +374,40 @@ status_t
 NodeManager::_TearDownNodes(bool disconnect)
 {
 	TRACE("NodeManager::_TearDownNodes()\n");
-	status_t err = B_OK;
-	fMediaRoster = BMediaRoster::Roster(&err);
-	if (err != B_OK) {
-		fprintf(stderr, "NodeManager::_TearDownNodes() - error getting media "
-			"roster: %s\n", strerror(err));
-		fMediaRoster = NULL;
+
+	if (fSoundPlayer) {
+		delete fSoundPlayer;
+		fSoundPlayer = NULL;
+		fAudioFramesSent = 0;
 	}
 
-	if (fVideoConsumer && fVideoProducer && fVideoConnection.connected) {
-		// disconnect
-		if (fMediaRoster) {
-		TRACE("  disconnecting video...\n");
-			err = fMediaRoster->Disconnect(fVideoConnection.producer.node,
-				fVideoConnection.source, fVideoConnection.consumer.node,
-				fVideoConnection.destination);
-			if (err < B_OK)
-				print_error("unable to disconnect video nodes", err);
-		} else {
-			fprintf(stderr, "NodeManager::_TearDownNodes() - cannot "
-				"disconnect video nodes, no media server!\n");
-		}
-		fVideoConnection.connected = false;
-	}
-	if (fVideoProducer) {
-		TRACE("  releasing video producer...\n");
-		fVideoProducer->Release();
-		fVideoProducer = NULL;
-	}
-	if (fVideoConsumer) {
-		TRACE("  releasing video consumer...\n");
-		fVideoConsumer->Release();
-		fVideoConsumer = NULL;
-	}
-	if (fAudioProducer) {
-		disconnect = fAudioConnection.connected;
-		// Ordinarily we'd stop *all* of the nodes in the chain at this point.
-		// However, one of the nodes is the System Mixer, and stopping the
-		// Mixer is a  Bad Idea (tm). So, we just disconnect from it, and
-		// release our references to the nodes that we're using.  We *are*
-		// supposed to do that even for global nodes like the Mixer.
-		if (fMediaRoster != NULL && disconnect) {
-			TRACE("  disconnecting audio...\n");
-			err = fMediaRoster->Disconnect(fAudioConnection.producer.node,
-				fAudioConnection.source, fAudioConnection.consumer.node,
-				fAudioConnection.destination);
-			if (err < B_OK) {
-				print_error("unable to disconnect audio nodes", err);
-				disconnect = false;
-			}
-		} else {
-			fprintf(stderr, "NodeManager::_TearDownNodes() - cannot "
-				"disconnect audio nodes, no media server!\n");
-		}
-
-		TRACE("  releasing audio producer...\n");
-		fAudioProducer->Release();
-		fAudioProducer = NULL;
-		fAudioConnection.connected = false;
-
-		if (fMediaRoster != NULL && disconnect) {
-			TRACE("  releasing audio consumer...\n");
-			fMediaRoster->ReleaseNode(fAudioConnection.consumer);
-		} else {
-			fprintf(stderr, "NodeManager::_TearDownNodes() - cannot release "
-				"audio consumer (system mixer)!\n");
-		}
-	}
+	delete fVideoBitmap;
+	fVideoBitmap = NULL;
 
 	TRACE("NodeManager::_TearDownNodes() done\n");
-	return err;
+	return B_OK;
 }
 
 
 status_t
 NodeManager::_StartNodes()
 {
-	status_t status = B_NO_INIT;
-	if (!fMediaRoster)
-		return status;
+	status_t status = B_OK;
 
-	bigtime_t latency = 0;
-	bigtime_t initLatency = 0;
-	if (fVideoProducer && fVideoConsumer) {
-		// figure out what recording delay to use
-		status = fMediaRoster->GetLatencyFor(fVideoConnection.producer,
-			&latency);
-		if (status < B_OK) {
-			print_error("error getting latency for video producer",
-				status);
-		} else
-			TRACE("video latency: %lld\n", latency);
-		status = fMediaRoster->SetProducerRunModeDelay(
-			fVideoConnection.producer, latency);
-		if (status < B_OK) {
-			print_error("error settings run mode delay for video producer",
-				status);
-		}
+	fPerformanceTimeBase = system_time();
 
-		// start the nodes
-		status = fMediaRoster->GetInitialLatencyFor(
-			fVideoConnection.producer, &initLatency);
-		if (status < B_OK) {
-			print_error("error getting initial latency for video producer",
-				status);
-		}
-	}
-	initLatency += estimate_max_scheduling_latency();
-
-	if (fAudioProducer) {
-		// TODO: was this supposed to be added to initLatency?!?
-		bigtime_t audioLatency = 0;
-		status = fMediaRoster->GetLatencyFor(fAudioConnection.producer,
-			&audioLatency);
-		TRACE("audio latency: %lld\n", audioLatency);
+	if (fVideoBitmap && fVideoSupplier && fVideoTarget) {
+		fVideoRunning = true;
+		fVideoThread = spawn_thread(_VideoThreadEntry, "video renderer",
+			B_DISPLAY_PRIORITY, this);
+		if (fVideoThread >= 0)
+			resume_thread(fVideoThread);
 	}
 
-	BTimeSource* timeSource;
-	if (fVideoProducer) {
-		timeSource = fMediaRoster->MakeTimeSourceFor(
-			fVideoConnection.producer);
-	} else {
-		timeSource = fMediaRoster->MakeTimeSourceFor(
-			fAudioConnection.producer);
+	if (fSoundPlayer) {
+		fSoundPlayer->SetHasData(true);
+		status = fSoundPlayer->Start();
 	}
-	bool running = timeSource->IsRunning();
-
-	// workaround for people without sound cards
-	// because the system time source won't be running
-	bigtime_t real = BTimeSource::RealTime();
-	if (!running) {
-		status = fMediaRoster->StartTimeSource(fTimeSource, real);
-		if (status != B_OK) {
-			timeSource->Release();
-			print_error("cannot start time source!", status);
-			return status;
-		}
-		status = fMediaRoster->SeekTimeSource(fTimeSource, 0, real);
-		if (status != B_OK) {
-			timeSource->Release();
-			print_error("cannot seek time source!", status);
-			return status;
-		}
-	}
-
-	bigtime_t perf = timeSource->PerformanceTimeFor(real + latency
-		+ initLatency);
-
-	timeSource->Release();
-
-	// start the nodes
-	if (fVideoProducer && fVideoConsumer) {
-		status = fMediaRoster->StartNode(fVideoConnection.consumer, perf);
-		if (status != B_OK) {
-			print_error("Can't start the video consumer", status);
-			return status;
-		}
-		status = fMediaRoster->StartNode(fVideoConnection.producer, perf);
-		if (status != B_OK) {
-			print_error("Can't start the video producer", status);
-			return status;
-		}
-	}
-
-	if (fAudioProducer) {
-		status = fMediaRoster->StartNode(fAudioConnection.producer, perf);
-		if (status != B_OK) {
-			print_error("Can't start the audio producer", status);
-			return status;
-		}
-	}
-
-	fPerformanceTimeBase = perf;
 
 	return status;
 }
@@ -711,23 +417,22 @@ void
 NodeManager::_StopNodes()
 {
 	TRACE("NodeManager::_StopNodes()\n");
-	fMediaRoster = BMediaRoster::Roster();
-	if (fMediaRoster != NULL) {
-		// begin mucking with the media roster
-		if (fVideoProducer != NULL) {
-			TRACE("  stopping video producer...\n");
-			fMediaRoster->StopNode(fVideoConnection.producer, 0, true);
-		}
-		if (fAudioProducer != NULL) {
-			TRACE("  stopping audio producer...\n");
-			fMediaRoster->StopNode(fAudioConnection.producer, 0, true);
-				// synchronous stop
-		}
-		if (fVideoConsumer != NULL) {
-			TRACE("  stopping video consumer...\n");
-			fMediaRoster->StopNode(fVideoConnection.consumer, 0, true);
-		}
-		TRACE("  all nodes stopped\n");
+
+	if (fSoundPlayer) {
+		fSoundPlayer->Stop();
+		fSoundPlayer->SetHasData(false);
 	}
+
+	if (fVideoRunning) {
+		fVideoRunning = false;
+		if (fVideoThread >= 0) {
+			status_t dummy;
+			wait_for_thread(fVideoThread, &dummy);
+			fVideoThread = -1;
+		}
+	}
+	if (fVideoTarget)
+		fVideoTarget->SetBitmap(NULL);
+
 	TRACE("NodeManager::_StopNodes() done\n");
 }

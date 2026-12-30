@@ -7,16 +7,13 @@
 #define NODE_MANAGER_H
 
 
-#include <MediaNode.h>
+#include <Bitmap.h>
+#include <SoundPlayer.h>
 
 #include "PlaybackManager.h"
 
 
-class BMediaRoster;
-class AudioProducer;
 class VideoTarget;
-class VideoProducer;
-class VideoConsumer;
 class AudioSupplier;
 class VideoSupplier;
 
@@ -80,39 +77,19 @@ public:
 									uint32 enabledNodes, bool useOverlays,
 									float audioFrameRate,
 									uint32 audioChannels);
-			status_t			_SetUpVideoNodes(
-									color_space preferredVideoFormat,
-									bool useOverlays);
 			status_t			_SetUpAudioNodes(float audioFrameRate,
 									uint32 audioChannels);
 			status_t			_TearDownNodes(bool disconnect = true);
 			status_t			_StartNodes();
 			void				_StopNodes();
 
-private:
-	struct Connection {
-			Connection();
-
-			media_node			producer;
-			media_node			consumer;
-			media_source		source;
-			media_destination	destination;
-			media_format		format;
-			bool				connected;
-	};
+	static	void				_SoundPlayerCallback(void* cookie,
+									void* buffer, size_t size,
+									const media_raw_audio_format& format);
+	static	int32				_VideoThreadEntry(void* cookie);
+			void				_VideoLoop();
 
 private:
-			BMediaRoster*		fMediaRoster;
-
-			// media nodes
-			AudioProducer*		fAudioProducer;
-			VideoConsumer*		fVideoConsumer;
-			VideoProducer*		fVideoProducer;
-			media_node			fTimeSource;
-
-			Connection			fAudioConnection;
-			Connection			fVideoConnection;
-
 			bigtime_t			fPerformanceTimeBase;
 
 			status_t			fStatus;
@@ -123,6 +100,16 @@ private:
 			BRect				fVideoBounds;
 
 			BHandler*			fPeakListener;
+
+			BSoundPlayer*		fSoundPlayer;
+			uint64				fAudioFramesSent;
+			bool				fNoAudio;
+
+			// direct video rendering
+			thread_id			fVideoThread;
+			volatile bool		fVideoRunning;
+			BBitmap*			fVideoBitmap;
+			color_space			fVideoColorSpace;
 };
 
 
