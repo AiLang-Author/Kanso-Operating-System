@@ -2949,11 +2949,6 @@ BWindow::_InitData(BRect frame, const char* title, window_look look,
 
 			fMaxZoomWidth = fMaxWidth;
 			fMaxZoomHeight = fMaxHeight;
-			fprintf(stderr,
-				"kanso window: create ok send %ld frame %.0f,%.0f-%.0f,%.0f "
-				"look %u feel %u\n",
-				sendPort, fFrame.left, fFrame.top, fFrame.right, fFrame.bottom,
-				(unsigned)look, (unsigned)feel);
 		} else {
 			fprintf(stderr,
 				"kanso window: create failed flush %s code %ld "

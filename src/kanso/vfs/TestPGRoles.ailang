@@ -201,8 +201,6 @@ SubRoutine.Main {
     TPR_Ok(sys, "SELECT count(*) FROM package_files", "system SELECT package_files")
     TPR_Ok(sys, "SELECT count(*) FROM applets", "system SELECT applets")
     TPR_Ok(sys, "SELECT count(*) FROM sandboxes", "system SELECT sandboxes")
-    TPR_Ok(sys, "SELECT count(*) FROM themes", "system SELECT themes")
-    TPR_Ok(sys, "SELECT count(*) FROM theme_values", "system SELECT theme_values")
     TPR_Ok(sys, "INSERT INTO files (parent_id, name, type) VALUES (1, 'pgroles_probe', 'file')", "system INSERT files")
     TPR_Ok(sys, "UPDATE files SET type='file' WHERE name='pgroles_probe'", "system UPDATE files")
     TPR_Ok(sys, "DELETE FROM files WHERE name='pgroles_probe'", "system DELETE files")

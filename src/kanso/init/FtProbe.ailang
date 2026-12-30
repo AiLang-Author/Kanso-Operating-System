@@ -625,26 +625,3 @@ Function.FtProbe_SlowOp {
         ReturnValue(0)
     }
 }
-
-// A section inside a request: counted like a request, never reports.
-Function.FtProbe_Sec {
-    Input: slot: Integer
-    Input: before: Integer
-    Body: {
-        IfCondition NotEqual(FtProbe.state, 1) ThenBlock: { ReturnValue(0) }
-        kept = Subtract(FtProbe_Live(), before)
-        off = Multiply(slot, 8)
-        WRMEM_64(FtProbe.calls, off, Add(RDMEM_64(FtProbe.calls, off), 1))
-        WRMEM_64(FtProbe.bytes, off, Add(RDMEM_64(FtProbe.bytes, off), kept))
-    }
-}
-
-// Live bytes when counting, else 0. No first-use check: a section always
-// runs inside a request that already made it.
-Function.FtProbe_Mark {
-    Output: Integer
-    Body: {
-        IfCondition NotEqual(FtProbe.state, 1) ThenBlock: { ReturnValue(0) }
-        ReturnValue(FtProbe_Live())
-    }
-}

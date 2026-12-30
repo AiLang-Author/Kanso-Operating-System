@@ -425,6 +425,9 @@ Third parties use the same tools Kanso uses. No separate toolchain.
 
 ## KansoDepot
 
+KansoDepot was deleted from the tree on 2026-12-29. The App Store window
+is `src/kanso/apps/depot` (Depot). The plan below is history.
+
 KansoDepot becomes a front end for the catalog. Installed apps come
 from `packages`. Available apps come from the configured repositories'
 indexes. Install, remove and roll back call the same code `pkgman`

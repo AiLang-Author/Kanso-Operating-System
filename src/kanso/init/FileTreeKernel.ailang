@@ -433,33 +433,6 @@ Function.FtK_EntryFromRow {
     }
 }
 
-// entry_out for child (with open_out after it when withopen is 1, as
-// CREATE answers). Replies ENOENT when the node cannot be read back.
-Function.FtK_EntryReply {
-    Input: fd: Integer
-    Input: unique: Integer
-    Input: child: Integer
-    Input: root: Integer
-    Input: withopen: Integer
-    Body: {
-        r = FileTree_StatNode(FtK.conn, child)
-        IfCondition EqualTo(r, 0) ThenBlock: {
-            FtK_Reply(fd, unique, FtKErr.ENOENT, 0)
-            ReturnValue(0)
-        }
-        cnt = Array.Size(r)
-        IfCondition EqualTo(cnt, 0) ThenBlock: {
-            PG_DestroyResult(r)
-            FtK_Reply(fd, unique, FtKErr.ENOENT, 0)
-            ReturnValue(0)
-        }
-        row = Array.Get(r, 0)
-        FtK_EntryFromRow(fd, unique, child, root, row, withopen)
-        PG_DestroyResult(r)
-        ReturnValue(0)
-    }
-}
-
 Function.FtK_DoLookup {
     Input: fd: Integer
     Input: unique: Integer
@@ -1059,22 +1032,6 @@ Function.FtK_KindOf {
         }
         PG_DestroyResult(r)
         ReturnValue(kind)
-    }
-}
-
-// The errno for a new name in parent: 0 when it is free and plain.
-// CREATE, MKDIR and SYMLINK no longer call this. The insert itself
-// inserts only when the name is free.
-Function.FtK_NameFree {
-    Input: parent: Integer
-    Input: name: Address
-    Output: Integer
-    Body: {
-        plain = FtK_Plain(name)
-        IfCondition EqualTo(plain, 0) ThenBlock: { ReturnValue(FtKErr.EINVAL) }
-        there = FileTree_Lookup(FtK.conn, parent, name)
-        IfCondition NotEqual(there, 0) ThenBlock: { ReturnValue(FtKErr.EEXIST) }
-        ReturnValue(0)
     }
 }
 

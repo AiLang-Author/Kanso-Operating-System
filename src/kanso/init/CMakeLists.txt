@@ -10,7 +10,6 @@ if(EXISTS "${AILANG_COMPILER}")
     set(KANSO_INIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
     set(KANSO_INIT_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-init")
     set(KANSO_SVC_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-svc")
-    set(KANSO_SCREEN_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-screen")
     set(KANSO_BOOTSPLASH_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-bootsplash")
     set(KANSO_LOGIN_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-login")
     set(KANSO_ACCOUNTS_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-accounts")
@@ -76,16 +75,6 @@ if(EXISTS "${AILANG_COMPILER}")
             Sessions.ailang
             DeviceBroker.ailang
             "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/Login.ailang"
-        VERBATIM
-    )
-    add_custom_command(
-        OUTPUT "${KANSO_SCREEN_BIN}"
-        COMMAND /bin/sh "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" Screen.ailang -o "${KANSO_SCREEN_BIN}"
-        WORKING_DIRECTORY "${KANSO_INIT_DIR}"
-        DEPENDS
-            Screen.ailang
-            Util.ailang
-            Syscalls.ailang
         VERBATIM
     )
     add_custom_command(
@@ -182,7 +171,7 @@ if(EXISTS "${AILANG_COMPILER}")
         VERBATIM
     )
     add_custom_target(kanso_init_bins ALL DEPENDS
-        "${KANSO_INIT_BIN}" "${KANSO_SVC_BIN}" "${KANSO_STUB_BIN}" "${KANSO_SCREEN_BIN}" "${KANSO_BOOTSPLASH_BIN}" "${KANSO_LOGIN_BIN}" "${KANSO_ACCOUNTS_BIN}" "${KANSO_FTK_SERVE_BIN}" "${KANSO_FTSRV_SERVE_BIN}" "${KANSO_FTPROBE_CHECK_BIN}")
+        "${KANSO_INIT_BIN}" "${KANSO_SVC_BIN}" "${KANSO_STUB_BIN}" "${KANSO_BOOTSPLASH_BIN}" "${KANSO_LOGIN_BIN}" "${KANSO_ACCOUNTS_BIN}" "${KANSO_FTK_SERVE_BIN}" "${KANSO_FTSRV_SERVE_BIN}" "${KANSO_FTPROBE_CHECK_BIN}")
 
     if(KANSO_BUILD_TESTS)
         add_test(

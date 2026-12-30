@@ -23,9 +23,8 @@ commits pushed to main. The full design is `GROK_APP_STORE.md` and
   - `.kpac` files still open with the old KansoDepot.
   - Launching a store app: "Open is not available yet".
   - No hosted packages.
-- `src/kanso/apps/kansodepot` is the HaikuDepot port. It stays out of the
-  build because it needs Haiku's package kit, which is not ported. Do
-  not revive it. Depot replaces it.
+- The HaikuDepot port (`src/kanso/apps/kansodepot`) was deleted on
+  2026-12-29. Depot replaces it.
 
 ---
 

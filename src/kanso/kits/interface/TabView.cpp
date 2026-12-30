@@ -32,7 +32,6 @@
 #include <Window.h>
 
 #include <binary_compatibility/Support.h>
-#include <private/libroot/libroot_private.h>
 
 
 static property_info sPropertyList[] = {
@@ -135,17 +134,7 @@ BTab::Perform(uint32 d, void* arg)
 const char*
 BTab::Label() const
 {
-#ifdef __KANSO_BEOS_COMPATIBLE
-	if (__gABIVersion >= B_KANSO_ABI_GCC_2_KANSO)
-		return fLabel;
-
-	if (fView != NULL)
-		return fView->Name();
-
-	return NULL;
-#else
 	return fLabel;
-#endif
 }
 
 
@@ -155,10 +144,6 @@ BTab::SetLabel(const char* label)
 	if (label == NULL || fView == NULL)
 		return;
 
-#ifdef __KANSO_BEOS_COMPATIBLE
-	if (__gABIVersion < B_KANSO_ABI_GCC_2_KANSO)
-		fView->SetName(label);
-#endif
 	if (fLabel == label)
 		return;
 	fLabel = label;

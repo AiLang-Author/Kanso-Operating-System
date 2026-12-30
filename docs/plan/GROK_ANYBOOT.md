@@ -6,7 +6,7 @@ Build on the dev host (`~/buildroot`, output `~/kanso-br`). About 20 GB free the
 
 ## What exists
 
-- `board/kanso/pc-x86_64/post-image.sh` writes `kanso-usb.img`. Partition 1 is the BIOS GRUB core (a hidden i386-pc core from `grub-mkimage` plus `embed-bios-grub.py`), partition 2 is the ESP (`EFI/BOOT/BOOTX64.EFI` is the kernel's EFI stub; there is no UEFI GRUB), partition 3 is the ext4 root. The command line is `root=PARTUUID=52454e4b-… rw rootwait console=tty0 console=ttyS0,115200 amdgpu.cik_support=1 radeon.cik_support=0`.
+- `board/kanso/pc-x86_64/post-image.sh` writes `kanso-usb.img`. Partition 1 is the BIOS GRUB core (a hidden i386-pc core from `grub-mkimage` plus `scripts/kanso-grub-embed.sh`), partition 2 is the ESP (`EFI/BOOT/BOOTX64.EFI` is the kernel's EFI stub; there is no UEFI GRUB), partition 3 is the ext4 root. The command line is `root=PARTUUID=52454e4b-… rw rootwait console=tty0 console=ttyS0,115200 amdgpu.cik_support=1 radeon.cik_support=0`.
 - There is no initramfs. AOS Init is PID 1 straight on the ext4 root.
 - `scripts/kanso-boot.sh` runs the Installer helper and `kanso-growroot.sh` when `/etc/kanso/image-kind` is `usb` or `installed`.
 - The Installer already says "Copy this live system onto another disk".

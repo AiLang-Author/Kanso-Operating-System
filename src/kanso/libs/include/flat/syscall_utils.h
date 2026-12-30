@@ -1,1 +1,0 @@
-../kanso/shared/syscall_utils.h

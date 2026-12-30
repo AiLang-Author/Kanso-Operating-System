@@ -335,68 +335,6 @@ Function.Rk_Passwd {
     }
 }
 
-// Pack a.b.c.d into one integer, or -1. "localhost" is 127.0.0.1.
-Function.Rk_IPv4 {
-    Input: s: Address
-    Output: Integer
-    Body: {
-        IfCondition EqualTo(s, 0) ThenBlock: {
-            ReturnValue(-1)
-        }
-        is_local = Rk_StrEq(s, "localhost")
-        IfCondition EqualTo(is_local, 1) ThenBlock: {
-            ReturnValue(2130706433)
-        }
-        n = StringLength(s)
-        part = 0
-        acc = 0
-        val = 0
-        saw = 0
-        i = 0
-        limit = Add(n, 1)
-        WhileLoop LessEqual(i, n) {
-            ch = 0
-            IfCondition LessThan(i, n) ThenBlock: {
-                ch = RDMEM_8(s, i)
-            }
-            lo = GreaterEqual(ch, 48)
-            hi = LessEqual(ch, 57)
-            is_digit = And(lo, hi)
-            IfCondition EqualTo(is_digit, 1) ThenBlock: {
-                val = Multiply(val, 10)
-                dig = Subtract(ch, 48)
-                val = Add(val, dig)
-                saw = 1
-                IfCondition GreaterThan(val, 255) ThenBlock: {
-                    ReturnValue(-1)
-                }
-            } ElseBlock: {
-                IfCondition EqualTo(saw, 0) ThenBlock: {
-                    ReturnValue(-1)
-                }
-                IfCondition GreaterThan(part, 3) ThenBlock: {
-                    ReturnValue(-1)
-                }
-                acc = Multiply(acc, 256)
-                acc = Add(acc, val)
-                part = Add(part, 1)
-                val = 0
-                saw = 0
-                IfCondition NotEqual(ch, 46) ThenBlock: {
-                    IfCondition NotEqual(ch, 0) ThenBlock: {
-                        ReturnValue(-1)
-                    }
-                }
-            }
-            i = Add(i, 1)
-        }
-        IfCondition NotEqual(part, 4) ThenBlock: {
-            ReturnValue(-1)
-        }
-        ReturnValue(acc)
-    }
-}
-
 Function.Rk_Access {
     Input: path: Address
     Output: Integer

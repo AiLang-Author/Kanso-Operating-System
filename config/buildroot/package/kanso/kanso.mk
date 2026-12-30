@@ -139,7 +139,6 @@ define KANSO_BUILD_INIT
 	test -x $(KANSO_AILANG)
 	cd $(@D)/src/kanso/init && ./ailangc.sh $(KANSO_AILANG) Init.ailang -o $(@D)/kanso-init
 	cd $(@D)/src/kanso/init && ./ailangc.sh $(KANSO_AILANG) ServiceDaemonMain.ailang -o $(@D)/kanso-svc
-	cd $(@D)/src/kanso/init && ./ailangc.sh $(KANSO_AILANG) Screen.ailang -o $(@D)/kanso-screen
 	cd $(@D)/src/kanso/init && ./ailangc.sh $(KANSO_AILANG) BootSplash.ailang -o $(@D)/kanso-bootsplash
 	cd $(@D)/src/kanso/init && ./ailangc.sh $(KANSO_AILANG) LoginScreen.ailang -o $(@D)/kanso-login
 	cd $(@D)/src/kanso/init && ./ailangc.sh $(KANSO_AILANG) Accounts.ailang -o $(@D)/kanso-accounts

@@ -163,17 +163,6 @@ Function.Sess_Active {
     }
 }
 
-// The file connection of the account with this uid, or 0.
-Function.Sess_ConnForUid {
-    Input: uid: Integer
-    Output: Integer
-    Body: {
-        i = Sess_FindUid(uid)
-        IfCondition LessThan(i, 0) ThenBlock: { ReturnValue(0) }
-        ReturnValue(Sess_Conn(i))
-    }
-}
-
 // The cgroup a session's processes live in.
 Function.Sess_CgroupPath {
     Input: uid: Integer

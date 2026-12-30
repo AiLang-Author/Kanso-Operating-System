@@ -851,14 +851,6 @@ Function.Keys_FlagAt {
     }
 }
 
-Function.Keys_LabelAt {
-    Input: idx: Integer
-    Output: Address
-    Body: {
-        ReturnValue(Add(Keys.labels, Multiply(idx, 8)))
-    }
-}
-
 // US tables are already in place. A saved name is loaded only when it
 // is in names.txt and the binary opens. Nothing is written here, so
 // deleting /etc/kanso/keymap comes back as US.

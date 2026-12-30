@@ -1,13 +1,5 @@
-# popup_control, IconButton, and IconOptionsControl need the old liblayout
-# headers (layout.h, MDividable.h), which this Kanso tree does not contain.
-# The Jamfile does not compile them.
 kanso_port_program(Icon-O-Matic
     LIBS kanso_tracker_so kanso_translation_so
-    EXCLUDE
-        IconButton.cpp IconOptionsControl.cpp
-        InputSlider.cpp PopupControl.cpp PopupSlider.cpp PopupView.cpp
-        PopupWindow.cpp SliderView.cpp ScrollableView.cpp
-        AbstractLOAdapter.cpp Debug.cpp
 )
 
 # Jamfile compiles libicon into the app with ICON_O_MATIC=1, so Icon and
@@ -61,7 +53,7 @@ set(_icon_quote
 set(_icon_subs
 	document document/savers
 	generic generic/command generic/gui generic/gui/panel
-	generic/gui/panel/color_picker generic/gui/popup_control
+	generic/gui/panel/color_picker
 	generic/gui/scrollview generic/gui/stateview generic/listener
 	generic/property generic/property/specific_properties
 	generic/property/view generic/property/view/specific_properties

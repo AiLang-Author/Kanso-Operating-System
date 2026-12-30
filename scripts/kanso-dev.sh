@@ -101,7 +101,6 @@ do_build() {
 		(cd "$SRC/src/kanso/init" &&
 			./ailangc.sh "$AILANG" Init.ailang -o "$BUILD/kanso-init" &&
 			./ailangc.sh "$AILANG" ServiceDaemonMain.ailang -o "$BUILD/kanso-svc" &&
-			./ailangc.sh "$AILANG" Screen.ailang -o "$BUILD/kanso-screen" &&
 			./ailangc.sh "$AILANG" BootSplash.ailang -o "$BUILD/kanso-bootsplash" &&
 			./ailangc.sh "$AILANG" LoginScreen.ailang -o "$BUILD/kanso-login" &&
 			./ailangc.sh "$AILANG" Accounts.ailang -o "$BUILD/kanso-accounts") \

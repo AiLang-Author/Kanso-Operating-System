@@ -1,1 +1,0 @@
-../../kanso/system/syscall_load_image.h

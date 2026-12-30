@@ -222,55 +222,6 @@ Function.Init_Exec {
     }
 }
 
-// Paint one boot SVG, or block on the login SVG. Missing binary, test
-// mode, and KANSO_SKIP_SCREEN leave the console alone. A failed paint
-// does not stop the boot. Escape from login returns here and the desktop
-// still starts.
-Function.Init_Screen {
-    Input: mode: Address
-    Body: {
-        IfCondition EqualTo(InitRun.test_mode, 1) ThenBlock: { ReturnValue(0) }
-        me = SystemCall(RkSys.SYS_GETPID, 0, 0, 0)
-        IfCondition NotEqual(me, 1) ThenBlock: { ReturnValue(0) }
-        skip = Rk_EnvSet("KANSO_SKIP_SCREEN")
-        IfCondition EqualTo(skip, 1) ThenBlock: { ReturnValue(0) }
-        path = "/usr/lib/kanso/kanso-screen"
-        acc = Rk_Access(path)
-        IfCondition EqualTo(acc, 0) ThenBlock: {
-            PrintMessage("[INIT] no kanso-screen\n")
-            ReturnValue(0)
-        }
-        argv = Allocate(16)
-        MemorySet(argv, 0, 16)
-        WRMEM_64(argv, 0, path)
-        envp = Allocate(40)
-        MemorySet(envp, 0, 40)
-        WRMEM_64(envp, 0, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
-        WRMEM_64(envp, 8, "HOME=/root")
-        slot = StringConcat("KANSO_SCREEN=", mode)
-        WRMEM_64(envp, 16, slot)
-        hold_s = "KANSO_SCREEN_HOLD=1200"
-        IfCondition EqualTo(InitRun.screen_hold, 0) ThenBlock: {
-            hold_s = "KANSO_SCREEN_HOLD=0"
-        }
-        IfCondition EqualTo(StringCompare(mode, "login"), 0) ThenBlock: {
-            hold_s = "KANSO_SCREEN_HOLD=0"
-        }
-        WRMEM_64(envp, 24, hold_s)
-        wait = 1800
-        IfCondition EqualTo(StringCompare(mode, "login"), 0) ThenBlock: {
-            wait = -1
-        }
-        PrintMessage("[INIT] screen ")
-        PrintString(mode)
-        PrintMessage("\n")
-        code = Init_Exec(path, argv, envp, -1, 0, wait)
-        IfCondition LessThan(code, 0) ThenBlock: {
-            PrintMessage("[INIT] screen failed\n")
-        }
-    }
-}
-
 Function.Init_BootSplash {
     Body: {
         IfCondition EqualTo(InitRun.test_mode, 1) ThenBlock: { ReturnValue(0) }

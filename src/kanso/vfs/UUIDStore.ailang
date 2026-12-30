@@ -381,53 +381,6 @@ Function.UUID_Delete {
 }
 
 // =============================================================================
-// UUID EXISTS — check if blob file exists on disk
-// Returns 1 if exists, 0 if not.
-// =============================================================================
-Function.UUID_Exists {
-    Input: uuid: Integer
-    Output: Integer
-    Body: {
-        path = UUID_StorePath(uuid)
-
-        // stat() the file — if rc >= 0, it exists
-        statbuf = Allocate(144)
-        rc = SystemCall(UUIDSys.SYS_STAT, path, statbuf, 0, 0, 0)
-        Deallocate(statbuf, 144)
-        Deallocate(path, 128)
-
-        IfCondition GreaterEqual(rc, 0) ThenBlock: {
-            ReturnValue(1)
-        }
-        ReturnValue(0)
-    }
-}
-
-// =============================================================================
-// UUID FILE SIZE — get size of blob on disk
-// Returns file size in bytes, or -1 on error.
-// =============================================================================
-Function.UUID_FileSize {
-    Input: uuid: Integer
-    Output: Integer
-    Body: {
-        path = UUID_StorePath(uuid)
-
-        fd = SystemCall(UUIDSys.SYS_OPEN, path, UUIDFlags.O_RDONLY, 0, 0, 0)
-        IfCondition LessThan(fd, 0) ThenBlock: {
-            Deallocate(path, 128)
-            ReturnValue(-1)
-        }
-
-        // lseek to end to get size
-        size = SystemCall(UUIDSys.SYS_LSEEK, fd, 0, UUIDFlags.SEEK_END, 0, 0)
-        SystemCall(UUIDSys.SYS_CLOSE, fd, 0, 0, 0, 0)
-        Deallocate(path, 128)
-        ReturnValue(size)
-    }
-}
-
-// =============================================================================
 // UUID OVERWRITE — replace blob contents (same UUID, new data)
 // Returns 0 on success, -1 on error.
 // =============================================================================

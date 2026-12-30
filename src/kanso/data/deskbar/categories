@@ -30,7 +30,6 @@ internet Telegram
 internet Vision
 internet VNCViewer
 internet VWGet
-internet X11Chrome
 
 # Graphics & Media
 media Ardour
@@ -194,7 +193,6 @@ preferences SuperPrefs
 preferences Time
 preferences TrackerPreferences File Manager
 preferences Users
-preferences VirtualMemory
 
 # Demos
 demos Ai4

@@ -98,7 +98,6 @@ if(KANSO_BUILD_KITS)
     # libvterm, shared by Terminal and SerialConnect.
     add_subdirectory(src/kanso/libs/libvterm)
     # In-process Xlib for Ardour's YTK and for plugin effect editors.
-    add_subdirectory(src/kanso/libs/kanso_x11)
 
     # --- Network Kit (placeholder; another task fills it) ---
     add_subdirectory(src/kanso/kits/network)
@@ -155,8 +154,6 @@ if(KANSO_BUILD_KITS)
     if(TARGET kanso_gl_entries)
         list(APPEND KANSO_TIER1_APPS glteapot kanso3d)
     endif()
-    # KansoDepot is deprecated for now. It still includes the Haiku package
-    # reader, which is not ported, so it stays out of the build.
     foreach(app IN LISTS KANSO_TIER1_APPS)
         add_subdirectory(src/kanso/apps/${app})
     endforeach()
@@ -218,7 +215,7 @@ if(KANSO_BUILD_KITS)
     set(KANSO_TIER1_PREFS
         appearance backgrounds datatranslations deskbar filetypes input keymap
         locale media network notifications screen shortcuts sounds time
-        tracker virtualmemory users printers bluetooth)
+        tracker users printers bluetooth)
     foreach(pref IN LISTS KANSO_TIER1_PREFS)
         add_subdirectory(src/kanso/preferences/${pref})
     endforeach()
@@ -284,9 +281,6 @@ if(KANSO_BUILD_TESTS)
     endif()
     if(TARGET GTest::gtest_main AND TARGET kanso_port_MusicCollection)
         add_subdirectory(src/kanso/apps/musiccollection/tests)
-    endif()
-    if(TARGET GTest::gtest_main AND TARGET kanso_port_VirtualMemory)
-        add_subdirectory(src/kanso/preferences/virtualmemory/tests)
     endif()
     if(TARGET kanso_tracker)
         add_subdirectory(src/kanso/kits/tracker/tests)
