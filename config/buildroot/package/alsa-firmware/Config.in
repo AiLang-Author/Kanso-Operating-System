@@ -1,0 +1,8 @@
+config BR2_PACKAGE_ALSA_FIRMWARE
+	bool "alsa-firmware"
+	help
+	  The ALSA project's firmware for sound cards linux-firmware does not
+	  cover: E-MU, Echo, RME Hammerfall, Digigram, AudioScience, Cirrus
+	  CS46xx and Creative Sound Blaster Z.
+
+	  https://www.alsa-project.org/

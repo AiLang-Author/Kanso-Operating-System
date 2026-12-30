@@ -1,0 +1,6 @@
+config BR2_PACKAGE_ATMEL_FIRMWARE
+	bool "atmel-firmware"
+	help
+	  Firmware for Atmel AT76C50x Wi-Fi cards and USB sticks.
+
+	  http://www.thekelleys.org.uk/atmel/
