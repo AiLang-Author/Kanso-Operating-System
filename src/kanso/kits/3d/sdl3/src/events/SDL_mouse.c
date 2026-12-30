@@ -786,7 +786,13 @@ static void SDL_PrivateSendMouseMotion(Uint64 timestamp, SDL_Window *window, SDL
     SDL_Mouse *mouse = SDL_GetMouse();
     float xrel = 0.0f;
     float yrel = 0.0f;
+#ifdef SDL_VIDEO_DRIVER_HAIKU
+    // Kanso sends only positions. SDL drops those in relative mode, and the
+    // game would get no motion at all. Pass them on, as SDL2 does.
+    bool window_is_relative = false;
+#else
     bool window_is_relative = mouse->focus && (mouse->focus->flags & SDL_WINDOW_MOUSE_RELATIVE_MODE);
+#endif
 
     // SDL_HINT_MOUSE_TOUCH_EVENTS: controlling whether mouse events should generate synthetic touch events
     if (mouse->mouse_touch_events) {
