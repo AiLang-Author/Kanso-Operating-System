@@ -64,6 +64,8 @@ struct BGLView::State {
 	bool		vsyncReported;
 	bool		presentPosted;
 	bool		usePbuffer;
+	volatile int	pendingWidth;
+	volatile int	pendingHeight;
 
 	State()
 		:
@@ -84,7 +86,9 @@ struct BGLView::State {
 		directReported(false),
 		vsyncReported(false),
 		presentPosted(false),
-		usePbuffer(false)
+		usePbuffer(false),
+		pendingWidth(0),
+		pendingHeight(0)
 	{
 		pthread_mutexattr_t attr;
 		pthread_mutexattr_init(&attr);
@@ -192,8 +196,6 @@ AllocateSurface(BGLView::State* state, int width, int height)
 		if (err != B_OK)
 			return err;
 		glViewport(0, 0, width, height);
-		eglMakeCurrent(state->display, EGL_NO_SURFACE, EGL_NO_SURFACE,
-			EGL_NO_CONTEXT);
 		state->width = width;
 		state->height = height;
 		return B_OK;
@@ -646,6 +648,16 @@ BGLView::SwapBuffers(bool vSync)
 	const bool nested = HeldByThisThread(fState);
 	if (!nested)
 		LockGL();
+	int pw = fState->pendingWidth;
+	int ph = fState->pendingHeight;
+	if (pw > 0 && ph > 0 &&
+	    (pw != fState->width || ph != fState->height)) {
+		fState->pendingWidth = 0;
+		fState->pendingHeight = 0;
+		const status_t status = AllocateSurface(fState, pw, ph);
+		if (status != B_OK)
+			fState->status = status;
+	}
 	Present(this, fState);
 	if (!nested)
 		UnlockGL();
@@ -759,14 +771,14 @@ BGLView::FrameResized(float newWidth, float newHeight)
 	const int height = PixelCount(newHeight);
 	if (width == fState->width && height == fState->height)
 		return;
-	const bool nested = HeldByThisThread(fState);
-	if (!nested)
-		LockGL();
-	const status_t status = AllocateSurface(fState, width, height);
-	if (status != B_OK)
-		fState->status = status;
-	if (!nested)
-		UnlockGL();
+	if (HeldByThisThread(fState)) {
+		const status_t status = AllocateSurface(fState, width, height);
+		if (status != B_OK)
+			fState->status = status;
+	} else {
+		fState->pendingWidth = width;
+		fState->pendingHeight = height;
+	}
 }
 
 
