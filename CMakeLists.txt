@@ -124,6 +124,7 @@ if(KANSO_BUILD_KITS)
     add_subdirectory(src/kanso/servers/print)
     add_subdirectory(src/kanso/servers/printers)
     add_subdirectory(src/kanso/servers/bluetooth)
+    add_subdirectory(src/kanso/servers/notification)
 
     # Tracker kit before the Tracker and Deskbar archives that link it.
     add_subdirectory(src/kanso/kits/tracker)

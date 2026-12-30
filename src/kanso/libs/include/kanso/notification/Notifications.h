@@ -2,8 +2,8 @@
  * Copyright 2010-2017, Haiku, Inc. All Rights Reserved.
  * Distributed under the terms of the MIT License.
  */
-#ifndef _NOTIFICATIONS_H
-#define _NOTIFICATIONS_H
+#ifndef _NOTIFICATION_NOTIFICATIONS_H
+#define _NOTIFICATION_NOTIFICATIONS_H
 
 #include <Mime.h>
 #include <View.h>
@@ -38,4 +38,4 @@ const int32 kWidthStep = 50;
 const icon_size kDefaultIconSize = B_LARGE_ICON;
 const uint32 kDefaultNotificationPosition = B_FOLLOW_DESKBAR;
 
-#endif	// _NOTIFICATIONS_H
+#endif	// _NOTIFICATION_NOTIFICATIONS_H

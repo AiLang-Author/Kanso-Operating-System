@@ -226,6 +226,14 @@ kanso_adopt_build(net_server kanso_net_server)
 kanso_whole_archive(net_server kanso_net_server)
 target_link_libraries(net_server PRIVATE kanso_bnetapi kanso_be kanso)
 
+if(TARGET notification_server)
+	kanso_program(notification_server)
+	kanso_adopt_build(notification_server kanso_notification_server)
+	kanso_whole_archive(notification_server kanso_notification_server
+		kanso_notification)
+	target_link_libraries(notification_server PRIVATE kanso_be kanso)
+endif()
+
 kanso_program(mount_server)
 kanso_adopt_build(mount_server kanso_mount)
 kanso_whole_archive(mount_server kanso_mount)
