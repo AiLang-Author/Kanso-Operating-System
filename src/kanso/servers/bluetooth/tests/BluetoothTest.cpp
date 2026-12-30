@@ -156,7 +156,7 @@ std::vector<uint8> AskThisPc(uint16 service, size_t room, int* parts) {
 
 }  // namespace
 
-TEST(SdpServer, OffersFilesAndNothingElse) {
+TEST(SdpServer, OffersFilesAndSound) {
 	int whole = 0;
 	std::vector<uint8> lists = AskThisPc(0x1105, 512, &whole);
 	EXPECT_EQ(whole, 1);
@@ -165,6 +165,12 @@ TEST(SdpServer, OffersFilesAndNothingElse) {
 	EXPECT_EQ(AskThisPc(0x1105, 48, &parts), lists);
 	EXPECT_GT(parts, 2);
 	EXPECT_FALSE(Bluetooth::SdpHasRecord(AskThisPc(0x1124, 512, &parts)));
+	// Sound has its own record, and a common protocol finds both.
+	std::vector<uint8> sound = AskThisPc(0x110a, 512, &parts);
+	EXPECT_TRUE(Bluetooth::SdpHasRecord(sound));
+	EXPECT_NE(sound, lists);
+	EXPECT_EQ(AskThisPc(0x0100, 48, &parts).size(),
+		sound.size() + lists.size() - 2);
 }
 
 TEST(SdpServer, SurvivesGarbage) {

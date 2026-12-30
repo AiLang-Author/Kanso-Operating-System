@@ -112,6 +112,10 @@ ifeq ($(BR2_PACKAGE_LIBUSB),y)
 KANSO_DEPENDENCIES += libusb
 endif
 
+ifeq ($(BR2_PACKAGE_SBC),y)
+KANSO_DEPENDENCIES += sbc
+endif
+
 ifeq ($(BR2_PACKAGE_OPENOBEX),y)
 KANSO_DEPENDENCIES += openobex
 endif

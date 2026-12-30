@@ -323,6 +323,27 @@ read_proc(kanso::media::RouteSnapshot* snap)
 	closedir(dir);
 }
 
+// The speakers bluetooth_audio has ready: address, node and name.
+void
+read_bluetooth(kanso::media::RouteSnapshot* snap)
+{
+	char text[2048];
+	if (read_text(kanso_session::RuntimeFile("kanso-bluetooth-outputs").c_str(),
+			text, sizeof(text)) < 0)
+		return;
+	char* next = NULL;
+	for (char* line = strtok_r(text, "\n", &next); line != NULL;
+			line = strtok_r(NULL, "\n", &next)) {
+		if (snap->bluetoothCount >= kanso::media::kRouteMaxBluetooth)
+			return;
+		kanso::media::RouteBluetooth* speaker
+			= &snap->bluetooths[snap->bluetoothCount];
+		if (sscanf(line, "%23[^\t]\t%*[^\t]\t%95[^\n]", speaker->address,
+				speaker->name) == 2)
+			snap->bluetoothCount++;
+	}
+}
+
 void
 read_hardware(kanso::media::RouteSnapshot* snap)
 {
@@ -331,6 +352,7 @@ read_hardware(kanso::media::RouteSnapshot* snap)
 	while (snd_card_next(&card) == 0 && card >= 0)
 		read_card_ctls(snap, card);
 	read_proc(snap);
+	read_bluetooth(snap);
 }
 
 

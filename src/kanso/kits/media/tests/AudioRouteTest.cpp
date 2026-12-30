@@ -324,6 +324,35 @@ TEST(MediaRoute, SavedDeviceAddedLaterIsApplied)
 	EXPECT_STREQ(catalog.choice.overrideId, "kanso-play-0-1");
 }
 
+TEST(MediaRoute, BluetoothSpeakerPlaysWhileItIsOn)
+{
+	std::string text = std::string(kPc)
+		+ "bluetooth\tAA:BB:CC:DD:EE:FF\tMy headphones\n";
+	RouteSnapshot snap;
+	route_parse(text.c_str(), &snap);
+	RouteCatalog catalog;
+	memset(&catalog, 0, sizeof(catalog));
+	route_choose(&snap, nullptr, &catalog);
+	EXPECT_STREQ(catalog.choice.id, "bluetooth:AA:BB:CC:DD:EE:FF");
+	EXPECT_STREQ(catalog.choice.name, "My headphones");
+	EXPECT_EQ(catalog.choice.card, -1);
+	char node[96];
+	kanso::media::route_bluetooth_node(catalog.choice.id, node, sizeof(node));
+	EXPECT_STREQ(node, "bluetooth_output.AA_BB_CC_DD_EE_FF");
+
+	// A picked output still wins.
+	route_choose(&snap, "hdmi:1:11", &catalog);
+	EXPECT_STREQ(catalog.choice.id, "hdmi:1:11");
+	EXPECT_EQ(catalog.choice.card, 1);
+
+	// Off again, and a PC with no sound card at all.
+	expect_line(kPc, "bluetooth:AA:BB:CC:DD:EE:FF",
+		"hw:1,11 slot 5 (HDMI/DP display connected)");
+	route_parse("bluetooth\tAA:BB:CC:DD:EE:FF\tMy headphones\n", &snap);
+	route_choose(&snap, nullptr, &catalog);
+	EXPECT_STREQ(catalog.choice.id, "bluetooth:AA:BB:CC:DD:EE:FF");
+}
+
 TEST(MediaRoute, CatalogRoundTrip)
 {
 	RouteSnapshot snap;

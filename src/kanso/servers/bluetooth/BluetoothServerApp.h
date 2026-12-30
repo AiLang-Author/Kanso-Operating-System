@@ -1,6 +1,7 @@
 #ifndef KANSO_BLUETOOTH_SERVER_APP_H
 #define KANSO_BLUETOOTH_SERVER_APP_H
 
+#include "AudioHost.h"
 #include "BondStore.h"
 #include "HidHost.h"
 #include "MgmtLink.h"
@@ -23,12 +24,14 @@ private:
 
 			void				Remember(BMessage* message);
 			void				Settle();
+			void				Connect(const std::string& address);
 
 			BondStore			fStore;
 			MgmtLink			fLink;
 			HidHost				fHid;
 			SdpServer			fSdp;
 			PanLink				fPan;
+			AudioHost			fAudio;
 };
 
 int bluetooth_server_main();

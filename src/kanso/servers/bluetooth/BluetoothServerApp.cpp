@@ -133,7 +133,8 @@ BluetoothServerApp::BluetoothServerApp()
 	fStore("/var/lib/kanso-bluetooth"),
 	fLink(&fStore),
 	fHid(&fStore),
-	fPan(&fStore)
+	fPan(&fStore),
+	fAudio(&fStore)
 {
 }
 
@@ -143,6 +144,7 @@ BluetoothServerApp::ReadyToRun()
 {
 	fStore.Load();
 	fHid.Start();
+	fAudio.Start();
 	fSdp.Start();
 	SetPulseRate(1000000);
 	Pulse();
@@ -162,13 +164,37 @@ BluetoothServerApp::Settle()
 {
 	std::string paired = fLink.TakePaired();
 	if (!paired.empty())
-		fHid.Connect(paired);
+		Connect(paired);
 	std::string note = fHid.TakeNote();
 	if (!note.empty())
 		fLink.SetNote(note.c_str());
 	note = fPan.TakeNote();
 	if (!note.empty())
 		fLink.SetNote(note.c_str());
+	note = fAudio.TakeNote();
+	if (!note.empty())
+		fLink.SetNote(note.c_str());
+}
+
+
+// Starts what this kind of device is for.
+void
+BluetoothServerApp::Connect(const std::string& address)
+{
+	const uint32 kPhone = 2;
+	const uint32 kSound = 4;
+	uint32 major = 0;
+	for (int i = 0; i < fLink.RemoteCount(); i++) {
+		if (address == fLink.RemoteAddress(i))
+			major = fLink.RemoteClass(i) >> 8 & 0x1f;
+	}
+	Bond bond;
+	if (!fStore.Find(address, &bond))
+		return;
+	if (major == kSound || (major == 0 && bond.descriptor.empty()))
+		fAudio.Connect(address);
+	else if (major != kPhone)
+		fHid.Connect(address);
 }
 
 
@@ -392,7 +418,7 @@ BluetoothServerApp::MessageReceived(BMessage* message)
 		case BTSV_CONNECT:
 			if (message->FindString("address", &address) == B_OK
 				&& address != NULL) {
-				fHid.Connect(address);
+				Connect(address);
 				fLink.SetNote("Connecting" B_UTF8_ELLIPSIS);
 			}
 			break;

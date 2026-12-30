@@ -245,6 +245,18 @@ parse_usb(const char* line, RouteSnapshot* out)
 	out->usbCount++;
 }
 
+void
+parse_bluetooth(const char* line, RouteSnapshot* out)
+{
+	if (out->bluetoothCount >= kRouteMaxBluetooth)
+		return;
+	RouteBluetooth* speaker = &out->bluetooths[out->bluetoothCount];
+	memset(speaker, 0, sizeof(*speaker));
+	if (sscanf(line, "bluetooth\t%23[^\t]\t%95[^\n]", speaker->address,
+			speaker->name) == 2)
+		out->bluetoothCount++;
+}
+
 }  // namespace
 
 void
@@ -270,6 +282,8 @@ route_parse(const char* text, RouteSnapshot* out)
 			parse_eld(line, out);
 		else if (strncmp(line, "usb\t", 4) == 0)
 			parse_usb(line, out);
+		else if (strncmp(line, "bluetooth\t", 10) == 0)
+			parse_bluetooth(line, out);
 		else
 			parse_control(line, out);
 	}
@@ -281,6 +295,21 @@ route_list(const RouteSnapshot* snap, RouteCatalog* catalog)
 	int volume = catalog->volume;
 	memset(catalog, 0, sizeof(*catalog));
 	catalog->volume = volume > 0 ? volume : 80;
+
+	for (int i = 0; i < snap->bluetoothCount; i++) {
+		RouteOutput output;
+		memset(&output, 0, sizeof(output));
+		snprintf(output.id, sizeof(output.id), "bluetooth:%s",
+			snap->bluetooths[i].address);
+		copy_text(output.name, sizeof(output.name), snap->bluetooths[i].name);
+		output.connected = 1;
+		output.takesAudio = 1;
+		output.card = -1;
+		output.device = -1;
+		output.hdmiSlot = -1;
+		output.kind = kRouteBluetooth;
+		push_output(catalog, output);
+	}
 
 	for (int i = 0; i < snap->controlCount; i++) {
 		const RouteControl* ctl = &snap->controls[i];
@@ -486,7 +515,8 @@ route_choose(const RouteSnapshot* snap, const char* overrideId,
 	int device = 0;
 	int slot = -1;
 	const char* why = "";
-	if (route_decide(snap, &card, &device, &slot, &why) != 0) {
+	bool haveCard = route_decide(snap, &card, &device, &slot, &why) == 0;
+	if (!haveCard && snap->bluetoothCount == 0) {
 		memset(&catalog->choice, 0, sizeof(catalog->choice));
 		catalog->choice.card = -1;
 		catalog->choice.device = -1;
@@ -505,7 +535,13 @@ route_choose(const RouteSnapshot* snap, const char* overrideId,
 	else if (strcmp(why, "no jack in use") == 0)
 		kind = kRouteBuiltin;
 	const RouteOutput* automatic = nullptr;
-	if (kind == kRouteAnalog) {
+	// Somebody switched the headset on to hear something.
+	if (snap->bluetoothCount > 0) {
+		automatic = &catalog->outputs[0];
+		card = device = slot = -1;
+		why = "Bluetooth speaker connected";
+	}
+	if (automatic == nullptr && kind == kRouteAnalog) {
 		for (int i = 0; i < catalog->count; i++) {
 			const RouteOutput* output = &catalog->outputs[i];
 			if (output->kind == kRouteAnalog && output->card == card
@@ -557,6 +593,18 @@ route_apply_saved(RouteCatalog* catalog, const char* overrideId)
 	copy_text(saved, sizeof(saved), overrideId);
 	choice_from_output(&catalog->choice, forced, "manual", 0, 0, saved);
 	return true;
+}
+
+void
+route_bluetooth_node(const char* id, char* out, size_t outSize)
+{
+	if (strncmp(id, "bluetooth:", 10) == 0)
+		id += 10;
+	snprintf(out, outSize, "bluetooth_output.%s", id);
+	for (char* c = out; *c != '\0'; c++) {
+		if (*c == ':')
+			*c = '_';
+	}
 }
 
 void

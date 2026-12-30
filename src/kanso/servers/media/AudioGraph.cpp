@@ -538,7 +538,8 @@ apply_volumes(const RouteCatalog* catalog)
 	int seenCount = 0;
 	for (int i = 0; i < catalog->count; i++) {
 		int card = catalog->outputs[i].card;
-		bool have = false;
+		// bluetooth_audio sets the level of its own outputs.
+		bool have = card < 0;
 		for (int s = 0; s < seenCount; s++) {
 			if (seen[s] == card)
 				have = true;
@@ -1411,6 +1412,9 @@ graph_apply(RouteCatalog* catalog, bool hardware)
 	if (catalog->choice.card >= 0) {
 		node_name(sinkNode, sizeof(sinkNode), SND_PCM_STREAM_PLAYBACK,
 			catalog->choice.card, catalog->choice.device);
+		set_metadata("default.audio.sink", sinkNode);
+	} else if (strncmp(catalog->choice.id, "bluetooth:", 10) == 0) {
+		route_bluetooth_node(catalog->choice.id, sinkNode, sizeof(sinkNode));
 		set_metadata("default.audio.sink", sinkNode);
 	}
 	const PcmDev* source = capture_for(catalog, devs, count);

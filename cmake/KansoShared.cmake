@@ -294,6 +294,16 @@ if(TARGET phone_server)
 	target_link_libraries(phone_server PRIVATE
 		kanso_btkit kanso_be kanso Threads::Threads)
 endif()
+# Not a BApplication, so no catalog stub.
+if(TARGET bluetooth_audio)
+	set_target_properties(bluetooth_audio PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/kanso")
+	target_link_directories(bluetooth_audio PRIVATE
+		${KANSO_AUDIO_PW_LIBRARY_DIRS})
+	target_link_options(bluetooth_audio PRIVATE "-Wl,-z,defs")
+	target_link_libraries(bluetooth_audio PRIVATE kanso_bluetooth_sink
+		${KANSO_SBC_LIBRARY} ${KANSO_AUDIO_PW_LIBRARIES} m Threads::Threads)
+endif()
 if(TARGET joystick_check)
 	kanso_configure_kit(joystick_check)
 	target_link_libraries(joystick_check PRIVATE kanso_be kanso)
