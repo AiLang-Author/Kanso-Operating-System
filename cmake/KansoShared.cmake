@@ -290,6 +290,10 @@ if(TARGET phone_server)
 	target_link_libraries(phone_server PRIVATE
 		kanso_btkit kanso_be kanso Threads::Threads)
 endif()
+if(TARGET joystick_check)
+	kanso_configure_kit(joystick_check)
+	target_link_libraries(joystick_check PRIVATE kanso_be kanso)
+endif()
 if(TARGET bluetooth_check)
 	set_target_properties(bluetooth_check PROPERTIES
 		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/kanso")

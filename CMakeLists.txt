@@ -220,7 +220,7 @@ if(KANSO_BUILD_KITS)
     set(KANSO_TIER1_PREFS
         appearance backgrounds datatranslations deskbar filetypes input keymap
         locale media network notifications screen shortcuts sounds time
-        tracker users printers bluetooth)
+        tracker users printers bluetooth joystick)
     foreach(pref IN LISTS KANSO_TIER1_PREFS)
         add_subdirectory(src/kanso/preferences/${pref})
     endforeach()

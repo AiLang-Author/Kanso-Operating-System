@@ -35,7 +35,7 @@ FixedPool.DevRun {
 }
 
 FixedPool.DevConst {
-    "MAX_INPUTS":    Initialize=32
+    "MAX_INPUTS":    Initialize=256
     "EVIOCREVOKE":   Initialize=1074021777
 }
 

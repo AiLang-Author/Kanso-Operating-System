@@ -15,6 +15,10 @@ enum class DeviceKind {
 
 const char* DeviceKindName(DeviceKind kind);
 
+// The arguments are EVIOCGBIT masks for EV_KEY, EV_REL and EV_ABS.
+DeviceKind ClassifyDevice(const uint8_t* keys, int keysSize,
+	const uint8_t* rel, int relSize, const uint8_t* absb, int absSize);
+
 // One /dev/input/event node.
 // Open tries O_RDWR so lock-key LEDs can be written, and falls back to
 // O_RDONLY|O_NONBLOCK|O_CLOEXEC when write permission is denied.
