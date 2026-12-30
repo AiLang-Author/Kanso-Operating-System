@@ -109,6 +109,9 @@ if(KANSO_BUILD_KITS)
     # MIDI roster. The sequencer is PipeWire or ALSA. Drivers stay in Linux.
     add_subdirectory(src/kanso/kits/midi)
 
+    # Bluetooth devices and file transfer, over bluetooth_server.
+    add_subdirectory(src/kanso/kits/bluetooth)
+
     # Print store. The server and the Printers preflet share it.
     add_subdirectory(src/kanso/kits/print)
 
@@ -123,6 +126,7 @@ if(KANSO_BUILD_KITS)
     add_subdirectory(src/kanso/servers/print)
     add_subdirectory(src/kanso/servers/printers)
     add_subdirectory(src/kanso/servers/bluetooth)
+    add_subdirectory(src/kanso/servers/phones)
     add_subdirectory(src/kanso/servers/notification)
 
     # Tracker kit before the Tracker and Deskbar archives that link it.
@@ -290,6 +294,7 @@ if(KANSO_BUILD_TESTS)
         add_subdirectory(src/kanso/servers/srv_tests)
         if(TARGET GTest::gtest_main)
             add_subdirectory(src/kanso/servers/bluetooth/tests)
+            add_subdirectory(src/kanso/kits/bluetooth/tests)
         endif()
     endif()
 endif()

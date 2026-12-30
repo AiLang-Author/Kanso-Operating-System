@@ -1,0 +1,61 @@
+Refuse packets and headers shorter than their own header
+
+The lengths come from the other device. A header below 3 bytes wrapped
+around and asked for a huge buffer. A packet below 3 bytes was never
+consumed and was answered for ever.
+
+--- a/lib/obex_hdr_ptr.c	2015-10-04 05:22:07.000000000 -0400
++++ b/lib/obex_hdr_ptr.c	2026-12-30 13:44:39.041302486 -0500
+@@ -128,6 +128,8 @@
+ 		if (size < 3)
+ 			goto err;
+ 		memcpy(&hsize, (uint8_t *)msgdata + 1, 2);
++		if (ntohs(hsize) < 3)
++			goto err;
+ 		ptr->size = ntohs(hsize) - 3;
+ 		if (size < (3 + ptr->size))
+ 			goto err;
+--- a/lib/obex_main.c	2016-04-06 06:14:18.000000000 -0400
++++ b/lib/obex_main.c	2026-12-30 13:46:32.108570564 -0500
+@@ -418,6 +418,10 @@
+ 	if (buf_get_length(msg) >= sizeof(*hdr)) {
+ 		hdr = buf_get(msg);
+ 		size = ntohs(hdr->len);
++		if (size < sizeof(*hdr)) {
++			obex_deliver_event(self, OBEX_EV_LINKERR, 0, 0, TRUE);
++			return RESULT_ERROR;
++		}
+ 
+ 		actual = 0;
+ 		if (buf_get_length(msg) < size) {
+--- a/lib/obex_msg.c	2015-10-04 05:22:07.000000000 -0400
++++ b/lib/obex_msg.c	2026-12-30 13:46:32.105473276 -0500
+@@ -74,7 +74,8 @@
+ 	/* loop over all headers in that are non-NULL and finished... */
+ 	while (hdr != NULL && obex_hdr_is_finished(hdr)) {
+ 		if (self->rsp_mode == OBEX_RSP_MODE_SINGLE &&
+-		    obex_hdr_get_id(hdr) == OBEX_HDR_ID_SRM_FLAGS)
++		    obex_hdr_get_id(hdr) == OBEX_HDR_ID_SRM_FLAGS &&
++		    obex_hdr_get_data_size(hdr) > 0)
+ 		{
+ 			const uint8_t *data = obex_hdr_get_data_ptr(hdr);
+ 
+@@ -186,7 +187,8 @@
+ 	hdr = obex_hdr_it_get(object->rx_it);
+ 	while (hdr != NULL) {
+ 		if (self->rsp_mode == OBEX_RSP_MODE_SINGLE &&
+-		    obex_hdr_get_id(hdr) == OBEX_HDR_ID_SRM_FLAGS)
++		    obex_hdr_get_id(hdr) == OBEX_HDR_ID_SRM_FLAGS &&
++		    obex_hdr_get_data_size(hdr) > 0)
+ 		{
+ 			const uint8_t *data = obex_hdr_get_data_ptr(hdr);
+ 
+@@ -224,6 +226,8 @@
+ 		if (obex_object_receive_nonhdr_data(object, data, len) < 0)
+ 			return -1;
+ 
++	if (len < object->headeroffset)
++		return -1;
+ 	data += object->headeroffset;
+ 	len -= object->headeroffset;
+ 	if (len > 0) {

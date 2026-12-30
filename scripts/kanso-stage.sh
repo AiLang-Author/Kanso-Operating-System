@@ -104,6 +104,10 @@ put "$BUILD/src/kanso/tools/kpac/kpac" /usr/bin/kpac
 put "$BUILD/src/kanso/tools/kpac-activate/kpac-activate" /usr/bin/kpac-activate
 put "$(dirname "$0")/kpac-activate-helper" /usr/lib/kanso/kpac-activate-helper
 put "$(dirname "$0")/kanso-searxng" /usr/lib/kanso/kanso-searxng
+# A Desktop folder for each paired phone.
+if [ -f "$BUILD/lib/kanso/phone_server" ]; then
+	put "$BUILD/lib/kanso/phone_server" /usr/lib/kanso/phone_server
+fi
 # The printer service and the settings of the CUPS it runs. Only with it: the
 # base system without CUPS has no use for the files.
 if [ -f "$BUILD/lib/kanso/kanso-printers" ]; then

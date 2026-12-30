@@ -339,6 +339,8 @@ NetServer::Deliver(const BMessage& event)
 	if (opcode == B_NETWORK_INTERFACE_REMOVED) {
 		StopDhcp(leaf);
 		StopWirelessSupplicant(leaf);
+		std::lock_guard<std::recursive_mutex> guard(fLock);
+		DropResolver(leaf);
 		return;
 	}
 	/* Address and route changes arrive as B_NETWORK_INTERFACE_CHANGED with
@@ -652,8 +654,97 @@ NetServer::ForgetInterface(const char* name, std::string& device)
 }
 
 
+/* A phone's internet over Bluetooth is there for when nothing else is. */
+static bool
+IsPhone(const std::string& device)
+{
+	return device.compare(0, 4, "bnep") == 0;
+}
+
+
 status_t
 NetServer::ConfigureResolver(BMessage& message)
+{
+	std::string device;
+	const char* raw = NULL;
+	char leaf[IF_NAMESIZE];
+	if (message.FindString("device", &raw) == B_OK
+		&& Leaf(raw, leaf, sizeof(leaf)) != NULL)
+		device = leaf;
+
+	if (fResolvers.empty())
+		AdoptResolver(device);
+	size_t i = 0;
+	while (i < fResolvers.size() && fResolvers[i].first != device)
+		i++;
+	if (i < fResolvers.size())
+		fResolvers[i].second = message;
+	else {
+		/* The latest one goes first, as when only the latest counted. A
+		   phone goes last. */
+		fResolvers.insert(IsPhone(device) ? fResolvers.end()
+			: fResolvers.begin(), std::make_pair(device, message));
+	}
+	return WriteResolver();
+}
+
+
+/* After a restart of this server the file holds the name servers of an
+   interface that is still configured. A phone must not replace them. */
+void
+NetServer::AdoptResolver(const std::string& except)
+{
+	std::vector<kanso::LinkSnapshot> links;
+	if (!IsPhone(except) || kanso::ListLinks(links) != B_OK)
+		return;
+	for (size_t i = 0; i < links.size(); i++) {
+		BNetworkInterface interface(links[i].name);
+		BNetworkAddress gateway;
+		if (except == links[i].name || !interface.HasLink()
+			|| interface.GetDefaultGateway(AF_INET, gateway) != B_OK)
+			continue;
+		std::string path;
+		ResolvPath(path);
+		FILE* file = fopen(path.c_str(), "r");
+		if (file == NULL)
+			return;
+		BMessage known;
+		char line[256];
+		char value[256];
+		while (fgets(line, sizeof(line), file) != NULL) {
+			if (strncmp(line, "# Dynamic DNS entries", 21) == 0)
+				known.MakeEmpty();
+			else if (sscanf(line, "nameserver %255s", value) == 1)
+				known.AddString("nameserver", value);
+			else if (sscanf(line, "domain %255s", value) == 1)
+				known.AddString("domain", value);
+		}
+		fclose(file);
+		if (known.HasString("nameserver"))
+			fResolvers.push_back(std::make_pair(links[i].name, known));
+		return;
+	}
+}
+
+
+/* The interface is gone or has no link. Its name servers would only make
+   every lookup wait. */
+void
+NetServer::DropResolver(const char* device)
+{
+	for (size_t i = 0; i < fResolvers.size(); i++) {
+		if (fResolvers[i].first == device) {
+			fResolvers.erase(fResolvers.begin() + i);
+			if (!fResolvers.empty())
+				WriteResolver();
+			return;
+		}
+	}
+}
+
+
+status_t
+NetServer::WriteResolver()
 {
 	std::string path;
 	ResolvPath(path);
@@ -681,14 +772,18 @@ NetServer::ConfigureResolver(BMessage& message)
 		return B_FROM_POSIX_ERROR(errno);
 	fputs(kept.c_str(), file);
 	fputs("# Dynamic DNS entries\n", file);
-	const char* nameserver = NULL;
-	for (int32 i = 0; message.FindString("nameserver", i, &nameserver) == B_OK;
-			i++) {
-		fprintf(file, "nameserver %s\n", nameserver);
+	/* Those of one interface: the first, as with the default route. */
+	if (!fResolvers.empty()) {
+		const BMessage& message = fResolvers[0].second;
+		const char* nameserver = NULL;
+		for (int32 i = 0; message.FindString("nameserver", i, &nameserver)
+				== B_OK; i++) {
+			fprintf(file, "nameserver %s\n", nameserver);
+		}
+		const char* domain = NULL;
+		if (message.FindString("domain", &domain) == B_OK)
+			fprintf(file, "domain %s\n", domain);
 	}
-	const char* domain = NULL;
-	if (message.FindString("domain", &domain) == B_OK)
-		fprintf(file, "domain %s\n", domain);
 	fclose(file);
 	return B_OK;
 }
@@ -804,6 +899,8 @@ NetServer::Consider(const char* name)
 			present = false;
 		else {
 			present = true;
+			if (!interface.HasLink())
+				DropResolver(name);
 			if (found == B_OK) {
 				bool ignoredStart = false;
 				ConfigureInterface(settings, ignoredStart, stop);

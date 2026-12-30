@@ -112,6 +112,10 @@ ifeq ($(BR2_PACKAGE_LIBUSB),y)
 KANSO_DEPENDENCIES += libusb
 endif
 
+ifeq ($(BR2_PACKAGE_OPENOBEX),y)
+KANSO_DEPENDENCIES += openobex
+endif
+
 # The printer service. After cups, whose own cupsd.conf ours replaces.
 ifeq ($(BR2_PACKAGE_CUPS),y)
 KANSO_DEPENDENCIES += cups

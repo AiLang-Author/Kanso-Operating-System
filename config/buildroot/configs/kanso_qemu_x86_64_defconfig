@@ -366,6 +366,8 @@ BR2_PACKAGE_SDL2=y
 # Printing: kanso-printers runs CUPS. Ghostscript turns PDF pages into what
 # the printer takes, and only reads PDF with OpenJPEG and jbig2dec.
 BR2_PACKAGE_LIBUSB=y
+# Sends files over Bluetooth, for the Bluetooth Kit.
+BR2_PACKAGE_OPENOBEX=y
 BR2_PACKAGE_CUPS=y
 BR2_PACKAGE_CUPS_FILTERS=y
 BR2_PACKAGE_GHOSTSCRIPT=y

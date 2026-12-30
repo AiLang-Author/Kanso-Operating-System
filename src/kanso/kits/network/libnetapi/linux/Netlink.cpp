@@ -625,7 +625,8 @@ ListRoutes(int family, std::vector<RouteSnapshot>& routes)
 status_t
 ChangeRoute(bool add, int family, int oif, int prefix, const void* destination,
 	size_t destinationLength, const void* gateway, size_t gatewayLength,
-	const void* preferredSource, size_t preferredSourceLength, unsigned mtu)
+	const void* preferredSource, size_t preferredSourceLength, unsigned mtu,
+	unsigned priority)
 {
 	NetlinkSocket socket;
 	if (!socket.IsOpen())
@@ -646,6 +647,8 @@ ChangeRoute(bool add, int family, int oif, int prefix, const void* destination,
 		message.AddAttribute(RTA_PREFSRC, preferredSource, preferredSourceLength);
 	if (oif > 0)
 		message.AddAttribute(RTA_OIF, &oif, sizeof(oif));
+	if (priority > 0)
+		message.AddAttribute(RTA_PRIORITY, &priority, sizeof(priority));
 	if (mtu > 0) {
 		size_t nested = message.BeginNested(RTA_METRICS);
 		message.AddAttribute(RTAX_MTU, &mtu, sizeof(mtu));

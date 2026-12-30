@@ -120,7 +120,7 @@ status_t	ChangeRoute(bool add, int family, int oif, int prefix,
 			const void* destination, size_t destinationLength,
 			const void* gateway, size_t gatewayLength,
 			const void* preferredSource, size_t preferredSourceLength,
-			unsigned mtu = 0);
+			unsigned mtu = 0, unsigned priority = 0);
 
 } // namespace kanso
 

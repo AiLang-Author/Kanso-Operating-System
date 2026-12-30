@@ -30,6 +30,10 @@
 #define BTSV_CONFIRM 'bcfy'
 #define BTSV_PIN_REPLY 'bpin'
 #define BTSV_PASSKEY_REPLY 'bpky'
+#define BTSV_CONNECT 'bcon'
+#define BTSV_RESET_DEFAULTS 'bdef'
+// "address", and "on" to use that phone's internet or to stop.
+#define BTSV_SET_NETWORK 'bnet'
 
 // Kernel management setting bits. A checkbox is live only when "supported"
 // contains the bit. "current" is the adapter's present state.
@@ -45,6 +49,10 @@
 #define BT_SETTING_LE				0x00000200u
 #define BT_SETTING_ADVERTISING		0x00000400u
 #define BT_SETTING_SECURE_CONN		0x00000800u
+
+// The RFCOMM channel phone_server takes files on. bluetooth_server tells
+// other devices about it.
+#define BT_FILES_CHANNEL			12
 
 #define BT_PROMPT_NONE				0
 #define BT_PROMPT_CONFIRM			1
