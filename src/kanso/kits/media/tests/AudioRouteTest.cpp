@@ -2,7 +2,10 @@
 
 #include <gtest/gtest.h>
 
+#include <stdio.h>
 #include <string.h>
+
+#include <string>
 
 namespace {
 
@@ -173,7 +176,7 @@ TEST(MediaRoute, UsbBetweenAnalogAndHdmi)
 	expect_line(usbOnly, nullptr, "hw:2,0 slot -1 (USB audio connected)");
 }
 
-TEST(MediaRoute, OverrideSurvivesHotplug)
+TEST(MediaRoute, PickedOutputStaysWhenItsJackReadsEmpty)
 {
 	const char* tv =
 		"0\t0\t0\tFront Headphone Jack\n"
@@ -198,8 +201,10 @@ TEST(MediaRoute, OverrideSurvivesHotplug)
 
 	route_parse(tv, &snap);
 	route_choose(&snap, saved, &catalog);
-	EXPECT_EQ(catalog.choice.fellBack, 1);
-	EXPECT_STREQ(catalog.choice.why, "HDMI/DP display connected");
+	EXPECT_EQ(catalog.choice.fellBack, 0);
+	EXPECT_EQ(catalog.choice.automatic, 0);
+	EXPECT_EQ(catalog.choice.card, 0);
+	EXPECT_STREQ(catalog.choice.why, "manual");
 	EXPECT_STREQ(catalog.choice.overrideId, saved);
 
 	char kept[96];
@@ -209,6 +214,114 @@ TEST(MediaRoute, OverrideSurvivesHotplug)
 	EXPECT_EQ(catalog.choice.automatic, 0);
 	EXPECT_STREQ(catalog.choice.why, "manual");
 	EXPECT_STREQ(catalog.choice.name, "Headphones");
+}
+
+namespace {
+
+const char kMonitor[] =
+	"0\t0\t1\tHDMI/DP,pcm=3 Jack\n"
+	"eld\t0\t3\t1\tDELL\n";
+
+void
+choose(const std::string& text, const char* saved, RouteCatalog* catalog)
+{
+	RouteSnapshot snap;
+	route_parse(text.c_str(), &snap);
+	memset(catalog, 0, sizeof(*catalog));
+	route_choose(&snap, saved, catalog);
+}
+
+int
+named(const RouteCatalog& catalog, const char* name)
+{
+	int found = 0;
+	for (int i = 0; i < catalog.count; i++) {
+		if (strcmp(catalog.outputs[i].name, name) == 0)
+			found++;
+	}
+	return found;
+}
+
+}  // namespace
+
+TEST(MediaRoute, JackWithoutSensingIsListed)
+{
+	std::string text = std::string("0\t0\t0\tFront Headphone Jack\n"
+		"0\t0\t1\tLine Out Phantom Jack\n"
+		"0\t0\t1\tFront Headphone Mic Phantom Jack\n") + kMonitor;
+	RouteCatalog catalog;
+	choose(text, nullptr, &catalog);
+	EXPECT_EQ(named(catalog, "Line out"), 1);
+	EXPECT_EQ(named(catalog, "Headphones"), 1);
+	EXPECT_STREQ(catalog.choice.id, "hdmi:0:3");
+
+	choose(text, "builtin:0:Line Out Phantom Jack", &catalog);
+	EXPECT_STREQ(catalog.choice.name, "Line out");
+	EXPECT_EQ(catalog.choice.device, 0);
+	EXPECT_STREQ(catalog.choice.why, "manual");
+}
+
+TEST(MediaRoute, BuiltInSpeakerIsListedBesideAHeadphoneJack)
+{
+	RouteCatalog catalog;
+	choose(std::string("0\t0\t0\tHeadphone Jack\n"
+		"0\t0\t1\tSpeaker Phantom Jack\n"
+		"0\t0\t1\tSpeaker Playback Switch\n") + kMonitor, "builtin:0",
+		&catalog);
+	EXPECT_EQ(named(catalog, "Speakers"), 1);
+	EXPECT_STREQ(catalog.choice.name, "Speakers");
+
+	choose("0\t0\t0\tHeadphone Jack\n"
+		"0\t0\t1\tSpeaker Playback Switch\n", nullptr, &catalog);
+	EXPECT_EQ(named(catalog, "Speakers"), 1);
+	EXPECT_EQ(catalog.count, 2);
+	EXPECT_STREQ(catalog.choice.name, "Speakers");
+}
+
+TEST(MediaRoute, UsbCardIsListedOnce)
+{
+	RouteCatalog catalog;
+	choose("0\t0\t0\tHeadphone Jack\n"
+		"0\t0\t1\tSpeaker Playback Switch\n"
+		"1\t0\t1\tSpeaker Playback Switch\n"
+		"usb\t1\tHeadset\n", nullptr, &catalog);
+	EXPECT_EQ(catalog.count, 3);
+	EXPECT_EQ(named(catalog, "Speakers"), 1);
+	EXPECT_EQ(named(catalog, "Headset"), 1);
+	EXPECT_STREQ(catalog.choice.name, "Headset");
+}
+
+TEST(MediaRoute, NodeNamePicksTheDevice)
+{
+	std::string text = std::string("0\t0\t0\tLine Out Jack\n") + kMonitor;
+	RouteCatalog catalog;
+	choose(text, "kanso-play-0-0", &catalog);
+	EXPECT_STREQ(catalog.choice.id, "analog:0:Line Out Jack");
+	EXPECT_STREQ(catalog.choice.overrideId, "kanso-play-0-0");
+	choose(text, "kanso-play-0-3", &catalog);
+	EXPECT_EQ(catalog.choice.hdmiSlot, 0);
+	EXPECT_STREQ(catalog.choice.why, "manual");
+	choose(text, "-", &catalog);
+	EXPECT_EQ(catalog.choice.automatic, 1);
+	choose(text, "usb:2:Gone", &catalog);
+	EXPECT_EQ(catalog.choice.automatic, 1);
+	EXPECT_EQ(catalog.choice.fellBack, 1);
+}
+
+TEST(MediaRoute, SavedDeviceAddedLaterIsApplied)
+{
+	RouteCatalog catalog;
+	choose(kMonitor, "kanso-play-0-1", &catalog);
+	EXPECT_EQ(catalog.choice.automatic, 1);
+	kanso::media::RouteOutput* extra = &catalog.outputs[catalog.count++];
+	memset(extra, 0, sizeof(*extra));
+	strcpy(extra->id, "device:0:1");
+	extra->device = 1;
+	extra->hdmiSlot = -1;
+	EXPECT_TRUE(kanso::media::route_apply_saved(&catalog,
+		catalog.choice.overrideId));
+	EXPECT_EQ(catalog.choice.device, 1);
+	EXPECT_STREQ(catalog.choice.overrideId, "kanso-play-0-1");
 }
 
 TEST(MediaRoute, CatalogRoundTrip)

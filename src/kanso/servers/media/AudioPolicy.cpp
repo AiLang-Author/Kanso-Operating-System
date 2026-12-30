@@ -9,6 +9,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -241,7 +242,8 @@ card_is_webcam(const char* cardName)
 {
 	char link[256];
 	snprintf(link, sizeof(link), "/sys/class/sound/%s/device", cardName);
-	char iface[512];
+	// realpath() wants PATH_MAX bytes. With less, the fortified call aborts.
+	char iface[PATH_MAX];
 	if (realpath(link, iface) == NULL)
 		return false;
 	char* slash = strrchr(iface, '/');
@@ -254,7 +256,7 @@ card_is_webcam(const char* cardName)
 	bool video = false;
 	struct dirent* ent;
 	while ((ent = readdir(dir)) != NULL) {
-		char clsPath[768];
+		char clsPath[PATH_MAX + 300];
 		snprintf(clsPath, sizeof(clsPath), "%s/%s/bInterfaceClass", iface,
 			ent->d_name);
 		FILE* file = fopen(clsPath, "r");

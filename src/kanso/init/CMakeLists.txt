@@ -17,6 +17,7 @@ if(EXISTS "${AILANG_COMPILER}")
     set(KANSO_FTK_SERVE_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-ftk-serve")
     set(KANSO_FTSRV_SERVE_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-ftsrv-serve")
     set(KANSO_FTPROBE_CHECK_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-ftprobe-check")
+    set(KANSO_USB_CHECK_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-usb-session-check")
 
     add_custom_command(
         OUTPUT "${KANSO_STUB_BIN}"
@@ -73,6 +74,7 @@ if(EXISTS "${AILANG_COMPILER}")
             Login.ailang
             Sessions.ailang
             DeviceBroker.ailang
+            UsbSession.ailang
             "${CMAKE_CURRENT_SOURCE_DIR}/../vfs/Login.ailang"
         VERBATIM
     )
@@ -158,6 +160,17 @@ if(EXISTS "${AILANG_COMPILER}")
         VERBATIM
     )
     add_custom_command(
+        OUTPUT "${KANSO_USB_CHECK_BIN}"
+        COMMAND /bin/sh "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" tests/usb_session_check.ailang -o "${KANSO_USB_CHECK_BIN}"
+        WORKING_DIRECTORY "${KANSO_INIT_DIR}"
+        DEPENDS
+            tests/usb_session_check.ailang
+            UsbSession.ailang
+            Util.ailang
+            Syscalls.ailang
+        VERBATIM
+    )
+    add_custom_command(
         OUTPUT "${KANSO_FTPROBE_CHECK_BIN}"
         COMMAND /bin/sh "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" tests/ftprobe_check.ailang -o "${KANSO_FTPROBE_CHECK_BIN}"
         WORKING_DIRECTORY "${KANSO_INIT_DIR}"
@@ -169,7 +182,7 @@ if(EXISTS "${AILANG_COMPILER}")
         VERBATIM
     )
     add_custom_target(kanso_init_bins ALL DEPENDS
-        "${KANSO_INIT_BIN}" "${KANSO_SVC_BIN}" "${KANSO_STUB_BIN}" "${KANSO_BOOTSPLASH_BIN}" "${KANSO_LOGIN_BIN}" "${KANSO_ACCOUNTS_BIN}" "${KANSO_FTK_SERVE_BIN}" "${KANSO_FTSRV_SERVE_BIN}" "${KANSO_FTPROBE_CHECK_BIN}")
+        "${KANSO_INIT_BIN}" "${KANSO_SVC_BIN}" "${KANSO_STUB_BIN}" "${KANSO_BOOTSPLASH_BIN}" "${KANSO_LOGIN_BIN}" "${KANSO_ACCOUNTS_BIN}" "${KANSO_FTK_SERVE_BIN}" "${KANSO_FTSRV_SERVE_BIN}" "${KANSO_FTPROBE_CHECK_BIN}" "${KANSO_USB_CHECK_BIN}")
 
     if(KANSO_BUILD_TESTS)
         add_test(
@@ -196,6 +209,10 @@ if(EXISTS "${AILANG_COMPILER}")
         set_tests_properties(init_ftprobe PROPERTIES
             TIMEOUT 30
             REQUIRED_FILES "${KANSO_FTPROBE_CHECK_BIN}")
+        add_test(NAME init_usb_session COMMAND "${KANSO_USB_CHECK_BIN}")
+        set_tests_properties(init_usb_session PROPERTIES
+            TIMEOUT 30
+            REQUIRED_FILES "${KANSO_USB_CHECK_BIN}")
     endif()
 else()
     message(STATUS "ailang.x not found at ${AILANG_COMPILER}; skipping Kanso init")

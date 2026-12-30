@@ -1,0 +1,499 @@
+// UsbSession.ailang
+// USB devices for the account on the glass. A program that opens
+// /dev/bus/usb/BBB/DDD talks to the device directly and may take it away
+// from the kernel's driver, so each device is judged on its own:
+//
+//   to the session: cameras, scanners, sound gear, phones, game pads,
+//                   security keys, serial and programmer boards, and
+//                   everything else that serves one person
+//   root only:      what the machine or every account depends on: disks,
+//                   card readers, hubs, keyboards, mice, printers,
+//                   network and Bluetooth adapters
+//
+// One root-only part makes the whole device root-only. A device whose
+// descriptors do not parse is root-only.
+//
+// A node stays 0600. When it changes hands, a device a program had taken
+// from its driver is deconfigured and configured again: that ends every
+// claim and transfer of the previous account and gives the driver back.
+// Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
+
+Import.Syscalls
+Import.Util
+
+FixedPool.UsbConst {
+    "DENTS":  Initialize=16384
+    "DESC":   Initialize=65536
+    "PATH":   Initialize=256
+    "LINK":   Initialize=1024
+}
+
+// out = a + b + c, cut to fit a PATH buffer.
+Function.Usb_Path {
+    Input: out: Address
+    Input: a: Address
+    Input: b: Address
+    Input: c: Address
+    Body: {
+        at = Usb_Append(out, 0, a)
+        at = Usb_Append(out, at, b)
+        at = Usb_Append(out, at, c)
+    }
+}
+
+Function.Usb_Append {
+    Input: out: Address
+    Input: at: Integer
+    Input: s: Address
+    Output: Integer
+    Body: {
+        i = 0
+        ch = RDMEM_8(s, 0)
+        WhileLoop And(NotEqual(ch, 0), LessThan(at, Subtract(UsbConst.PATH, 1))) {
+            WRMEM_8(out, at, ch)
+            at = Add(at, 1)
+            i = Add(i, 1)
+            ch = RDMEM_8(s, i)
+        }
+        WRMEM_8(out, at, 0)
+        ReturnValue(at)
+    }
+}
+
+// Offset just past the first match of needle in text, or -1.
+Function.Usb_After {
+    Input: text: Address
+    Input: needle: Address
+    Output: Integer
+    Body: {
+        at = 0
+        WhileLoop NotEqual(RDMEM_8(text, at), 0) {
+            k = 0
+            same = 1
+            WhileLoop EqualTo(same, 1) {
+                want = RDMEM_8(needle, k)
+                IfCondition EqualTo(want, 0) ThenBlock: { ReturnValue(Add(at, k)) }
+                IfCondition NotEqual(RDMEM_8(text, Add(at, k)), want) ThenBlock: { same = 0 }
+                k = Add(k, 1)
+            }
+            at = Add(at, 1)
+        }
+        ReturnValue(-1)
+    }
+}
+
+// 1 when an interface of this class belongs to the machine.
+Function.Usb_ClassHeld {
+    Input: class: Integer
+    Input: sub: Integer
+    Input: proto: Integer
+    Output: Integer
+    Body: {
+        // Printer, storage, hub, wireless (Bluetooth, tethering).
+        IfCondition EqualTo(class, 7) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(class, 8) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(class, 9) ThenBlock: { ReturnValue(1) }
+        IfCondition EqualTo(class, 224) ThenBlock: { ReturnValue(1) }
+        // Boot keyboard and boot mouse.
+        IfCondition EqualTo(class, 3) ThenBlock: {
+            IfCondition Or(EqualTo(proto, 1), EqualTo(proto, 2)) ThenBlock: { ReturnValue(1) }
+        }
+        // Network: Ethernet (ECM), NCM, MBIM, and RNDIS in both forms.
+        IfCondition EqualTo(class, 2) ThenBlock: {
+            IfCondition EqualTo(sub, 6) ThenBlock: { ReturnValue(1) }
+            IfCondition EqualTo(sub, 13) ThenBlock: { ReturnValue(1) }
+            IfCondition EqualTo(sub, 14) ThenBlock: { ReturnValue(1) }
+            IfCondition And(EqualTo(sub, 2), EqualTo(proto, 255)) ThenBlock: { ReturnValue(1) }
+        }
+        IfCondition And(EqualTo(class, 239), EqualTo(sub, 4)) ThenBlock: { ReturnValue(1) }
+        ReturnValue(0)
+    }
+}
+
+// 1 when any part of any configuration is held, or the bytes do not
+// parse. d is the device descriptor followed by the raw configurations.
+Function.Usb_DescHeld {
+    Input: d: Address
+    Input: n: Integer
+    Output: Integer
+    Body: {
+        IfCondition LessThan(n, 27) ThenBlock: { ReturnValue(1) }
+        held = Usb_ClassHeld(RDMEM_8(d, 4), RDMEM_8(d, 5), RDMEM_8(d, 6))
+        IfCondition EqualTo(held, 1) ThenBlock: { ReturnValue(1) }
+        pos = 18
+        WhileLoop LessThan(pos, n) {
+            IfCondition GreaterThan(Add(pos, 9), n) ThenBlock: { ReturnValue(1) }
+            IfCondition NotEqual(RDMEM_8(d, Add(pos, 1)), 2) ThenBlock: { ReturnValue(1) }
+            total = Add(RDMEM_8(d, Add(pos, 2)), Multiply(RDMEM_8(d, Add(pos, 3)), 256))
+            stop = Add(pos, total)
+            IfCondition Or(LessThan(total, 9), GreaterThan(stop, n)) ThenBlock: { ReturnValue(1) }
+            held = Usb_ConfigHeld(d, pos, stop)
+            IfCondition EqualTo(held, 1) ThenBlock: { ReturnValue(1) }
+            pos = stop
+        }
+        ReturnValue(0)
+    }
+}
+
+// The same for one configuration, d+start up to d+stop.
+Function.Usb_ConfigHeld {
+    Input: d: Address
+    Input: start: Integer
+    Input: stop: Integer
+    Output: Integer
+    Body: {
+        pos = Add(start, RDMEM_8(d, start))
+        IfCondition LessThan(pos, Add(start, 9)) ThenBlock: { ReturnValue(1) }
+        WhileLoop LessThan(pos, stop) {
+            IfCondition GreaterThan(Add(pos, 2), stop) ThenBlock: { ReturnValue(1) }
+            len = RDMEM_8(d, pos)
+            kind = RDMEM_8(d, Add(pos, 1))
+            IfCondition LessThan(len, 2) ThenBlock: { ReturnValue(1) }
+            IfCondition GreaterThan(Add(pos, len), stop) ThenBlock: { ReturnValue(1) }
+            IfCondition EqualTo(kind, 2) ThenBlock: { ReturnValue(1) }
+            IfCondition EqualTo(kind, 4) ThenBlock: {
+                IfCondition LessThan(len, 9) ThenBlock: { ReturnValue(1) }
+                held = Usb_ClassHeld(RDMEM_8(d, Add(pos, 5)), RDMEM_8(d, Add(pos, 6)), RDMEM_8(d, Add(pos, 7)))
+                IfCondition EqualTo(held, 1) ThenBlock: { ReturnValue(1) }
+            }
+            pos = Add(pos, len)
+        }
+        ReturnValue(0)
+    }
+}
+
+// 1 when the input device in dir types letters or moves the pointer.
+// The capability files are hex words, lowest word last.
+Function.Usb_TypesOrPoints {
+    Input: dir: Address
+    Output: Integer
+    Body: {
+        hit = 0
+        path = Allocate(UsbConst.PATH)
+        Usb_Path(path, dir, "/capabilities/key", "")
+        text = Util_ReadSmall(path, 512)
+        IfCondition NotEqual(text, 0) ThenBlock: {
+            // KEY_A is bit 30. BTN_LEFT is bit 272: bit 16 of the fifth
+            // word from the end.
+            types = Usb_HexHas(text, 0, 7, 4)
+            points = Usb_HexHas(text, 4, 4, 1)
+            hit = BitwiseOr(types, points)
+            Deallocate(text, 512)
+        }
+        Usb_Path(path, dir, "/capabilities/rel", "")
+        text = Util_ReadSmall(path, 512)
+        IfCondition NotEqual(text, 0) ThenBlock: {
+            // REL_X and REL_Y.
+            moves = Usb_HexHas(text, 0, 0, 3)
+            hit = BitwiseOr(hit, moves)
+            Deallocate(text, 512)
+        }
+        Deallocate(path, UsbConst.PATH)
+        ReturnValue(hit)
+    }
+}
+
+// text is hex words with the lowest last. 1 when digit number digit of
+// word number word has any bit of mask; both count from the end, from 0.
+Function.Usb_HexHas {
+    Input: text: Address
+    Input: word: Integer
+    Input: digit: Integer
+    Input: mask: Integer
+    Output: Integer
+    Body: {
+        at = Subtract(StringLength(text), 1)
+        IfCondition LessThan(at, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(RDMEM_8(text, at), 10) ThenBlock: { at = Subtract(at, 1) }
+        WhileLoop GreaterThan(word, 0) {
+            IfCondition LessThan(at, 0) ThenBlock: { ReturnValue(0) }
+            IfCondition EqualTo(RDMEM_8(text, at), 32) ThenBlock: { word = Subtract(word, 1) }
+            at = Subtract(at, 1)
+        }
+        WhileLoop GreaterEqual(at, 0) {
+            ch = RDMEM_8(text, at)
+            IfCondition EqualTo(ch, 32) ThenBlock: { ReturnValue(0) }
+            IfCondition EqualTo(digit, 0) ThenBlock: {
+                v = Subtract(ch, 48)
+                IfCondition GreaterThan(ch, 57) ThenBlock: { v = Subtract(ch, 87) }
+                IfCondition NotEqual(BitwiseAnd(v, mask), 0) ThenBlock: { ReturnValue(1) }
+                ReturnValue(0)
+            }
+            digit = Subtract(digit, 1)
+            at = Subtract(at, 1)
+        }
+        ReturnValue(0)
+    }
+}
+
+// 1 when an entry of a /sys/class folder sits on an interface of device
+// name. For the input folder only keyboards and pointers count.
+Function.Usb_InClass {
+    Input: dir: Address
+    Input: name: Address
+    Input: input: Integer
+    Output: Integer
+    Body: {
+        fd = SystemCall(RkSys.SYS_OPEN, dir, 65536, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        dents = Allocate(UsbConst.DENTS)
+        path = Allocate(UsbConst.PATH)
+        needle = Allocate(UsbConst.PATH)
+        link = Allocate(UsbConst.LINK)
+        Usb_Path(needle, "/", name, ":")
+        hit = 0
+        nbytes = SystemCall(RkSys.SYS_GETDENTS64, fd, dents, UsbConst.DENTS)
+        WhileLoop GreaterThan(nbytes, 0) {
+            pos = 0
+            WhileLoop LessThan(pos, nbytes) {
+                Usb_Path(path, dir, Add(dents, Add(pos, 19)), "")
+                n = SystemCall(RkSys.SYS_READLINK, path, link, Subtract(UsbConst.LINK, 1))
+                IfCondition GreaterThan(n, 0) ThenBlock: {
+                    WRMEM_8(link, n, 0)
+                    at = Usb_After(link, needle)
+                    IfCondition GreaterEqual(at, 0) ThenBlock: {
+                        found = 1
+                        IfCondition EqualTo(input, 1) ThenBlock: { found = Usb_TypesOrPoints(path) }
+                        hit = BitwiseOr(hit, found)
+                    }
+                }
+                pos = Add(pos, Usb_RecLen(dents, pos))
+            }
+            nbytes = SystemCall(RkSys.SYS_GETDENTS64, fd, dents, UsbConst.DENTS)
+        }
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        Deallocate(link, UsbConst.LINK)
+        Deallocate(needle, UsbConst.PATH)
+        Deallocate(path, UsbConst.PATH)
+        Deallocate(dents, UsbConst.DENTS)
+        ReturnValue(hit)
+    }
+}
+
+Function.Usb_RecLen {
+    Input: dents: Address
+    Input: pos: Integer
+    Output: Integer
+    Body: {
+        ReturnValue(RDMEM_16(dents, Add(pos, 16)))
+    }
+}
+
+// 1 when device name may belong to the session. The descriptors decide
+// first; the class folders catch adapters and card readers that only
+// their driver knows (class 255).
+Function.Usb_Allowed {
+    Input: name: Address
+    Output: Integer
+    Body: {
+        path = Allocate(UsbConst.PATH)
+        Usb_Path(path, "/sys/bus/usb/devices/", name, "/descriptors")
+        fd = SystemCall(RkSys.SYS_OPEN, path, RkConst.O_CLOEXEC, 0)
+        Deallocate(path, UsbConst.PATH)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        d = Allocate(UsbConst.DESC)
+        n = 0
+        got = 1
+        WhileLoop GreaterThan(got, 0) {
+            got = SystemCall(RkSys.SYS_READ, fd, Add(d, n), Subtract(UsbConst.DESC, n))
+            IfCondition GreaterThan(got, 0) ThenBlock: { n = Add(n, got) }
+        }
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        held = 1
+        IfCondition LessThan(n, UsbConst.DESC) ThenBlock: { held = Usb_DescHeld(d, n) }
+        Deallocate(d, UsbConst.DESC)
+        IfCondition EqualTo(held, 1) ThenBlock: { ReturnValue(0) }
+        net = Usb_InClass("/sys/class/net/", name, 0)
+        disk = Usb_InClass("/sys/class/block/", name, 0)
+        blue = Usb_InClass("/sys/class/bluetooth/", name, 0)
+        keys = Usb_InClass("/sys/class/input/", name, 1)
+        IfCondition EqualTo(Add(Add(net, disk), Add(blue, keys)), 0) ThenBlock: { ReturnValue(1) }
+        ReturnValue(0)
+    }
+}
+
+// 1 when an interface of device name has no kernel driver: a program
+// holds it (driver usbfs) or took it from its driver.
+Function.Usb_Taken {
+    Input: name: Address
+    Output: Integer
+    Body: {
+        fd = SystemCall(RkSys.SYS_OPEN, "/sys/bus/usb/devices/", 65536, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        dents = Allocate(UsbConst.DENTS)
+        path = Allocate(UsbConst.PATH)
+        mine = Allocate(UsbConst.PATH)
+        link = Allocate(UsbConst.LINK)
+        Usb_Path(mine, name, ":", "")
+        mlen = StringLength(mine)
+        taken = 0
+        nbytes = SystemCall(RkSys.SYS_GETDENTS64, fd, dents, UsbConst.DENTS)
+        WhileLoop GreaterThan(nbytes, 0) {
+            pos = 0
+            WhileLoop LessThan(pos, nbytes) {
+                entry = Add(dents, Add(pos, 19))
+                IfCondition EqualTo(Usb_After(entry, mine), mlen) ThenBlock: {
+                    Usb_Path(path, "/sys/bus/usb/devices/", entry, "/driver")
+                    n = SystemCall(RkSys.SYS_READLINK, path, link, Subtract(UsbConst.LINK, 1))
+                    IfCondition LessEqual(n, 0) ThenBlock: { taken = 1 }
+                    IfCondition GreaterThan(n, 0) ThenBlock: {
+                        WRMEM_8(link, n, 0)
+                        at = Usb_After(link, "/drivers/usbfs")
+                        IfCondition GreaterEqual(at, 0) ThenBlock: { taken = 1 }
+                    }
+                }
+                pos = Add(pos, Usb_RecLen(dents, pos))
+            }
+            nbytes = SystemCall(RkSys.SYS_GETDENTS64, fd, dents, UsbConst.DENTS)
+        }
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        Deallocate(link, UsbConst.LINK)
+        Deallocate(mine, UsbConst.PATH)
+        Deallocate(path, UsbConst.PATH)
+        Deallocate(dents, UsbConst.DENTS)
+        ReturnValue(taken)
+    }
+}
+
+// Deconfigure and configure device name.
+Function.Usb_Reset {
+    Input: name: Address
+    Body: {
+        path = Allocate(UsbConst.PATH)
+        Usb_Path(path, "/sys/bus/usb/devices/", name, "/authorized")
+        off = Rk_WriteFile(path, "0")
+        on = Rk_WriteFile(path, "1")
+        Deallocate(path, UsbConst.PATH)
+        PrintMessage("[INIT] usb ")
+        PrintString(name)
+        IfCondition EqualTo(And(off, on), 1) ThenBlock: { PrintMessage(" taken back\n") }
+        IfCondition NotEqual(And(off, on), 1) ThenBlock: { PrintMessage(" reset failed\n") }
+    }
+}
+
+// Device name to uid when it may be the session's, otherwise to root.
+// Returns 1 when the session has it.
+Function.Usb_ShareOne {
+    Input: name: Address
+    Input: uid: Integer
+    Output: Integer
+    Body: {
+        path = Allocate(UsbConst.PATH)
+        Usb_Path(path, "/sys/bus/usb/devices/", name, "/uevent")
+        text = Util_ReadSmall(path, 1024)
+        at = -1
+        IfCondition NotEqual(text, 0) ThenBlock: { at = Usb_After(text, "DEVNAME=") }
+        IfCondition GreaterEqual(at, 0) ThenBlock: {
+            // DEVNAME=bus/usb/001/002, up to the end of the line.
+            e = at
+            WhileLoop GreaterThan(RDMEM_8(text, e), 10) { e = Add(e, 1) }
+            WRMEM_8(text, e, 0)
+            Usb_Path(path, "/dev/", Add(text, at), "")
+        }
+        IfCondition NotEqual(text, 0) ThenBlock: { Deallocate(text, 1024) }
+        st = Allocate(144)
+        MemorySet(st, 0, 144)
+        rc = -1
+        IfCondition GreaterEqual(at, 0) ThenBlock: { rc = SystemCall(RkSys.SYS_STAT, path, st, 0) }
+        owner = RDMEM_32(st, 28)
+        Deallocate(st, 144)
+        IfCondition LessThan(rc, 0) ThenBlock: {
+            Deallocate(path, UsbConst.PATH)
+            ReturnValue(0)
+        }
+        want = 0
+        IfCondition GreaterThan(uid, 0) ThenBlock: {
+            IfCondition EqualTo(Usb_Allowed(name), 1) ThenBlock: { want = uid }
+        }
+        IfCondition NotEqual(owner, want) ThenBlock: {
+            SystemCall(RkSys.SYS_CHOWN, path, 0, 0)
+            SystemCall(RkSys.SYS_CHMOD, path, 384, 0)
+            IfCondition NotEqual(owner, 0) ThenBlock: {
+                IfCondition EqualTo(Usb_Taken(name), 1) ThenBlock: { Usb_Reset(name) }
+            }
+            IfCondition NotEqual(want, 0) ThenBlock: { SystemCall(RkSys.SYS_CHOWN, path, want, want) }
+        }
+        Deallocate(path, UsbConst.PATH)
+        IfCondition NotEqual(want, 0) ThenBlock: { ReturnValue(1) }
+        ReturnValue(0)
+    }
+}
+
+// Every USB device to uid or to root. uid 0 takes them all back.
+// Returns how many the session has.
+Function.Usb_Share {
+    Input: uid: Integer
+    Output: Integer
+    Body: {
+        fd = SystemCall(RkSys.SYS_OPEN, "/sys/bus/usb/devices/", 65536, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        dents = Allocate(UsbConst.DENTS)
+        given = 0
+        nbytes = SystemCall(RkSys.SYS_GETDENTS64, fd, dents, UsbConst.DENTS)
+        WhileLoop GreaterThan(nbytes, 0) {
+            pos = 0
+            WhileLoop LessThan(pos, nbytes) {
+                entry = Add(dents, Add(pos, 19))
+                ch = RDMEM_8(entry, 0)
+                part = Usb_After(entry, ":")
+                // Devices are named 1-2 or 1-2.3; usbN is a root hub and
+                // a name with a colon is an interface.
+                digit = And(GreaterEqual(ch, 48), LessEqual(ch, 57))
+                IfCondition And(EqualTo(digit, 1), LessThan(part, 0)) ThenBlock: {
+                    given = Add(given, Usb_ShareOne(entry, uid))
+                }
+                pos = Add(pos, Usb_RecLen(dents, pos))
+            }
+            nbytes = SystemCall(RkSys.SYS_GETDENTS64, fd, dents, UsbConst.DENTS)
+        }
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        Deallocate(dents, UsbConst.DENTS)
+        ReturnValue(given)
+    }
+}
+
+// The kernel's own device messages (NETLINK_KOBJECT_UEVENT, group 1).
+// Returns the socket, or 0.
+Function.Usb_OpenEvents {
+    Output: Integer
+    Body: {
+        // AF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC
+        fd = SystemCall(RkSys.SYS_SOCKET, 16, 526338, 15)
+        IfCondition LessEqual(fd, 0) ThenBlock: {
+            PrintMessage("[INIT] device events: no socket\n")
+            ReturnValue(0)
+        }
+        addr = Allocate(12)
+        MemorySet(addr, 0, 12)
+        WRMEM_16(addr, 0, 16)
+        WRMEM_32(addr, 8, 1)
+        rc = SystemCall(RkSys.SYS_BIND, fd, addr, 12)
+        Deallocate(addr, 12)
+        IfCondition LessThan(rc, 0) ThenBlock: {
+            PrintMessage("[INIT] device events: bind failed\n")
+            SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+            ReturnValue(0)
+        }
+        ReturnValue(fd)
+    }
+}
+
+// Empty the socket. Returns 1 when something was in it. An overrun
+// (ENOBUFS) counts: messages were lost, so the devices need a look.
+Function.Usb_DrainEvents {
+    Input: fd: Integer
+    Output: Integer
+    Body: {
+        buf = Allocate(4096)
+        seen = 0
+        left = 64
+        WhileLoop GreaterThan(left, 0) {
+            n = SystemCall(RkSys.SYS_READ, fd, buf, 4096)
+            left = Subtract(left, 1)
+            IfCondition EqualTo(n, -11) ThenBlock: { left = 0 }
+            IfCondition NotEqual(n, -11) ThenBlock: { seen = 1 }
+        }
+        Deallocate(buf, 4096)
+        ReturnValue(seen)
+    }
+}

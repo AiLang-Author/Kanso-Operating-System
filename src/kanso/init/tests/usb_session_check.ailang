@@ -1,0 +1,106 @@
+// usb_session_check: Usb_DescHeld on hand-made descriptors.
+// Each case is the 18-byte device descriptor plus configurations.
+Import.UsbSession
+
+FixedPool.T {
+    "bad": Initialize=0, CanChange=True
+}
+
+// One device with one configuration holding one interface.
+Function.T_Make {
+    Input: d: Address
+    Input: class: Integer
+    Input: sub: Integer
+    Input: proto: Integer
+    Body: {
+        MemorySet(d, 0, 128)
+        WRMEM_8(d, 0, 18)
+        WRMEM_8(d, 1, 1)
+        T_Config(d, 18, class, sub, proto)
+    }
+}
+
+Function.T_Config {
+    Input: d: Address
+    Input: at: Integer
+    Input: class: Integer
+    Input: sub: Integer
+    Input: proto: Integer
+    Body: {
+        WRMEM_8(d, at, 9)
+        WRMEM_8(d, Add(at, 1), 2)
+        WRMEM_8(d, Add(at, 2), 18)
+        WRMEM_8(d, Add(at, 9), 9)
+        WRMEM_8(d, Add(at, 10), 4)
+        WRMEM_8(d, Add(at, 14), class)
+        WRMEM_8(d, Add(at, 15), sub)
+        WRMEM_8(d, Add(at, 16), proto)
+    }
+}
+
+Function.T_Expect {
+    Input: what: Address
+    Input: got: Integer
+    Input: want: Integer
+    Body: {
+        IfCondition EqualTo(got, want) ThenBlock: { PrintMessage("ok   ") }
+        IfCondition NotEqual(got, want) ThenBlock: {
+            PrintMessage("FAIL ")
+            T.bad = Add(T.bad, 1)
+        }
+        PrintString(what)
+        PrintMessage("\n")
+    }
+}
+
+SubRoutine.Main {
+    d = Allocate(128)
+    T_Make(d, 255, 0, 0)
+    T_Expect("vendor device is shared", Usb_DescHeld(d, 36), 0)
+    T_Make(d, 14, 1, 0)
+    T_Expect("camera is shared", Usb_DescHeld(d, 36), 0)
+    T_Make(d, 2, 2, 1)
+    T_Expect("serial board is shared", Usb_DescHeld(d, 36), 0)
+    T_Make(d, 3, 0, 0)
+    T_Expect("plain HID is shared", Usb_DescHeld(d, 36), 0)
+    T_Make(d, 8, 6, 80)
+    T_Expect("storage is held", Usb_DescHeld(d, 36), 1)
+    T_Make(d, 7, 1, 2)
+    T_Expect("printer is held", Usb_DescHeld(d, 36), 1)
+    T_Make(d, 3, 1, 1)
+    T_Expect("keyboard is held", Usb_DescHeld(d, 36), 1)
+    T_Make(d, 224, 1, 1)
+    T_Expect("bluetooth is held", Usb_DescHeld(d, 36), 1)
+    T_Make(d, 2, 2, 255)
+    T_Expect("rndis is held", Usb_DescHeld(d, 36), 1)
+    T_Make(d, 255, 0, 0)
+    WRMEM_8(d, 4, 9)
+    T_Expect("hub is held", Usb_DescHeld(d, 36), 1)
+    T_Make(d, 255, 0, 0)
+    T_Config(d, 36, 8, 6, 80)
+    T_Expect("storage in the second configuration is held", Usb_DescHeld(d, 54), 1)
+    T_Make(d, 255, 0, 0)
+    WRMEM_8(d, 27, 200)
+    T_Expect("overlong part is held", Usb_DescHeld(d, 36), 1)
+    T_Make(d, 255, 0, 0)
+    WRMEM_8(d, 27, 0)
+    T_Expect("zero-length part is held", Usb_DescHeld(d, 36), 1)
+    T_Make(d, 255, 0, 0)
+    T_Config(d, 36, 8, 6, 80)
+    WRMEM_8(d, 20, 36)
+    T_Expect("configuration hidden in another is held", Usb_DescHeld(d, 54), 1)
+    T_Make(d, 255, 0, 0)
+    T_Expect("cut-off device is held", Usb_DescHeld(d, 20), 1)
+    tablet = "70000 0 0 0 0\n"
+    keyboard = "1000000000007 ff9f207ac14057ff febeffdfffefffff fffffffffffffffe\n"
+    pad = "7fdb000000000000 0 0 0 0\n"
+    volume = "e000000000000 0\n"
+    T_Expect("tablet has a left button", Usb_HexHas(tablet, 4, 4, 1), 1)
+    T_Expect("keyboard has letters", Usb_HexHas(keyboard, 0, 7, 4), 1)
+    T_Expect("keyboard has no fifth word", Usb_HexHas(keyboard, 4, 4, 1), 0)
+    T_Expect("game pad has no left button", Usb_HexHas(pad, 4, 4, 1), 0)
+    T_Expect("game pad has no letters", Usb_HexHas(pad, 0, 7, 4), 0)
+    T_Expect("volume keys are no letters", Usb_HexHas(volume, 0, 7, 4), 0)
+    IfCondition NotEqual(T.bad, 0) ThenBlock: { ProcessExit(1) }
+}
+RunTask(Main)
