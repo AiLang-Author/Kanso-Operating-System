@@ -144,6 +144,10 @@ if(TARGET kanso_bluetooth)
 		${KANSO_OPENOBEX_LIBRARY} kanso_be kanso Threads::Threads)
 endif()
 
+kanso_shared_library(kanso_device_so device)
+kanso_whole_archive(kanso_device_so kanso_device)
+target_link_libraries(kanso_device_so PRIVATE kanso_be kanso Threads::Threads)
+
 kanso_shared_library(kanso_tracker_so tracker)
 kanso_whole_archive(kanso_tracker_so kanso_tracker)
 kanso_catalog_stub(kanso_tracker_so)

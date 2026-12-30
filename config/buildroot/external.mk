@@ -52,6 +52,45 @@ LINUX_FIRMWARE_FILES += \
 	rtl_bt/rtl8852btu_fw.bin rtl_bt/rtl8852btu_config.bin
 endif
 
+# Files for the drivers in linux-drivers.fragment, about 45 MiB. All of it is
+# in the linux-firmware tarball. Left out: phone, router and TV parts, and the
+# large server network trees (mellanox, netronome, qed, liquidio, prestera).
+ifeq ($(BR2_PACKAGE_LINUX_FIRMWARE),y)
+# Sound: laptop speaker amplifiers, Creative Core3D, older PCI and USB cards.
+LINUX_FIRMWARE_FILES += cs42l43.bin ctefx.bin ctspeq.bin
+LINUX_FIRMWARE_DIRS += \
+	cirrus emi26 emi62 ess intel/catpt korg ti/tas2563 ti/tas2781 yamaha
+# Wi-Fi.
+LINUX_FIRMWARE_FILES += \
+	agere_ap_fw.bin agere_sta_fw.bin ar5523.bin lbtf_usb.bin rsi_91x.fw \
+	sdd_sagrad_1091_1098.bin vntwusb.fw wil6210.brd wil6210.fw wsm_22.bin \
+	brcm/bcm43xx*.fw brcm/brcmfmac*.txt \
+	mediatek/mt7650*.bin mediatek/mt7662u*.bin mediatek/mt7915*.bin \
+	mediatek/mt7916*.bin rtlwifi/rtl8723defw.bin
+LINUX_FIRMWARE_DIRS += \
+	ath11k/QCN9074 ath12k libertas mwl8k rsi RTL8192E ti-connectivity wfx
+# Marvell Wi-Fi and Bluetooth share files. mrvl/prestera is a switch.
+LINUX_FIRMWARE_FILES += mrvl/*.bin
+# Bluetooth.
+LINUX_FIRMWARE_FILES += \
+	brcm/BCM-0bb4-0306.hcd mediatek/mt7668pr2h.bin \
+	mediatek/mt7925/BT_RAM_CODE_MT7925_1_1_hdr.bin rt3290.bin
+LINUX_FIRMWARE_DIRS += ar3k nxp qca
+# Wired network cards.
+LINUX_FIRMWARE_FILES += \
+	myri10ge*.dat rtl_nic/rtl8125b-1.fw rtl_nic/rtl8168g-1.fw
+LINUX_FIRMWARE_DIRS += \
+	3com acenic adaptec cxgb3 cxgb4 kaweth sun tehuti
+# SCSI and Fibre Channel cards, and a card reader.
+LINUX_FIRMWARE_FILES += \
+	cbfw-*.bin ct2fw-*.bin ctfw-*.bin isci/isci_firmware.bin ql2*_fw.bin
+LINUX_FIRMWARE_DIRS += advansys ene-ub6250 qlogic
+# USB serial adapters and old webcams.
+LINUX_FIRMWARE_FILES += \
+	f2255usb.bin mts_*.fw ti_3410.fw ti_5052.fw whiteheat*.fw
+LINUX_FIRMWARE_DIRS += edgeport keyspan keyspan_pda moxa vicam
+endif
+
 include $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/pc-x86_64/extra-firmware.mk
 
 # PipeWire's spa ALSA sink is what opens the hardware. The package

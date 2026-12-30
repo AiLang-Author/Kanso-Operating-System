@@ -102,8 +102,8 @@ if(KANSO_BUILD_KITS)
     # --- Network Kit (placeholder; another task fills it) ---
     add_subdirectory(src/kanso/kits/network)
 
-    # USB kit. Haiku's public classes, libusb underneath. The kernel keeps
-    # the host controller. Built only when libusb-1.0 is found.
+    # USB kit. Haiku's public classes on Linux usbfs, sysfs and uevents.
+    # Ships as libdevice.so.
     add_subdirectory(src/kanso/kits/device)
 
     # MIDI roster. The sequencer is PipeWire or ALSA. Drivers stay in Linux.

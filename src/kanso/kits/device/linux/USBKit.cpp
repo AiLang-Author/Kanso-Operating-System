@@ -1,11 +1,11 @@
-// BUSBRoster and BUSBDevice on libusb. Linux already enumerates the bus and
-// owns the host controller. This is not the Haiku usb_raw driver and it does
-// not detach kernel drivers.
+// BUSBRoster and BUSBDevice on the Linux USB interfaces: usbfs nodes under
+// /dev/bus/usb, sysfs, and the kernel's uevent socket (Usbfs.cpp). Linux
+// enumerates the bus and owns the host controller. Nothing here detaches a
+// kernel driver: an interface a driver holds stays with the driver.
 
 #include <USBKit.h>
 
 #include <atomic>
-#include <condition_variable>
 #include <map>
 #include <mutex>
 #include <new>
@@ -17,7 +17,13 @@
 #include <unistd.h>
 #include <vector>
 
-#include <libusb.h>
+#include <poll.h>
+#include <sys/eventfd.h>
+
+#include "Usbfs.h"
+
+
+namespace usbfs = kanso::usbfs;
 
 
 static const uint32 kActiveAlternate = 0xffffffff;
@@ -25,6 +31,9 @@ static const uint32 kMaxConfigurations = 16;
 static const uint32 kMaxInterfaces = 32;
 static const uint32 kMaxAlternates = 16;
 static const uint32 kMaxEndpoints = 32;
+static const uint32 kStringTimeoutMs = 1000;
+static const uint32 kIsoTimeoutMs = 10000;
+static const uint16 kEnglishUS = 0x0409;
 
 
 struct AltInfo {
@@ -41,15 +50,14 @@ struct CfgInfo {
 
 
 struct DevState {
-	libusb_device*						dev;
-	libusb_device_handle*				handle;
+	int									fd;
 	std::vector<CfgInfo>				configs;
 	std::set<int>						claimed;
+	std::mutex							isoLock;
 
 	DevState()
 		:
-		dev(NULL),
-		handle(NULL)
+		fd(-1)
 	{
 	}
 };
@@ -57,19 +65,6 @@ struct DevState {
 
 static std::mutex gDeviceLock;
 static std::map<const BUSBDevice*, DevState*> gDevices;
-
-
-static libusb_context*
-Context()
-{
-	static std::once_flag once;
-	static libusb_context* ctx = NULL;
-	std::call_once(once, []() {
-		if (libusb_init(&ctx) != 0)
-			ctx = NULL;
-	});
-	return ctx;
-}
 
 
 static DevState*
@@ -105,139 +100,100 @@ AltOf(const BUSBDevice* device, uint32 config, uint32 interface, uint32 alt)
 }
 
 
-static bool
-ParseBusAddress(const char* path, int* bus, int* address)
+/* Copies a raw descriptor into a packed struct. The structs are in USB
+   wire order, and Kanso is little-endian. */
+static void
+CopyDescriptor(void* out, size_t outSize, const uint8_t* in, size_t inSize)
 {
-	if (path == NULL)
-		return false;
-	const char* prefix = "/dev/bus/usb/";
-	size_t prefixLength = strlen(prefix);
-	if (strncmp(path, prefix, prefixLength) == 0)
-		path += prefixLength;
-	if (*path == '/')
-		path++;
-	int parsedBus = 0;
-	int parsedAddress = 0;
-	if (sscanf(path, "%d/%d", &parsedBus, &parsedAddress) != 2)
-		return false;
-	if (parsedBus < 0 || parsedAddress < 0)
-		return false;
-	*bus = parsedBus;
-	*address = parsedAddress;
-	return true;
+	memset(out, 0, outSize);
+	memcpy(out, in, inSize < outSize ? inSize : outSize);
 }
 
 
-static libusb_device*
-FindDevice(int bus, int address)
+/* Adds one interface descriptor as an alternate of its interface. Returns
+   the new alternate, or NULL when a limit is reached. */
+static AltInfo*
+AddAlternate(CfgInfo& config, std::map<uint8, size_t>& slots,
+	const uint8_t* bytes, size_t length)
 {
-	libusb_context* ctx = Context();
-	if (ctx == NULL)
+	usb_interface_descriptor desc;
+	CopyDescriptor(&desc, sizeof(desc), bytes, length);
+	std::map<uint8, size_t>::iterator slot
+		= slots.find(desc.interface_number);
+	if (slot == slots.end()) {
+		if (config.interfaces.size() >= kMaxInterfaces)
+			return NULL;
+		slot = slots.insert(std::make_pair(desc.interface_number,
+			config.interfaces.size())).first;
+		config.interfaces.push_back(std::vector<AltInfo>());
+	}
+	std::vector<AltInfo>& alternates = config.interfaces[slot->second];
+	if (alternates.size() >= kMaxAlternates)
 		return NULL;
-
-	libusb_device** list = NULL;
-	ssize_t count = libusb_get_device_list(ctx, &list);
-	libusb_device* found = NULL;
-	if (count >= 0) {
-		for (ssize_t i = 0; i < count; i++) {
-			if (libusb_get_bus_number(list[i]) == bus
-				&& libusb_get_device_address(list[i]) == address) {
-				found = libusb_ref_device(list[i]);
-				break;
-			}
-		}
-		libusb_free_device_list(list, 1);
-	}
-	return found;
+	alternates.push_back(AltInfo());
+	AltInfo& alt = alternates.back();
+	alt.desc = desc;
+	alt.desc.num_endpoints = 0;
+	return &alt;
 }
 
 
-static usb_endpoint_descriptor
-FillEndpoint(const libusb_endpoint_descriptor& in)
-{
-	usb_endpoint_descriptor out;
-	memset(&out, 0, sizeof(out));
-	out.length = in.bLength;
-	out.descriptor_type = in.bDescriptorType;
-	out.endpoint_address = in.bEndpointAddress;
-	out.attributes = in.bmAttributes;
-	out.max_packet_size = in.wMaxPacketSize;
-	out.interval = in.bInterval;
-	return out;
-}
-
-
+/* Parses one configuration descriptor set: the configuration, then its
+   interfaces, endpoints and other descriptors in wire order. */
 static void
-FillAlternate(AltInfo& out, const libusb_interface_descriptor& in)
+ParseConfiguration(const uint8_t* bytes, size_t length, CfgInfo& config)
 {
-	memset(&out.desc, 0, sizeof(out.desc));
-	out.desc.length = in.bLength;
-	out.desc.descriptor_type = in.bDescriptorType;
-	out.desc.interface_number = in.bInterfaceNumber;
-	out.desc.alternate_setting = in.bAlternateSetting;
-	out.desc.interface_class = in.bInterfaceClass;
-	out.desc.interface_subclass = in.bInterfaceSubClass;
-	out.desc.interface_protocol = in.bInterfaceProtocol;
-	out.desc.interface = in.iInterface;
-
-	uint8 endpointCount = in.bNumEndpoints;
-	if (endpointCount > kMaxEndpoints)
-		endpointCount = kMaxEndpoints;
-	out.desc.num_endpoints = endpointCount;
-	for (uint8 i = 0; i < endpointCount; i++)
-		out.endpoints.push_back(FillEndpoint(in.endpoint[i]));
-
-	const uint8* extra = in.extra;
-	int left = in.extra_length;
-	while (extra != NULL && left >= 2) {
-		int length = extra[0];
-		if (length < 2 || length > left)
+	CopyDescriptor(&config.desc, sizeof(config.desc), bytes, bytes[0]);
+	std::map<uint8, size_t> slots;
+	AltInfo* current = NULL;
+	for (size_t at = bytes[0]; at + 2 <= length; ) {
+		size_t size = bytes[at];
+		uint8 type = bytes[at + 1];
+		if (size < 2 || at + size > length)
 			break;
-		out.extras.push_back(std::vector<uint8_t>(extra, extra + length));
-		extra += length;
-		left -= length;
+		if (type == USB_DESCRIPTOR_INTERFACE)
+			current = AddAlternate(config, slots, bytes + at, size);
+		else if (current != NULL && type == USB_DESCRIPTOR_ENDPOINT) {
+			if (current->endpoints.size() < kMaxEndpoints) {
+				usb_endpoint_descriptor endpoint;
+				CopyDescriptor(&endpoint, sizeof(endpoint), bytes + at, size);
+				current->endpoints.push_back(endpoint);
+				current->desc.num_endpoints = current->endpoints.size();
+			}
+		} else if (current != NULL) {
+			current->extras.push_back(
+				std::vector<uint8_t>(bytes + at, bytes + at + size));
+		}
+		at += size;
 	}
+	config.desc.number_interfaces = config.interfaces.size();
 }
 
 
-static void
-LoadConfigs(DevState& state, uint8 count)
+/* Parses what a usbfs node reads back: the device descriptor, then each
+   configuration descriptor set. */
+static status_t
+ParseDescriptors(const std::vector<uint8_t>& bytes,
+	usb_device_descriptor& device, std::vector<CfgInfo>& configs)
 {
-	if (count > kMaxConfigurations)
-		count = kMaxConfigurations;
-	state.configs.resize(count);
-	for (uint8 i = 0; i < count; i++) {
-		libusb_config_descriptor* cfg = NULL;
-		if (libusb_get_config_descriptor(state.dev, i, &cfg) != 0 || cfg == NULL)
-			continue;
+	if (bytes.size() < sizeof(device) || bytes[1] != USB_DESCRIPTOR_DEVICE)
+		return B_BAD_DATA;
+	CopyDescriptor(&device, sizeof(device), &bytes[0], bytes[0]);
 
-		CfgInfo& out = state.configs[i];
-		memset(&out.desc, 0, sizeof(out.desc));
-		out.desc.length = cfg->bLength;
-		out.desc.descriptor_type = cfg->bDescriptorType;
-		out.desc.total_length = cfg->wTotalLength;
-		out.desc.configuration_value = cfg->bConfigurationValue;
-		out.desc.configuration = cfg->iConfiguration;
-		out.desc.attributes = cfg->bmAttributes;
-		out.desc.max_power = cfg->MaxPower;
-
-		uint8 interfaceCount = cfg->bNumInterfaces;
-		if (interfaceCount > kMaxInterfaces)
-			interfaceCount = kMaxInterfaces;
-		out.desc.number_interfaces = interfaceCount;
-		out.interfaces.resize(interfaceCount);
-		for (uint8 interface = 0; interface < interfaceCount; interface++) {
-			uint8 altCount = cfg->interface[interface].num_altsetting;
-			if (altCount > kMaxAlternates)
-				altCount = kMaxAlternates;
-			out.interfaces[interface].resize(altCount);
-			for (uint8 alt = 0; alt < altCount; alt++) {
-				FillAlternate(out.interfaces[interface][alt],
-					cfg->interface[interface].altsetting[alt]);
-			}
-		}
-		libusb_free_config_descriptor(cfg);
+	size_t at = bytes[0];
+	while (configs.size() < device.num_configurations
+		&& configs.size() < kMaxConfigurations
+		&& at + sizeof(usb_configuration_descriptor) <= bytes.size()
+		&& bytes[at + 1] == USB_DESCRIPTOR_CONFIGURATION) {
+		size_t total = bytes[at + 2] | (bytes[at + 3] << 8);
+		if (total < bytes[at] || at + total > bytes.size())
+			total = bytes.size() - at;
+		configs.push_back(CfgInfo());
+		ParseConfiguration(&bytes[at], total, configs.back());
+		at += total;
 	}
+	device.num_configurations = configs.size();
+	return B_OK;
 }
 
 
@@ -246,26 +202,85 @@ EnsureClaim(const BUSBDevice* device, int interfaceNumber)
 {
 	std::lock_guard<std::mutex> lock(gDeviceLock);
 	std::map<const BUSBDevice*, DevState*>::iterator it = gDevices.find(device);
-	if (it == gDevices.end() || it->second->handle == NULL)
+	if (it == gDevices.end() || it->second->fd < 0)
 		return B_ERROR;
 	if (it->second->claimed.count(interfaceNumber) != 0)
 		return B_OK;
-	// Leave the kernel driver attached. A busy interface stays busy.
-	int rc = libusb_claim_interface(it->second->handle, interfaceNumber);
-	if (rc != 0)
-		return B_ERROR;
+	status_t status = usbfs::Claim(it->second->fd, interfaceNumber);
+	if (status != B_OK)
+		return status;
 	it->second->claimed.insert(interfaceNumber);
 	return B_OK;
 }
 
 
-static libusb_device_handle*
-HandleOf(const BUSBDevice* device)
+/* Releases every interface this object claimed. */
+static void
+ReleaseClaims(DevState* state)
+{
+	for (std::set<int>::iterator it = state->claimed.begin();
+			it != state->claimed.end(); ++it) {
+		usbfs::Release(state->fd, *it);
+	}
+	state->claimed.clear();
+}
+
+
+static int
+FdOf(const BUSBDevice* device)
 {
 	DevState* state = StateOf(device);
 	if (state == NULL)
-		return NULL;
-	return state->handle;
+		return -1;
+	return state->fd;
+}
+
+
+/* UTF-16LE string descriptor payload to a new UTF-8 string. */
+static char*
+Utf8FromUtf16(const uint8_t* text, size_t bytes)
+{
+	std::string out;
+	for (size_t i = 0; i + 1 < bytes; i += 2) {
+		uint32 unit = text[i] | (text[i + 1] << 8);
+		if (unit >= 0xd800 && unit < 0xdc00 && i + 3 < bytes) {
+			uint32 low = text[i + 2] | (text[i + 3] << 8);
+			if (low >= 0xdc00 && low < 0xe000) {
+				unit = 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00);
+				i += 2;
+			}
+		}
+		if (unit < 0x80)
+			out += (char)unit;
+		else if (unit < 0x800) {
+			out += (char)(0xc0 | (unit >> 6));
+			out += (char)(0x80 | (unit & 0x3f));
+		} else if (unit < 0x10000) {
+			out += (char)(0xe0 | (unit >> 12));
+			out += (char)(0x80 | ((unit >> 6) & 0x3f));
+			out += (char)(0x80 | (unit & 0x3f));
+		} else {
+			out += (char)(0xf0 | (unit >> 18));
+			out += (char)(0x80 | ((unit >> 12) & 0x3f));
+			out += (char)(0x80 | ((unit >> 6) & 0x3f));
+			out += (char)(0x80 | (unit & 0x3f));
+		}
+	}
+	char* copy = new(std::nothrow) char[out.size() + 1];
+	if (copy != NULL)
+		memcpy(copy, out.c_str(), out.size() + 1);
+	return copy;
+}
+
+
+/* Reads a string descriptor with a bounded wait. */
+static ssize_t
+ReadString(int fd, uint8 index, uint16 language, uint8_t* buffer,
+	uint16 length)
+{
+	return usbfs::Control(fd, USB_REQTYPE_DEVICE_IN, USB_REQUEST_GET_DESCRIPTOR,
+		(uint16)((USB_DESCRIPTOR_STRING << 8) | index), language, length,
+		buffer, kStringTimeoutMs);
 }
 
 
@@ -308,70 +323,38 @@ BUSBDevice::SetTo(const char* path)
 	if (path == NULL)
 		return B_BAD_VALUE;
 
-	int bus = 0;
-	int address = 0;
-	if (!ParseBusAddress(path, &bus, &address))
+	usbfs::DeviceId id;
+	if (!usbfs::ParsePath(path, &id))
 		return B_BAD_VALUE;
 
-	libusb_device* device = FindDevice(bus, address);
-	if (device == NULL)
-		return B_ERROR;
-
-	libusb_device_descriptor raw;
-	memset(&raw, 0, sizeof(raw));
-	if (libusb_get_device_descriptor(device, &raw) != 0) {
-		libusb_unref_device(device);
-		return B_ERROR;
-	}
-
 	DevState* state = new(std::nothrow) DevState;
-	if (state == NULL) {
-		libusb_unref_device(device);
+	if (state == NULL)
 		return B_NO_MEMORY;
-	}
-	state->dev = device;
-	if (libusb_open(device, &state->handle) != 0)
-		state->handle = NULL;
-
-	fDescriptor.length = raw.bLength;
-	fDescriptor.descriptor_type = raw.bDescriptorType;
-	fDescriptor.usb_version = raw.bcdUSB;
-	fDescriptor.device_class = raw.bDeviceClass;
-	fDescriptor.device_subclass = raw.bDeviceSubClass;
-	fDescriptor.device_protocol = raw.bDeviceProtocol;
-	fDescriptor.max_packet_size_0 = raw.bMaxPacketSize0;
-	fDescriptor.vendor_id = raw.idVendor;
-	fDescriptor.product_id = raw.idProduct;
-	fDescriptor.device_version = raw.bcdDevice;
-	fDescriptor.manufacturer = raw.iManufacturer;
-	fDescriptor.product = raw.iProduct;
-	fDescriptor.serial_number = raw.iSerialNumber;
-	uint8 configCount = raw.bNumConfigurations;
-	if (configCount > kMaxConfigurations)
-		configCount = kMaxConfigurations;
-	fDescriptor.num_configurations = configCount;
-	LoadConfigs(*state, configCount);
-
-	if (state->handle != NULL) {
-		int current = 0;
-		if (libusb_get_configuration(state->handle, &current) == 0 && current != 0) {
-			for (uint32 i = 0; i < state->configs.size(); i++) {
-				if (state->configs[i].desc.configuration_value == current) {
-					fActiveConfiguration = i;
-					break;
-				}
-			}
-		}
-	}
-
-	fPath = strdup(path);
-	if (fPath == NULL) {
-		if (state->handle != NULL)
-			libusb_close(state->handle);
-		libusb_unref_device(device);
+	state->fd = usbfs::Open(id);
+	std::vector<uint8_t> bytes;
+	status_t status = state->fd < 0 ? B_ENTRY_NOT_FOUND
+		: usbfs::ReadDescriptors(state->fd, &bytes);
+	if (status == B_OK)
+		status = ParseDescriptors(bytes, fDescriptor, state->configs);
+	std::string node = usbfs::NodePath(id);
+	fPath = status == B_OK ? strdup(node.c_str()) : NULL;
+	if (status == B_OK && fPath == NULL)
+		status = B_NO_MEMORY;
+	if (status != B_OK) {
+		if (state->fd >= 0)
+			close(state->fd);
 		delete state;
 		memset(&fDescriptor, 0, sizeof(fDescriptor));
-		return B_NO_MEMORY;
+		return status;
+	}
+	fRawFD = state->fd;
+
+	int current = usbfs::ActiveConfigurationValue(id);
+	for (uint32 i = 0; i < state->configs.size(); i++) {
+		if (state->configs[i].desc.configuration_value == current) {
+			fActiveConfiguration = i;
+			break;
+		}
 	}
 
 	{
@@ -390,7 +373,8 @@ BUSBDevice::SetTo(const char* path)
 	memset(fConfigurations, 0,
 		sizeof(BUSBConfiguration*) * fDescriptor.num_configurations);
 	for (uint32 i = 0; i < fDescriptor.num_configurations; i++) {
-		fConfigurations[i] = new(std::nothrow) BUSBConfiguration(this, i, -1);
+		fConfigurations[i] = new(std::nothrow) BUSBConfiguration(this, i,
+			fRawFD);
 	}
 	return B_OK;
 }
@@ -416,15 +400,10 @@ BUSBDevice::Unset()
 		}
 	}
 	if (state != NULL) {
-		if (state->handle != NULL) {
-			for (std::set<int>::iterator it = state->claimed.begin();
-				it != state->claimed.end(); ++it) {
-				libusb_release_interface(state->handle, *it);
-			}
-			libusb_close(state->handle);
+		if (state->fd >= 0) {
+			ReleaseClaims(state);
+			close(state->fd);
 		}
-		if (state->dev != NULL)
-			libusb_unref_device(state->dev);
 		delete state;
 	}
 
@@ -517,14 +496,16 @@ BUSBDevice::GetStringDescriptor(uint32 index, usb_string_descriptor* descriptor,
 {
 	if (descriptor == NULL || length == 0)
 		return B_BAD_VALUE;
-	libusb_device_handle* handle = HandleOf(this);
-	if (handle == NULL)
+	int fd = FdOf(this);
+	if (fd < 0)
 		return 0;
-	int rc = libusb_get_string_descriptor(handle, (uint8_t)index, 0x0409,
-		(unsigned char*)descriptor, (int)length);
-	if (rc < 0)
+	if (length > 0xffff)
+		length = 0xffff;
+	ssize_t got = ReadString(fd, (uint8)index, kEnglishUS,
+		(uint8_t*)descriptor, (uint16)length);
+	if (got < 0)
 		return 0;
-	return (size_t)rc;
+	return (size_t)got;
 }
 
 
@@ -533,20 +514,22 @@ BUSBDevice::DecodeStringDescriptor(uint32 index) const
 {
 	if (index == 0)
 		return NULL;
-	libusb_device_handle* handle = HandleOf(this);
-	if (handle == NULL)
+	int fd = FdOf(this);
+	if (fd < 0)
 		return NULL;
-	unsigned char buffer[256];
-	int rc = libusb_get_string_descriptor_ascii(handle, (uint8_t)index,
-		buffer, sizeof(buffer));
-	if (rc < 0)
+
+	// String 0 lists the languages. Ask in the first one.
+	uint8_t buffer[256];
+	uint16 language = kEnglishUS;
+	ssize_t got = ReadString(fd, 0, 0, buffer, sizeof(buffer));
+	if (got >= 4)
+		language = buffer[2] | (buffer[3] << 8);
+
+	got = ReadString(fd, (uint8)index, language, buffer, sizeof(buffer));
+	if (got < 2 || buffer[1] != USB_DESCRIPTOR_STRING)
 		return NULL;
-	char* text = new(std::nothrow) char[rc + 1];
-	if (text == NULL)
-		return NULL;
-	memcpy(text, buffer, rc);
-	text[rc] = '\0';
-	return text;
+	size_t size = buffer[0] < got ? buffer[0] : (size_t)got;
+	return Utf8FromUtf16(buffer + 2, size - 2);
 }
 
 
@@ -556,15 +539,17 @@ BUSBDevice::GetDescriptor(uint8 type, uint8 index, uint16 languageID,
 {
 	if (length > 0 && data == NULL)
 		return B_BAD_VALUE;
-	libusb_device_handle* handle = HandleOf(this);
-	if (handle == NULL)
+	int fd = FdOf(this);
+	if (fd < 0)
 		return 0;
-	int rc = libusb_control_transfer(handle, USB_REQTYPE_DEVICE_IN,
+	if (length > 0xffff)
+		length = 0xffff;
+	ssize_t got = usbfs::Control(fd, USB_REQTYPE_DEVICE_IN,
 		USB_REQUEST_GET_DESCRIPTOR, (uint16)((type << 8) | index), languageID,
-		(unsigned char*)data, (uint16)length, 0);
-	if (rc < 0)
+		(uint16)length, data, 0);
+	if (got < 0)
 		return 0;
-	return (size_t)rc;
+	return (size_t)got;
 }
 
 
@@ -600,25 +585,21 @@ BUSBDevice::SetConfiguration(const BUSBConfiguration* configuration)
 	if (configuration == NULL
 		|| configuration->Index() >= fDescriptor.num_configurations)
 		return B_BAD_VALUE;
-	libusb_device_handle* handle = HandleOf(this);
-	if (handle == NULL)
+	int fd = FdOf(this);
+	if (fd < 0)
 		return B_ERROR;
 
 	{
 		std::lock_guard<std::mutex> lock(gDeviceLock);
 		std::map<const BUSBDevice*, DevState*>::iterator it = gDevices.find(this);
-		if (it != gDevices.end() && it->second->handle != NULL) {
-			for (std::set<int>::iterator claimed = it->second->claimed.begin();
-				claimed != it->second->claimed.end(); ++claimed) {
-				libusb_release_interface(it->second->handle, *claimed);
-			}
-			it->second->claimed.clear();
-		}
+		if (it != gDevices.end())
+			ReleaseClaims(it->second);
 	}
 
 	uint8 value = configuration->Descriptor()->configuration_value;
-	if (libusb_set_configuration(handle, value) != 0)
-		return B_ERROR;
+	status_t status = usbfs::SetConfiguration(fd, value);
+	if (status != B_OK)
+		return status;
 	fActiveConfiguration = configuration->Index();
 	return B_OK;
 }
@@ -630,14 +611,11 @@ BUSBDevice::ControlTransfer(uint8 requestType, uint8 request, uint16 value,
 {
 	if (length > 0 && data == NULL)
 		return B_BAD_VALUE;
-	libusb_device_handle* handle = HandleOf(this);
-	if (handle == NULL)
+	int fd = FdOf(this);
+	if (fd < 0)
 		return B_ERROR;
-	int rc = libusb_control_transfer(handle, requestType, request, value, index,
-		(unsigned char*)data, length, 0);
-	if (rc < 0)
-		return B_ERROR;
-	return rc;
+	return usbfs::Control(fd, requestType, request, value, index, length,
+		data, 0);
 }
 
 
@@ -864,13 +842,16 @@ BUSBInterface::SetAlternate(uint32 alternateIndex)
 		alternateIndex);
 	if (alt == NULL)
 		return B_BAD_VALUE;
-	libusb_device_handle* handle = HandleOf(Device());
-	if (handle == NULL)
+	int fd = FdOf(Device());
+	if (fd < 0)
 		return B_ERROR;
-	int rc = libusb_set_interface_alt_setting(handle,
-		alt->desc.interface_number, alt->desc.alternate_setting);
-	if (rc != 0)
-		return B_ERROR;
+	status_t status = EnsureClaim(Device(), alt->desc.interface_number);
+	if (status == B_OK) {
+		status = usbfs::SetInterface(fd, alt->desc.interface_number,
+			alt->desc.alternate_setting);
+	}
+	if (status != B_OK)
+		return status;
 	fAlternate = alternateIndex;
 	_UpdateDescriptorAndEndpoints();
 	return B_OK;
@@ -997,86 +978,36 @@ BUSBEndpoint::ControlTransfer(uint8 requestType, uint8 request, uint16 value,
 
 
 static ssize_t
-DataTransfer(const BUSBEndpoint* endpoint, void* data, size_t length, bool interrupt)
+DataTransfer(const BUSBEndpoint* endpoint, void* data, size_t length)
 {
 	if (length > 0 && data == NULL)
 		return B_BAD_VALUE;
 	const BUSBDevice* device = endpoint->Device();
-	libusb_device_handle* handle = HandleOf(device);
-	if (handle == NULL)
+	int fd = FdOf(device);
+	if (fd < 0)
 		return B_ERROR;
 	int interfaceNumber = endpoint->Interface()->Descriptor()->interface_number;
-	if (EnsureClaim(device, interfaceNumber) != B_OK)
-		return B_ERROR;
-	int transferred = 0;
-	int rc;
-	if (interrupt) {
-		rc = libusb_interrupt_transfer(handle, endpoint->Descriptor()->endpoint_address,
-			(unsigned char*)data, (int)length, &transferred, 0);
-	} else {
-		rc = libusb_bulk_transfer(handle, endpoint->Descriptor()->endpoint_address,
-			(unsigned char*)data, (int)length, &transferred, 0);
-	}
-	if (rc != 0)
-		return B_ERROR;
-	return transferred;
+	status_t status = EnsureClaim(device, interfaceNumber);
+	if (status != B_OK)
+		return status;
+	// usbfs runs an interrupt transfer when the endpoint is an interrupt
+	// endpoint, a bulk transfer otherwise.
+	return usbfs::Bulk(fd, endpoint->Descriptor()->endpoint_address, data,
+		length, 0);
 }
 
 
 ssize_t
 BUSBEndpoint::InterruptTransfer(void* data, size_t length) const
 {
-	return DataTransfer(this, data, length, true);
+	return DataTransfer(this, data, length);
 }
 
 
 ssize_t
 BUSBEndpoint::BulkTransfer(void* data, size_t length) const
 {
-	return DataTransfer(this, data, length, false);
-}
-
-
-struct IsoWait {
-	std::mutex						mu;
-	std::condition_variable			cv;
-	int								completed;
-	int								status;
-	int								actual;
-	usb_iso_packet_descriptor*		packets;
-	uint32							packetCount;
-
-	IsoWait()
-		:
-		completed(0),
-		status(0),
-		actual(0),
-		packets(NULL),
-		packetCount(0)
-	{
-	}
-};
-
-
-static void LIBUSB_CALL
-IsoComplete(libusb_transfer* transfer)
-{
-	IsoWait* wait = static_cast<IsoWait*>(transfer->user_data);
-	std::lock_guard<std::mutex> lock(wait->mu);
-	wait->status = transfer->status;
-	wait->actual = transfer->actual_length;
-	if (wait->packets != NULL) {
-		uint32 count = wait->packetCount;
-		if ((uint32)transfer->num_iso_packets < count)
-			count = (uint32)transfer->num_iso_packets;
-		for (uint32 i = 0; i < count; i++) {
-			wait->packets[i].actual_length = transfer->iso_packet_desc[i].actual_length;
-			wait->packets[i].status = transfer->iso_packet_desc[i].status
-				== LIBUSB_TRANSFER_COMPLETED ? B_OK : B_ERROR;
-		}
-	}
-	wait->completed = 1;
-	wait->cv.notify_one();
+	return DataTransfer(this, data, length);
 }
 
 
@@ -1099,54 +1030,18 @@ BUSBEndpoint::IsochronousTransfer(void* data, size_t length,
 		return B_BAD_VALUE;
 
 	const BUSBDevice* device = Device();
-	libusb_device_handle* handle = HandleOf(device);
-	if (handle == NULL)
+	DevState* state = StateOf(device);
+	if (state == NULL || state->fd < 0)
 		return B_ERROR;
-	if (EnsureClaim(device, Interface()->Descriptor()->interface_number) != B_OK)
-		return B_ERROR;
+	status_t status = EnsureClaim(device,
+		Interface()->Descriptor()->interface_number);
+	if (status != B_OK)
+		return status;
 
-	libusb_transfer* transfer = libusb_alloc_transfer((int)packetCount);
-	if (transfer == NULL)
-		return B_NO_MEMORY;
-
-	IsoWait wait;
-	wait.packets = packetDescriptors;
-	wait.packetCount = packetCount;
-	libusb_fill_iso_transfer(transfer, handle, fDescriptor.endpoint_address,
-		(unsigned char*)data, (int)sum, (int)packetCount, IsoComplete, &wait, 10000);
-	for (uint32 i = 0; i < packetCount; i++)
-		transfer->iso_packet_desc[i].length = packetDescriptors[i].request_length;
-
-	int rc = libusb_submit_transfer(transfer);
-	if (rc != 0) {
-		libusb_free_transfer(transfer);
-		return B_ERROR;
-	}
-
-	libusb_context* ctx = Context();
-	while (true) {
-		{
-			std::lock_guard<std::mutex> lock(wait.mu);
-			if (wait.completed)
-				break;
-		}
-		struct timeval tv;
-		tv.tv_sec = 0;
-		tv.tv_usec = 200000;
-		if (libusb_handle_events_timeout_completed(ctx, &tv, &wait.completed) != 0)
-			break;
-	}
-	int status;
-	int actual;
-	{
-		std::lock_guard<std::mutex> lock(wait.mu);
-		status = wait.status;
-		actual = wait.actual;
-	}
-	libusb_free_transfer(transfer);
-	if (status != LIBUSB_TRANSFER_COMPLETED)
-		return B_ERROR;
-	return actual;
+	// Reaping takes any finished URB on the fd, so one transfer at a time.
+	std::lock_guard<std::mutex> lock(state->isoLock);
+	return usbfs::Isochronous(state->fd, fDescriptor.endpoint_address, data,
+		sum, packetDescriptors, packetCount, kIsoTimeoutMs);
 }
 
 
@@ -1163,157 +1058,142 @@ BUSBEndpoint::IsStalled() const
 status_t
 BUSBEndpoint::ClearStall() const
 {
-	ssize_t result = Device()->ControlTransfer(USB_REQTYPE_ENDPOINT_OUT,
-		USB_REQUEST_CLEAR_FEATURE, USB_FEATURE_ENDPOINT_HALT,
-		fDescriptor.endpoint_address, 0, NULL);
-	if (result < 0)
-		return (status_t)result;
-	return B_OK;
+	int fd = FdOf(Device());
+	if (fd < 0)
+		return B_ERROR;
+	status_t status = EnsureClaim(Device(),
+		Interface()->Descriptor()->interface_number);
+	if (status != B_OK)
+		return status;
+	return usbfs::ClearHalt(fd, fDescriptor.endpoint_address);
 }
 
 
 // #pragma mark - BUSBRoster
 
 
-struct HotEvent {
-	bool	arrived;
-	int		bus;
-	int		address;
-};
+static const int kRescanMs = 1000;
 
 
 struct RosterState {
 	BUSBRoster*						roster;
 	std::atomic<bool>				running;
 	std::thread						thread;
-	std::mutex						mu;
-	std::vector<HotEvent>			queue;
 	std::map<uint32, BUSBDevice*>	held;
-	bool							hotplug;
-	libusb_hotplug_callback_handle	hotplugHandle;
-	int								completed;
+	int								uevents;
+	int								wake;
 
 	RosterState()
 		:
 		roster(NULL),
 		running(false),
-		hotplug(false),
-		hotplugHandle(0),
-		completed(0)
+		uevents(-1),
+		wake(-1)
 	{
 	}
 };
 
 
-static void Deliver(RosterState* state);
-
-
-static int LIBUSB_CALL
-OnHotplug(libusb_context*, libusb_device* device, libusb_hotplug_event event, void* user)
+static uint32
+KeyOf(const usbfs::DeviceId& id)
 {
-	RosterState* state = static_cast<RosterState*>(user);
-	HotEvent item;
-	item.arrived = event == LIBUSB_HOTPLUG_EVENT_DEVICE_ARRIVED;
-	item.bus = libusb_get_bus_number(device);
-	item.address = libusb_get_device_address(device);
-	std::lock_guard<std::mutex> lock(state->mu);
-	state->queue.push_back(item);
-	return 0;
+	return (uint32(id.bus) << 8) | uint32(id.address);
 }
 
 
+/* Hands a newly seen device to the roster. */
+static void
+Arrived(RosterState* state, const usbfs::DeviceId& id)
+{
+	uint32 key = KeyOf(id);
+	if (state->held.find(key) != state->held.end())
+		return;
+	std::string path = usbfs::NodePath(id);
+	BUSBDevice* device = new(std::nothrow) BUSBDevice(path.c_str());
+	if (device == NULL)
+		return;
+	if (device->InitCheck() != B_OK
+		|| state->roster->DeviceAdded(device) != B_OK) {
+		delete device;
+		return;
+	}
+	state->held[key] = device;
+}
+
+
+/* Tells the roster that a device it kept is gone. */
+static void
+Left(RosterState* state, const usbfs::DeviceId& id)
+{
+	std::map<uint32, BUSBDevice*>::iterator it = state->held.find(KeyOf(id));
+	if (it == state->held.end())
+		return;
+	BUSBDevice* device = it->second;
+	state->held.erase(it);
+	state->roster->DeviceRemoved(device);
+	delete device;
+}
+
+
+/* Compares the device nodes with the devices held, both ways. */
 static void
 Scan(RosterState* state)
 {
-	libusb_device** list = NULL;
-	ssize_t count = libusb_get_device_list(Context(), &list);
+	std::vector<usbfs::DeviceId> present = usbfs::ListDevices();
 	std::set<uint32> seen;
-	if (count >= 0) {
-		for (ssize_t i = 0; i < count; i++) {
-			int bus = libusb_get_bus_number(list[i]);
-			int address = libusb_get_device_address(list[i]);
-			uint32 key = (uint32(bus) << 8) | uint32(address);
-			seen.insert(key);
-			if (state->held.find(key) == state->held.end()) {
-				HotEvent item;
-				item.arrived = true;
-				item.bus = bus;
-				item.address = address;
-				std::lock_guard<std::mutex> lock(state->mu);
-				state->queue.push_back(item);
-			}
-		}
-		libusb_free_device_list(list, 1);
+	for (const usbfs::DeviceId& id : present) {
+		seen.insert(KeyOf(id));
+		Arrived(state, id);
 	}
+	std::vector<usbfs::DeviceId> gone;
 	for (std::map<uint32, BUSBDevice*>::iterator it = state->held.begin();
-		it != state->held.end(); ++it) {
-		if (seen.count(it->first) != 0)
-			continue;
-		HotEvent item;
-		item.arrived = false;
-		item.bus = (int)((it->first >> 8) & 0xff);
-		item.address = (int)(it->first & 0xff);
-		std::lock_guard<std::mutex> lock(state->mu);
-		state->queue.push_back(item);
-	}
-}
-
-
-static void
-Deliver(RosterState* state)
-{
-	std::vector<HotEvent> batch;
-	{
-		std::lock_guard<std::mutex> lock(state->mu);
-		batch.swap(state->queue);
-	}
-	for (size_t i = 0; i < batch.size(); i++) {
-		const HotEvent& event = batch[i];
-		uint32 key = (uint32(event.bus) << 8) | uint32(event.address);
-		if (event.arrived) {
-			if (state->held.find(key) != state->held.end())
-				continue;
-			char path[64];
-			snprintf(path, sizeof(path), "/dev/bus/usb/%03u/%03u",
-				event.bus, event.address);
-			BUSBDevice* device = new(std::nothrow) BUSBDevice(path);
-			if (device == NULL)
-				continue;
-			if (device->InitCheck() != B_OK
-				|| state->roster->DeviceAdded(device) != B_OK) {
-				delete device;
-				continue;
-			}
-			state->held[key] = device;
-		} else {
-			std::map<uint32, BUSBDevice*>::iterator it = state->held.find(key);
-			if (it == state->held.end())
-				continue;
-			BUSBDevice* device = it->second;
-			state->held.erase(it);
-			state->roster->DeviceRemoved(device);
-			delete device;
+			it != state->held.end(); ++it) {
+		if (seen.count(it->first) == 0) {
+			gone.push_back(usbfs::DeviceId{ (int)((it->first >> 8) & 0xff),
+				(int)(it->first & 0xff) });
 		}
 	}
+	for (const usbfs::DeviceId& id : gone)
+		Left(state, id);
 }
 
 
+/* Reads every queued uevent and passes on the USB device ones. */
+static void
+DrainUevents(RosterState* state)
+{
+	usbfs::Uevent event;
+	int result;
+	while ((result = usbfs::ReadUevent(state->uevents, &event)) >= 0) {
+		if (result == 0)
+			continue;
+		if (event.added)
+			Arrived(state, event.id);
+		else
+			Left(state, event.id);
+	}
+}
+
+
+/* Waits on the uevent socket, or rescans now and then without one. The
+   wake eventfd ends the wait when Stop() runs. */
 static void
 RosterThread(RosterState* state)
 {
 	while (state->running.load()) {
-		if (state->hotplug) {
-			struct timeval tv;
-			tv.tv_sec = 0;
-			tv.tv_usec = 200000;
-			libusb_handle_events_timeout_completed(Context(), &tv, &state->completed);
-		} else {
-			usleep(200000);
-			if (!state->running.load())
-				break;
+		struct pollfd fds[2] = {
+			{ state->wake, POLLIN, 0 },
+			{ state->uevents, POLLIN, 0 } };
+		int count = state->uevents >= 0 ? 2 : 1;
+		int ready = poll(fds, count, state->uevents >= 0 ? -1 : kRescanMs);
+		if (!state->running.load())
+			break;
+		if (ready < 0)
+			continue;
+		if (state->uevents < 0)
 			Scan(state);
-		}
-		Deliver(state);
+		else if ((fds[1].revents & POLLIN) != 0)
+			DrainUevents(state);
 	}
 }
 
@@ -1336,27 +1216,22 @@ BUSBRoster::Start()
 {
 	if (fLooper != NULL)
 		return;
-	if (Context() == NULL)
-		return;
 
 	RosterState* state = new(std::nothrow) RosterState;
 	if (state == NULL)
 		return;
+	state->wake = eventfd(0, EFD_CLOEXEC);
+	if (state->wake < 0) {
+		delete state;
+		return;
+	}
 	state->roster = this;
 	state->running.store(true);
 	fLooper = state;
 
-	if (libusb_has_capability(LIBUSB_CAP_HAS_HOTPLUG) != 0) {
-		int rc = libusb_hotplug_register_callback(Context(),
-			LIBUSB_HOTPLUG_EVENT_DEVICE_ARRIVED | LIBUSB_HOTPLUG_EVENT_DEVICE_LEFT,
-			LIBUSB_HOTPLUG_ENUMERATE,
-			LIBUSB_HOTPLUG_MATCH_ANY, LIBUSB_HOTPLUG_MATCH_ANY,
-			LIBUSB_HOTPLUG_MATCH_ANY, OnHotplug, state, &state->hotplugHandle);
-		state->hotplug = rc == 0;
-	}
-	if (!state->hotplug)
-		Scan(state);
-	Deliver(state);
+	// Open the socket before the first scan, so no arrival falls between.
+	state->uevents = usbfs::OpenUevents();
+	Scan(state);
 
 	try {
 		state->thread = std::thread(RosterThread, state);
@@ -1375,20 +1250,22 @@ BUSBRoster::Stop()
 	fLooper = NULL;
 
 	state->running.store(false);
-	state->completed = 1;
-	if (state->hotplug) {
-		libusb_hotplug_deregister_callback(Context(), state->hotplugHandle);
-		libusb_interrupt_event_handler(Context());
+	uint64_t one = 1;
+	if (write(state->wake, &one, sizeof(one)) < 0) {
+		// The thread still sees running == false at its next wake.
 	}
 	if (state->thread.joinable())
 		state->thread.join();
 
 	for (std::map<uint32, BUSBDevice*>::iterator it = state->held.begin();
-		it != state->held.end(); ++it) {
+			it != state->held.end(); ++it) {
 		state->roster->DeviceRemoved(it->second);
 		delete it->second;
 	}
 	state->held.clear();
+	if (state->uevents >= 0)
+		close(state->uevents);
+	close(state->wake);
 	delete state;
 }
 
