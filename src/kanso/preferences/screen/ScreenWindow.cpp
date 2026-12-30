@@ -55,16 +55,6 @@
 #include "ScreenSettings.h"
 #include "Utility.h"
 
-/* Note, this headers defines a *private* interface to the Radeon accelerant.
- * It's a solution that works with the current BeOS interface that Kanso
- * adopted.
- * However, it's not a nice and clean solution. Don't use this header in any
- * application if you can avoid it. No other driver is using this, or should
- * be using this.
- * It will be replaced as soon as we introduce an updated accelerant interface
- * which may even happen before R1 hits the streets.
- */
-#include "multimon.h"	// the usual: DANGER WILL, ROBINSON!
 
 
 #undef B_TRANSLATION_CONTEXT
@@ -101,31 +91,6 @@ static const struct {
 	{ kCombineVertically, B_TRANSLATE("vertically") }
 };
 static const int32 kCombineModeCount = B_COUNT_OF(kCombineModes);
-
-
-static BString
-tv_standard_to_string(uint32 mode)
-{
-	switch (mode) {
-		case 0:		return "disabled";
-		case 1:		return "NTSC";
-		case 2:		return "NTSC Japan";
-		case 3:		return "PAL BDGHI";
-		case 4:		return "PAL M";
-		case 5:		return "PAL N";
-		case 6:		return "SECAM";
-		case 101:	return "NTSC 443";
-		case 102:	return "PAL 60";
-		case 103:	return "PAL NC";
-		default:
-		{
-			BString name;
-			name << "??? (" << mode << ")";
-
-			return name;
-		}
-	}
-}
 
 
 static void
@@ -174,7 +139,6 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
 		B_TITLED_WINDOW, B_NOT_RESIZABLE | B_NOT_ZOOMABLE
 			| B_AUTO_UPDATE_SIZE_LIMITS, B_ALL_WORKSPACES),
 	fIsVesa(false),
-	fBootWorkspaceApplied(false),
 	fUserSelectedColorSpace(NULL),
 	fOtherRefresh(NULL),
 	fScreenMode(this),
@@ -463,103 +427,22 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
 	if (_IsVesa())
 		fRefreshField->Hide();
 
-	// enlarged area for multi-monitor settings
-	{
-		bool dummy;
-		uint32 dummy32;
-		bool multiMonSupport;
-		bool useLaptopPanelSupport;
-		bool tvStandardSupport;
+	// Combining two heads into one screen came from the Radeon driver's
+	// private interface. Kanso has none: the menu stays hidden.
+	fCombineMenu = new BPopUpMenu("CombineDisplays", true, true);
 
-		multiMonSupport = TestMultiMonSupport(&screen) == B_OK;
-		useLaptopPanelSupport = GetUseLaptopPanel(&screen, &dummy) == B_OK;
-		tvStandardSupport = GetTVStandard(&screen, &dummy32) == B_OK;
+	for (int32 i = 0; i < kCombineModeCount; i++) {
+		BMessage *message = new BMessage(POP_COMBINE_DISPLAYS_MSG);
+		message->AddInt32("mode", kCombineModes[i].mode);
 
-		// even if there is no support, we still create all controls
-		// to make sure we don't access NULL pointers later on
-
-		fCombineMenu = new BPopUpMenu("CombineDisplays",
-			true, true);
-
-		for (int32 i = 0; i < kCombineModeCount; i++) {
-			BMessage *message = new BMessage(POP_COMBINE_DISPLAYS_MSG);
-			message->AddInt32("mode", kCombineModes[i].mode);
-
-			fCombineMenu->AddItem(new BMenuItem(kCombineModes[i].name,
-				message));
-		}
-
-		fCombineField = new BMenuField("CombineMenu",
-			B_TRANSLATE("Combine displays:"), fCombineMenu);
-		fCombineField->SetAlignment(B_ALIGN_RIGHT);
-
-		if (!multiMonSupport)
-			fCombineField->Hide();
-
-		fSwapDisplaysMenu = new BPopUpMenu("SwapDisplays",
-			true, true);
-
-		// !order is important - we rely that boolean value == idx
-		BMessage *message = new BMessage(POP_SWAP_DISPLAYS_MSG);
-		message->AddBool("swap", false);
-		fSwapDisplaysMenu->AddItem(new BMenuItem(B_TRANSLATE("no"), message));
-
-		message = new BMessage(POP_SWAP_DISPLAYS_MSG);
-		message->AddBool("swap", true);
-		fSwapDisplaysMenu->AddItem(new BMenuItem(B_TRANSLATE("yes"), message));
-
-		fSwapDisplaysField = new BMenuField("SwapMenu",
-			B_TRANSLATE("Swap displays:"), fSwapDisplaysMenu);
-		fSwapDisplaysField->SetAlignment(B_ALIGN_RIGHT);
-
-		if (!multiMonSupport)
-			fSwapDisplaysField->Hide();
-
-		fUseLaptopPanelMenu = new BPopUpMenu("UseLaptopPanel",
-			true, true);
-
-		// !order is important - we rely that boolean value == idx
-		message = new BMessage(POP_USE_LAPTOP_PANEL_MSG);
-		message->AddBool("use", false);
-		fUseLaptopPanelMenu->AddItem(new BMenuItem(B_TRANSLATE("if needed"),
+		fCombineMenu->AddItem(new BMenuItem(kCombineModes[i].name,
 			message));
-
-		message = new BMessage(POP_USE_LAPTOP_PANEL_MSG);
-		message->AddBool("use", true);
-		fUseLaptopPanelMenu->AddItem(new BMenuItem(B_TRANSLATE("always"),
-			message));
-
-		fUseLaptopPanelField = new BMenuField("UseLaptopPanel",
-			B_TRANSLATE("Use laptop panel:"), fUseLaptopPanelMenu);
-		fUseLaptopPanelField->SetAlignment(B_ALIGN_RIGHT);
-
-		if (!useLaptopPanelSupport)
-			fUseLaptopPanelField->Hide();
-
-		fTVStandardMenu = new BPopUpMenu("TVStandard", true, true);
-
-		// arbitrary limit
-		uint32 i;
-		for (i = 0; i < 100; ++i) {
-			uint32 mode;
-			if (GetNthSupportedTVStandard(&screen, i, &mode) != B_OK)
-				break;
-
-			BString name = tv_standard_to_string(mode);
-
-			message = new BMessage(POP_TV_STANDARD_MSG);
-			message->AddInt32("tv_standard", mode);
-
-			fTVStandardMenu->AddItem(new BMenuItem(name.String(), message));
-		}
-
-		fTVStandardField = new BMenuField("tv standard",
-			B_TRANSLATE("Video format:"), fTVStandardMenu);
-		fTVStandardField->SetAlignment(B_ALIGN_RIGHT);
-
-		if (!tvStandardSupport || i == 0)
-			fTVStandardField->Hide();
 	}
+
+	fCombineField = new BMenuField("CombineMenu",
+		B_TRANSLATE("Combine displays:"), fCombineMenu);
+	fCombineField->SetAlignment(B_ALIGN_RIGHT);
+	fCombineField->Hide();
 
 	BLayoutBuilder::Group<>(outerControlsView)
 		.AddGrid(B_USE_DEFAULT_SPACING, B_USE_SMALL_SPACING)
@@ -571,12 +454,6 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
 			.Add(fRefreshField->CreateMenuBarLayoutItem(), 1, 2)
 			.Add(fCombineField->CreateLabelLayoutItem(), 0, 3)
 			.Add(fCombineField->CreateMenuBarLayoutItem(), 1, 3)
-			.Add(fSwapDisplaysField->CreateLabelLayoutItem(), 0, 4)
-			.Add(fSwapDisplaysField->CreateMenuBarLayoutItem(), 1, 4)
-			.Add(fUseLaptopPanelField->CreateLabelLayoutItem(), 0, 5)
-			.Add(fUseLaptopPanelField->CreateMenuBarLayoutItem(), 1, 5)
-			.Add(fTVStandardField->CreateLabelLayoutItem(), 0, 6)
-			.Add(fTVStandardField->CreateMenuBarLayoutItem(), 1, 6)
 		.End();
 
 	// TODO: we don't support getting the screen's preferred settings
@@ -632,21 +509,6 @@ ScreenWindow::QuitRequested()
 {
 	fSettings->SetWindowFrame(Frame());
 
-	// Write mode of workspace 0 (the boot workspace) to the vesa settings file
-	screen_mode vesaMode;
-	if (fBootWorkspaceApplied && fScreenMode.Get(vesaMode, 0) == B_OK) {
-		status_t status = _WriteVesaModeFile(vesaMode);
-		if (status < B_OK) {
-			BString warning = B_TRANSLATE("Could not write VESA mode settings"
-				" file:\n\t");
-			warning << strerror(status);
-			BAlert* alert = new BAlert(B_TRANSLATE("Warning"),
-				warning.String(), B_TRANSLATE("OK"), NULL,
-				NULL, B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-			alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
-			alert->Go();
-		}
-	}
 
 	be_app->PostMessage(B_QUIT_REQUESTED);
 
@@ -844,33 +706,13 @@ ScreenWindow::_UpdateControls()
 {
 	_UpdateWorkspaceButtons();
 
-	BMenuItem* item = fSwapDisplaysMenu->ItemAt((int32)fSelected.swap_displays);
-	if (item != NULL && !item->IsMarked())
-		item->SetMarked(true);
-
-	item = fUseLaptopPanelMenu->ItemAt((int32)fSelected.use_laptop_panel);
-	if (item != NULL && !item->IsMarked())
-		item->SetMarked(true);
-
-	for (int32 i = 0; i < fTVStandardMenu->CountItems(); i++) {
-		item = fTVStandardMenu->ItemAt(i);
-
-		uint32 tvStandard;
-		item->Message()->FindInt32("tv_standard", (int32 *)&tvStandard);
-		if (tvStandard == fSelected.tv_standard) {
-			if (!item->IsMarked())
-				item->SetMarked(true);
-			break;
-		}
-	}
-
 	_CheckResolutionMenu();
 	_CheckColorMenu();
 	_CheckRefreshMenu();
 
 	BString string;
 	resolution_to_string(fSelected, string);
-	item = fResolutionMenu->FindItem(string.String());
+	BMenuItem* item = fResolutionMenu->FindItem(string.String());
 
 	if (item != NULL) {
 		if (!item->IsMarked())
@@ -1147,21 +989,6 @@ ScreenWindow::MessageReceived(BMessage* message)
 			break;
 		}
 
-		case POP_SWAP_DISPLAYS_MSG:
-			message->FindBool("swap", &fSelected.swap_displays);
-			_CheckApplyEnabled();
-			break;
-
-		case POP_USE_LAPTOP_PANEL_MSG:
-			message->FindBool("use", &fSelected.use_laptop_panel);
-			_CheckApplyEnabled();
-			break;
-
-		case POP_TV_STANDARD_MSG:
-			message->FindInt32("tv_standard", (int32 *)&fSelected.tv_standard);
-			_CheckApplyEnabled();
-			break;
-
 		case BUTTON_LAUNCH_BACKGROUNDS_MSG:
 			if (be_roster->Launch(kBackgroundsSignature) == B_ALREADY_RUNNING) {
 				app_info info;
@@ -1178,9 +1005,6 @@ ScreenWindow::MessageReceived(BMessage* message)
 			fSelected.space = B_CMAP8;
 			fSelected.refresh = 60.0;
 			fSelected.combine = kCombineDisable;
-			fSelected.swap_displays = false;
-			fSelected.use_laptop_panel = false;
-			fSelected.tv_standard = 0;
 
 			// TODO: workspace defaults
 
@@ -1196,7 +1020,6 @@ ScreenWindow::MessageReceived(BMessage* message)
 		case BUTTON_REVERT_MSG:
 		{
 			fModified = false;
-			fBootWorkspaceApplied = false;
 
 			// ScreenMode::Revert() assumes that we first set the correct
 			// number of workspaces
@@ -1240,37 +1063,6 @@ ScreenWindow::MessageReceived(BMessage* message)
 		default:
 			BWindow::MessageReceived(message);
 	}
-}
-
-
-status_t
-ScreenWindow::_WriteVesaModeFile(const screen_mode& mode) const
-{
-	BPath path;
-	status_t status = find_directory(B_USER_SETTINGS_DIRECTORY, &path, true);
-	if (status < B_OK)
-		return status;
-
-	path.Append("kernel/drivers");
-	status = create_directory(path.Path(), 0755);
-	if (status < B_OK)
-		return status;
-
-	path.Append("vesa");
-	BFile file;
-	status = file.SetTo(path.Path(), B_CREATE_FILE | B_WRITE_ONLY | B_ERASE_FILE);
-	if (status < B_OK)
-		return status;
-
-	char buffer[256];
-	snprintf(buffer, sizeof(buffer), "mode %" B_PRId32 " %" B_PRId32 " %"
-		B_PRId32 "\n", mode.width, mode.height, mode.BitsPerPixel());
-
-	ssize_t bytesWritten = file.Write(buffer, strlen(buffer));
-	if (bytesWritten < B_OK)
-		return bytesWritten;
-
-	return B_OK;
 }
 
 
@@ -1443,10 +1235,6 @@ ScreenWindow::_Apply()
 				if (i != originatingWorkspace)
 					screen.SetMode(i, &newMode, true);
 			}
-			fBootWorkspaceApplied = true;
-		} else {
-			if (current_workspace() == 0)
-				fBootWorkspaceApplied = true;
 		}
 
 		fActive = fSelected;

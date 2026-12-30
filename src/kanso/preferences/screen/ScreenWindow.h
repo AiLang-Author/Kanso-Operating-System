@@ -60,13 +60,11 @@ private:
 
 			void			_Apply();
 
-			status_t		_WriteVesaModeFile(const screen_mode& mode) const;
 			bool			_IsVesa() const { return fIsVesa; }
 
 private:
 			ScreenSettings*	fSettings;
 			bool			fIsVesa;
-			bool			fBootWorkspaceApplied;
 
 			BBox*			fScreenBox;
 			BStringView*	fDeviceInfo;
@@ -89,12 +87,6 @@ private:
 
 			BPopUpMenu*		fCombineMenu;
 			BMenuField*		fCombineField;
-			BPopUpMenu*		fSwapDisplaysMenu;
-			BMenuField*		fSwapDisplaysField;
-			BPopUpMenu*		fUseLaptopPanelMenu;
-			BMenuField*		fUseLaptopPanelField;
-			BPopUpMenu*		fTVStandardMenu;
-			BMenuField*		fTVStandardField;
 
 			BSlider*		fBrightnessSlider;
 

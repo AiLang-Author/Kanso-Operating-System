@@ -14,8 +14,7 @@ endif()
 foreach(_target ${_targets})
 	target_sources(${_target} PRIVATE ${_timing})
 	target_include_directories(${_target} PRIVATE
-		${HAIKU_SOURCE_DIR}/headers/private/graphics/common
-		${HAIKU_SOURCE_DIR}/headers/private/graphics/radeon)
+		${HAIKU_SOURCE_DIR}/headers/private/graphics/common)
 endforeach()
 unset(_timing)
 unset(_target)
