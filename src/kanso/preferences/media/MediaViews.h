@@ -82,6 +82,8 @@ public:
 
 
 protected:
+	// The user picked an entry. SetDefaultOutput() also runs on load.
+	virtual	void				OutputPicked(const dormant_node_info* info);
 
 			BMenu*				InputMenu() {return fInputMenu;}
 			BMenu*				OutputMenu() {return fOutputMenu;}
@@ -112,9 +114,14 @@ public:
 
 	virtual	void				SetDefaultInput(const dormant_node_info* info);
 	virtual	void				SetDefaultOutput(const dormant_node_info* info);
+			void				AddAutomaticOutput();
+			void				MarkAutomaticOutput();
 
 	virtual	void				MessageReceived(BMessage* message);
 	virtual	void				AttachedToWindow();
+
+protected:
+	virtual	void				OutputPicked(const dormant_node_info* info);
 
 private:
 			BMenuField*			_MakeChannelMenu();
@@ -126,6 +133,7 @@ private:
 
 			ChannelMenuItem*	_ChannelMenuItemAt(int32 index);
 
+			dormant_node_info	fAutomatic;
 			BMenu*				fChannelMenu;
 			BCheckBox* 			fVolumeCheckBox;
 };

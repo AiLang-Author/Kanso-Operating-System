@@ -21,6 +21,16 @@ is_jack_name(const char* name)
 	return contains(name, " Jack") && !contains(name, "Phantom");
 }
 
+// A jack the hardware cannot sense, or a speaker wired inside the machine.
+// The kernel always reports it as on, so that says nothing about use.
+bool
+is_unsensed_output(const char* name)
+{
+	return contains(name, " Phantom Jack") && !contains(name, "Mic")
+		&& (contains(name, "Headphone") || contains(name, "Line Out")
+			|| contains(name, "Speaker"));
+}
+
 bool
 is_hdmi_name(const char* name)
 {
@@ -41,6 +51,17 @@ is_input_jack(const char* name)
 		return true;
 	// "Line Jack" is the line input. "Line Out" is not.
 	return contains(name, "Line Jack");
+}
+
+// A USB card is listed once, as itself. Its mixer names add nothing.
+bool
+is_usb_card(const RouteSnapshot* snap, int card)
+{
+	for (int i = 0; i < snap->usbCount; i++) {
+		if (snap->usbs[i].card == card)
+			return true;
+	}
+	return false;
 }
 
 int
@@ -321,15 +342,67 @@ route_list(const RouteSnapshot* snap, RouteCatalog* catalog)
 		push_output(catalog, output);
 	}
 
-	bool sawAnalogJack = false;
-	for (int i = 0; i < catalog->count; i++) {
-		if (catalog->outputs[i].kind == kRouteAnalog)
-			sawAnalogJack = true;
+	// Outputs without sensing. They are listed so they can be picked, and the
+	// automatic rule does not count them as plugged in.
+	for (int i = 0; i < snap->controlCount; i++) {
+		const RouteControl* ctl = &snap->controls[i];
+		if (!is_unsensed_output(ctl->name))
+			continue;
+		RouteOutput output;
+		memset(&output, 0, sizeof(output));
+		if (contains(ctl->name, "Speaker"))
+			snprintf(output.id, sizeof(output.id), "builtin:%d", ctl->card);
+		else
+			snprintf(output.id, sizeof(output.id), "builtin:%d:%.70s",
+				ctl->card, ctl->name);
+		human_analog(ctl->name, output.name, sizeof(output.name));
+		output.connected = 1;
+		output.takesAudio = 1;
+		output.card = ctl->card;
+		output.device = 0;
+		output.hdmiSlot = -1;
+		output.kind = kRouteBuiltin;
+		push_output(catalog, output);
 	}
-	if (!sawAnalogJack) {
+
+	// A speaker with a mixer control but no jack entry at all.
+	for (int i = 0; i < snap->controlCount; i++) {
+		const RouteControl* ctl = &snap->controls[i];
+		if (!contains(ctl->name, "Speaker") || contains(ctl->name, " Jack")
+			|| is_usb_card(snap, ctl->card))
+			continue;
+		bool listed = false;
+		for (int o = 0; o < catalog->count; o++) {
+			if (catalog->outputs[o].card == ctl->card
+				&& contains(catalog->outputs[o].id, "Speaker"))
+				listed = true;
+		}
+		if (listed)
+			continue;
+		RouteOutput output;
+		memset(&output, 0, sizeof(output));
+		snprintf(output.id, sizeof(output.id), "builtin:%d", ctl->card);
+		copy_text(output.name, sizeof(output.name), "Speakers");
+		output.connected = 1;
+		output.takesAudio = 1;
+		output.card = ctl->card;
+		output.device = 0;
+		output.hdmiSlot = -1;
+		output.kind = kRouteBuiltin;
+		push_output(catalog, output);
+	}
+
+	bool sawAnalog = false;
+	for (int i = 0; i < catalog->count; i++) {
+		if (catalog->outputs[i].kind == kRouteAnalog
+			|| catalog->outputs[i].kind == kRouteBuiltin)
+			sawAnalog = true;
+	}
+	if (!sawAnalog) {
 		for (int i = 0; i < snap->controlCount; i++) {
 			const RouteControl* ctl = &snap->controls[i];
-			if (is_hdmi_name(ctl->name) || !is_analog_out_name(ctl->name))
+			if (is_hdmi_name(ctl->name) || !is_analog_out_name(ctl->name)
+				|| is_usb_card(snap, ctl->card))
 				continue;
 			RouteOutput output;
 			memset(&output, 0, sizeof(output));
@@ -447,16 +520,6 @@ route_choose(const RouteSnapshot* snap, const char* overrideId,
 	if (automatic == nullptr && catalog->count > 0)
 		automatic = &catalog->outputs[0];
 
-	// A saved id wins only while that output is plugged in and can play.
-	// Unplugging it falls back to the live rule and keeps the id, so
-	// plugging it in again selects it once more.
-	const RouteOutput* forced = find_output(catalog, overrideId);
-	if (forced != nullptr && forced->connected && forced->takesAudio) {
-		choice_from_output(&catalog->choice, forced, "manual", 0, 0,
-			overrideId);
-		catalog->choice.hdmiSlot = forced->hdmiSlot;
-		return;
-	}
 	if (automatic != nullptr) {
 		choice_from_output(&catalog->choice, automatic, why, 1,
 			(overrideId != nullptr && overrideId[0] != '\0'
@@ -466,6 +529,34 @@ route_choose(const RouteSnapshot* snap, const char* overrideId,
 		catalog->choice.device = device;
 		catalog->choice.hdmiSlot = slot;
 	}
+	route_apply_saved(catalog, overrideId);
+}
+
+bool
+route_apply_saved(RouteCatalog* catalog, const char* overrideId)
+{
+	const RouteOutput* forced = find_output(catalog, overrideId);
+	int card = 0;
+	int device = 0;
+	if (forced == nullptr && overrideId != nullptr
+		&& sscanf(overrideId, "kanso-play-%d-%d", &card, &device) == 2) {
+		for (int i = 0; i < catalog->count; i++) {
+			const RouteOutput* output = &catalog->outputs[i];
+			if (output->card != card || output->device != device)
+				continue;
+			// Several jacks can share one device. Name the one in use.
+			if (forced == nullptr
+				|| (!forced->connected && output->connected))
+				forced = output;
+		}
+	}
+	if (forced == nullptr)
+		return false;
+	// choice_from_output clears the choice, and overrideId may be in it.
+	char saved[kRouteName];
+	copy_text(saved, sizeof(saved), overrideId);
+	choice_from_output(&catalog->choice, forced, "manual", 0, 0, saved);
+	return true;
 }
 
 void
