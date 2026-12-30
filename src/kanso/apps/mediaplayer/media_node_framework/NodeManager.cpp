@@ -46,7 +46,6 @@ NodeManager::NodeManager()
 	fVideoBounds(0, 0, -1, -1),
 	fPeakListener(NULL),
 	fSoundPlayer(NULL),
-	fAudioFramesSent(0),
 	fNoAudio(false),
 	fVideoThread(-1),
 	fVideoRunning(false),
@@ -236,17 +235,16 @@ NodeManager::_SoundPlayerCallback(void* cookie, void* buffer, size_t size,
 	size_t numSamples = size / sampleSize;
 	int64 frameCount = numSamples / format.channel_count;
 
-	bigtime_t startTime = bigtime_t(double(manager->fAudioFramesSent)
-		* 1000000.0 / format.frame_rate);
-	bigtime_t endTime = bigtime_t(double(manager->fAudioFramesSent + frameCount)
-		* 1000000.0 / format.frame_rate);
+	bigtime_t startTime = manager->TimeForFrame(manager->CurrentFrame());
+	bigtime_t endTime = startTime
+		+ bigtime_t(double(frameCount) * 1000000.0 / format.frame_rate);
 
 	if (supplier == NULL || supplier->InitCheck() != B_OK
 		|| supplier->GetFrames(buffer, frameCount, startTime, endTime) != B_OK) {
 		memset(buffer, 0, size);
 	}
 
-	manager->fAudioFramesSent += frameCount;
+	manager->SetCurrentAudioTime(endTime);
 }
 
 
@@ -262,9 +260,10 @@ void
 NodeManager::_VideoLoop()
 {
 	bigtime_t frameInterval = bigtime_t(1000000.0 / FramesPerSecond());
-	int64 frameNumber = 0;
 
 	while (fVideoRunning) {
+		int64 frameNumber = CurrentFrame();
+
 		if (fVideoSupplier && fVideoBitmap && fVideoTarget) {
 			media_raw_video_format vidFormat = {};
 			vidFormat.display.format = fVideoColorSpace;
@@ -278,22 +277,12 @@ NodeManager::_VideoLoop()
 				fVideoBitmap->Bits(), vidFormat, false, wasCached);
 			if (err == B_OK) {
 				fVideoTarget->SetBitmap(fVideoBitmap);
+				bigtime_t videoTime = TimeForFrame(frameNumber);
+				SetCurrentVideoTime(videoTime);
 			}
 		}
 
-		bigtime_t targetTime = fPerformanceTimeBase
-			+ bigtime_t(double(frameNumber + 1) * 1000000.0 / FramesPerSecond());
-		bigtime_t now = system_time();
-		bigtime_t waitTime = targetTime - now;
-		if (waitTime > 0 && waitTime < frameInterval * 2)
-			snooze(waitTime);
-		else if (waitTime < -frameInterval) {
-			if (LockWithTimeout(10000) == B_OK) {
-				FrameDropped();
-				Unlock();
-			}
-		}
-		frameNumber++;
+		snooze(frameInterval);
 	}
 }
 
@@ -364,7 +353,6 @@ NodeManager::_SetUpAudioNodes(float audioFrameRate, uint32 audioChannels)
 	static_cast<media_raw_audio_format&>(mediaFormat.u.raw_audio) =
 		fSoundPlayer->Format();
 	fAudioSupplier->SetFormat(mediaFormat);
-	fAudioFramesSent = 0;
 
 	return B_OK;
 }
@@ -378,7 +366,6 @@ NodeManager::_TearDownNodes(bool disconnect)
 	if (fSoundPlayer) {
 		delete fSoundPlayer;
 		fSoundPlayer = NULL;
-		fAudioFramesSent = 0;
 	}
 
 	delete fVideoBitmap;

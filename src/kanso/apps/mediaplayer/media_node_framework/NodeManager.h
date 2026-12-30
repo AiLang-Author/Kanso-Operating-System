@@ -102,7 +102,6 @@ private:
 			BHandler*			fPeakListener;
 
 			BSoundPlayer*		fSoundPlayer;
-			uint64				fAudioFramesSent;
 			bool				fNoAudio;
 
 			// direct video rendering
