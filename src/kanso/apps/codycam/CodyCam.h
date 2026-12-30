@@ -2,6 +2,8 @@
  * Copyright 1998-1999 Be, Inc. All Rights Reserved.
  * Copyright 2003-2019 Haiku, Inc. All rights reserved.
  * Distributed under the terms of the MIT License.
+ *
+ * Rewritten for Kanso: BVideoCapture preview + FTP/local capture.
  */
 #ifndef CODYCAM_H
 #define CODYCAM_H
@@ -10,6 +12,7 @@
 #include <string.h>
 
 #include <Application.h>
+#include <Bitmap.h>
 #include <Box.h>
 #include <Catalog.h>
 #include <CheckBox.h>
@@ -18,13 +21,27 @@
 #include <MenuField.h>
 #include <StringView.h>
 #include <TextControl.h>
+#include <TranslatorRoster.h>
+#include <VideoCapture.h>
 #include <Window.h>
 
 #include "Settings.h"
-#include "VideoConsumer.h"
 
 
-class BMediaRoster;
+typedef struct {
+	bigtime_t	rate;
+	uint32		imageFormat;
+	int32		translator;
+	int32		uploadClient;
+	bool		passiveFtp;
+	char		fileNameText[64];
+	char		serverText[64];
+	char		loginText[64];
+	char		passwordText[64];
+	char		directoryText[64];
+} ftp_msg_info;
+
+#define FTP_INFO 0x60000001
 
 
 enum {
@@ -47,9 +64,8 @@ enum {
 	msg_record		= 'recd',
 
 	msg_setup		= 'setp',
-	msg_video		= 'vdeo',
 
-	msg_control_win = 'ctlw'
+	msg_ftp_update	= 'ftpu'
 };
 
 
@@ -91,7 +107,6 @@ const char* kUploadClients[] = {
 const int32 kUploadClientsCount = sizeof(kUploadClients) / sizeof(char*);
 
 class VideoWindow;
-class ControlWindow;
 
 class CodyCam : public BApplication {
 public:
@@ -102,27 +117,33 @@ public:
 	virtual	bool			QuitRequested();
 	virtual	void			MessageReceived(BMessage* message);
 
-private:
-			status_t		_SetUpNodes();
-			void			_TearDownNodes();
+			ftp_msg_info*	FtpInfo() { return &fFtpInfo; }
 
-			BMediaRoster*	fMediaRoster;
-			media_node		fTimeSourceNode;
-			media_node		fProducerNode;
-			VideoConsumer*	fVideoConsumer;
-			media_output	fProducerOut;
-			media_input		fConsumerIn;
+private:
+			status_t		_StartCapture();
+			void			_StopCapture();
+
+	static	void			_FrameReceived(void* cookie,
+								BBitmap* frame, bigtime_t timestamp);
+
+			status_t		_FtpCapture();
+			status_t		_LocalSave(const char* filename, BBitmap* bitmap);
+			status_t		_FtpSave(const char* filename);
+			void			_UpdateFtpStatus(const char* status);
+
 			VideoWindow*	fWindow;
-			port_id			fPort;
-			ControlWindow*	fVideoControlWindow;
+			ftp_msg_info	fFtpInfo;
+
+			BVideoCapture*	fCapture;
+			BBitmap*		fCaptureBitmap;
+			bigtime_t		fLastCapture;
 };
 
 
 class VideoWindow : public BWindow {
 public:
 							VideoWindow(const char* title,
-								window_type type, uint32 flags,
-								port_id* consumerport);
+								window_type type, uint32 flags);
 							~VideoWindow();
 
 	virtual	bool			QuitRequested();
@@ -145,9 +166,6 @@ private:
 			void			_QuitSettings();
 
 private:
-			media_node*		fProducer;
-			port_id*		fPortPtr;
-
 			BView*			fVideoView;
 			BTextView*		fErrorView;
 
@@ -168,8 +186,6 @@ private:
 			BBox*			fStatusBox;
 			BStringView*	fStatusLine;
 
-			ftp_msg_info	fFtpInfo;
-
 			Settings*		fSettings;
 
 			BMenu* 			fMenu;
@@ -184,19 +200,6 @@ private:
 
 			EnumeratedStringValueSetting*	fUploadClientSetting;
 			EnumeratedStringValueSetting*	fCaptureRateSetting;
-};
-
-
-class ControlWindow : public BWindow {
-public:
-							ControlWindow(BView* controls,
-								media_node node);
-			void			MessageReceived(BMessage* message);
-			bool			QuitRequested();
-
-private:
-			BView*			fView;
-			media_node		fNode;
 };
 
 #endif	// CODYCAM_H

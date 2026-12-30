@@ -38,6 +38,7 @@ target_include_directories(kanso_media PRIVATE
 	${KANSO_SOURCE_DIR}/kits/support
 	${KANSO_SOURCE_DIR}/kits/app
 	${KANSO_SOURCE_DIR}/libs/libkanso
+	${KANSO_SOURCE_DIR}/servers/media/camera
 )
 kanso_configure_kit(kanso_media)
 target_link_libraries(kanso_media PUBLIC kanso_interface kanso_media_plugin)

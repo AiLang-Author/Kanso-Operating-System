@@ -1,0 +1,1 @@
+../kanso/media/VideoCapture.h

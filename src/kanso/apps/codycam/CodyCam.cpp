@@ -2,6 +2,8 @@
  * Copyright 1998-1999 Be, Inc. All Rights Reserved.
  * Copyright 2003-2019 Haiku, Inc. All rights reserved.
  * Distributed under the terms of the MIT License.
+ *
+ * Rewritten for Kanso: BVideoCapture preview + FTP/local capture.
  */
 
 
@@ -14,25 +16,26 @@
 #include <unistd.h>
 
 #include <Alert.h>
+#include <BitmapStream.h>
 #include <Button.h>
 #include <Catalog.h>
 #include <FindDirectory.h>
 #include <LayoutBuilder.h>
-#include <MediaDefs.h>
-#include <MediaNode.h>
-#include <MediaRoster.h>
-#include <MediaTheme.h>
 #include <Menu.h>
 #include <MenuBar.h>
 #include <MenuItem.h>
+#include <NodeInfo.h>
+#include <ObjectList.h>
 #include <Path.h>
 #include <PopUpMenu.h>
-#include <scheduler.h>
 #include <TabView.h>
 #include <TextControl.h>
-#include <TimeSource.h>
 #include <TranslationUtils.h>
 #include <TranslatorFormats.h>
+
+#include "FileUploadClient.h"
+#include "FtpClient.h"
+#include "SftpClient.h"
 
 #undef B_TRANSLATION_CONTEXT
 #define B_TRANSLATION_CONTEXT "CodyCam"
@@ -50,20 +53,8 @@ static status_t record_job(void* data);
 #define WINDOW_SIZE_X (VIDEO_SIZE_X + 80)
 #define WINDOW_SIZE_Y (VIDEO_SIZE_Y + 230)
 
-#define WINDOW_OFFSET_X 28
-#define WINDOW_OFFSET_Y 28
-
-#define	CALL		printf
-#define ERROR		printf
-#define FTPINFO		printf
-#define	INFO		printf
-
-
-// Utility functions
 
 namespace {
-
-// functions for EnumeratedStringValueSettings
 
 const char*
 CaptureRateAt(int32 i)
@@ -79,8 +70,7 @@ UploadClientAt(int32 i)
 }
 
 
-}; // end anonymous namespace
-
+}  // anonymous namespace
 
 
 //	#pragma mark -
@@ -89,12 +79,16 @@ UploadClientAt(int32 i)
 CodyCam::CodyCam()
 	:
 	BApplication("application/x-vnd.Kanso-CodyCam"),
-	fMediaRoster(NULL),
-	fVideoConsumer(NULL),
 	fWindow(NULL),
-	fPort(0),
-	fVideoControlWindow(NULL)
+	fCapture(NULL),
+	fCaptureBitmap(NULL),
+	fLastCapture(0)
 {
+	memset(&fFtpInfo, 0, sizeof(fFtpInfo));
+	fFtpInfo.rate = (bigtime_t)B_INFINITE_TIMEOUT;
+	fFtpInfo.passiveFtp = true;
+	strcpy(fFtpInfo.fileNameText, "filename");
+
 	int32 index = 0;
 	kCaptureRates[index++].name = B_TRANSLATE("Every 15 seconds");
 	kCaptureRates[index++].name = B_TRANSLATE("Every 30 seconds");
@@ -125,16 +119,8 @@ CodyCam::CodyCam()
 
 CodyCam::~CodyCam()
 {
-	CALL("CodyCam::~CodyCam\n");
-
-	// release the video consumer node
-	// the consumer node cleans up the window
-	if (fVideoConsumer) {
-		fVideoConsumer->Release();
-		fVideoConsumer = NULL;
-	}
-
-	CALL("CodyCam::~CodyCam - EXIT\n");
+	_StopCapture();
+	delete fCaptureBitmap;
 }
 
 
@@ -144,21 +130,19 @@ CodyCam::ReadyToRun()
 	fWindow = new VideoWindow(
 		(const char*) B_TRANSLATE_SYSTEM_NAME("CodyCam"), B_TITLED_WINDOW,
 		B_NOT_ZOOMABLE | B_NOT_V_RESIZABLE
-		| B_AUTO_UPDATE_SIZE_LIMITS, &fPort);
+		| B_AUTO_UPDATE_SIZE_LIMITS);
 
-	if (_SetUpNodes() != B_OK)
+	if (_StartCapture() != B_OK)
 		fWindow->ToggleMenuOnOff();
 
-	((VideoWindow*)fWindow)->ApplyControls();
+	fWindow->ApplyControls();
 }
 
 
 bool
 CodyCam::QuitRequested()
 {
-	_TearDownNodes();
-	snooze(100000);
-
+	_StopCapture();
 	return true;
 }
 
@@ -168,20 +152,12 @@ CodyCam::MessageReceived(BMessage* message)
 {
 	switch (message->what) {
 		case msg_start:
-		{
-			BTimeSource* timeSource = fMediaRoster->MakeTimeSourceFor(
-				fTimeSourceNode);
-			bigtime_t real = BTimeSource::RealTime();
-			bigtime_t perf = timeSource->PerformanceTimeFor(real) + 10000;
-			status_t status = fMediaRoster->StartNode(fProducerNode, perf);
-			if (status != B_OK)
-				ERROR("error starting producer!");
-			timeSource->Release();
+			if (fCapture == NULL || !fCapture->IsRunning())
+				_StartCapture();
 			break;
-		}
 
 		case msg_stop:
-			fMediaRoster->StopNode(fProducerNode, 0, true);
+			_StopCapture();
 			break;
 
 		case msg_record:
@@ -200,31 +176,7 @@ CodyCam::MessageReceived(BMessage* message)
 			break;
 		}
 
-		case msg_video:
-		{
-			if (fVideoControlWindow) {
-				fVideoControlWindow->Activate();
-				break;
-			}
-			BParameterWeb* web = NULL;
-			BView* view = NULL;
-			media_node node = fProducerNode;
-			status_t err = fMediaRoster->GetParameterWebFor(node, &web);
-			if (err >= B_OK && web != NULL) {
-				view = BMediaTheme::ViewFor(web);
-				view->SetResizingMode(B_FOLLOW_ALL_SIDES);
-				fVideoControlWindow = new ControlWindow(view, node);
-				fMediaRoster->StartWatching(BMessenger(NULL,
-					fVideoControlWindow), node,	B_MEDIA_WEB_CHANGED);
-				fVideoControlWindow->Show();
-			}
-			break;
-		}
-
-		case msg_control_win:
-			// our control window is being asked to go away
-			// set our pointer to NULL
-			fVideoControlWindow = NULL;
+		case msg_ftp_update:
 			break;
 
 		default:
@@ -235,197 +187,203 @@ CodyCam::MessageReceived(BMessage* message)
 
 
 status_t
-CodyCam::_SetUpNodes()
+CodyCam::_StartCapture()
 {
-	status_t status = B_OK;
+	_StopCapture();
 
-	/* find the media roster */
-	fMediaRoster = BMediaRoster::Roster(&status);
-	if (status != B_OK) {
-		fWindow->ErrorAlert(B_TRANSLATE("Cannot find the media roster"),
-			status);
-		return status;
-	}
+	fCapture = new BVideoCapture("CodyCam");
 
-	/* find the time source */
-	status = fMediaRoster->GetTimeSource(&fTimeSourceNode);
-	if (status != B_OK) {
-		fWindow->ErrorAlert(B_TRANSLATE("Cannot get a time source"), status);
-		return status;
-	}
-
-	/* find a video producer node */
-	INFO("CodyCam acquiring VideoInput node\n");
-	status = fMediaRoster->GetVideoInput(&fProducerNode);
-	if (status != B_OK) {
+	BObjectList<video_capture_info, true> sources;
+	status_t err = fCapture->ListSources(sources);
+	if (err != B_OK || sources.CountItems() == 0) {
+		delete fCapture;
+		fCapture = NULL;
 		BString text(B_TRANSLATE("Cannot find a video source.\n"
 			"You need a webcam to use %appname%."));
 		text.ReplaceFirst("%appname%", B_TRANSLATE_SYSTEM_NAME("CodyCam"));
-		fWindow->ErrorAlert(text, status);
-		return status;
+		fWindow->ErrorAlert(text, B_NAME_NOT_FOUND);
+		return B_NAME_NOT_FOUND;
 	}
 
-	/* create the video consumer node */
-	fVideoConsumer = new VideoConsumer("CodyCam",
-		((VideoWindow*)fWindow)->VideoView(),
-		((VideoWindow*)fWindow)->StatusLine(), NULL, 0);
-	if (fVideoConsumer == NULL) {
-		fWindow->ErrorAlert(B_TRANSLATE("Cannot create a video window"),
-			B_ERROR);
-		return B_ERROR;
+	video_capture_info* first = sources.ItemAt(0);
+	err = fCapture->Open(first->id, VIDEO_SIZE_X, VIDEO_SIZE_Y, 30);
+	if (err != B_OK) {
+		delete fCapture;
+		fCapture = NULL;
+		fWindow->ErrorAlert(B_TRANSLATE("Cannot open camera."), err);
+		return err;
 	}
 
-	/* register the node */
-	status = fMediaRoster->RegisterNode(fVideoConsumer);
-	if (status != B_OK) {
-		fWindow->ErrorAlert(B_TRANSLATE("Cannot register the video window"),
-			status);
-		return status;
+	const video_capture_format& fmt = fCapture->Format();
+	delete fCaptureBitmap;
+	fCaptureBitmap = new BBitmap(
+		BRect(0, 0, fmt.width - 1, fmt.height - 1), B_RGB32, false, false);
+
+	fCapture->SetFrameHook(_FrameReceived, this);
+	fCapture->Start();
+
+	return B_OK;
+}
+
+
+void
+CodyCam::_StopCapture()
+{
+	if (fCapture != NULL) {
+		fCapture->Stop();
+		fCapture->Close();
+		delete fCapture;
+		fCapture = NULL;
 	}
-	fPort = fVideoConsumer->ControlPort();
+}
 
-	/* find free producer output */
-	int32 cnt = 0;
-	status = fMediaRoster->GetFreeOutputsFor(fProducerNode, &fProducerOut, 1,
-		&cnt, B_MEDIA_RAW_VIDEO);
-	if (status != B_OK || cnt < 1) {
-		status = B_RESOURCE_UNAVAILABLE;
-		fWindow->ErrorAlert(
-			B_TRANSLATE("Cannot find an available video stream"), status);
-		return status;
-	}
 
-	/* find free consumer input */
-	cnt = 0;
-	status = fMediaRoster->GetFreeInputsFor(fVideoConsumer->Node(),
-		&fConsumerIn, 1, &cnt, B_MEDIA_RAW_VIDEO);
-	if (status != B_OK || cnt < 1) {
-		status = B_RESOURCE_UNAVAILABLE;
-		fWindow->ErrorAlert(B_TRANSLATE("Can't find an available connection to "
-			"the video window"), status);
-		return status;
-	}
+void
+CodyCam::_FrameReceived(void* cookie, BBitmap* frame, bigtime_t timestamp)
+{
+	CodyCam* app = static_cast<CodyCam*>(cookie);
+	VideoWindow* window = app->fWindow;
+	if (window == NULL)
+		return;
 
-	/* Connect The Nodes!!! */
-	media_format format;
-	format.type = B_MEDIA_RAW_VIDEO;
-	media_raw_video_format vid_format = {0, 1, 0, 239, B_VIDEO_TOP_LEFT_RIGHT,
-		1, 1, {B_RGB32, VIDEO_SIZE_X, VIDEO_SIZE_Y, VIDEO_SIZE_X * 4, 0, 0}};
-	format.u.raw_video = vid_format;
-
-	/* connect producer to consumer */
-	status = fMediaRoster->Connect(fProducerOut.source,
-		fConsumerIn.destination, &format, &fProducerOut, &fConsumerIn);
-	if (status != B_OK) {
-		fWindow->ErrorAlert(B_TRANSLATE("Cannot connect the video source to "
-			"the video window"), status);
-		return status;
+	BView* view = window->VideoView();
+	if (window->Lock()) {
+		view->DrawBitmap(frame, view->Bounds());
+		window->Unlock();
 	}
 
-
-	/* set time sources */
-	status = fMediaRoster->SetTimeSourceFor(fProducerNode.node,
-		fTimeSourceNode.node);
-	if (status != B_OK) {
-		fWindow->ErrorAlert(B_TRANSLATE("Cannot set the time source for the "
-			"video source"), status);
-		return status;
-	}
-
-	status = fMediaRoster->SetTimeSourceFor(fVideoConsumer->ID(),
-		fTimeSourceNode.node);
-	if (status != B_OK) {
-		fWindow->ErrorAlert(B_TRANSLATE("Cannot set the time source for the "
-			"video window"), status);
-		return status;
-	}
-
-	/* figure out what recording delay to use */
-	bigtime_t latency = 0;
-	status = fMediaRoster->GetLatencyFor(fProducerNode, &latency);
-	status = fMediaRoster->SetProducerRunModeDelay(fProducerNode, latency);
-
-	/* start the nodes */
-	bigtime_t initLatency = 0;
-	status = fMediaRoster->GetInitialLatencyFor(fProducerNode, &initLatency);
-	if (status < B_OK) {
-		fWindow->ErrorAlert(B_TRANSLATE("Error getting initial latency for the "
-			"capture node"), status);
-		return status;
-	}
-
-	initLatency += estimate_max_scheduling_latency();
-
-	BTimeSource* timeSource = fMediaRoster->MakeTimeSourceFor(fProducerNode);
-	bool running = timeSource->IsRunning();
-
-	/* workaround for people without sound cards */
-	/* because the system time source won't be running */
-	bigtime_t real = BTimeSource::RealTime();
-	if (!running) {
-		status = fMediaRoster->StartTimeSource(fTimeSourceNode, real);
-		if (status != B_OK) {
-			timeSource->Release();
-			fWindow->ErrorAlert(B_TRANSLATE("Cannot start time source!"),
-				status);
-			return status;
-		}
-		status = fMediaRoster->SeekTimeSource(fTimeSourceNode, 0, real);
-		if (status != B_OK) {
-			timeSource->Release();
-			fWindow->ErrorAlert(B_TRANSLATE("Cannot seek time source!"),
-				status);
-			return status;
+	if (app->fFtpInfo.rate != (bigtime_t)B_INFINITE_TIMEOUT) {
+		bigtime_t now = system_time();
+		if (app->fLastCapture == 0
+			|| now - app->fLastCapture >= app->fFtpInfo.rate) {
+			memcpy(app->fCaptureBitmap->Bits(), frame->Bits(),
+				frame->BitsLength());
+			app->_FtpCapture();
+			app->fLastCapture = now;
 		}
 	}
+}
 
-	bigtime_t perf = timeSource->PerformanceTimeFor(real + latency
-		+ initLatency);
-	timeSource->Release();
 
-	/* start the nodes */
-	status = fMediaRoster->StartNode(fProducerNode, perf);
-	if (status != B_OK) {
-		fWindow->ErrorAlert(B_TRANSLATE("Cannot start the video source"),
-			status);
-		return status;
-	}
-	status = fMediaRoster->StartNode(fVideoConsumer->Node(), perf);
-	if (status != B_OK) {
-		fWindow->ErrorAlert(B_TRANSLATE("Cannot start the video window"),
-			status);
-		return status;
+status_t
+CodyCam::_FtpCapture()
+{
+	if (fFtpInfo.uploadClient == 2) {
+		char fullPath[B_PATH_NAME_LENGTH];
+		snprintf(fullPath, B_PATH_NAME_LENGTH, "%s/%s",
+			fFtpInfo.directoryText, fFtpInfo.fileNameText);
+		return _LocalSave(fullPath, fCaptureBitmap);
 	}
 
+	status_t status = _LocalSave(fFtpInfo.fileNameText, fCaptureBitmap);
+	if (status == B_OK)
+		return _FtpSave(fFtpInfo.fileNameText);
 	return status;
 }
 
 
 void
-CodyCam::_TearDownNodes()
+CodyCam::_UpdateFtpStatus(const char* status)
 {
-	CALL("CodyCam::_TearDownNodes\n");
-	if (fMediaRoster == NULL)
-		return;
-
-	if (fVideoConsumer) {
-		/* stop */
-		INFO("stopping nodes!\n");
-//		fMediaRoster->StopNode(fProducerNode, 0, true);
-		fMediaRoster->StopNode(fVideoConsumer->Node(), 0, true);
-
-		/* disconnect */
-		fMediaRoster->Disconnect(fProducerOut.node.node, fProducerOut.source,
-			fConsumerIn.node.node, fConsumerIn.destination);
-
-		if (fProducerNode != media_node::null) {
-			INFO("CodyCam releasing fProducerNode\n");
-			fMediaRoster->ReleaseNode(fProducerNode);
-			fProducerNode = media_node::null;
-		}
-		fMediaRoster->ReleaseNode(fVideoConsumer->Node());
-		fVideoConsumer = NULL;
+	printf("FTP STATUS: %s\n", status);
+	BStringView* line = fWindow->StatusLine();
+	if (fWindow->Lock()) {
+		line->SetText(status);
+		fWindow->Unlock();
 	}
+}
+
+
+status_t
+CodyCam::_LocalSave(const char* filename, BBitmap* bitmap)
+{
+	_UpdateFtpStatus(B_TRANSLATE("Capturing Image" B_UTF8_ELLIPSIS));
+
+	BFile output;
+	if (output.SetTo(filename, B_READ_WRITE | B_CREATE_FILE | B_ERASE_FILE)
+		!= B_OK) {
+		_UpdateFtpStatus(B_TRANSLATE("Error creating output file"));
+		return B_ERROR;
+	}
+
+	BBitmapStream input(bitmap);
+	status_t err = BTranslatorRoster::Default()->Translate(&input, NULL,
+		NULL, &output, fFtpInfo.imageFormat);
+	if (err == B_OK) {
+		translation_format* formats;
+		int32 count;
+		err = BTranslatorRoster::Default()->GetOutputFormats(
+			fFtpInfo.translator, (const translation_format**)&formats, &count);
+		if (err == B_OK) {
+			for (int32 i = 0; i < count; i++) {
+				if (formats[i].type == fFtpInfo.imageFormat) {
+					BNodeInfo ninfo(&output);
+					ninfo.SetType(formats[i].MIME);
+					break;
+				}
+			}
+		}
+	} else {
+		_UpdateFtpStatus(B_TRANSLATE("Error writing output file"));
+	}
+
+	input.DetachBitmap(&bitmap);
+	return err;
+}
+
+
+status_t
+CodyCam::_FtpSave(const char* filename)
+{
+	FileUploadClient* ftp;
+
+	switch (fFtpInfo.uploadClient) {
+		case 0:
+			ftp = new FtpClient;
+			break;
+		case 1:
+			ftp = new SftpClient;
+			break;
+		default:
+			return B_OK;
+	}
+
+	ftp->SetPassive(fFtpInfo.passiveFtp);
+
+	_UpdateFtpStatus(B_TRANSLATE("Logging in" B_UTF8_ELLIPSIS));
+	if (ftp->Connect((string)fFtpInfo.serverText, (string)fFtpInfo.loginText,
+		(string)fFtpInfo.passwordText)) {
+		_UpdateFtpStatus(B_TRANSLATE("Connected" B_UTF8_ELLIPSIS));
+
+		if (ftp->ChangeDir((string)fFtpInfo.directoryText)) {
+			_UpdateFtpStatus(B_TRANSLATE("Upload" B_UTF8_ELLIPSIS));
+
+			if (ftp->PutFile((string)filename, (string)"temp")) {
+				ftp->Chmod((string)"temp", (string)"644");
+				_UpdateFtpStatus(B_TRANSLATE("Renaming" B_UTF8_ELLIPSIS));
+
+				if (ftp->MoveFile((string)"temp", (string)filename)) {
+					uint32 time = real_time_clock();
+					char s[80];
+					strcpy(s, B_TRANSLATE("Last Capture: "));
+					strcat(s, ctime((const time_t*)&time));
+					s[strlen(s) - 1] = 0;
+					_UpdateFtpStatus(s);
+					delete ftp;
+					return B_OK;
+				} else
+					_UpdateFtpStatus(B_TRANSLATE("Rename failed"));
+			} else
+				_UpdateFtpStatus(B_TRANSLATE("File upload failed"));
+		} else
+			_UpdateFtpStatus(B_TRANSLATE("Couldn't find requested directory on "
+				"server"));
+	}
+	else
+		_UpdateFtpStatus(B_TRANSLATE("Server login failed"));
+
+	delete ftp;
+	return B_ERROR;
 }
 
 
@@ -433,37 +391,17 @@ CodyCam::_TearDownNodes()
 
 
 VideoWindow::VideoWindow(const char* title, window_type type,
-		uint32 flags, port_id* consumerPort)
+		uint32 flags)
 	:
 	BWindow(BRect(50, 50, 50, 50), title, type, flags),
-	fPortPtr(consumerPort),
 	fVideoView(NULL)
 {
-	fFtpInfo.port = 0;
-	fFtpInfo.rate = 0x7fffffff;
-	fFtpInfo.imageFormat = 0;
-	fFtpInfo.translator = 0;
-	fFtpInfo.passiveFtp = true;
-	fFtpInfo.uploadClient = 0;
-	strcpy(fFtpInfo.fileNameText, "filename");
-	strcpy(fFtpInfo.serverText, "server");
-	strcpy(fFtpInfo.loginText, "login");
-	strcpy(fFtpInfo.passwordText, "password");
-	strcpy(fFtpInfo.directoryText, "directory");
-
 	_SetUpSettings("codycam", "");
 
 	BMenuBar* menuBar = new BMenuBar("menu bar");
 
 	BMenuItem* menuItem;
 	fMenu = new BMenu(B_TRANSLATE("File"));
-
-	menuItem = new BMenuItem(B_TRANSLATE("Video settings"),
-		new BMessage(msg_video), 'P');
-	menuItem->SetTarget(be_app);
-	fMenu->AddItem(menuItem);
-
-	fMenu->AddSeparatorItem();
 
 	menuItem = new BMenuItem(B_TRANSLATE("Start video"),
 		new BMessage(msg_start), 'A');
@@ -489,7 +427,6 @@ VideoWindow::VideoWindow(const char* title, window_type type,
 
 	menuBar->AddItem(fMenu);
 
-	/* add some controls */
 	_BuildCaptureControls();
 
 	BBox* box = new BBox("box");
@@ -537,90 +474,92 @@ VideoWindow::QuitRequested()
 void
 VideoWindow::MessageReceived(BMessage* message)
 {
-	BControl* control = NULL;
-	message->FindPointer((const char*)"source", (void**)&control);
+	ftp_msg_info* info = ((CodyCam*)be_app)->FtpInfo();
 
 	switch (message->what) {
 		case msg_filename:
-			if (control != NULL) {
-				strlcpy(fFtpInfo.fileNameText,
+		{
+			BControl* control = NULL;
+			message->FindPointer("source", (void**)&control);
+			if (control != NULL)
+				strlcpy(info->fileNameText,
 					((BTextControl*)control)->Text(), 64);
-				FTPINFO("file is '%s'\n", fFtpInfo.fileNameText);
-			}
 			break;
+		}
 
 		case msg_rate_changed: {
 			int32 seconds;
 			message->FindInt32("seconds", &seconds);
-			if (seconds == 0) {
-				FTPINFO("never\n");
-				fFtpInfo.rate = (bigtime_t)(B_INFINITE_TIMEOUT);
-			} else {
-				FTPINFO("%" B_PRId32 " seconds\n", seconds);
-				fFtpInfo.rate = (bigtime_t)(seconds * 1000000LL);
-			}
+			if (seconds == 0)
+				info->rate = (bigtime_t)(B_INFINITE_TIMEOUT);
+			else
+				info->rate = (bigtime_t)(seconds * 1000000LL);
 			break;
 		}
 
 		case msg_translate:
-			message->FindInt32("be:type", (int32*)&(fFtpInfo.imageFormat));
-			message->FindInt32("be:translator", &(fFtpInfo.translator));
+			message->FindInt32("be:type", (int32*)&(info->imageFormat));
+			message->FindInt32("be:translator", &(info->translator));
 			break;
 
 		case msg_upl_client:
-			message->FindInt32("client", &(fFtpInfo.uploadClient));
-			FTPINFO("upl client = %" B_PRId32 "\n", fFtpInfo.uploadClient);
+			message->FindInt32("client", &(info->uploadClient));
 			_UploadClientChanged();
 			break;
 
 		case msg_server:
-			if (control != NULL) {
-				strlcpy(fFtpInfo.serverText,
+		{
+			BControl* control = NULL;
+			message->FindPointer("source", (void**)&control);
+			if (control != NULL)
+				strlcpy(info->serverText,
 					((BTextControl*)control)->Text(), 64);
-				FTPINFO("server = '%s'\n", fFtpInfo.serverText);
-			}
 			break;
+		}
 
 		case msg_login:
-			if (control != NULL) {
-				strlcpy(fFtpInfo.loginText,
+		{
+			BControl* control = NULL;
+			message->FindPointer("source", (void**)&control);
+			if (control != NULL)
+				strlcpy(info->loginText,
 					((BTextControl*)control)->Text(), 64);
-				FTPINFO("login = '%s'\n", fFtpInfo.loginText);
-			}
 			break;
+		}
 
 		case msg_password:
-			if (control != NULL) {
-				strlcpy(fFtpInfo.passwordText,
+		{
+			BControl* control = NULL;
+			message->FindPointer("source", (void**)&control);
+			if (control != NULL)
+				strlcpy(info->passwordText,
 					((BTextControl*)control)->Text(), 64);
-				FTPINFO("password = '%s'\n", fFtpInfo.passwordText);
-			}
 			break;
+		}
 
 		case msg_directory:
-			if (control != NULL) {
-				strlcpy(fFtpInfo.directoryText,
+		{
+			BControl* control = NULL;
+			message->FindPointer("source", (void**)&control);
+			if (control != NULL)
+				strlcpy(info->directoryText,
 					((BTextControl*)control)->Text(), 64);
-				FTPINFO("directory = '%s'\n", fFtpInfo.directoryText);
-			}
 			break;
+		}
 
 		case msg_passiveftp:
-			if (control != NULL) {
-				fFtpInfo.passiveFtp = ((BCheckBox*)control)->Value();
-				if (fFtpInfo.passiveFtp)
-					FTPINFO("using passive ftp\n");
-			}
+		{
+			BControl* control = NULL;
+			message->FindPointer("source", (void**)&control);
+			if (control != NULL)
+				info->passiveFtp = ((BCheckBox*)control)->Value();
 			break;
+		}
 
 		default:
 			BWindow::MessageReceived(message);
 			return;
 	}
-
-	if (*fPortPtr)
-		write_port(*fPortPtr, FTP_INFO, (void*)&fFtpInfo, sizeof(ftp_msg_info));
-
 }
 
 
@@ -641,7 +580,6 @@ VideoWindow::StatusLine()
 void
 VideoWindow::_BuildCaptureControls()
 {
-	// a view to hold the video image
 	fVideoView = new BView("Video preview", B_WILL_DRAW);
 	fVideoView->SetExplicitMinSize(BSize(VIDEO_SIZE_X, VIDEO_SIZE_Y));
 	fVideoView->SetExplicitMaxSize(BSize(VIDEO_SIZE_X, VIDEO_SIZE_Y));
@@ -649,7 +587,6 @@ VideoWindow::_BuildCaptureControls()
 	fErrorView = new BTextView("error");
 	fErrorView->SetViewColor(ui_color(B_PANEL_BACKGROUND_COLOR));
 
-	// Capture controls
 	BGridLayout* controlsLayout = new BGridLayout(B_USE_DEFAULT_SPACING,
 		B_USE_SMALL_SPACING);
 	controlsLayout->SetInsets(B_USE_SMALL_SPACING);
@@ -661,12 +598,10 @@ VideoWindow::_BuildCaptureControls()
 	fCaptureSetupBox->SetLabel(B_TRANSLATE("Capture controls"));
 	fCaptureSetupBox->AddChild(controlView);
 
-	// file name
 	fFileName = new BTextControl("File Name", B_TRANSLATE("File name:"),
 		fFilenameSetting->Value(), new BMessage(msg_filename));
 	fFileName->SetTarget(BMessenger(NULL, this));
 
-	// format menu
 	fImageFormatMenu = new BPopUpMenu(B_TRANSLATE("Image Format Menu"));
 	BTranslationUtils::AddTranslationItems(fImageFormatMenu,
 		B_TRANSLATOR_BITMAP);
@@ -684,7 +619,6 @@ VideoWindow::_BuildCaptureControls()
 	fImageFormatSelector = new BMenuField("Format", B_TRANSLATE("Format:"),
 		fImageFormatMenu);
 
-	// capture rate
 	fCaptureRateMenu = new BPopUpMenu(B_TRANSLATE("Capture Rate Menu"));
 	for (int32 i = 0; i < kCaptureRatesCount; i++) {
 		BMessage* itemMessage = new BMessage(msg_rate_changed);
@@ -703,7 +637,6 @@ VideoWindow::_BuildCaptureControls()
 		.AddMenuField(fCaptureRateSelector, 0, 2)
 		.Add(BSpaceLayoutItem::CreateGlue(), 0, 3, 2, 1);
 
-	// FTP setup box
 	BGridLayout* ftpLayout = new BGridLayout(B_USE_DEFAULT_SPACING,
 		B_USE_SMALL_SPACING);
 	ftpLayout->SetInsets(B_USE_SMALL_SPACING);
@@ -746,7 +679,6 @@ VideoWindow::_BuildCaptureControls()
 		fPasswordSetting->Value(), new BMessage(msg_password));
 	fPassword->SetTarget(this);
 	fPassword->TextView()->HideTyping(true);
-	// BeOS HideTyping() seems broken, it empties the text
 	fPassword->SetText(fPasswordSetting->Value());
 
 	fDirectory = new BTextControl("Directory", B_TRANSLATE("Directory:"),
@@ -779,7 +711,6 @@ VideoWindow::ApplyControls()
 	if (!Lock())
 		return;
 
-	// apply controls
 	fFileName->Invoke();
 	PostMessage(fImageFormatMenu->FindMarked()->Message());
 	PostMessage(fCaptureRateMenu->FindMarked()->Message());
@@ -865,7 +796,8 @@ VideoWindow::_SetUpSettings(const char* filename, const char* dirname)
 void
 VideoWindow::_UploadClientChanged()
 {
-	bool enableServerControls = fFtpInfo.uploadClient < 2;
+	ftp_msg_info* info = ((CodyCam*)be_app)->FtpInfo();
+	bool enableServerControls = info->uploadClient < 2;
 	fServerName->SetEnabled(enableServerControls);
 	fLoginId->SetEnabled(enableServerControls);
 	fPassword->SetEnabled(enableServerControls);
@@ -879,7 +811,8 @@ VideoWindow::_QuitSettings()
 {
 	fServerSetting->ValueChanged(fServerName->Text());
 	fLoginSetting->ValueChanged(fLoginId->Text());
-	fPasswordSetting->ValueChanged(fFtpInfo.passwordText);
+	ftp_msg_info* info = ((CodyCam*)be_app)->FtpInfo();
+	fPasswordSetting->ValueChanged(info->passwordText);
 	fDirectorySetting->ValueChanged(fDirectory->Text());
 	fPassiveFtpSetting->ValueChanged(fPassiveFtp->Value());
 	fFilenameSetting->ValueChanged(fFileName->Text());
@@ -896,81 +829,13 @@ VideoWindow::_QuitSettings()
 void
 VideoWindow::ToggleMenuOnOff()
 {
-	BMenuItem* item = fMenu->FindItem(msg_video);
-	item->SetEnabled(!item->IsEnabled());
-
-	item = fMenu->FindItem(msg_start);
-	item->SetEnabled(!item->IsEnabled());
+	BMenuItem* item = fMenu->FindItem(msg_start);
+	if (item)
+		item->SetEnabled(!item->IsEnabled());
 
 	item = fMenu->FindItem(msg_stop);
-	item->SetEnabled(!item->IsEnabled());
-}
-
-
-//	#pragma mark -
-
-
-ControlWindow::ControlWindow(BView* controls,
-	media_node node)
-	:
-	BWindow(controls->Bounds().OffsetToSelf(100, 100),
-		B_TRANSLATE("Video settings"), B_TITLED_WINDOW,
-		B_ASYNCHRONOUS_CONTROLS)
-{
-	fView = controls;
-	fNode = node;
-
-	AddChild(fView);
-}
-
-
-void
-ControlWindow::MessageReceived(BMessage* message)
-{
-	BParameterWeb* web = NULL;
-	status_t err;
-
-	switch (message->what) {
-		case B_MEDIA_WEB_CHANGED:
-		{
-			// If this is a tab view, find out which tab
-			// is selected
-			BTabView* tabView = dynamic_cast<BTabView*>(fView);
-			int32 tabNum = -1;
-			if (tabView)
-				tabNum = tabView->Selection();
-
-			RemoveChild(fView);
-			delete fView;
-
-			err = BMediaRoster::Roster()->GetParameterWebFor(fNode, &web);
-
-			if (err >= B_OK && web != NULL) {
-				fView = BMediaTheme::ViewFor(web);
-				AddChild(fView);
-
-				// Another tab view?  Restore previous selection
-				if (tabNum > 0) {
-					BTabView* newTabView = dynamic_cast<BTabView*>(fView);
-					if (newTabView)
-						newTabView->Select(tabNum);
-				}
-			}
-			break;
-		}
-
-		default:
-			BWindow::MessageReceived(message);
-			break;
-	}
-}
-
-
-bool
-ControlWindow::QuitRequested()
-{
-	be_app->PostMessage(msg_control_win);
-	return true;
+	if (item)
+		item->SetEnabled(!item->IsEnabled());
 }
 
 
