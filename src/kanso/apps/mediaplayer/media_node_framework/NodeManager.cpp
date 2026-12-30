@@ -257,30 +257,12 @@ NodeManager::_SoundPlayerCallback(void* cookie, void* buffer, size_t size,
 	if (supplier == NULL) {
 		gfErr = B_ERROR;
 	} else if (supplier->InitCheck() != B_OK) {
-		static int _icDbg = 0;
-		if (_icDbg < 3) {
-			fprintf(stderr, "CB: supplier InitCheck=%d\n",
-				(int)supplier->InitCheck());
-			_icDbg++;
-		}
 		gfErr = B_ERROR;
 	} else {
 		gfErr = supplier->GetFrames(buffer, frameCount, startTime, endTime);
 	}
 	if (gfErr != B_OK)
 		memset(buffer, 0, size);
-
-	static int _acDbg = 0;
-	if (_acDbg < 5) {
-		int64 dbgFrame = manager->FrameForTime(startTime);
-		int32 dbgDir = 0;
-		int64 dbgPF = manager->PlaylistFrameAtFrame(dbgFrame, dbgDir);
-		fprintf(stderr, "CB: err=%d t=%lld-%lld frame=%lld dir=%d pf=%lld dur=%lld mode=%d\n",
-			(int)gfErr, (long long)startTime, (long long)endTime,
-			(long long)dbgFrame, (int)dbgDir, (long long)dbgPF,
-			(long long)manager->Duration(), (int)manager->PlayMode());
-		_acDbg++;
-	}
 
 	manager->fAudioFramesSent += frameCount;
 }

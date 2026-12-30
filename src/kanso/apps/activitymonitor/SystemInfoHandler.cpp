@@ -18,7 +18,6 @@
 #include <Handler.h>
 #include <Input.h>
 #include <List.h>
-#include <MediaRoster.h>
 #include <Messenger.h>
 #include <Roster.h>
 
@@ -32,10 +31,6 @@ SystemInfoHandler::SystemInfoHandler()
 	fRunningApps = 0;
 	fClipboardSize = 0;
 	fClipboardTextSize = 0;
-	fMediaNodes = 0;
-	fMediaConnections = 0;
-	fMediaBuffers = 0;
-
 	fThermalZoneName = B_TRANSLATE("No thermal sensor");
 
 	// Linux thermal zones publish a type and a millidegree temperature.
@@ -92,10 +87,6 @@ SystemInfoHandler::StartWatching()
 	fRunningApps = 0;
 	fClipboardSize = 0;
 	fClipboardTextSize = 0;
-	fMediaNodes = 0;
-	fMediaConnections = 0;
-	fMediaBuffers = 0;
-
 	// running applications count
 	BList teamList;
 	if (be_roster) {
@@ -112,27 +103,6 @@ SystemInfoHandler::StartWatching()
 		_UpdateClipboardData();
 	}
 
-	if (BMediaRoster::Roster(&status) && (status >= B_OK)) {
-		BMediaRoster::Roster()->StartWatching(BMessenger(this), B_MEDIA_NODE_CREATED);
-		BMediaRoster::Roster()->StartWatching(BMessenger(this), B_MEDIA_NODE_DELETED);
-		BMediaRoster::Roster()->StartWatching(BMessenger(this), B_MEDIA_CONNECTION_MADE);
-		BMediaRoster::Roster()->StartWatching(BMessenger(this), B_MEDIA_CONNECTION_BROKEN);
-		BMediaRoster::Roster()->StartWatching(BMessenger(this), B_MEDIA_BUFFER_CREATED);
-		BMediaRoster::Roster()->StartWatching(BMessenger(this), B_MEDIA_BUFFER_DELETED);
-		// XXX: this won't survive a media_server restart...
-
-		live_node_info nodeInfo; // I just need one
-		int32 nodeCount = 1;
-		if (BMediaRoster::Roster()->GetLiveNodes(&nodeInfo, &nodeCount)) {
-			if (nodeCount > 0)
-				fMediaNodes = (uint32)nodeCount;
-			// TODO: retry with an array, and use GetNodeInput/Output
-			// to find initial connection count
-		}
-		// TODO: get initial buffer count
-	}
-
-	// doesn't work on R5
 	watch_input_devices(BMessenger(this), true);
 }
 
@@ -140,16 +110,7 @@ SystemInfoHandler::StartWatching()
 void
 SystemInfoHandler::StopWatching()
 {
-	status_t status;
 	watch_input_devices(BMessenger(this), false);
-	if (BMediaRoster::Roster(&status) && (status >= B_OK)) {
-		BMediaRoster::Roster()->StopWatching(BMessenger(this), B_MEDIA_NODE_CREATED);
-		BMediaRoster::Roster()->StopWatching(BMessenger(this), B_MEDIA_NODE_DELETED);
-		BMediaRoster::Roster()->StopWatching(BMessenger(this), B_MEDIA_CONNECTION_MADE);
-		BMediaRoster::Roster()->StopWatching(BMessenger(this), B_MEDIA_CONNECTION_BROKEN);
-		BMediaRoster::Roster()->StopWatching(BMessenger(this), B_MEDIA_BUFFER_CREATED);
-		BMediaRoster::Roster()->StopWatching(BMessenger(this), B_MEDIA_BUFFER_DELETED);
-	}
 	if (be_clipboard)
 		be_clipboard->StopWatching(BMessenger(this));
 	if (be_roster)
@@ -171,24 +132,6 @@ SystemInfoHandler::MessageReceived(BMessage* message)
 			break;
 		case B_CLIPBOARD_CHANGED:
 			_UpdateClipboardData();
-			break;
-		case B_MEDIA_NODE_CREATED:
-			fMediaNodes++;
-			break;
-		case B_MEDIA_NODE_DELETED:
-			fMediaNodes--;
-			break;
-		case B_MEDIA_CONNECTION_MADE:
-			fMediaConnections++;
-			break;
-		case B_MEDIA_CONNECTION_BROKEN:
-			fMediaConnections--;
-			break;
-		case B_MEDIA_BUFFER_CREATED:
-			fMediaBuffers++;
-			break;
-		case B_MEDIA_BUFFER_DELETED:
-			fMediaBuffers--;
 			break;
 		default:
 			message->PrintToStream();
@@ -215,27 +158,6 @@ uint32
 SystemInfoHandler::ClipboardTextSize() const
 {
 	return fClipboardTextSize;
-}
-
-
-uint32
-SystemInfoHandler::MediaNodes() const
-{
-	return fMediaNodes;
-}
-
-
-uint32
-SystemInfoHandler::MediaConnections() const
-{
-	return fMediaConnections;
-}
-
-
-uint32
-SystemInfoHandler::MediaBuffers() const
-{
-	return fMediaBuffers;
 }
 
 

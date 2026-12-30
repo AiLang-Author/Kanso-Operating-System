@@ -146,7 +146,7 @@ if(KANSO_BUILD_KITS)
         powerstatus processcontroller pulse resedit screenshot screenrecorder serialconnect
         showimage stylededit sudoku switcher text_search workspaces
         devices musiccollection poorman mediaconverter iceweasel
-        codycam mediaplayer midiplayer soundrecorder chart cortex patchbay
+        codycam mediaplayer midiplayer soundrecorder chart patchbay
         playground)
     # GLTeapot needs the guest libGL.so, which carries Mesa's desktop
     # entry points. A host build links the system libGL under that

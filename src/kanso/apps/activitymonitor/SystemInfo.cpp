@@ -18,10 +18,7 @@ SystemInfo::SystemInfo(SystemInfoHandler* handler)
 	fRetrievedNetwork(false),
 	fRunningApps(0),
 	fClipboardSize(0),
-	fClipboardTextSize(0),
-	fMediaNodes(0),
-	fMediaConnections(0),
-	fMediaBuffers(0)
+	fClipboardTextSize(0)
 {
 	get_system_info(&fSystemInfo);
 	fCPUInfos = new cpu_info[fSystemInfo.cpu_count];
@@ -31,9 +28,6 @@ SystemInfo::SystemInfo(SystemInfoHandler* handler)
 		fRunningApps = handler->RunningApps();
 		fClipboardSize = handler->ClipboardSize();
 		fClipboardTextSize = handler->ClipboardTextSize();
-		fMediaNodes = handler->MediaNodes();
-		fMediaConnections = handler->MediaConnections();
-		fMediaBuffers = handler->MediaBuffers();
 		fTemperature = handler->Temperature();
 		fThermalZone = handler->ThermalZone();
 	}
@@ -220,24 +214,5 @@ SystemInfo::ClipboardTextSize() const
 }
 
 
-uint32
-SystemInfo::MediaNodes() const
-{
-	return fMediaNodes;
-}
-
-
-uint32
-SystemInfo::MediaConnections() const
-{
-	return fMediaConnections;
-}
-
-
-uint32
-SystemInfo::MediaBuffers() const
-{
-	return fMediaBuffers;
-}
 
 
