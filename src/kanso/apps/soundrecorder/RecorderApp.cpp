@@ -45,7 +45,7 @@ RecorderApp::ReadyToRun()
 int
 main()
 {
-	RecorderApp app("application/x-vnd.Kanso-SoundRecorder");
+	RecorderApp app("application/x-vnd.Kanso-MediaRecorder");
 	app.Run();
 	return 0;
 }

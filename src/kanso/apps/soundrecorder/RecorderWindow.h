@@ -2,7 +2,7 @@
  * Copyright 2005, Jérôme Duval. All rights reserved.
  * Distributed under the terms of the MIT License.
  *
- * Inspired by SoundCapture from Be newsletter (Media Kit Basics: Consumers and Producers)
+ * Expanded for Kanso: audio + video recording via BVideoCapture.
  */
 #ifndef RECORDERWINDOW_H
 #define RECORDERWINDOW_H
@@ -14,11 +14,13 @@
 #include <File.h>
 #include <FilePanel.h>
 #include <Locale.h>
+#include <Locker.h>
 #include <MediaFile.h>
 #include <MediaNode.h>
 #include <MediaRecorder.h>
 #include <MediaTrack.h>
 #include <SoundPlayer.h>
+#include <VideoCapture.h>
 #include <Window.h>
 
 #include "DrawButton.h"
@@ -134,6 +136,15 @@ private:
 		BFilePanel *fSavePanel;
 		status_t fInitCheck;
 
+		BVideoCapture*	fCapture;
+		BView*			fVideoView;
+		bool			fHasCamera;
+
+		BMediaFile*		fMuxFile;
+		BMediaTrack*	fVideoTrack;
+		BMediaTrack*	fAudioTrack;
+		BLocker			fMuxLock;
+
 		status_t InitWindow();
 
 		void Record(BMessage * message);
@@ -153,6 +164,9 @@ private:
 		status_t BreakPlayConnection();
 		status_t StopPlaying();
 
+		status_t StartVideoRecording();
+		status_t StopVideoRecording();
+
 		status_t NewTempName(char * buffer);
 		void CalcSizes(float min_width, float min_height);
 		void SetButtonState(BtnState state);
@@ -165,6 +179,8 @@ static	void NotifyRecordFile(void * cookie, BMediaRecorder::notification code, .
 
 static	void PlayFile(void * cookie, void * data, size_t size, const media_raw_audio_format & format);
 static	void NotifyPlayFile(void * cookie, BSoundPlayer::sound_player_notification code, ...);
+
+static	void VideoFrameReceived(void* cookie, BBitmap* frame, bigtime_t timestamp);
 
 		void RefsReceived(BMessage *msg);
 		void CopyTarget(BMessage *msg);

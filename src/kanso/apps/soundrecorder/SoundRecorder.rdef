@@ -1,7 +1,7 @@
 
-resource app_signature "application/x-vnd.Kanso-SoundRecorder";
+resource app_signature "application/x-vnd.Kanso-MediaRecorder";
 
-resource app_name_catalog_entry "x-vnd.Kanso-SoundRecorder:System name:SoundRecorder";
+resource app_name_catalog_entry "x-vnd.Kanso-MediaRecorder:System name:MediaRecorder";
 
 resource app_version {
 	major      = 1,
@@ -9,8 +9,8 @@ resource app_version {
 	minor      = 0,
 	variety    = B_APPV_BETA,
 	internal   = 0,
-	short_info = "SoundRecorder",
-	long_info  = "SoundRecorder ©2005-2009 Haiku, Inc."
+	short_info = "MediaRecorder",
+	long_info  = "MediaRecorder ©2005-2009 Haiku, Inc."
 };
 
 resource app_flags B_SINGLE_LAUNCH;
@@ -23,7 +23,9 @@ resource file_types message {
 	"types" = "audio/x-aiff",
 	"types" = "audio/wav",
 	"types" = "audio/aiff",
-	"types" = "audio/riff"
+	"types" = "audio/riff",
+	"types" = "video/quicktime",
+	"types" = "video/mp4"
 };
 
 resource vector_icon {

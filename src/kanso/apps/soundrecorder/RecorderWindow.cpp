@@ -40,6 +40,10 @@
 #include <unistd.h>
 #include <fcntl.h>
 
+#include <Autolock.h>
+#include <MediaFormats.h>
+#include <ObjectList.h>
+
 #include "RecorderWindow.h"
 #include "FileUtils.h"
 
@@ -102,7 +106,7 @@ struct wave_struct
 RecorderWindow::RecorderWindow()
 	:
 	BWindow(BRect(XPOS, YPOS, XPOS + MIN_WIDTH, YPOS + MIN_HEIGHT),
-		B_TRANSLATE_SYSTEM_NAME("SoundRecorder"), B_TITLED_WINDOW,
+		B_TRANSLATE_SYSTEM_NAME("MediaRecorder"), B_TITLED_WINDOW,
 		B_ASYNCHRONOUS_CONTROLS | B_NOT_V_RESIZABLE | B_NOT_ZOOMABLE),
 	fPlayer(NULL),
 	fSoundList(NULL),
@@ -111,7 +115,14 @@ RecorderWindow::RecorderWindow()
 	fPlayFrames(0),
 	fLooping(false),
 	fSavePanel(NULL),
-	fInitCheck(B_OK)
+	fInitCheck(B_OK),
+	fCapture(NULL),
+	fVideoView(NULL),
+	fHasCamera(false),
+	fMuxFile(NULL),
+	fVideoTrack(NULL),
+	fAudioTrack(NULL),
+	fMuxLock("MediaRecorder mux")
 {
 	fRecordButton = NULL;
 	fPlayButton = NULL;
@@ -125,8 +136,6 @@ RecorderWindow::RecorderWindow()
 	fTempCount = -1;
 	fButtonState = btnPaused;
 
-	CalcSizes(MIN_WIDTH, MIN_HEIGHT);
-
 	fInitCheck = InitWindow();
 	if (fInitCheck == B_OK)
 		Show();
@@ -137,6 +146,13 @@ RecorderWindow::RecorderWindow()
 
 RecorderWindow::~RecorderWindow()
 {
+	if (fCapture != NULL) {
+		fCapture->Stop();
+		fCapture->Close();
+		delete fCapture;
+	}
+	StopVideoRecording();
+
 	//  The MediaRecorder have to be deleted, the dtor
 	//  disconnect it from the media_kit.
 	delete fRecorder;
@@ -225,24 +241,60 @@ RecorderWindow::InitWindow()
 			fRecorder->SetAcceptedFormat(output_format);
 		}
 
+		// Probe for a camera
+		{
+			BObjectList<video_capture_info, true> cameras;
+			if (BVideoCapture::ListSources(cameras) == B_OK
+				&& cameras.CountItems() > 0) {
+				fCapture = new BVideoCapture("MediaRecorder");
+				video_capture_info* cam = cameras.ItemAt(0);
+				if (fCapture->Open(cam->id, 320, 240, 15) == B_OK) {
+					fHasCamera = true;
+				} else {
+					delete fCapture;
+					fCapture = NULL;
+				}
+			}
+		}
+
+		float videoHeight = fHasCamera ? 190.0f : 0.0f;
+
 		//	Create the window header with controls
 		BRect r(Bounds());
-		r.bottom = r.top + 175;
+		r.bottom = r.top + 175 + videoHeight;
 		BBox *background = new BBox(r, "_background",
 			B_FOLLOW_LEFT_RIGHT	| B_FOLLOW_TOP, B_WILL_DRAW
 			| B_FRAME_EVENTS | B_NAVIGABLE_JUMP, B_NO_BORDER);
 
 		AddChild(background);
 
+		float yOff = 0;
+		if (fHasCamera) {
+			r = background->Bounds();
+			r.left = r.left + (r.Width() - 320) / 2;
+			r.right = r.left + 320;
+			r.top = 4;
+			r.bottom = r.top + 180;
+			fVideoView = new BView(r, "Video preview",
+				B_FOLLOW_H_CENTER | B_FOLLOW_TOP, B_WILL_DRAW);
+			fVideoView->SetViewColor(0, 0, 0);
+			background->AddChild(fVideoView);
+			fCapture->SetFrameHook(VideoFrameReceived, this);
+			fCapture->Start();
+			yOff = 186;
+		}
+
 		r = background->Bounds();
 		r.left = 0;
 		r.right = r.left + 38;
+		r.top = yOff;
 		r.bottom = r.top + 104;
 		fVUView = new VUView(r, B_FOLLOW_LEFT|B_FOLLOW_TOP);
 		background->AddChild(fVUView);
 
 		r = background->Bounds();
 		r.left = r.left + 40;
+		r.top = yOff;
 		r.bottom = r.top + 104;
 		fScopeView = new ScopeView(r, B_FOLLOW_LEFT_RIGHT|B_FOLLOW_TOP);
 		background->AddChild(fScopeView);
@@ -250,7 +302,7 @@ RecorderWindow::InitWindow()
 		r = background->Bounds();
 		r.left = 2;
 		r.right -= 26;
-		r.top = 115;
+		r.top = yOff + 115;
 		r.bottom = r.top + 30;
 		fTrackSlider = new TrackSlider(r, "trackSlider", new BMessage(POSITION_CHANGED),
 			B_FOLLOW_LEFT_RIGHT | B_FOLLOW_TOP);
@@ -431,7 +483,7 @@ RecorderWindow::InitWindow()
 
 		fFileInfoBox->ResizeTo(fFileInfoBox->Frame().Width(),
 			r.bottom + fontHeight / 2.0f);
-		fDeployedHeight = MIN_HEIGHT + fFileInfoBox->Bounds().Height() + 40.0f;
+		fDeployedHeight = MIN_HEIGHT + videoHeight + fFileInfoBox->Bounds().Height() + 40.0f;
 
 		//	Input selection lists all available physical inputs that produce
 		//	buffers with B_MEDIA_RAW_AUDIO format data.
@@ -457,8 +509,8 @@ RecorderWindow::InitWindow()
 		fBottomBox->AddChild(fFileInfoBox);
 
 		fBottomBox->Hide();
-		CalcSizes(MIN_WIDTH, MIN_HEIGHT);
-		ResizeTo(Frame().Width(), MIN_HEIGHT);
+		CalcSizes(MIN_WIDTH, MIN_HEIGHT + videoHeight);
+		ResizeTo(Frame().Width(), MIN_HEIGHT + videoHeight);
 
 		popup->Superitem()->SetLabel(B_TRANSLATE("Default input"));
 
@@ -546,8 +598,9 @@ RecorderWindow::MessageReceived(BMessage * message)
 			ResizeTo(Frame().Width(), fDeployedHeight);
 		} else {
 			fBottomBox->Hide();
-			CalcSizes(MIN_WIDTH, MIN_HEIGHT);
-			ResizeTo(Frame().Width(), MIN_HEIGHT);
+			float vh = fHasCamera ? 190.0f : 0.0f;
+			CalcSizes(MIN_WIDTH, MIN_HEIGHT + vh);
+			ResizeTo(Frame().Width(), MIN_HEIGHT + vh);
 
 		}
 		break;
@@ -646,7 +699,17 @@ RecorderWindow::Record(BMessage * message)
 	}
 	fRecSize = 0;
 
-	fRecFile.Seek(sizeof(struct wave_struct), SEEK_SET);
+	if (fHasCamera) {
+		err = StartVideoRecording();
+		if (err != B_OK) {
+			ErrorAlert(B_TRANSLATE("Cannot start video recording"), err);
+			fRecEntry.Remove();
+			fRecEntry.Unset();
+			return;
+		}
+	} else {
+		fRecFile.Seek(sizeof(struct wave_struct), SEEK_SET);
+	}
 
 	// Hook up input via PipeWire capture
 	fRecordFormat.type = B_MEDIA_RAW_AUDIO;
@@ -655,6 +718,7 @@ RecorderWindow::Record(BMessage * message)
 	err = fRecorder->SetHooks(RecordFile, NotifyRecordFile, this);
 	if (err < B_OK) {
 		ErrorAlert(B_TRANSLATE("Cannot set recording hooks"), err);
+		StopVideoRecording();
 		fRecEntry.Remove();
 		fRecEntry.Unset();
 		return;
@@ -664,6 +728,7 @@ RecorderWindow::Record(BMessage * message)
 		if (err < B_OK) {
 			ErrorAlert(B_TRANSLATE("Cannot connect to the selected sound input"),
 				err);
+			StopVideoRecording();
 			fRecEntry.Remove();
 			fRecEntry.Unset();
 			return;
@@ -858,7 +923,13 @@ RecorderWindow::StopRecording()
 
 	fRecorder->SetHooks(NULL, NULL, NULL);
 
-	if (fRecSize > 0) {
+	if (fMuxFile != NULL) {
+		StopVideoRecording();
+		if (fRecSize > 0)
+			AddSoundItem(fRecEntry, true);
+		else
+			fRecEntry.Remove();
+	} else if (fRecSize > 0) {
 
 		wave_struct header;
 		header.riff.riff_id = FOURCC('R','I','F','F');
@@ -1132,13 +1203,23 @@ void
 RecorderWindow::RecordFile(void* cookie, bigtime_t timestamp,
 	void* data, size_t size, const media_format &format)
 {
-	//	Callback called from the SoundConsumer when receiving buffers.
 	RecorderWindow * window = (RecorderWindow *)cookie;
 
 	if (window->fRecording) {
-		//	Write the data to file (we don't buffer or guard file access
-		//	or anything)
-		window->fRecFile.WriteAt(window->fRecSize, data, size);
+		if (window->fAudioTrack != NULL) {
+			BAutolock lock(window->fMuxLock);
+			int32 frameSize = (format.u.raw_audio.format & 0xf)
+				* format.u.raw_audio.channel_count;
+			int64 frames = frameSize > 0 ? (int64)(size / frameSize) : 0;
+			if (frames > 0) {
+				media_encode_info info;
+				memset(&info, 0, sizeof(info));
+				info.start_time = timestamp;
+				window->fAudioTrack->WriteFrames(data, frames, &info);
+			}
+		} else {
+			window->fRecFile.WriteAt(window->fRecSize, data, size);
+		}
 		window->fVUView->ComputeLevels(data, size, format.u.raw_audio.format);
 		window->fRecSize += size;
 	}
@@ -1195,6 +1276,172 @@ RecorderWindow::NotifyPlayFile(void * cookie,
 		// already know.
 		window->PostMessage(STOP_PLAYING);
 	}
+}
+
+
+void
+RecorderWindow::VideoFrameReceived(void* cookie, BBitmap* frame,
+	bigtime_t timestamp)
+{
+	RecorderWindow* window = static_cast<RecorderWindow*>(cookie);
+
+	if (window->fVideoView != NULL) {
+		if (window->Lock()) {
+			window->fVideoView->DrawBitmap(frame,
+				window->fVideoView->Bounds());
+			window->Unlock();
+		}
+	}
+
+	if (window->fRecording && window->fVideoTrack != NULL) {
+		BAutolock lock(window->fMuxLock);
+		const video_capture_format& fmt = window->fCapture->Format();
+		size_t i420Size = fmt.width * fmt.height * 3 / 2;
+		media_encode_info info;
+		memset(&info, 0, sizeof(info));
+		info.start_time = timestamp;
+		info.flags = B_MEDIA_KEY_FRAME;
+		window->fVideoTrack->WriteFrames(frame->Bits(), 1, &info);
+		(void)i420Size;
+	}
+}
+
+
+status_t
+RecorderWindow::StartVideoRecording()
+{
+	if (fCapture == NULL || !fCapture->IsOpen())
+		return B_NO_INIT;
+
+	media_file_format movFormat;
+	int32 cookie = 0;
+	media_file_format fmt;
+	bool found = false;
+	while (get_next_file_format(&cookie, &fmt) == B_OK) {
+		if (strcmp(fmt.short_name, "mov") == 0) {
+			movFormat = fmt;
+			found = true;
+			break;
+		}
+	}
+	if (!found)
+		return B_MEDIA_NO_HANDLER;
+
+	BPath path;
+	status_t err = find_directory(B_SYSTEM_TEMP_DIRECTORY, &path);
+	if (err != B_OK)
+		return err;
+
+	char name[256];
+	err = NewTempName(name);
+	if (err != B_OK)
+		return err;
+
+	err = fTempDir.FindEntry(name, &fRecEntry);
+	if (err != B_OK)
+		return err;
+
+	err = fRecFile.SetTo(&fTempDir, name, O_RDWR);
+	if (err != B_OK) {
+		fRecEntry.Unset();
+		return err;
+	}
+
+	fMuxFile = new BMediaFile(&fRecFile, &movFormat);
+	err = fMuxFile->InitCheck();
+	if (err != B_OK) {
+		delete fMuxFile;
+		fMuxFile = NULL;
+		return err;
+	}
+
+	const video_capture_format& vfmt = fCapture->Format();
+	media_format raw;
+	memset(&raw, 0, sizeof(raw));
+	raw.type = B_MEDIA_RAW_VIDEO;
+	raw.u.raw_video.field_rate = vfmt.fps > 0 ? vfmt.fps : 15;
+	raw.u.raw_video.display.format = B_RGB32;
+	raw.u.raw_video.display.line_width = vfmt.width;
+	raw.u.raw_video.display.line_count = vfmt.height;
+	raw.u.raw_video.display.bytes_per_row = vfmt.width * 4;
+
+	media_codec_info codec;
+	media_format encoded;
+	int32 codecCookie = 0;
+	err = get_next_encoder(&codecCookie, &movFormat, &raw, &encoded, &codec);
+	if (err == B_OK) {
+		fVideoTrack = fMuxFile->CreateTrack(&raw, &codec);
+		if (fVideoTrack == NULL || fVideoTrack->InitCheck() != B_OK) {
+			fVideoTrack = NULL;
+			err = B_ERROR;
+		}
+	}
+	if (err != B_OK) {
+		delete fMuxFile;
+		fMuxFile = NULL;
+		fVideoTrack = NULL;
+		return err;
+	}
+
+	media_format audioRaw;
+	memset(&audioRaw, 0, sizeof(audioRaw));
+	audioRaw.type = B_MEDIA_RAW_AUDIO;
+	audioRaw.u.raw_audio.frame_rate = 48000;
+	audioRaw.u.raw_audio.channel_count = 2;
+	audioRaw.u.raw_audio.format = media_raw_audio_format::B_AUDIO_SHORT;
+	audioRaw.u.raw_audio.byte_order = B_MEDIA_HOST_ENDIAN;
+
+	media_codec_info audioCodec;
+	media_format audioEncoded;
+	codecCookie = 0;
+	if (get_next_encoder(&codecCookie, &movFormat, &audioRaw, &audioEncoded,
+		&audioCodec) == B_OK) {
+		fAudioTrack = fMuxFile->CreateTrack(&audioRaw, &audioCodec);
+		if (fAudioTrack == NULL || fAudioTrack->InitCheck() != B_OK)
+			fAudioTrack = NULL;
+	}
+
+	err = fMuxFile->CommitHeader();
+	if (err != B_OK) {
+		delete fMuxFile;
+		fMuxFile = NULL;
+		fVideoTrack = NULL;
+		fAudioTrack = NULL;
+		return err;
+	}
+
+	fRecSize = 0;
+	return B_OK;
+}
+
+
+status_t
+RecorderWindow::StopVideoRecording()
+{
+	if (fMuxFile == NULL)
+		return B_OK;
+
+	if (fVideoTrack != NULL) {
+		int64 none = 0;
+		media_encode_info flush;
+		memset(&flush, 0, sizeof(flush));
+		fVideoTrack->WriteFrames(NULL, none, &flush);
+	}
+	if (fAudioTrack != NULL) {
+		int64 none = 0;
+		media_encode_info flush;
+		memset(&flush, 0, sizeof(flush));
+		fAudioTrack->WriteFrames(NULL, none, &flush);
+	}
+
+	fMuxFile->CloseFile();
+	delete fMuxFile;
+	fMuxFile = NULL;
+	fVideoTrack = NULL;
+	fAudioTrack = NULL;
+
+	fRecFile.Unset();
+	return B_OK;
 }
 
 
