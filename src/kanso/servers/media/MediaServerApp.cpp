@@ -56,7 +56,6 @@ media_node_id gOutput = 0;
 media_node_id gInput = 0;
 media_node_id gVideo = 0;
 media_node_id gClock = 0;
-int32 gNextBuffer = 1;
 port_id gAddonPort = -1;
 
 bool
@@ -247,7 +246,7 @@ handle_server(int32 code, void* buffer, ssize_t size)
 		case SERVER_PUBLISH_INPUTS:
 		case SERVER_PUBLISH_OUTPUTS:
 		case SERVER_SET_NODE_TIMESOURCE:
-			reply_status(request, B_OK);
+			reply_status(request, B_NOT_SUPPORTED);
 			return;
 
 		case SERVER_REGISTER_NODE: {
@@ -426,57 +425,17 @@ handle_server(int32 code, void* buffer, ssize_t size)
 			return;
 		}
 
-		case SERVER_GET_INSTANCES_FOR: {
-			struct ShortInstances {
-				status_t	result;
-				int32		count;
-			} reply;
-			memset(&reply, 0, sizeof(reply));
-			request->SendReply(B_OK, reinterpret_cast<reply_data*>(&reply),
-				sizeof(reply));
+		case SERVER_GET_INSTANCES_FOR:
+		case SERVER_GET_SHARED_BUFFER_AREA:
+			reply_status(request, B_NOT_SUPPORTED);
 			return;
-		}
 
-		case SERVER_GET_SHARED_BUFFER_AREA: {
-			server_get_shared_buffer_area_reply reply;
-			memset(&reply, 0, sizeof(reply));
-			reply.area = -1;
-			reply.address = NULL;
-			request->SendReply(B_OK, &reply, sizeof(reply));
-			return;
-		}
-
-		case SERVER_REGISTER_BUFFER: {
-			server_register_buffer_reply reply;
-			memset(&reply, 0, sizeof(reply));
-			if (size < (ssize_t)sizeof(server_register_buffer_request)) {
-				request->SendReply(B_BAD_VALUE, &reply, sizeof(reply));
-				return;
-			}
-			const server_register_buffer_request* in
-				= reinterpret_cast<server_register_buffer_request*>(buffer);
-			reply.info = in->info;
-			if (reply.info.buffer <= 0) {
-				pthread_mutex_lock(&gLock);
-				reply.info.buffer = gNextBuffer++;
-				if (gNextBuffer <= 0)
-					gNextBuffer = 1;
-				pthread_mutex_unlock(&gLock);
-			}
-			request->SendReply(B_OK, &reply, sizeof(reply));
-			return;
-		}
-
+		case SERVER_REGISTER_BUFFER:
 		case SERVER_UNREGISTER_BUFFER:
 		case SERVER_RESCAN_DEFAULTS:
+		case SERVER_GET_DORMANT_NODES:
+			reply_status(request, B_NOT_SUPPORTED);
 			return;
-
-		case SERVER_GET_DORMANT_NODES: {
-			server_get_dormant_nodes_reply reply;
-			memset(&reply, 0, sizeof(reply));
-			request->SendReply(B_OK, &reply, sizeof(reply));
-			return;
-		}
 
 		case SERVER_GET_DORMANT_NODE_FOR:
 		case SERVER_GET_DORMANT_FLAVOR_INFO:
@@ -593,16 +552,11 @@ public:
 			message->SendReply(&reply);
 			return;
 		}
-		if (message->what == MEDIA_SERVER_ADD_SYSTEM_BEEP_EVENT) {
-			BMessage reply;
-			reply.AddInt32("error", (int32)B_OK);
-			message->SendReply(&reply);
-			return;
-		}
-		if (message->what == MEDIA_SERVER_REQUEST_NOTIFICATIONS
+		if (message->what == MEDIA_SERVER_ADD_SYSTEM_BEEP_EVENT
+			|| message->what == MEDIA_SERVER_REQUEST_NOTIFICATIONS
 			|| message->what == MEDIA_SERVER_CANCEL_NOTIFICATIONS) {
 			BMessage reply;
-			reply.AddInt32("error", (int32)B_OK);
+			reply.AddInt32("error", (int32)B_NOT_SUPPORTED);
 			message->SendReply(&reply);
 			return;
 		}
