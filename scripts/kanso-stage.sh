@@ -87,6 +87,7 @@ for t in kanso-fbtest kanso-evtest kanso-hwdemo; do
 done
 put "$BUILD/src/kanso/tools/kanso-coldplug" /usr/lib/kanso/kanso-coldplug
 put "$BUILD/src/kanso/tools/kanso-disk" /usr/sbin/kanso-disk
+put "$BUILD/src/kanso/tools/kanso-power" /usr/bin/kanso-power
 put "$BUILD/src/kanso/tools/kanso-keymap" /usr/bin/kanso-keymap
 # Text keymaps become Haiku binary maps under /usr/share/kanso/Keymaps.
 # No /etc/kanso/keymap: a missing file is the US login default.
@@ -103,6 +104,7 @@ put "$BUILD/src/kanso/tools/kpac-cli" /usr/bin/kpac-cli
 put "$BUILD/src/kanso/tools/kpac/kpac" /usr/bin/kpac
 put "$BUILD/src/kanso/tools/kpac-activate/kpac-activate" /usr/bin/kpac-activate
 put "$(dirname "$0")/kpac-activate-helper" /usr/lib/kanso/kpac-activate-helper
+put "$(dirname "$0")/kanso-power-helper" /usr/lib/kanso/kanso-power-helper
 put "$(dirname "$0")/kanso-searxng" /usr/lib/kanso/kanso-searxng
 # A Desktop folder for each paired phone.
 if [ -f "$BUILD/lib/kanso/phone_server" ]; then

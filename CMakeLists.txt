@@ -146,6 +146,7 @@ if(KANSO_BUILD_KITS)
     set(KANSO_TIER1_APPS
         aboutsystem activitymonitor autoraise beohms charactermap clock deskcalc
         diskprobe diskusage drivesetup expander fontdemo gradients installer kanso2048 icon-o-matic
+        kansotask
         launchbox magnify mandelbrot networkstatus overlayimage pairs people
         powerstatus processcontroller pulse resedit screenshot screenrecorder serialconnect
         showimage stylededit sudoku switcher text_search workspaces
@@ -210,7 +211,7 @@ if(KANSO_BUILD_KITS)
         file(GLOB _kanso_port_files
             "${KANSO_APP_STORE_DIR}/*/*/CMakeLists.txt")
         list(FILTER _kanso_port_files EXCLUDE REGEX
-            "/(Unfinished/[^/]+|mailhound|assistant|assistant-workspace|first-night|vision)/CMakeLists.txt$")
+            "/(Unfinished/[^/]+|mailhound|assistant|assistant-workspace|first-night|vision|kansotask)/CMakeLists.txt$")
         foreach(_kanso_port_file IN LISTS _kanso_port_files)
             get_filename_component(_kanso_port_dir "${_kanso_port_file}" DIRECTORY)
             get_filename_component(_kanso_port_name "${_kanso_port_dir}" NAME)

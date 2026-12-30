@@ -138,6 +138,7 @@ utilities TraX
 # System
 system AboutSystem
 system ActivityMonitor
+system KansoTask
 system Depot App Store
 system Devices
 system DriveSetup

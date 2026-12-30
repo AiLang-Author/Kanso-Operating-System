@@ -1,0 +1,5 @@
+#!/bin/sh
+# kanso-svc starts a service with no arguments. This is the power profile
+# service's row: it listens on the abstract socket \0kanso/power and does
+# not return. A restart is the service's restart policy, not this script.
+exec /usr/bin/kanso-power --serve

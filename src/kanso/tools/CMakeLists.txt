@@ -15,6 +15,16 @@ target_compile_options(kanso-coldplug PRIVATE -Wall -Wextra)
 add_executable(kanso-disk kanso-disk.c)
 target_compile_options(kanso-disk PRIVATE -Wall -Wextra)
 
+# Power profiles: the root service and its command-line client.
+add_executable(kanso-power kanso-power.cpp)
+target_compile_features(kanso-power PRIVATE cxx_std_17)
+target_compile_options(kanso-power PRIVATE -Wall -Wextra)
+if(KANSO_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
+	add_test(NAME power_profiles
+		COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/power_test.sh
+			$<TARGET_FILE:kanso-power>)
+endif()
+
 # Host-run compiler for the text keymaps. The image build compiles it
 # again with HOSTCC (see tools/keymap/build-keymaps.sh); this target is
 # the copy that lands on the guest.

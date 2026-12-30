@@ -106,7 +106,7 @@ Installed into the image. Don't run them on the host.
 `kanso-stage.sh`), `kanso-first-login.sh`, `kanso-first-nic.sh`,
 `kanso-growroot.sh`, `kanso-home-setup.sh`, `kanso-hwreport.sh`,
 `kanso-install.sh`, `kanso-showip.sh`, `kanso-wifi-sim.sh`, `kanso-jobs`,
-`kpac-activate-helper`.
+`kpac-activate-helper`, `kanso-power-helper`.
 
 ## Known gaps
 
