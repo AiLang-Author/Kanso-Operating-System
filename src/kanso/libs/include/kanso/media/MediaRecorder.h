@@ -1,6 +1,8 @@
 /*
  * Copyright 2014, Haiku, Inc. All rights reserved.
  * Distributed under the terms of the MIT License.
+ *
+ * Rewritten for Kanso: direct PipeWire capture shim.
  */
 #ifndef _MEDIA_RECORDER_H
 #define _MEDIA_RECORDER_H
@@ -10,19 +12,16 @@
 #include <MediaNode.h>
 
 
-namespace BPrivate { namespace media {
-class BMediaRecorderNode;
-}
-}
+struct PwRecorderState;
 
 
 class BMediaRecorder {
 public:
 	enum notification {
-		B_WILL_START = 1,	// performance_time
-		B_WILL_STOP,		// performance_time immediate
-		B_WILL_SEEK,		// performance_time media_time
-		B_WILL_TIMEWARP,	// real_time performance_time
+		B_WILL_START = 1,
+		B_WILL_STOP,
+		B_WILL_SEEK,
+		B_WILL_TIMEWARP,
 	};
 
 	typedef void				(*ProcessFunc)(void* cookie,
@@ -69,9 +68,7 @@ public:
 			const media_format&	Format() const;
 
 protected:
-			// Get the producer node source
 			const media_source&	MediaSource() const;
-			// This is the our own input
 			const media_input	MediaInput() const;
 
 	virtual	void				BufferReceived(void* buffer, size_t size,
@@ -80,10 +77,7 @@ protected:
 			status_t			SetUpConnection(media_source outputSource);
 
 private:
-
-			status_t			_Connect(const media_node& mediaNode,
-									const media_output* output,
-									const media_format& format);
+	friend	void				on_rec_process(void*);
 
 	virtual	void				_ReservedMediaRecorder0();
 	virtual	void				_ReservedMediaRecorder1();
@@ -98,20 +92,19 @@ private:
 
 			bool				fConnected;
 			bool				fRunning;
-			bool				fReleaseOutputNode;
 
 			ProcessFunc			fRecordHook;
 			NotifyFunc			fNotifyHook;
 
-			media_node			fOutputNode;
-			media_source		fOutputSource;
+			media_format		fAcceptedFormat;
+			media_format		fNegotiatedFormat;
 
-			BPrivate::media::BMediaRecorderNode* fNode;
+			media_source		fMediaSource;
+
+			PwRecorderState*	fPwState;
 
 			void*				fBufferCookie;
 			uint32				fPadding[32];
-
-			friend class		BPrivate::media::BMediaRecorderNode;
 };
 
 #endif	//	_MEDIA_RECORDER_H

@@ -31,7 +31,6 @@
 #include "VUView.h"
 
 
-class BMediaRoster;
 class BBox;
 class BButton;
 class BCheckBox;
@@ -77,7 +76,6 @@ public:
 		void RemoveCurrentSoundItem();
 
 private:
-		BMediaRoster * fRoster;
 		VUView *fVUView;
 		ScopeView *fScopeView;
 		RecordButton * fRecordButton;
@@ -124,8 +122,6 @@ private:
 		BFile fRecFile;
 		off_t fRecSize;
 
-		media_node fAudioInputNode;
-
 		BMediaFile *fPlayFile;
 		media_format fPlayFormat;
 		BMediaTrack *fPlayTrack;
@@ -134,8 +130,6 @@ private:
 		int64 fPlayFrames;
 
 		bool fLooping;
-
-		media_node fAudioMixerNode;
 
 		BFilePanel *fSavePanel;
 		status_t fInitCheck;

@@ -28,8 +28,8 @@
 
 #include <Path.h>
 #include <FindDirectory.h>
-#include <MediaAddOn.h>
-
+#include <MimeType.h>
+#include <NodeInfo.h>
 #include <SoundPlayer.h>
 
 #include <assert.h>
@@ -39,10 +39,6 @@
 #include <ctype.h>
 #include <unistd.h>
 #include <fcntl.h>
-
-#include <MediaRoster.h>
-#include <TimeSource.h>
-#include <NodeInfo.h>
 
 #include "RecorderWindow.h"
 #include "FileUtils.h"
@@ -117,7 +113,6 @@ RecorderWindow::RecorderWindow()
 	fSavePanel(NULL),
 	fInitCheck(B_OK)
 {
-	fRoster = NULL;
 	fRecordButton = NULL;
 	fPlayButton = NULL;
 	fStopButton = NULL;
@@ -216,30 +211,19 @@ RecorderWindow::InitWindow()
 		if (error < 0)
 			goto bad_mojo;
 
-		//	Make sure the media roster is there (which means the server is there).
-		fRoster = BMediaRoster::Roster(&error);
-		if (!fRoster)
-			goto bad_mojo;
-
-		error = fRoster->GetAudioInput(&fAudioInputNode);
-		if (error < B_OK) //	there's no input?
-			goto bad_mojo;
-
-		error = fRoster->GetAudioMixer(&fAudioMixerNode);
-		if (error < B_OK) //	there's no mixer?
-			goto bad_mojo;
-
 		fRecorder = new BMediaRecorder("Sound Recorder",
 			B_MEDIA_RAW_AUDIO);
 
-		if (fRecorder->InitCheck() < B_OK)
+		error = fRecorder->InitCheck();
+		if (error < B_OK)
 			goto bad_mojo;
 
-		// Set the node to accept only audio data
-		media_format output_format;
-		output_format.type = B_MEDIA_RAW_AUDIO;
-		output_format.u.raw_audio = media_raw_audio_format::wildcard;
-		fRecorder->SetAcceptedFormat(output_format);
+		{
+			media_format output_format;
+			output_format.type = B_MEDIA_RAW_AUDIO;
+			output_format.u.raw_audio = media_raw_audio_format::wildcard;
+			fRecorder->SetAcceptedFormat(output_format);
+		}
 
 		//	Create the window header with controls
 		BRect r(Bounds());
@@ -452,37 +436,12 @@ RecorderWindow::InitWindow()
 		//	Input selection lists all available physical inputs that produce
 		//	buffers with B_MEDIA_RAW_AUDIO format data.
 		popup = new BPopUpMenu(B_TRANSLATE("Input"));
-		const int maxInputCount = 64;
-		dormant_node_info dni[maxInputCount];
-
-		int32 real_count = maxInputCount;
-
-		error = fRoster->GetDormantNodes(dni, &real_count, 0, &output_format,
-			0, B_BUFFER_PRODUCER | B_PHYSICAL_INPUT);
-		if (real_count > maxInputCount) {
-			WINDOW((stderr, "dropped %" B_PRId32 " inputs\n", real_count - maxInputCount));
-			real_count = maxInputCount;
-		}
-		char selected_name[B_MEDIA_NAME_LENGTH] = "Default input";
-		BMessage * msg;
-		BMenuItem * item;
-		for (int i = 0; i < real_count; i++) {
-			msg = new BMessage(INPUT_SELECTED);
-			msg->AddData("node", B_RAW_TYPE, &dni[i], sizeof(dni[i]));
-			item = new BMenuItem(dni[i].name, msg);
+		{
+			BMessage* msg = new BMessage(INPUT_SELECTED);
+			BMenuItem* item = new BMenuItem(
+				B_TRANSLATE("Default input"), msg);
 			popup->AddItem(item);
-			media_node_id ni[12];
-			int32 ni_count = 12;
-			error = fRoster->GetInstancesFor(dni[i].addon, dni[i].flavor_id,
-				ni, &ni_count);
-			if (error == B_OK) {
-				for (int j = 0; j < ni_count; j++) {
-					if (ni[j] == fAudioInputNode.node) {
-						strcpy(selected_name, dni[i].name);
-						break;
-					}
-				}
-			}
+			item->SetMarked(true);
 		}
 
 		//	Create the actual widget
@@ -501,7 +460,7 @@ RecorderWindow::InitWindow()
 		CalcSizes(MIN_WIDTH, MIN_HEIGHT);
 		ResizeTo(Frame().Width(), MIN_HEIGHT);
 
-		popup->Superitem()->SetLabel(selected_name);
+		popup->Superitem()->SetLabel(B_TRANSLATE("Default input"));
 
 		// Make sure the save panel is happy.
 		fSavePanel = new BFilePanel(B_SAVE_PANEL);
@@ -689,14 +648,28 @@ RecorderWindow::Record(BMessage * message)
 
 	fRecFile.Seek(sizeof(struct wave_struct), SEEK_SET);
 
-	// Hook up input
-	err = MakeRecordConnection(fAudioInputNode);
+	// Hook up input via PipeWire capture
+	fRecordFormat.type = B_MEDIA_RAW_AUDIO;
+	if (fRecordFormat.u.raw_audio.frame_rate <= 0)
+		fRecordFormat.u.raw_audio = media_raw_audio_format::wildcard;
+	err = fRecorder->SetHooks(RecordFile, NotifyRecordFile, this);
 	if (err < B_OK) {
-		ErrorAlert(B_TRANSLATE("Cannot connect to the selected sound input"),
-			err);
+		ErrorAlert(B_TRANSLATE("Cannot set recording hooks"), err);
 		fRecEntry.Remove();
 		fRecEntry.Unset();
 		return;
+	}
+	if (!fRecorder->IsConnected()) {
+		err = fRecorder->Connect(fRecordFormat);
+		if (err < B_OK) {
+			ErrorAlert(B_TRANSLATE("Cannot connect to the selected sound input"),
+				err);
+			fRecEntry.Remove();
+			fRecEntry.Unset();
+			return;
+		}
+		fExternalConnection = false;
+		fRecordFormat = fRecorder->Format();
 	}
 	fRecorder->Start();
 }
@@ -729,7 +702,7 @@ RecorderWindow::Play(BMessage * message)
 	fPlayFrame = fPlayTrack->CurrentFrame();
 
 	// Create our internal Node which plays sound, and register it.
-	fPlayer = new BSoundPlayer(fAudioMixerNode, &fPlayFormat.u.raw_audio,
+	fPlayer = new BSoundPlayer(&fPlayFormat.u.raw_audio,
 		"Sound Player");
 	status_t err = fPlayer->InitCheck();
 	if (err < B_OK)
@@ -828,18 +801,7 @@ RecorderWindow::DoSave(BMessage * message)
 void
 RecorderWindow::Input(BMessage * message)
 {
-	//	User selected input from pop-up
-	const dormant_node_info * dni = 0;
-	ssize_t size = 0;
-	if (message->FindData("node", B_RAW_TYPE, (const void **)&dni, &size))
-		return;		//	bad input selection message
-
-	media_node_id node_id;
-	status_t error = fRoster->GetInstancesFor(dni->addon, dni->flavor_id, &node_id);
-	if (error != B_OK)
-		fRoster->InstantiateDormantNode(*dni, &fAudioInputNode);
-	else
-		fRoster->GetNodeFor(node_id, &fAudioInputNode);
+	(void)message;
 }
 
 
@@ -864,62 +826,8 @@ RecorderWindow::Selected(BMessage * message)
 status_t
 RecorderWindow::MakeRecordConnection(const media_node & input)
 {
-	CONNECT((stderr, "RecorderWindow::MakeRecordConnection()\n"));
-
-	status_t err = B_OK;
-	media_output audioOutput;
-
-	if (!fRecorder->IsConnected()) {
-		//	Find an available output for the given input node.
-		int32 count = 0;
-		err = fRoster->GetFreeOutputsFor(input, &audioOutput, 1,
-			&count, B_MEDIA_RAW_AUDIO);
-
-		if (err < B_OK) {
-			CONNECT((stderr, "RecorderWindow::MakeRecordConnection():"
-				" couldn't get free outputs from audio input node\n"));
-			return err;
-		}
-
-		if (count < 1) {
-			CONNECT((stderr, "RecorderWindow::MakeRecordConnection():"
-				" no free outputs from audio input node\n"));
-			return B_BUSY;
-		}
-
-		// Get a format, any format.
-		fRecordFormat.u.raw_audio = audioOutput.format.u.raw_audio;
-		fExternalConnection = false;
-	} else {
-		fRecordFormat.u.raw_audio = fRecorder->AcceptedFormat().u.raw_audio;
-		fExternalConnection = true;
-	}
-
-	fRecordFormat.type = B_MEDIA_RAW_AUDIO;
-
-	//	Tell the consumer where we want data to go.
-	err = fRecorder->SetHooks(RecordFile, NotifyRecordFile, this);
-
-	if (err < B_OK) {
-		CONNECT((stderr, "RecorderWindow::MakeRecordConnection():"
-			" couldn't set the sound recorder's hook functions\n"));
-		return err;
-	}
-
-	if (!fRecorder->IsConnected()) {
-
-		err = fRecorder->Connect(input, &audioOutput, &fRecordFormat);
-
-		if (err < B_OK) {
-			CONNECT((stderr, "RecorderWindow::MakeRecordConnection():"
-				" failed to connect sound recorder to audio input node.\n"));
-
-			fRecorder->SetHooks(NULL, NULL, NULL);
-			return err;
-		}
-	}
-
-	return B_OK;
+	(void)input;
+	return B_NOT_SUPPORTED;
 }
 
 
