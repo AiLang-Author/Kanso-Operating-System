@@ -799,9 +799,10 @@ NetServer::JoinNetwork(BMessage& message)
 	if (message.FindString("name", &name) != B_OK)
 		return B_BAD_VALUE;
 
+	// The password points into saved, which has to outlive the join.
+	BMessage saved;
 	const char* password = NULL;
 	if (message.FindString("password", &password) != B_OK) {
-		BMessage saved;
 		if (fSettings.GetNetwork(name, saved) == B_OK)
 			saved.FindString("password", &password);
 	}
