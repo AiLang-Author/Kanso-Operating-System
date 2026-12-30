@@ -51,6 +51,7 @@ grep -q '^BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_SWRAST=y$' "$DEF" \
 grep -q 'LINUX_FIRMWARE_DIRS += nvidia' "$ROOT/config/buildroot/external.mk" \
 	|| fail "nouveau firmware directory is not added"
 grep -q 'linux-display.fragment' "$DEF" || fail "defconfig missing linux-display.fragment"
+grep -q 'linux-drivers.fragment' "$DEF" || fail "defconfig missing linux-drivers.fragment"
 for line in \
 	CONFIG_DRM_MGAG200=m \
 	CONFIG_DRM_AST=m \
@@ -142,12 +143,23 @@ KANSO_MODPROBE_LOG=$LOG \
 code=$?
 set -e
 [ "$code" -eq 0 ] || fail "coldplug exited $code"
-grep -q 'modprobe brokenmod failed' "$TMP/err" || fail "failure was not reported"
-grep -q '5 modules' "$TMP/out" || fail "expected 5 modules, got: $(cat "$TMP/out")"
+grep -q '3 modules' "$TMP/out" || fail "expected 3 modules, got: $(cat "$TMP/out")"
 
 got=$(sort "$LOG")
-want=$(printf '%s\n' amdgpu brokenmod i915 radeon usbhid | sort)
+want=$(printf '%s\n' amdgpu i915 radeon | sort)
 [ "$got" = "$want" ] || fail "modules were [$got] expected [$want]"
+
+# The background pass takes every bus but PCI.
+: > "$LOG"
+KANSO_SYSFS=$SYS \
+KANSO_MODULES_ALIAS=$TMP/modules.alias \
+KANSO_MODPROBE=$TMP/modprobe \
+KANSO_MODPROBE_LOG=$LOG \
+	"$BIN" --walk-others > "$TMP/out" 2> "$TMP/err" || fail "other buses failed"
+grep -q 'modprobe brokenmod failed' "$TMP/err" || fail "failure was not reported"
+got=$(sort "$LOG")
+want=$(printf '%s\n' brokenmod usbhid | sort)
+[ "$got" = "$want" ] || fail "other buses loaded [$got] expected [$want]"
 
 # Second case: modules.dep classifies drm vs fbdev. KMS that binds wins.
 # A KMS modprobe failure still loads the framebuffer driver.

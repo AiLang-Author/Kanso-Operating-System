@@ -29,6 +29,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "MediaWindow.h"
 
@@ -130,12 +131,19 @@ SettingsView::MessageReceived(BMessage* message)
 				break;
 			NodeMenuItem* item
 				= static_cast<NodeMenuItem*>(fOutputMenu->ItemAt(index));
-			SetDefaultOutput(item->NodeInfo());
+			OutputPicked(item->NodeInfo());
 			break;
 		}
 		default:
 			BGroupView::MessageReceived(message);
 	}
+}
+
+
+void
+SettingsView::OutputPicked(const dormant_node_info* info)
+{
+	SetDefaultOutput(info);
 }
 
 
@@ -252,6 +260,10 @@ ChannelMenuItem::Invoke(BMessage* message)
 
 AudioSettingsView::AudioSettingsView()
 {
+	fAutomatic.addon = -1;
+	fAutomatic.flavor_id = 0;
+	strlcpy(fAutomatic.name, B_TRANSLATE("Automatic"), sizeof(fAutomatic.name));
+
 	BBox* defaultsBox = new BBox("defaults");
 	defaultsBox->SetLabel(B_TRANSLATE("Defaults"));
 	BGridView* defaultsGridView = new BGridView();
@@ -341,9 +353,40 @@ AudioSettingsView::SetDefaultOutput(const dormant_node_info* info)
 {
 	SettingsView::SetDefaultOutput(info);
 	_MediaWindow()->UpdateOutputListItem(MediaListItem::AUDIO_TYPE, info);
+}
+
+
+void
+AudioSettingsView::AddAutomaticOutput()
+{
+	NodeMenuItem* item = new NodeMenuItem(&fAutomatic,
+		new BMessage(MEDIA_DEFAULT_OUTPUT_CHANGE));
+	OutputMenu()->AddItem(item, 0);
+	if (Window() != NULL)
+		item->SetTarget(BMessenger(this));
+}
+
+
+void
+AudioSettingsView::MarkAutomaticOutput()
+{
+	// Leaves the device list alone: it still shows the device in use.
+	SettingsView::SetDefaultOutput(&fAutomatic);
+}
+
+
+void
+AudioSettingsView::OutputPicked(const dormant_node_info* info)
+{
+	if (info == &fAutomatic) {
+		MarkAutomaticOutput();
+		PwDeviceList::SetChosenSink(NULL);
+		return;
+	}
+	SetDefaultOutput(info);
 	const char* nodeName = PwDeviceList::NodeNameFromInfo(info);
 	if (nodeName != NULL)
-		PwDeviceList::SetDefaultSink(nodeName);
+		PwDeviceList::SetChosenSink(nodeName);
 }
 
 

@@ -2,7 +2,7 @@
 // The rule is kanso-audio-route's: a live analog output jack, else a
 // USB device, else an HDMI/DP jack whose display takes audio, else the
 // built-in analog card. A saved override wins while that output is
-// still in the list. Jack text is the audio_route fixture format.
+// still in the list, whatever its jack reports: sensing can be wrong. Jack text is the audio_route fixture format.
 #ifndef KANSO_AUDIO_ROUTE_H
 #define KANSO_AUDIO_ROUTE_H
 
@@ -101,6 +101,11 @@ int route_decide(const RouteSnapshot* snap, int* card, int* device,
 // A missing override falls back to the rule and keeps the id.
 void route_choose(const RouteSnapshot* snap, const char* overrideId,
 	RouteCatalog* catalog);
+
+// Makes the saved output the choice when it is listed. The id is an output
+// id, or a node name "kanso-play-C-D" as Media preferences writes it. Call it
+// again after adding outputs. Returns false when the output is not listed.
+bool route_apply_saved(RouteCatalog* catalog, const char* overrideId);
 
 // "hw:C,D slot S (why)". Empty when decide fails.
 void route_choice_line(const RouteChoice* choice, char* out, size_t outSize);

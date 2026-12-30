@@ -28,6 +28,7 @@ LibraryImport.Env
 
 Import.Syscalls
 Import.Util
+Import.UsbSession
 Import.Control
 
 FixedPool.Sess {
@@ -234,12 +235,35 @@ Function.Sess_Freeze {
                 PrintNumber(rc)
                 PrintMessage("\n")
             }
+            IfCondition EqualTo(on, 1) ThenBlock: { Sess_WaitFrozen(cg) }
         }
         WRMEM_64(row, 40, state)
         PrintMessage("[INIT] session ")
         PrintString(RDMEM_64(row, 8))
         IfCondition EqualTo(on, 1) ThenBlock: { PrintMessage(" frozen\n") }
         IfCondition EqualTo(on, 0) ThenBlock: { PrintMessage(" thawed\n") }
+    }
+}
+
+// The freeze is a request: wait until the kernel reports every process of
+// the cgroup stopped, for at most a second. Devices change hands next, and
+// a process still running could take one back.
+Function.Sess_WaitFrozen {
+    Input: cg: Address
+    Body: {
+        path = StringConcat(cg, "/cgroup.events")
+        tries = 0
+        WhileLoop LessThan(tries, 200) {
+            text = Util_ReadSmall(path, 128)
+            IfCondition EqualTo(text, 0) ThenBlock: { ReturnValue(0) }
+            at = Usb_After(text, "frozen 1")
+            Deallocate(text, 128)
+            IfCondition GreaterEqual(at, 0) ThenBlock: { ReturnValue(1) }
+            Rk_SleepMs(5)
+            tries = Add(tries, 1)
+        }
+        PrintMessage("[INIT] session still running after freeze\n")
+        ReturnValue(0)
     }
 }
 

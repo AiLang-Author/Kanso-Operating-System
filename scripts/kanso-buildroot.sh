@@ -50,7 +50,23 @@ if [ "${1:-}" = usb ]; then
 	run grub2-reconfigure
 	run util-linux-reconfigure
 	run kanso-reconfigure
+	# Buildroot does not see a change to a kernel fragment or to the firmware
+	# list, and would ship the last ones it built. The sums are kept only
+	# after a build that worked. Firmware first: the kernel links some in.
+	firmware_sum=$(cat "$ROOT/config/buildroot/external.mk" "$ROOT/config/buildroot/configs/$DEFCONFIG" \
+		| grep -E 'FIRMWARE|^	' | sha256sum)
+	kernel_sum=$( { cat "$ROOT"/config/buildroot/board/kanso/*/linux*.fragment
+		grep LINUX_KERNEL "$ROOT/config/buildroot/configs/$DEFCONFIG"
+		echo "$firmware_sum"; } | sha256sum)
+	if [ "$firmware_sum" != "$(cat "$OUT/.kanso-firmware-sum" 2>/dev/null)" ]; then
+		run linux-firmware-rebuild
+	fi
+	if [ "$kernel_sum" != "$(cat "$OUT/.kanso-kernel-sum" 2>/dev/null)" ]; then
+		run linux-reconfigure
+	fi
 	run
+	echo "$firmware_sum" >"$OUT/.kanso-firmware-sum"
+	echo "$kernel_sum" >"$OUT/.kanso-kernel-sum"
 	exit 0
 fi
 

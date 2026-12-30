@@ -416,6 +416,18 @@ Function.Init_Coldplug {
     }
 }
 
+// USB, ACPI and the other buses, then devices plugged in later. It stays
+// in the background, so a device that hangs its driver can't hold the boot.
+Function.Init_WatchDevices {
+    Body: {
+        path = "/usr/lib/kanso/kanso-coldplug"
+        ok = Rk_Access(path)
+        IfCondition EqualTo(ok, 1) ThenBlock: {
+            Init_Spawn(path, "--watch", 0, 0, 0, 0)
+        }
+    }
+}
+
 // The MIME database and the Deskbar directory attributes are xattrs,
 // which the image build can't carry, so they are written here before any
 // Kanso program runs. The script returns at once when nothing changed.
@@ -1935,6 +1947,7 @@ Function.Init_Watchdog {
             IfCondition And(GreaterThan(act, 0), LessThan(act, 3)) ThenBlock: {
                 Init_Shutdown(act)
             }
+            Dev_Follow(InitRun.session_uid)
             Init_Reap()
         }
     }
@@ -2204,6 +2217,7 @@ Function.Init_Boot {
             // replaces that framebuffer. Login is not this program.
             Init_BootSplash()
             Init_Coldplug()
+            Init_WatchDevices()
             Init_BootSplash()
             Init_Hostname()
             Init_Bringup()
