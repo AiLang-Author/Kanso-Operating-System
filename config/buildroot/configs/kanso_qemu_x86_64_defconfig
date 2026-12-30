@@ -345,6 +345,10 @@ BR2_PACKAGE_PV=y
 BR2_PACKAGE_BIND=y
 BR2_PACKAGE_BIND_TOOLS=y
 BR2_PACKAGE_HTOP=y
+# Archives: 7zz (also 7z) opens nearly every format, innoextract unpacks
+# Windows installers such as GOG's.
+BR2_PACKAGE_SEVENZIP=y
+BR2_PACKAGE_INNOEXTRACT=y
 # A UTF-8 locale: tmux refuses to start without one, and CLI tools
 # print box drawing and emoji only under UTF-8.
 BR2_GENERATE_LOCALE="C.UTF-8"

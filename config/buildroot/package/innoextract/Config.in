@@ -1,0 +1,17 @@
+config BR2_PACKAGE_INNOEXTRACT
+	bool "innoextract"
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_TOOLCHAIN_HAS_THREADS # boost
+	depends on BR2_USE_WCHAR # boost
+	select BR2_PACKAGE_BOOST
+	select BR2_PACKAGE_BOOST_DATE_TIME
+	select BR2_PACKAGE_BOOST_FILESYSTEM
+	select BR2_PACKAGE_BOOST_IOSTREAMS
+	select BR2_PACKAGE_BOOST_PROGRAM_OPTIONS
+	select BR2_PACKAGE_BOOST_SYSTEM
+	select BR2_PACKAGE_XZ
+	help
+	  Unpacks Windows installers made with Inno Setup, GOG's among
+	  them, without running them.
+
+	  https://constexpr.org/innoextract/

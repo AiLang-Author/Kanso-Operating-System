@@ -1,0 +1,10 @@
+Find Boost without its CMake files
+
+From policy version 3.30 on, CMake only finds a Boost that installed
+boost-config.cmake (CMP0167). Buildroot's Boost does not install it.
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,1 +1,1 @@
+-cmake_minimum_required(VERSION 2.8...3.31)
++cmake_minimum_required(VERSION 2.8...3.29)
