@@ -669,6 +669,21 @@ Function.FileTree_ListDir {
     }
 }
 
+// Children with stat info + attributes in one LEFT JOIN.
+// One row per file-attribute pair; files without attributes appear once with
+// NULL attr columns.  Caller frees with PG_DestroyResult.  Returns 0 on error.
+Function.FileTree_ListDirFull {
+    Input: conn: Integer
+    Input: parent_id: Integer
+    Output: Integer
+    Body: {
+        pid_s = NumberToString(parent_id)
+        r = FT_Text1(conn, "SELECT f.id, f.name, f.type, f.blob_size, f.created_at, f.modified_at, f.parent_id, f.link_target, f.blob_uuid, a.name AS aname, a.type_code AS atc, octet_length(a.value) AS alen, a.value AS aval FROM files f LEFT JOIN file_attributes a ON a.file_id = f.id WHERE f.parent_id=$1 ORDER BY f.type DESC, f.name ASC, a.name ASC", pid_s)
+        FT_FreeStr(pid_s)
+        ReturnValue(r)
+    }
+}
+
 // =============================================================================
 // CREATE DIRECTORY — one insert. The name check is in the statement, and
 // permissions is set there too. An empty result means the name is taken.

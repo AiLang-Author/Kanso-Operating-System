@@ -1847,6 +1847,167 @@ Function.FtSrv_DoClosed {
     }
 }
 
+// LISTFULL <dir_id>  — batch LIST + STAT + attributes in one response.
+// Wire format (all text lines):
+//   COUNT <n>
+//   ENT <kind> <id> <size> <parent> <modified> <created> <name>
+//   ATTR <type_code> <data_len> <attr_name>
+//   <hex digits>                               (or empty line if data_len==0)
+//   ...more ATTR+hex pairs...
+//   ENT ...
+//   END
+Function.FtSrv_DoListFull {
+    Input: fd: Integer
+    Input: conn: Integer
+    Input: line: Address
+    Input: at: Integer
+    Body: {
+        slot = Allocate(8)
+        MemorySet(slot, 0, 8)
+        nxt = FtSrv_Num(line, at, slot)
+        id = RDMEM_64(slot, 0)
+        Deallocate(slot, 8)
+        IfCondition LessThan(nxt, 0) ThenBlock: {
+            FtSrv_Write(fd, "ERR\n")
+            ReturnValue(0)
+        }
+
+        r = FileTree_ListDirFull(conn, id)
+        IfCondition EqualTo(r, 0) ThenBlock: {
+            FtSrv_Write(fd, "ERR\n")
+            ReturnValue(0)
+        }
+
+        total = Array.Size(r)
+
+        // First pass: count unique files with plain names.
+        count = 0
+        prev = -1
+        i = 0
+        WhileLoop LessThan(i, total) {
+            row = Array.Get(r, i)
+            fid_s = Hash.Get(row, "id")
+            fid = 0
+            IfCondition NotEqual(fid_s, 0) ThenBlock: { fid = StringToNumber(fid_s) }
+            IfCondition NotEqual(fid, prev) ThenBlock: {
+                name = Hash.Get(row, "name")
+                plain = FtSrv_Plain(name)
+                IfCondition EqualTo(plain, 1) ThenBlock: {
+                    count = Add(count, 1)
+                }
+                prev = fid
+            }
+            i = Add(i, 1)
+        }
+
+        shown = count
+        IfCondition GreaterThan(shown, 4096) ThenBlock: { shown = 4096 }
+        FtSrv_SayNum(fd, "COUNT ", shown, "\n")
+
+        // Second pass: emit entries.
+        prev = -1
+        cur_ok = 0
+        entry_n = 0
+        i = 0
+        WhileLoop LessThan(i, total) {
+            row = Array.Get(r, i)
+            fid_s = Hash.Get(row, "id")
+            fid = 0
+            IfCondition NotEqual(fid_s, 0) ThenBlock: { fid = StringToNumber(fid_s) }
+
+            IfCondition NotEqual(fid, prev) ThenBlock: {
+                cur_ok = 0
+                IfCondition LessThan(entry_n, shown) ThenBlock: {
+                    name = Hash.Get(row, "name")
+                    plain = FtSrv_Plain(name)
+                    IfCondition EqualTo(plain, 1) ThenBlock: {
+                        IfCondition NotEqual(fid_s, 0) ThenBlock: {
+                            kind = Hash.Get(row, "type")
+                            szs = Hash.Get(row, "blob_size")
+                            pars = Hash.Get(row, "parent_id")
+                            target = Hash.Get(row, "link_target")
+                            word = FtSrv_KindWord(kind)
+                            sz = FtSrv_NodeSize(word, szs, target)
+                            parent = 0
+                            IfCondition NotEqual(pars, 0) ThenBlock: { parent = StringToNumber(pars) }
+                            mod = 0
+                            cre = 0
+                            mod_s = Hash.Get(row, "modified_at")
+                            IfCondition NotEqual(mod_s, 0) ThenBlock: { mod = StringToNumber(mod_s) }
+                            cre_s = Hash.Get(row, "created_at")
+                            IfCondition NotEqual(cre_s, 0) ThenBlock: { cre = StringToNumber(cre_s) }
+                            IfCondition EqualTo(mod, 0) ThenBlock: {
+                                blob = Hash.Get(row, "blob_uuid")
+                                bt = FtSrv_BlobMTime(blob)
+                                IfCondition GreaterThan(bt, 0) ThenBlock: { mod = bt }
+                            }
+                            FtSrv_Write(fd, "ENT ")
+                            FtSrv_Write(fd, word)
+                            FtSrv_Write(fd, " ")
+                            FtSrv_Write(fd, fid_s)
+                            FtSrv_Write(fd, " ")
+                            FtSrv_WriteNum(fd, sz)
+                            FtSrv_Write(fd, " ")
+                            FtSrv_WriteNum(fd, parent)
+                            FtSrv_Write(fd, " ")
+                            FtSrv_WriteNum(fd, mod)
+                            FtSrv_Write(fd, " ")
+                            FtSrv_WriteNum(fd, cre)
+                            FtSrv_Write(fd, " ")
+                            FtSrv_Write(fd, name)
+                            FtSrv_Write(fd, "\n")
+                            cur_ok = 1
+                            entry_n = Add(entry_n, 1)
+                        }
+                    }
+                }
+                prev = fid
+            }
+
+            // Attribute row (only when the entry was emitted).
+            IfCondition EqualTo(cur_ok, 1) ThenBlock: {
+                aname = Hash.Get(row, "aname")
+                IfCondition NotEqual(aname, 0) ThenBlock: {
+                    aplain = FtSrv_Plain(aname)
+                    IfCondition EqualTo(aplain, 1) ThenBlock: {
+                        atc_s = Hash.Get(row, "atc")
+                        alen_s = Hash.Get(row, "alen")
+                        aval = Hash.Get(row, "aval")
+                        atc = 0
+                        alen = 0
+                        IfCondition NotEqual(atc_s, 0) ThenBlock: { atc = StringToNumber(atc_s) }
+                        IfCondition NotEqual(alen_s, 0) ThenBlock: { alen = StringToNumber(alen_s) }
+                        FtSrv_Write(fd, "ATTR ")
+                        FtSrv_WriteNum(fd, atc)
+                        FtSrv_Write(fd, " ")
+                        FtSrv_WriteNum(fd, alen)
+                        FtSrv_Write(fd, " ")
+                        FtSrv_Write(fd, aname)
+                        FtSrv_Write(fd, "\n")
+                        // Hex data line: strip \x prefix from PG bytea text.
+                        IfCondition NotEqual(aval, 0) ThenBlock: {
+                            IfCondition GreaterThan(alen, 0) ThenBlock: {
+                                IfCondition LessEqual(alen, 4000) ThenBlock: {
+                                    vlen = StringLength(aval)
+                                    IfCondition GreaterEqual(vlen, 2) ThenBlock: {
+                                        FtSrv_WriteAll(fd, Add(aval, 2), Subtract(vlen, 2))
+                                    }
+                                }
+                            }
+                        }
+                        FtSrv_Write(fd, "\n")
+                    }
+                }
+            }
+            i = Add(i, 1)
+        }
+
+        FtSrv_Write(fd, "END\n")
+        PG_DestroyResult(r)
+        ReturnValue(0)
+    }
+}
+
 Function.FtSrv_Dispatch {
     Input: fd: Integer
     Input: conn: Integer
@@ -1866,6 +2027,12 @@ Function.FtSrv_Dispatch {
         IfCondition EqualTo(hit, 1) ThenBlock: {
             Deallocate(verb, 32)
             FtSrv_DoResolve(fd, conn, line, at)
+            ReturnValue(0)
+        }
+        hit = Rk_StrEq(verb, "LISTFULL")
+        IfCondition EqualTo(hit, 1) ThenBlock: {
+            Deallocate(verb, 32)
+            FtSrv_DoListFull(fd, conn, line, at)
             ReturnValue(0)
         }
         hit = Rk_StrEq(verb, "LIST")

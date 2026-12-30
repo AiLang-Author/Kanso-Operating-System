@@ -125,6 +125,7 @@ With no window activity Tracker made about 175 system calls a second.
 | 9 | Skip non-existent MIME database directories | `kits/storage/mime/database_support.cpp` | registrar boot: 4 s → 67 ms | **done** f2f91b7b |
 | 10 | FUSE kernel cache 1 s → 300 s | `init/FileTreeKernel.ailang` | stat stays cached between ops; safe with INVAL_INODE | **done** a2119830 |
 | 11 | Xattr prefetch on OPENDIR | `init/FileTreeKernel.ailang` | listxattr 1000 files: 530 ms → 19 ms (28×) | **done** |
+| 12 | LISTFULL batch protocol | `vfs_session.cpp`, `FileTreeServe.ailang`, `FileTree.ailang` | 1000-file folder: 6,210→10 FileTree verbs (steady state) | **done** |
 
 Order of work: measure, fix one thing, measure again on the PC. No fix lands
 without its before and after numbers.
@@ -458,8 +459,8 @@ were the cause. Total system idle RAM: 617 MB (down from 685 MB).
 ## Still to measure
 
 - CPU profile with `perf` for in-process time (needs `BR2_PACKAGE_LINUX_TOOLS_PERF=y` and image rebuild).
-- ~~Haiku nightly QEMU boot comparison.~~ (In progress.)
-- ~~Tracker opening a 1,000-file folder end to end.~~ Done. See below.
+- ~~Haiku nightly QEMU boot comparison.~~ Done. See boot section.
+- ~~Tracker opening a 1,000-file folder end to end.~~ Done; LISTFULL batch protocol: 6,210→10 verbs steady state.
 - ~~Schema version stamp to skip redundant DDL on warm boot.~~ Done (2c5d43a2).
 - ~~media_presenter: trace the 130+64+64 MB allocations.~~ Resolved by BSoundPlayer fix (1f2b5a1d); 271→19 MB PSS.
 - ~~Deploy new init to PC and re-run xattr benchmark.~~ Done. See xattr section.
@@ -548,3 +549,45 @@ Candidates:
 3. Make Tracker use FUSE xattr calls instead of the socket protocol,
    benefiting from FtKXC. Smallest code change but still ~1,000 FUSE
    hops.
+
+### Implementation: LISTFULL batch protocol
+
+Went with candidate 1 as `LISTFULL <dir_id>`.
+
+**Server (FileTreeServe.ailang + FileTree.ailang)**:
+- One PG query: `SELECT f.*, a.name, a.type_code, a.value FROM files f LEFT JOIN
+  file_attributes a ON a.file_id = f.id WHERE f.parent_id=$1`.
+- Returns all children + all attributes in one response.
+- Wire format: `ENT <kind> <id> <size> <parent> <mod> <cre> <name>` per file,
+  `ATTR <type_code> <data_len> <attr_name>` + hex data per attribute, `END`.
+- Hex data is PG bytea text with `\x` stripped; attributes > 4 KB are metadata only.
+
+**Client (vfs_session.cpp)**:
+- `listfull_op()` sends LISTFULL, reads the response with a custom reader
+  (bypasses exchange() and its 4096-line limit), and pre-populates gAnswers with
+  synthetic STAT, WALK, STATATTR, GETATTR, LISTATTR, and LIST entries.
+- `list_op()` now calls `listfull_op()` first; falls back to plain LIST on error.
+- kAnswerLimit raised from 8 K to 64 K entries (1,000 files × ~12 entries each).
+
+**Results (PC, 2026-12-29)**:
+
+| Scenario | sendto calls | FileTree verbs | Notes |
+|---|---|---|---|
+| Before LISTFULL | 6,210 | ~6,100 | 13 roundtrips/file |
+| LISTFULL, first open (untyped) | 1,678 | ~1,860 | SETATTR typing thrashes cache |
+| LISTFULL, steady state (typed) | 1,258 | 10 | 5 WALK + 5 STATATTR for dir itself |
+
+Steady-state: **zero per-file socket calls** for 1,000 children. All STAT, WALK,
+STATATTR, GETATTR, and LISTATTR responses served from the LISTFULL cache. The
+remaining 10 verbs are path resolution to the directory and the directory's own
+attributes (BEOS:ICON, BEOS:M:STD_ICON, BEOS:TYPE, SYS:NAME, BEOS:PREF_APP).
+
+The 1,258 total sendto calls are dominated by non-FileTree traffic (PG queries
+from other processes, PipeWire links, etc).
+
+First-open penalty: when files are untyped, Tracker writes BEOS:TYPE via SETATTR.
+Each SETATTR bumps the server generation counter. If a concurrent SETATTR lands
+between a cache population and the next read, the entire client cache is cleared
+and LISTFULL must re-run. This is correct behavior — the generation counter
+prevents stale reads. Files only need typing once, so this cost is paid only on
+first access of newly-created files.

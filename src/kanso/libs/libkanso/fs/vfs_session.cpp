@@ -576,7 +576,7 @@ reads_only(const std::string& request)
 	return request.compare(0, 5, "READ ") == 0 || request.compare(0, 6, "QUERY ") == 0;
 }
 
-constexpr size_t kAnswerLimit = 8192;
+constexpr size_t kAnswerLimit = 65536;
 constexpr size_t kAnswerBytesLimit = 256 * 1024;
 
 static std::unordered_map<std::string, Reply> gAnswers;
@@ -854,11 +854,257 @@ move_op(int64_t id, int64_t parent, const std::string& name)
 	return 0;
 }
 
+// ---- hex decode for LISTFULL attribute data ----------------------------
+
+static int
+hex_nibble(char c)
+{
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+
+static bool
+hex_decode(const std::string& hex, std::vector<char>* out)
+{
+	if (hex.size() % 2 != 0) {
+		out->clear();
+		return false;
+	}
+	out->resize(hex.size() / 2);
+	for (size_t i = 0; i < hex.size(); i += 2) {
+		int hi = hex_nibble(hex[i]);
+		int lo = hex_nibble(hex[i + 1]);
+		if (hi < 0 || lo < 0) {
+			out->clear();
+			return false;
+		}
+		(*out)[i / 2] = static_cast<char>((hi << 4) | lo);
+	}
+	return true;
+}
+
+// ---- LISTFULL: batch directory listing with stat + attributes ----------
+// Sends one request and pre-populates gAnswers so subsequent per-file
+// STAT, WALK, STATATTR, GETATTR, LISTATTR, and LIST calls are cache hits.
+
+static int
+listfull_op(int64_t dir_id, std::vector<Listed>* out)
+{
+	int fd = take_fd();
+	bool reused = fd >= 0;
+	if (fd < 0) {
+		Socket s = dial();
+		fd = s.fd;
+		s.fd = -1;
+	}
+	if (fd < 0)
+		return EIO;
+
+	ReadBuf rbuf;
+	rbuf.pos = 0;
+	rbuf.len = 0;
+	std::string request = "LISTFULL " + std::to_string(dir_id) + "\n";
+	if (!write_all(fd, request.data(), request.size())) {
+		::close(fd);
+		if (!reused)
+			return EIO;
+		Socket s = dial();
+		fd = s.fd;
+		s.fd = -1;
+		if (fd < 0)
+			return EIO;
+		rbuf.pos = 0;
+		rbuf.len = 0;
+		if (!write_all(fd, request.data(), request.size())) {
+			::close(fd);
+			return EIO;
+		}
+	}
+
+	std::string line;
+	if (!read_line(fd, &rbuf, &line)) {
+		::close(fd);
+		return EIO;
+	}
+	if (line == "ERR" || line.compare(0, 4, "ERR ") == 0) {
+		keep_fd(fd);
+		return ENOTSUP;
+	}
+
+	struct AttrEntry {
+		std::string name;
+		int64_t type_code = 0;
+		int64_t data_len = 0;
+		std::vector<char> data;
+	};
+	struct ChildEntry {
+		int64_t id = 0;
+		std::string kind;
+		bool is_dir = false;
+		int64_t size = 0;
+		int64_t parent = 0;
+		int64_t modified = 0;
+		int64_t created = 0;
+		std::string name;
+		std::vector<AttrEntry> attrs;
+	};
+
+	std::vector<ChildEntry> children;
+	ChildEntry* cur = nullptr;
+
+	while (true) {
+		if (!read_line(fd, &rbuf, &line)) {
+			::close(fd);
+			return EIO;
+		}
+		if (line == "END")
+			break;
+
+		if (line.compare(0, 4, "ENT ") == 0) {
+			if (children.size() >= 8192)
+				break;
+			children.emplace_back();
+			cur = &children.back();
+			size_t at = 0;
+			std::string word;
+			take_word(line, &at, &word); // ENT
+			take_word(line, &at, &word); // kind
+			cur->kind = word;
+			cur->is_dir = (word == "dir");
+			take_i64(line, &at, &cur->id);
+			take_i64(line, &at, &cur->size);
+			take_i64(line, &at, &cur->parent);
+			take_i64(line, &at, &cur->modified);
+			take_i64(line, &at, &cur->created);
+			cur->name = rest_at(line, at);
+		} else if (line.compare(0, 5, "ATTR ") == 0 && cur != nullptr) {
+			AttrEntry ae;
+			size_t at = 0;
+			std::string word;
+			take_word(line, &at, &word); // ATTR
+			take_i64(line, &at, &ae.type_code);
+			take_i64(line, &at, &ae.data_len);
+			ae.name = rest_at(line, at);
+
+			std::string hexline;
+			if (!read_line(fd, &rbuf, &hexline)) {
+				::close(fd);
+				return EIO;
+			}
+			if (!hexline.empty() && ae.data_len > 0)
+				hex_decode(hexline, &ae.data);
+
+			cur->attrs.push_back(std::move(ae));
+		}
+		// COUNT and other lines are skipped.
+	}
+
+	keep_fd(fd);
+
+	out->clear();
+	for (const auto& ch : children) {
+		if (plain_name(ch.name) && out->size() < 4096)
+			out->push_back(Listed{ch.is_dir, ch.id, ch.name});
+	}
+
+	// Pre-populate the answer cache.
+	{
+		std::lock_guard<std::mutex> cache(gCacheMutex);
+		Generation now;
+		if (read_generation(&now)) {
+			if (!(now == gAnswersAt)) {
+				gAnswers.clear();
+				gAnswersAt = now;
+			}
+
+			std::string did = std::to_string(dir_id);
+
+			// LIST <dir_id>
+			{
+				Reply r;
+				r.answered = true;
+				r.lines.push_back("COUNT " + std::to_string(children.size()));
+				for (const auto& ch : children)
+					r.lines.push_back("ENT " + ch.kind + " "
+						+ std::to_string(ch.id) + " " + ch.name);
+				gAnswers["LIST " + did] = std::move(r);
+			}
+
+			for (const auto& ch : children) {
+				std::string cid = std::to_string(ch.id);
+
+				// STAT <id>
+				{
+					Reply r;
+					r.answered = true;
+					r.line = "STAT " + ch.kind + " "
+						+ std::to_string(ch.size) + " "
+						+ std::to_string(ch.parent) + " "
+						+ std::to_string(ch.modified) + " "
+						+ std::to_string(ch.created);
+					gAnswers["STAT " + cid] = r;
+				}
+
+				// WALK <parent_id> <name>
+				{
+					Reply r;
+					r.answered = true;
+					r.line = "ID " + cid;
+					gAnswers["WALK " + did + " " + ch.name] = r;
+				}
+
+				// LISTATTR <id>
+				{
+					Reply r;
+					r.answered = true;
+					for (const auto& a : ch.attrs) {
+						r.lines.push_back("NAME "
+							+ std::to_string(a.type_code) + " "
+							+ std::to_string(a.data_len) + " "
+							+ a.name);
+					}
+					gAnswers["LISTATTR " + cid] = std::move(r);
+				}
+
+				for (const auto& a : ch.attrs) {
+					std::string tc = std::to_string(a.type_code);
+					std::string dl = std::to_string(a.data_len);
+
+					// STATATTR <id> <name>
+					{
+						Reply r;
+						r.answered = true;
+						r.line = "ATTR " + tc + " " + dl;
+						gAnswers["STATATTR " + cid + " " + a.name] = r;
+					}
+
+					// GETATTR <id> <name> (only when data was inlined)
+					if (!a.data.empty() || a.data_len == 0) {
+						Reply r;
+						r.answered = true;
+						r.line = "ATTR " + tc + " " + dl;
+						r.bytes = a.data;
+						gAnswers["GETATTR " + cid + " " + a.name] = std::move(r);
+					}
+				}
+			}
+		}
+	}
+
+	return 0;
+}
+
 static int
 list_op(int64_t id, std::vector<Listed>* out)
 {
+	int err = listfull_op(id, out);
+	if (err == 0)
+		return 0;
+
 	Reply reply;
-	int err = exchange("LIST " + std::to_string(id), nullptr, 0, Body::Lines, EIO, &reply);
+	err = exchange("LIST " + std::to_string(id), nullptr, 0, Body::Lines, EIO, &reply);
 	if (err != 0)
 		return err;
 	out->clear();
