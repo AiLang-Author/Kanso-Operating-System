@@ -741,6 +741,68 @@ Function.Init_EnsureKanso {
     }
 }
 
+// The schema stamp names this Init binary: its size and the FNV-1a hash
+// of its bytes (software, like Library.Hash: no SSE4.2 in PID 1). Every schema and seed row is compiled into Init, so a new Init
+// runs the bootstrap once and the same Init skips it. 0 when the binary
+// cannot be read: then the bootstrap runs and nothing is stamped.
+Function.Init_SchemaStamp {
+    Output: Address
+    Body: {
+        fd = SystemCall(RkSys.SYS_OPEN, "/proc/self/exe", RkConst.O_RDONLY, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        cap = 65536
+        buf = Allocate(cap)
+        h = 2166136261
+        size = 0
+        n = 1
+        WhileLoop GreaterThan(n, 0) {
+            n = SystemCall(RkSys.SYS_READ, fd, buf, cap)
+            i = 0
+            WhileLoop LessThan(i, n) {
+                b = RDMEM_8(buf, i)
+                h = BitwiseXor(h, b)
+                h = BitwiseAnd(Multiply(h, 16777619), 4294967295)
+                i = Add(i, 1)
+            }
+            IfCondition GreaterThan(n, 0) ThenBlock: { size = Add(size, n) }
+        }
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        Deallocate(buf, cap)
+        IfCondition LessThan(n, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(size, 0) ThenBlock: { ReturnValue(0) }
+        ss = NumberToString(size)
+        cs = NumberToString(h)
+        stamp = StringConcat("init-", ss)
+        stamp = StringConcat(stamp, "-")
+        stamp = StringConcat(stamp, cs)
+        ReturnValue(stamp)
+    }
+}
+
+// Runs both bootstraps. Stamps the database only when no statement failed,
+// so a failed seed row runs again on the next boot.
+Function.Init_SchemaRun {
+    Input: conn: Integer
+    Input: stamp: Address
+    Body: {
+        SchemaRun.failed = 0
+        bad = Schema_Bootstrap(conn)
+        VFS_Schema_Bootstrap(conn)
+        bad = Add(bad, SchemaRun.failed)
+        IfCondition EqualTo(bad, 0) ThenBlock: {
+            VFS_Schema_Stamp(conn, stamp)
+            PrintMessage("[INIT] schema bootstrap clean, stamped ")
+            IfCondition NotEqual(stamp, 0) ThenBlock: { PrintString(stamp) }
+            PrintMessage("\n")
+        }
+        IfCondition NotEqual(bad, 0) ThenBlock: {
+            PrintMessage("[INIT] schema bootstrap: ")
+            PrintNumber(bad)
+            PrintMessage(" statements failed, not stamped; next boot runs it again\n")
+        }
+    }
+}
+
 Function.Init_OpenSchema {
     Output: Integer
     Body: {
@@ -2249,13 +2311,13 @@ Function.Init_Boot {
             PrintMessage("[INIT] schema bootstrap skipped\n")
         }
         IfCondition NotEqual(conn, 0) ThenBlock: {
-            skip = VFS_Schema_VersionCheck(conn)
+            stamp = Init_SchemaStamp()
+            skip = VFS_Schema_VersionCheck(conn, stamp)
             IfCondition EqualTo(skip, 0) ThenBlock: {
-                Schema_Bootstrap(conn)
-                VFS_Schema_Bootstrap(conn)
+                Init_SchemaRun(conn, stamp)
             }
             IfCondition EqualTo(skip, 1) ThenBlock: {
-                PrintMessage("[INIT] schema version 30 current, skipping DDL\n")
+                PrintMessage("[INIT] schema stamp matches this Init, bootstrap skipped\n")
             }
             AppList_Load(conn)
             Pw_Sync(conn)

@@ -15,18 +15,58 @@ Import.OS.FileTree
 Import.OS.Capabilities
 
 // =============================================================================
-// SCHEMA VERSION — skip DDL on warm boot when the stamp matches
+// SCHEMA STAMP — skip the bootstrap on a warm boot of the same Init
+// The stamp names the Init binary (Init_SchemaStamp: its size and FNV-1a hash).
+// A new Init, which carries any new schema or seed row, runs the whole
+// bootstrap once. Nobody bumps a number by hand. A stamp of 0 never matches.
 // =============================================================================
+FixedPool.SchemaRun {
+    "failed": Initialize=0, CanChange=True
+}
+
+// Frees a query result, or counts the failure. Init stamps the database
+// only when the bootstrap ran with no failures.
+Function.VFS_Schema_Note {
+    Input: r: Integer
+    Body: {
+        IfCondition EqualTo(r, 0) ThenBlock: {
+            SchemaRun.failed = Add(SchemaRun.failed, 1)
+        }
+        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+    }
+}
+
 Function.VFS_Schema_VersionCheck {
     Input: conn: Integer
+    Input: stamp: Address
     Output: Integer
     Body: {
-        r = PG_Query(conn, "SELECT 1 FROM _schema_version WHERE version = '30' LIMIT 1")
+        IfCondition EqualTo(stamp, 0) ThenBlock: { ReturnValue(0) }
+        q = StringConcat("SELECT 1 FROM _schema_version WHERE version = '", stamp)
+        q = StringConcat(q, "' LIMIT 1")
+        r = PG_Query(conn, q)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
         n = Array.Size(r)
         PG_DestroyResult(r)
         IfCondition GreaterThan(n, 0) ThenBlock: { ReturnValue(1) }
         ReturnValue(0)
+    }
+}
+
+Function.VFS_Schema_Stamp {
+    Input: conn: Integer
+    Input: stamp: Address
+    Body: {
+        IfCondition NotEqual(stamp, 0) ThenBlock: {
+            r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS _schema_version (version TEXT PRIMARY KEY)")
+            VFS_Schema_Note(r)
+            r = PG_Query(conn, "DELETE FROM _schema_version")
+            VFS_Schema_Note(r)
+            q = StringConcat("INSERT INTO _schema_version (version) VALUES ('", stamp)
+            q = StringConcat(q, "')")
+            r = PG_Query(conn, q)
+            VFS_Schema_Note(r)
+        }
     }
 }
 
@@ -44,32 +84,32 @@ Function.VFS_Schema_Bootstrap {
         // TABLE: services — what to launch and how
         // =====================================================================
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS services (id SERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         r = PG_Query(conn, "ALTER TABLE services ADD COLUMN IF NOT EXISTS display_name TEXT")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE services ADD COLUMN IF NOT EXISTS binary_path TEXT")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE services ADD COLUMN IF NOT EXISTS args TEXT DEFAULT ''")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE services ADD COLUMN IF NOT EXISTS autostart BOOLEAN DEFAULT false")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE services ADD COLUMN IF NOT EXISTS restart_policy TEXT DEFAULT 'never'")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE services ADD COLUMN IF NOT EXISTS depends_on TEXT DEFAULT ''")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE services ADD COLUMN IF NOT EXISTS run_as TEXT DEFAULT 'root'")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE services ADD COLUMN IF NOT EXISTS priority INTEGER DEFAULT 50")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE services ADD COLUMN IF NOT EXISTS enabled BOOLEAN DEFAULT true")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE services ADD COLUMN IF NOT EXISTS service_type TEXT DEFAULT 'daemon'")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE services ADD COLUMN IF NOT EXISTS env_vars TEXT DEFAULT ''")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE services ADD COLUMN IF NOT EXISTS icon_name TEXT DEFAULT ''")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         PrintMessage("[SCHEMA]   services table OK\n")
 
@@ -77,37 +117,37 @@ Function.VFS_Schema_Bootstrap {
         // TABLE: files — virtual filesystem tree (PG is the directory index)
         // =====================================================================
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS files (id BIGSERIAL PRIMARY KEY, parent_id BIGINT, name TEXT NOT NULL)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         r = PG_Query(conn, "ALTER TABLE files ADD COLUMN IF NOT EXISTS type TEXT DEFAULT 'file'")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE files ADD COLUMN IF NOT EXISTS blob_uuid TEXT")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE files ADD COLUMN IF NOT EXISTS blob_size BIGINT DEFAULT 0")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE files ADD COLUMN IF NOT EXISTS permissions INTEGER DEFAULT 420")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE files ADD COLUMN IF NOT EXISTS owner TEXT DEFAULT 'root'")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE files ADD COLUMN IF NOT EXISTS grp TEXT DEFAULT 'root'")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE files ADD COLUMN IF NOT EXISTS created_at BIGINT DEFAULT 0")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE files ADD COLUMN IF NOT EXISTS modified_at BIGINT DEFAULT 0")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE files ADD COLUMN IF NOT EXISTS link_target TEXT")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE files ADD COLUMN IF NOT EXISTS metadata TEXT")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE files ADD COLUMN IF NOT EXISTS owner_role TEXT DEFAULT 'system'")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         r = PG_Query(conn, "CREATE INDEX IF NOT EXISTS idx_files_parent ON files(parent_id)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "CREATE INDEX IF NOT EXISTS idx_files_parent_name ON files(parent_id, name)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "CREATE INDEX IF NOT EXISTS idx_files_blob ON files(blob_uuid)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         PrintMessage("[SCHEMA]   files table OK\n")
 
@@ -115,57 +155,57 @@ Function.VFS_Schema_Bootstrap {
         // TABLE: file_attributes — typed per-name attributes (Haiku attr store)
         // =====================================================================
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS file_attributes (file_id BIGINT NOT NULL REFERENCES files(id) ON DELETE CASCADE, name TEXT NOT NULL, type_code INTEGER NOT NULL, value BYTEA NOT NULL, PRIMARY KEY (file_id, name))")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "CREATE INDEX IF NOT EXISTS idx_fileattr_name ON file_attributes(name)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         PrintMessage("[SCHEMA]   file_attributes table OK\n")
 
         // =====================================================================
         // TABLE: attribute_indexes — which attribute names have a PG index
         // =====================================================================
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS attribute_indexes (name TEXT PRIMARY KEY, type_code INTEGER NOT NULL, created_at BIGINT DEFAULT 0)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         PrintMessage("[SCHEMA]   attribute_indexes table OK\n")
 
         // Notify listeners when an attribute row changes. DROP first so
         // bootstrap can install the trigger again.
         r = PG_Query(conn, "CREATE OR REPLACE FUNCTION notify_attr_change() RETURNS TRIGGER AS $$ BEGIN PERFORM pg_notify('file_attr_changed', json_build_object('file_id', COALESCE(NEW.file_id, OLD.file_id), 'name', COALESCE(NEW.name, OLD.name), 'op', TG_OP)::text); RETURN COALESCE(NEW, OLD); END; $$ LANGUAGE plpgsql")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "DROP TRIGGER IF EXISTS trg_attr_change ON file_attributes")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "CREATE TRIGGER trg_attr_change AFTER INSERT OR UPDATE OR DELETE ON file_attributes FOR EACH ROW EXECUTE FUNCTION notify_attr_change()")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         PrintMessage("[SCHEMA]   attribute notify trigger OK\n")
 
         // =====================================================================
         // TABLE: users — authentication and privileges
         // =====================================================================
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS users (id SERIAL PRIMARY KEY, username TEXT NOT NULL UNIQUE)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         r = PG_Query(conn, "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE users ADD COLUMN IF NOT EXISTS home_dir_id BIGINT")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE users ADD COLUMN IF NOT EXISTS shell TEXT DEFAULT '/system/bin/terminal.x'")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT false")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "CREATE UNIQUE INDEX IF NOT EXISTS users_one_admin ON users (is_admin) WHERE is_admin")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE users ADD COLUMN IF NOT EXISTS created_at BIGINT DEFAULT 0")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login BIGINT DEFAULT 0")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         // The Linux uid a session of this account runs as. 1000-59999 is
         // the account range; the base system keeps everything else.
         // Adding the column numbers the accounts that already exist.
         r = PG_Query(conn, "CREATE SEQUENCE IF NOT EXISTS users_unix_uid_seq MINVALUE 1000 MAXVALUE 59999 START 1000")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE users ADD COLUMN IF NOT EXISTS unix_uid INTEGER UNIQUE DEFAULT nextval('users_unix_uid_seq')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         PrintMessage("[SCHEMA]   users table OK\n")
 
@@ -173,16 +213,16 @@ Function.VFS_Schema_Bootstrap {
         // TABLE: sessions — active login tracking
         // =====================================================================
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS sessions (id SERIAL PRIMARY KEY, user_id INTEGER)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         r = PG_Query(conn, "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS started_at BIGINT DEFAULT 0")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_active BIGINT DEFAULT 0")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS tty TEXT")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         PrintMessage("[SCHEMA]   sessions table OK\n")
 
@@ -190,7 +230,7 @@ Function.VFS_Schema_Bootstrap {
         // TABLE: settings — system and app configuration (key-value)
         // =====================================================================
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS settings (app_id TEXT, key TEXT, value TEXT, PRIMARY KEY (app_id, key))")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         PrintMessage("[SCHEMA]   settings table OK\n")
 
@@ -198,18 +238,18 @@ Function.VFS_Schema_Bootstrap {
         // TABLE: service_status — runtime state (PIDs, health)
         // =====================================================================
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS service_status (service_name TEXT PRIMARY KEY)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         r = PG_Query(conn, "ALTER TABLE service_status ADD COLUMN IF NOT EXISTS pid INTEGER DEFAULT 0")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE service_status ADD COLUMN IF NOT EXISTS state TEXT DEFAULT 'stopped'")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE service_status ADD COLUMN IF NOT EXISTS started_at BIGINT DEFAULT 0")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE service_status ADD COLUMN IF NOT EXISTS exit_code INTEGER DEFAULT 0")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE service_status ADD COLUMN IF NOT EXISTS restart_count INTEGER DEFAULT 0")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         PrintMessage("[SCHEMA]   service_status table OK\n")
 
@@ -217,78 +257,78 @@ Function.VFS_Schema_Bootstrap {
         // TABLE: packages — package manager registry
         // =====================================================================
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS packages (name TEXT PRIMARY KEY)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS display_name TEXT")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS version TEXT DEFAULT '1.0'")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS category TEXT DEFAULT 'app'")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS binary_name TEXT")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS binary_path TEXT")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS html_config TEXT")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS has_binary BOOLEAN DEFAULT false")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS has_config BOOLEAN DEFAULT false")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS has_service BOOLEAN DEFAULT false")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS installed BOOLEAN DEFAULT false")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS depends_on TEXT DEFAULT ''")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS priority INTEGER DEFAULT 50")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS enabled BOOLEAN DEFAULT true")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS hpkg_path TEXT")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS file_count INTEGER DEFAULT 0")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS activated_at BIGINT DEFAULT 0")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         // Who may remove the package. system is the base image. admin is
         // the chair. A username published that package. The launch scope
         // is a capability row, not a column on this catalog.
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS installed_by TEXT DEFAULT 'system'")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS kpac_path TEXT")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS architecture TEXT")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS summary TEXT")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS trust TEXT NOT NULL DEFAULT 'unsigned'")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'system'")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         // user: somebody asked for this name. dependency: another package
         // needs it, and it leaves when nothing does. Default user so a
         // database from before this column does not start dropping packages.
         r = PG_Query(conn, "ALTER TABLE packages ADD COLUMN IF NOT EXISTS install_reason TEXT NOT NULL DEFAULT 'user'")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "UPDATE packages SET kpac_path = hpkg_path WHERE kpac_path IS NULL AND hpkg_path IS NOT NULL")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         PrintMessage("[SCHEMA]   packages table OK\n")
 
         // Files a package made visible. Payloads stay on the host disk.
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS package_files (package_name TEXT NOT NULL REFERENCES packages(name) ON DELETE CASCADE, file_id BIGINT NOT NULL REFERENCES files(id) ON DELETE CASCADE, file_path TEXT NOT NULL, PRIMARY KEY (package_name, file_id))")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "CREATE INDEX IF NOT EXISTS idx_pkgfiles_pkg ON package_files(package_name)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "CREATE INDEX IF NOT EXISTS idx_pkgfiles_file ON package_files(file_id)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         PrintMessage("[SCHEMA]   package_files table OK\n")
 
         // Node row (attr_name '') carries mode, link, size, and digest.
         // Attribute rows keep the column defaults. Path is absolute.
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS package_manifest (package_name TEXT NOT NULL REFERENCES packages(name) ON DELETE CASCADE, path TEXT NOT NULL, kind TEXT NOT NULL, attr_name TEXT NOT NULL DEFAULT '', attr_type_code INTEGER NOT NULL DEFAULT 0, attr_value BYTEA NOT NULL DEFAULT ''::bytea, seq INTEGER NOT NULL DEFAULT 0, mode INTEGER NOT NULL DEFAULT 493, link_target TEXT NOT NULL DEFAULT '', raw_size BIGINT NOT NULL DEFAULT 0, blob_sha256 TEXT NOT NULL DEFAULT '', PRIMARY KEY (package_name, path, attr_name))")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         mr = PG_Query(conn, "SELECT a.attname AS attname FROM pg_constraint c JOIN unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) ON true JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum WHERE c.conname = 'package_manifest_pkey' AND c.conrelid = 'package_manifest'::regclass ORDER BY k.ord")
         old_key = 0
         IfCondition NotEqual(mr, 0) ThenBlock: {
@@ -313,65 +353,65 @@ Function.VFS_Schema_Bootstrap {
             mig_ok = 1
             r = PG_Query(conn, "BEGIN")
             IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
-            IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+            VFS_Schema_Note(r)
             IfCondition EqualTo(mig_ok, 1) ThenBlock: {
                 r = PG_Query(conn, "ALTER TABLE package_manifest ADD COLUMN IF NOT EXISTS mode INTEGER NOT NULL DEFAULT 493")
                 IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
-                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+                VFS_Schema_Note(r)
             }
             IfCondition EqualTo(mig_ok, 1) ThenBlock: {
                 r = PG_Query(conn, "ALTER TABLE package_manifest ADD COLUMN IF NOT EXISTS link_target TEXT NOT NULL DEFAULT ''")
                 IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
-                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+                VFS_Schema_Note(r)
             }
             IfCondition EqualTo(mig_ok, 1) ThenBlock: {
                 r = PG_Query(conn, "ALTER TABLE package_manifest ADD COLUMN IF NOT EXISTS raw_size BIGINT NOT NULL DEFAULT 0")
                 IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
-                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+                VFS_Schema_Note(r)
             }
             IfCondition EqualTo(mig_ok, 1) ThenBlock: {
                 r = PG_Query(conn, "ALTER TABLE package_manifest ADD COLUMN IF NOT EXISTS blob_sha256 TEXT NOT NULL DEFAULT ''")
                 IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
-                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+                VFS_Schema_Note(r)
             }
             IfCondition EqualTo(mig_ok, 1) ThenBlock: {
                 r = PG_Query(conn, "ALTER TABLE package_manifest DROP CONSTRAINT package_manifest_pkey")
                 IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
-                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+                VFS_Schema_Note(r)
             }
             IfCondition EqualTo(mig_ok, 1) ThenBlock: {
                 r = PG_Query(conn, "ALTER TABLE package_manifest ALTER COLUMN attr_value DROP DEFAULT")
                 IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
-                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+                VFS_Schema_Note(r)
             }
             IfCondition EqualTo(mig_ok, 1) ThenBlock: {
                 r = PG_Query(conn, "ALTER TABLE package_manifest ALTER COLUMN attr_value TYPE BYTEA USING convert_to(attr_value, 'UTF8')")
                 IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
-                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+                VFS_Schema_Note(r)
             }
             IfCondition EqualTo(mig_ok, 1) ThenBlock: {
                 r = PG_Query(conn, "ALTER TABLE package_manifest ALTER COLUMN attr_value SET DEFAULT ''::bytea")
                 IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
-                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+                VFS_Schema_Note(r)
             }
             IfCondition EqualTo(mig_ok, 1) ThenBlock: {
                 r = PG_Query(conn, "ALTER TABLE package_manifest ADD PRIMARY KEY (package_name, path, attr_name)")
                 IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
-                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+                VFS_Schema_Note(r)
             }
             IfCondition EqualTo(mig_ok, 1) ThenBlock: {
                 r = PG_Query(conn, "INSERT INTO package_manifest (package_name, path, kind, attr_name, attr_type_code, attr_value, seq, mode, link_target, raw_size, blob_sha256) SELECT m.package_name, m.path, m.kind, '', 0, ''::bytea, m.seq - 1, m.mode, m.link_target, m.raw_size, m.blob_sha256 FROM package_manifest m WHERE m.attr_name <> '' AND NOT EXISTS (SELECT 1 FROM package_manifest n WHERE n.package_name = m.package_name AND n.path = m.path AND n.attr_name = '')")
                 IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
-                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+                VFS_Schema_Note(r)
             }
             IfCondition EqualTo(mig_ok, 1) ThenBlock: {
                 r = PG_Query(conn, "COMMIT")
                 IfCondition EqualTo(r, 0) ThenBlock: { mig_ok = 0 }
-                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+                VFS_Schema_Note(r)
             }
             IfCondition EqualTo(mig_ok, 0) ThenBlock: {
                 r = PG_Query(conn, "ROLLBACK")
-                IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+                VFS_Schema_Note(r)
                 PrintMessage("[SCHEMA] package_manifest migration rolled back\n")
             }
         }
@@ -379,7 +419,7 @@ Function.VFS_Schema_Bootstrap {
 
         // One row per resolvable. scope is system in v1. No symbol_version.
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS package_resolvables (package_name TEXT NOT NULL REFERENCES packages(name) ON DELETE CASCADE, scope TEXT NOT NULL DEFAULT 'system', kind TEXT NOT NULL, name TEXT NOT NULL, op TEXT NOT NULL, version TEXT NOT NULL, PRIMARY KEY (package_name, scope, kind, name, op, version))")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         PrintMessage("[SCHEMA]   package_resolvables table OK\n")
 
         // =====================================================================
@@ -392,9 +432,9 @@ Function.VFS_Schema_Bootstrap {
         // capability graph and make VFFS/login un-orthogonal.
         // =====================================================================
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS applets (package TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (package, name))")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "CREATE INDEX IF NOT EXISTS idx_applets_name ON applets(name)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         PrintMessage("[SCHEMA]   applets table OK\n")
 
@@ -408,7 +448,7 @@ Function.VFS_Schema_Bootstrap {
         // Catalog only: who may run a program is not here.
         // =====================================================================
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS applications (section TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, signature TEXT NOT NULL DEFAULT '', icon BYTEA NOT NULL DEFAULT ''::bytea, origin TEXT NOT NULL DEFAULT 'system', PRIMARY KEY (section, name))")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         PrintMessage("[SCHEMA]   applications table OK\n")
 
         // =====================================================================
@@ -416,7 +456,7 @@ Function.VFS_Schema_Bootstrap {
         // Catalog only. No ACL columns. Capabilities join this id later.
         // =====================================================================
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS sandboxes (id TEXT PRIMARY KEY, package TEXT NOT NULL, root_path TEXT NOT NULL, kind TEXT DEFAULT 'quarantine')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         PrintMessage("[SCHEMA]   sandboxes table OK\n")
 
@@ -425,18 +465,18 @@ Function.VFS_Schema_Bootstrap {
         // the catalog. A row is who may touch a path, a file id, or the net.
         // =====================================================================
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS capabilities (id BIGSERIAL PRIMARY KEY, principal TEXT NOT NULL, object_kind TEXT NOT NULL, object TEXT NOT NULL, verb TEXT NOT NULL, granted_at BIGINT DEFAULT 0, granted_by TEXT DEFAULT 'system', UNIQUE (principal, object_kind, object, verb))")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "CREATE INDEX IF NOT EXISTS idx_cap_principal ON capabilities(principal)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "CREATE INDEX IF NOT EXISTS idx_cap_object ON capabilities(object_kind, object)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         PrintMessage("[SCHEMA]   capabilities table OK\n")
 
         // =====================================================================
         // TABLE: themes — theme package registry
         // =====================================================================
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS themes (name TEXT PRIMARY KEY, display_name TEXT, description TEXT DEFAULT '')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         PrintMessage("[SCHEMA]   themes table OK\n")
 
@@ -444,7 +484,7 @@ Function.VFS_Schema_Bootstrap {
         // TABLE: theme_values — key/value pairs per theme
         // =====================================================================
         r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS theme_values (theme_name TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (theme_name, key))")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         PrintMessage("[SCHEMA]   theme_values table OK\n")
 
@@ -458,14 +498,7 @@ Function.VFS_Schema_Bootstrap {
         // =====================================================================
         VFS_Schema_SeedData(conn)
 
-        r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS _schema_version (version TEXT PRIMARY KEY)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
-        r = PG_Query(conn, "DELETE FROM _schema_version")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
-        r = PG_Query(conn, "INSERT INTO _schema_version (version) VALUES ('30')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
-
-        PrintMessage("[SCHEMA] Bootstrap complete, stamped version 30.\n")
+        PrintMessage("[SCHEMA] Bootstrap complete.\n")
         ReturnValue(1)
     }
 }
@@ -484,51 +517,51 @@ Function.VFS_Schema_SeedData {
         // corrected by VFS_Schema_AssignOwners, because WHERE NOT EXISTS
         // does not update them and ADD COLUMN fills them with 'system'.
         r = PG_Query(conn, "INSERT INTO files (id, parent_id, name, type, owner_role) VALUES (1, NULL, '/', 'dir', 'system') ON CONFLICT (id) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         // The root row is id 1. The sequence is still at 1 until this,
         // so the next insert would collide on files_pkey. Next value is max(id)+1.
         r = PG_Query(conn, "SELECT setval(pg_get_serial_sequence('files','id'), (SELECT GREATEST(COALESCE(MAX(id), 1), 1) FROM files))")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         r = PG_Query(conn, "INSERT INTO files (parent_id, name, type, owner_role) SELECT 1, 'home', 'dir', 'system' WHERE NOT EXISTS (SELECT 1 FROM files WHERE parent_id=1 AND name='home')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO files (parent_id, name, type, owner_role) SELECT 1, 'system', 'dir', 'system' WHERE NOT EXISTS (SELECT 1 FROM files WHERE parent_id=1 AND name='system')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO files (parent_id, name, type, owner_role) SELECT 1, 'data', 'dir', 'system' WHERE NOT EXISTS (SELECT 1 FROM files WHERE parent_id=1 AND name='data')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO files (parent_id, name, type, owner_role) SELECT 1, 'tmp', 'dir', 'system' WHERE NOT EXISTS (SELECT 1 FROM files WHERE parent_id=1 AND name='tmp')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // /home stays. The user home is /users/{name}/, created by VFS_Schema_CreateUser.
         // /shared and its standard subdirectories
         r = PG_Query(conn, "INSERT INTO files (parent_id, name, type, owner_role) SELECT 1, 'shared', 'dir', 'shared' WHERE NOT EXISTS (SELECT 1 FROM files WHERE parent_id=1 AND name='shared')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO files (parent_id, name, type, owner_role) SELECT f.id, 'Downloads', 'dir', 'shared' FROM files f WHERE f.name='shared' AND f.parent_id=1 AND NOT EXISTS (SELECT 1 FROM files WHERE parent_id=f.id AND name='Downloads')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO files (parent_id, name, type, owner_role) SELECT f.id, 'Documents', 'dir', 'shared' FROM files f WHERE f.name='shared' AND f.parent_id=1 AND NOT EXISTS (SELECT 1 FROM files WHERE parent_id=f.id AND name='Documents')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO files (parent_id, name, type, owner_role) SELECT f.id, 'Videos', 'dir', 'shared' FROM files f WHERE f.name='shared' AND f.parent_id=1 AND NOT EXISTS (SELECT 1 FROM files WHERE parent_id=f.id AND name='Videos')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO files (parent_id, name, type, owner_role) SELECT f.id, 'Music', 'dir', 'shared' FROM files f WHERE f.name='shared' AND f.parent_id=1 AND NOT EXISTS (SELECT 1 FROM files WHERE parent_id=f.id AND name='Music')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO files (parent_id, name, type, owner_role) SELECT f.id, 'Pictures', 'dir', 'shared' FROM files f WHERE f.name='shared' AND f.parent_id=1 AND NOT EXISTS (SELECT 1 FROM files WHERE parent_id=f.id AND name='Pictures')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // /users (container for per-user home dirs) and /sandboxes (VFS namespace)
         r = PG_Query(conn, "INSERT INTO files (parent_id, name, type, owner_role) SELECT 1, 'users', 'dir', 'system' WHERE NOT EXISTS (SELECT 1 FROM files WHERE parent_id=1 AND name='users')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO files (parent_id, name, type, owner_role) SELECT 1, 'sandboxes', 'dir', 'system' WHERE NOT EXISTS (SELECT 1 FROM files WHERE parent_id=1 AND name='sandboxes')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // /system/bin
         r = PG_Query(conn, "INSERT INTO files (parent_id, name, type, owner_role) SELECT f.id, 'bin', 'dir', 'system' FROM files f WHERE f.name='system' AND f.parent_id=1 AND NOT EXISTS (SELECT 1 FROM files WHERE parent_id=f.id AND name='bin')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         PrintMessage("[SCHEMA]   filesystem seeded\n")
 
         // --- Factory admin (admin / password), then its VFS home ---
         r = PG_Query(conn, "INSERT INTO users (username, password_hash, display_name, is_admin, created_at) VALUES ('admin', crypt('password', gen_salt('bf', 12)), 'Admin', true, 0) ON CONFLICT (username) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         VFS_Schema_CreateUser(conn, "admin")
         PrintMessage("[SCHEMA]   factory admin seeded\n")
 
@@ -538,55 +571,55 @@ Function.VFS_Schema_SeedData {
         // stays unconfined so it can read the roster. StyledEdit is a
         // native app: no jail row. It uses /users/<name> and /shared.
         r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('iceweasel', 'Iceweasel', '/usr/lib/iceweasel/iceweasel', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('stylededit', 'StyledEdit', '', false, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         VFS_Schema_CreateSandbox(conn, "iceweasel", "iceweasel")
         // Mail Hound (Kanso App Store): jailed as the browser is, from the
         // /usr/bin/Mailhound launcher.
         r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('mailhound', 'Mail Hound', '/usr/lib/mailhound/mailhound', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         // CodyCam is a native app with no jail. packages.name is the
         // principal of the camera grant that was already seeded.
         r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('CodyCam', 'CodyCam', '/usr/bin/CodyCam', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         VFS_Schema_CreateSandbox(conn, "mailhound", "mailhound")
         // The hostile test program (JAIL-001). Same row shape as
         // iceweasel, so it is launched exactly as the browser is.
         r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('jailprobe', 'Jail probe', '/usr/lib/kanso/jailprobe/kanso-jailprobe', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         VFS_Schema_CreateSandbox(conn, "jailprobe", "jailprobe")
         // App Store. The catalog row has no net field, which is the net
         // profile. No /users grant, so the jail root has no user files.
         // The helper is the abstract socket \0kanso/kpac.
         r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('depot', 'App Store', '/usr/bin/Depot', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         VFS_Schema_CreateSandbox(conn, "depot", "depot")
         PrintMessage("[SCHEMA]   sandboxes seeded\n")
 
         // --- Default settings ---
         r = PG_Query(conn, "INSERT INTO settings VALUES ('system', 'hostname', 'ailang-os') ON CONFLICT (app_id, key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO settings VALUES ('system', 'theme', 'dark') ON CONFLICT (app_id, key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO settings VALUES ('display', 'font_size', '16') ON CONFLICT (app_id, key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO settings VALUES ('display', 'font_name', 'DejaVuSans') ON CONFLICT (app_id, key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO settings VALUES ('display', 'wallpaper_path', '/system/media/wallpapers/workbench-grid.png') ON CONFLICT (app_id, key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO settings VALUES ('display', 'wallpaper_mode', 'tile') ON CONFLICT (app_id, key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO settings VALUES ('system', 'setup_complete', 'false') ON CONFLICT (app_id, key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         PrintMessage("[SCHEMA]   settings seeded\n")
 
         // --- Default themes ---
         r = PG_Query(conn, "INSERT INTO themes VALUES ('dark', 'Workbench Reborn', 'Default dark theme') ON CONFLICT (name) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO themes VALUES ('light', 'Daylight', 'Light theme') ON CONFLICT (name) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Seed dark theme values (all current defaults)
         Schema_SeedThemeDark(conn)
@@ -603,12 +636,12 @@ Function.VFS_Schema_SeedData {
         // guest is not an admin. admin holds the chair only while it is empty.
         // First boot claims the one admin. A later bootstrap leaves that chair.
         r = PG_Query(conn, "INSERT INTO users (username, password_hash, display_name, is_admin, created_at) VALUES ('guest', crypt('guest', gen_salt('bf', 12)), 'Guest', false, 0) ON CONFLICT (username) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         VFS_Schema_CreateUser(conn, "guest")
         r = PG_Query(conn, "UPDATE users SET is_admin = false WHERE username = 'guest' AND EXISTS (SELECT 1 FROM users a WHERE a.is_admin = true AND a.username <> 'guest')")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "UPDATE users SET is_admin = true WHERE username = 'admin' AND NOT EXISTS (SELECT 1 FROM users a WHERE a.is_admin = true)")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         PrintMessage("[SCHEMA]   guest user seeded\n")
         VFS_Schema_HomeFolders(conn)
         VFS_Schema_ActivatePending(conn)
@@ -1205,7 +1238,7 @@ Function.VFS_Schema_HomeFolder {
         Array.Push(params, name)
         r = PG_QueryParamsText(conn, "INSERT INTO files (parent_id, name, type, owner_role) SELECT h.id, $1, 'dir', h.owner_role FROM files h JOIN files u ON h.parent_id = u.id WHERE u.name = 'users' AND u.parent_id = 1 AND h.type = 'dir' AND NOT EXISTS (SELECT 1 FROM files c WHERE c.parent_id = h.id AND c.name = $1)", 1, params)
         Array.Destroy(params)
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
     }
 }
 
@@ -1256,7 +1289,7 @@ Function.VFS_Schema_CreateUser {
         Array.Push(params, username)
         r = PG_QueryParamsText(conn, "UPDATE users SET home_dir_id=$1::bigint WHERE username=$2", 2, params)
         Array.Destroy(params)
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         made = VFS_Schema_CreateUserRole(conn, username)
         IfCondition EqualTo(made, 0) ThenBlock: { ReturnValue(0) }
         ReturnValue(home_id)
@@ -1389,40 +1422,40 @@ Function.VFS_Schema_InstallRoles {
         }
 
         r = PG_Query(conn, "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'ailang_system_role') THEN CREATE ROLE ailang_system_role NOLOGIN; END IF; END $$")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'display_server') THEN CREATE ROLE display_server LOGIN IN ROLE ailang_system_role; END IF; END $$")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'app_user') THEN CREATE ROLE app_user NOLOGIN; END IF; END $$")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'user_user') THEN CREATE ROLE user_user LOGIN IN ROLE app_user; END IF; END $$")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         r = PG_Query(conn, "GRANT ailang_system_role TO display_server")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "GRANT app_user TO user_user")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ailang_system_role")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ailang_system_role")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "GRANT SELECT ON ALL TABLES IN SCHEMA public TO app_user")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "REVOKE CREATE ON SCHEMA public FROM PUBLIC")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "GRANT CREATE ON SCHEMA public TO ailang_system_role")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "CREATE OR REPLACE FUNCTION vfs_create_login(uname text) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $fn$ BEGIN IF uname IS NULL OR uname !~ '^[A-Za-z_][A-Za-z0-9_]{0,47}$' THEN RETURN false; END IF; IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = uname || '_user') THEN EXECUTE format('CREATE ROLE %I LOGIN IN ROLE app_user', uname || '_user'); END IF; EXECUTE format('GRANT app_user TO %I', uname || '_user'); RETURN true; EXCEPTION WHEN OTHERS THEN RETURN false; END $fn$")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "CREATE OR REPLACE FUNCTION vfs_drop_login(uname text) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $fn$ DECLARE login_name text; BEGIN IF uname IS NULL OR uname !~ '^[A-Za-z_][A-Za-z0-9_]{0,47}$' THEN RETURN false; END IF; login_name := uname || '_user'; IF login_name IN ('app_user', 'ailang_system_role', 'display_server') THEN RETURN false; END IF; IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = login_name AND rolsuper) THEN RETURN false; END IF; IF EXISTS (SELECT 1 FROM public.users WHERE username = uname) THEN RETURN false; END IF; IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = login_name) THEN EXECUTE format('REVOKE app_user FROM %I', login_name); EXECUTE format('DROP ROLE IF EXISTS %I', login_name); END IF; RETURN true; EXCEPTION WHEN OTHERS THEN RETURN false; END $fn$")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "REVOKE ALL ON FUNCTION vfs_create_login(text) FROM PUBLIC")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "REVOKE ALL ON FUNCTION vfs_drop_login(text) FROM PUBLIC")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "GRANT EXECUTE ON FUNCTION vfs_create_login(text) TO ailang_system_role")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "GRANT EXECUTE ON FUNCTION vfs_drop_login(text) TO ailang_system_role")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         PrintMessage("[SCHEMA]   roles OK\n")
     }
 }
@@ -1466,175 +1499,175 @@ Function.Schema_SeedThemeDark {
     Body: {
         // Desktop / window backgrounds
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','desktop_bg','0xFF0A1020') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','window_bg','0xFF0E1730') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','dialog_bg','0xFF16223F') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','panel_bg','0xFF0E1730') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','terminal_bg','0xFF060912') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Borders
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','border','0xFF2A4068') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Text
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','text_fg','0xFFE8EEF8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','text_bg','0xFF0E1730') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','text_secondary','0xFF7A8AAA') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','text_disabled','0xFF4A5A72') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','text_light','0xFFE8EEF8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Toolbar
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','toolbar_bg','0xFF0E1730') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','toolbar_close_bg','0xFFCC3355') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','toolbar_close_fg','0xFFE8EEF8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','toolbar_min_bg','0xFF16223F') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','toolbar_max_bg','0xFF16223F') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Deskbar
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','deskbar_bg','0xFF0E1730') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','deskbar_btn_bg','0xFF4A8CFF') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','deskbar_btn_fg','0xFFE8EEF8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','deskbar_btn2_bg','0xFF16223F') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','deskbar_btn2_fg','0xFF7A8AAA') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','deskbar_hot_fg','0xFF2AD4FF') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','deskbar_hot_bg','0xFF0A1020') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','deskbar_win_bg','0xFF16223F') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','deskbar_win_fg','0xFFE8EEF8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','deskbar_win_act_bg','0xFF2A4068') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','deskbar_sep','0xFF2A4068') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Tab bar
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','tabbar_bg','0xFF0A1020') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','tab_active_bg','0xFF16223F') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','tab_icon','0xFF4A8CFF') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','tab_text','0xFFE8EEF8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Menu
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','menu_bg','0xFF0E1730') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','menu_fg','0xFFE8EEF8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','menu_sep','0xFF2A4068') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','menu_border','0xFF4A8CFF') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Auckland widgets
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','ak_sep','0xFF2A4068') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','ak_btn_bg','0xFF16223F') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','ak_btn_fg','0xFFE8EEF8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','ak_btn_border','0xFF2A4068') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','ak_btn_hover','0xFF2AD4FF') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','ak_btn_pressed','0xFF0A1020') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Auckland rendering
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','ak_checkbox_box_bg','0xFF1C1C2E') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','ak_checkmark_color','0xFF00CC66') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','ak_gutter_bg','0xFF252535') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','ak_current_line_bg','0xFF2A2A3A') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','ak_linenum_color','0xFF606080') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','ak_linenum_active_color','0xFFD4D4D4') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','ak_cursor_color','0xFFE8EEF8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // FileDialog
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','fd_path_text','0xFF7A8AAA') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','fd_list_bg','0xFF060912') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','fd_list_border','0xFF2A4068') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','fd_sep','0xFF2A4068') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','fd_dir_text','0xFF2AD4FF') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','fd_file_text','0xFFE8EEF8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','fd_empty_text','0xFF4A5A72') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','fd_sel_bg','0xFF2A2A50') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','fd_sel_fg','0xFFFFFFFF') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Page surface
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','page_bg','0xFFFFFFFF') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Debug / misc
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','debug_bg','0xCC0A1020') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','debug_text_color','0xFFFFFF50') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','header_color','0xFFE8EEF8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Deskbar hotzone
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','deskbar_hotzone_color_a','0xFFFFFFFF') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','deskbar_hotzone_color_b','0xFF282828') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Syntax highlighting (Dracula)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','syn_default','0xFFD4D4D4') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','syn_keyword','0xFFFF79C6') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','syn_builtin','0xFF8BE9FD') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','syn_string','0xFFF1FA8C') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','syn_number','0xFFBD93F9') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','syn_comment','0xFF6272A4') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','syn_type','0xFF50FA7B') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','syn_punct','0xFFF8F8F2') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('dark','syn_property','0xFFFFB86C') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         ReturnValue(0)
     }
@@ -1648,141 +1681,141 @@ Function.Schema_SeedThemeLight {
     Body: {
         // Desktop / window backgrounds
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','desktop_bg','0xFFD8DDE8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','window_bg','0xFFEEF0F4') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','dialog_bg','0xFFE4E8EE') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','panel_bg','0xFFEEF0F4') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','terminal_bg','0xFFF8F8F8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Borders
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','border','0xFFB0B8C8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Text
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','text_fg','0xFF1A1A2E') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','text_bg','0xFFEEF0F4') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','text_secondary','0xFF5A6A82') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','text_disabled','0xFF9AA0AE') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','text_light','0xFF1A1A2E') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Toolbar
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','toolbar_bg','0xFFDDE0E8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','toolbar_close_bg','0xFFDD4466') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','toolbar_close_fg','0xFFFFFFFF') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','toolbar_min_bg','0xFFC8CCE0') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','toolbar_max_bg','0xFFC8CCE0') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Deskbar
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','deskbar_bg','0xFFDDE0E8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','deskbar_btn_bg','0xFF3366CC') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','deskbar_btn_fg','0xFFFFFFFF') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','deskbar_btn2_bg','0xFFC8CCE0') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','deskbar_btn2_fg','0xFF3A4A62') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','deskbar_win_bg','0xFFD0D4E0') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','deskbar_win_fg','0xFF1A1A2E') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','deskbar_win_act_bg','0xFFB0B8D0') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','deskbar_sep','0xFFB0B8C8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Menu
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','menu_bg','0xFFEEF0F4') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','menu_fg','0xFF1A1A2E') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','menu_sep','0xFFB0B8C8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','menu_border','0xFF3366CC') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Auckland widgets
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','ak_sep','0xFFB0B8C8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','ak_btn_bg','0xFFD8DDE8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','ak_btn_fg','0xFF1A1A2E') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','ak_btn_border','0xFFB0B8C8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','ak_btn_hover','0xFF3366CC') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','ak_btn_pressed','0xFFA0A8B8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Auckland rendering
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','ak_checkbox_box_bg','0xFFFFFFFF') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','ak_checkmark_color','0xFF009944') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','ak_gutter_bg','0xFFE0E4EC') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','ak_current_line_bg','0xFFD8DCE6') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','ak_linenum_color','0xFF8090A8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','ak_linenum_active_color','0xFF2A2A3A') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','ak_cursor_color','0xFF1A1A2E') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Page surface (light theme keeps white)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','page_bg','0xFFF8F8F0') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // FileDialog selection
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','fd_sel_bg','0xFFB0C0E0') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','fd_sel_fg','0xFF1A1A2E') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Debug
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','debug_bg','0xCCE8EEF8') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','debug_text_color','0xFF882200') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','header_color','0xFF1A1A2E') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         // Syntax highlighting (light-friendly palette)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','syn_default','0xFF1A1A2E') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','syn_keyword','0xFFAF0060') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','syn_builtin','0xFF0070A0') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','syn_string','0xFF986800') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','syn_number','0xFF6A00B0') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','syn_comment','0xFF708090') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','syn_type','0xFF007040') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','syn_punct','0xFF2A2A3A') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
         r = PG_Query(conn, "INSERT INTO theme_values VALUES ('light','syn_property','0xFFC06000') ON CONFLICT (theme_name,key) DO NOTHING")
-        IfCondition NotEqual(r, 0) ThenBlock: { PG_DestroyResult(r) }
+        VFS_Schema_Note(r)
 
         ReturnValue(0)
     }

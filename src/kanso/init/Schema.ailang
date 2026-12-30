@@ -1,13 +1,17 @@
 // Schema.ailang
 // Forked from AILang OS Schema.ailang.
-// Kanso keeps the service table only. AOS tables for the virtual file
-// store, login users, sessions, packages, sandboxes, and display settings
-// are not created: Kanso users are glibc/NSS and files are the Linux
-// filesystem. Display is app_server, not the AOS framebuffer server.
+// The service table only. Users, files, packages and sandboxes are in
+// vfs/Schema.ailang. Schema_Bootstrap returns how many statements failed.
 // Copyright © 2025 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
 
 LibraryImport.PostgreSQL_Complete
 LibraryImport.Arrays
+
+// Statements that failed during this boot's bootstrap. Init stamps the
+// database only when none did, so a failed seed runs again next boot.
+FixedPool.SvcSchema {
+    "failed": Initialize=0, CanChange=True
+}
 
 Function.Schema_Exec {
     Input: conn: Integer
@@ -16,6 +20,7 @@ Function.Schema_Exec {
     Body: {
         r = PG_Query(conn, sql)
         IfCondition EqualTo(r, 0) ThenBlock: {
+            SvcSchema.failed = Add(SvcSchema.failed, 1)
             PrintMessage("[SCHEMA] query failed: ")
             PrintString(sql)
             PrintMessage("\n")
@@ -169,6 +174,6 @@ Function.Schema_Bootstrap {
         Schema_Exec(conn, "UPDATE services SET on_switch = 'keep' WHERE name NOT IN ('pipewire', 'media_server', 'media_presenter', 'kanso-camera', 'kanso_filepicker', 'assistant_api')")
 
         PrintMessage("[SCHEMA] services seeded\n")
-        ReturnValue(1)
+        ReturnValue(SvcSchema.failed)
     }
 }
