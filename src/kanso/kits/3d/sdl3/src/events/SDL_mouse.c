@@ -1376,6 +1376,19 @@ void SDL_PerformWarpMouseInWindow(SDL_Window *window, float x, float y, bool ign
         return;
     }
 
+    /* Kanso never moves the pointer. Keep measuring from where it is, or
+       the next motion is as long as the way from the requested position. */
+    if (!mouse->WarpMouse) {
+        if (mouse->relative_mode) {
+            mouse->x = x;
+            mouse->y = y;
+        } else if (mouse->has_position) {
+            mouse->x = SDL_clamp(mouse->last_x, 0, window->w - 1);
+            mouse->y = SDL_clamp(mouse->last_y, 0, window->h - 1);
+        }
+        return;
+    }
+
     // Make sure the position is actually in the window, otherwise we might lose focus
     if (!(window->flags & SDL_WINDOW_MOUSE_CAPTURE)) {
         ClampMousePositionToWindow(window, &x, &y);
