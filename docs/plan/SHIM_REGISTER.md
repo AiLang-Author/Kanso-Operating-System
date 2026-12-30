@@ -46,7 +46,7 @@ that's right for Kanso, delete the guard, note the decision in the commit.
 | File | Owner |
 |---|---|
 | `src/kanso/kits/app/RegistrarDefs.cpp`, `src/kanso/kits/interface/Window.cpp` | L6 (G5), messaging paths |
-| `src/kanso/kits/storage/CopyEngine.cpp`, `src/kanso/kits/storage/Resources.cpp`, `src/kanso/kits/storage/mime/database_support.cpp` | L5 (G4) |
+| `src/kanso/kits/storage/Resources.cpp`, `src/kanso/kits/storage/mime/database_support.cpp` | L5 (G4) |
 
 
 ## Closed shims

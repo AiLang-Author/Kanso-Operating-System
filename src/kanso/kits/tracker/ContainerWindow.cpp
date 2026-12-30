@@ -2646,14 +2646,6 @@ BContainerWindow::AddWindowContextMenu(BMenu* menu)
 
 	if (ShouldHaveAddOnMenus())
 		menu->AddItem(new BMenuItem(new BMenu(Shortcuts()->AddOnsLabel())));
-
-#if DEBUG
-	menu->AddSeparatorItem();
-	BMenuItem* testing = new BMenuItem("Test icon cache",
-		new BMessage(kTestIconCache));
-	menu->AddItem(testing);
-	testing->SetTarget(PoseView());
-#endif
 }
 
 

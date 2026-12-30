@@ -111,39 +111,6 @@ private:
 };
 
 
-class TVolWalker : public TNodeWalker {
-	// TNodeWalker supports iterating over all the mounted volumes;
-	// non-attribute and read-only volumes may optionaly be filtered out
-public:
-	TVolWalker(bool knows_attr = true, bool writable = true,
-		bool includeTopDirectory = true);
-	virtual ~TVolWalker();
-
-	virtual status_t GetNextEntry(BEntry*, bool traverse = false);
-	virtual status_t GetNextRef(entry_ref*);
-	virtual int32 GetNextDirents(struct dirent*, size_t,
-		int32 count = INT_MAX);
-	virtual status_t Rewind();
-
-	virtual status_t NextVolume();
-		// skips to the next volume
-		// Note: it would be cool to return const BVolume*
-		// that way a subclass could implement a volume filter -
-		// it would just override, call inherited for as long as there
-		// are volumes and it does not like them
-		// we would have to give up the status_t then, which might be
-		// ok
-
-private:
-	BVolumeRoster fVolRoster;
-	BVolume fVol;
-	bool fKnowsAttr;
-	bool fWritable;
-
-	typedef TNodeWalker _inherited;
-};
-
-
 class TQueryWalker : public TWalker {
 public:
 	TQueryWalker(const char* predicate);
