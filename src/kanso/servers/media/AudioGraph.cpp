@@ -1017,16 +1017,16 @@ follow_port(const char* port, const char* sinkNode, const char* previous,
 	if (strstr(port, "monitor") != NULL)
 		return;
 	const char* name = port_name(port);
-	bool mix = strncmp(name, "kanso-playback:", 15) == 0;
-	bool alsa = strncmp(name, "alsa_playback.", 14) == 0;
-	if (!mix && !alsa)
+	if (strncmp(name, "kanso-cap-", 10) == 0
+		|| strncmp(name, "alsa_capture.", 13) == 0)
 		return;
+	bool mix = strncmp(name, "kanso-playback:", 15) == 0;
 	const char* suffix = channel_suffix(port);
 	if (suffix == NULL)
 		return;
 	if (mix && strcmp(suffix, "FL") != 0 && strcmp(suffix, "FR") != 0)
 		return;
-	if (alsa && strcmp(suffix, "MONO") == 0) {
+	if (!mix && strcmp(suffix, "MONO") == 0) {
 		follow_mono(port, sinkNode, previous, links, linkCount, inputs);
 		return;
 	}

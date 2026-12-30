@@ -25,6 +25,7 @@
 #include <KansoSessionPaths.h>
 
 #ifdef KANSO_HAVE_PIPEWIRE
+#include <dlfcn.h>
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
 #endif
@@ -42,6 +43,102 @@ enum {
 static BSoundPlayer::play_id sCurrentPlayID = 1;
 
 
+// ---- PipeWire runtime loader ----
+
+#ifdef KANSO_HAVE_PIPEWIRE
+
+struct PwApi {
+	void* handle;
+
+	void (*init)(int*, char***);
+	pw_thread_loop* (*thread_loop_new)(const char*, const struct spa_dict*);
+	void (*thread_loop_destroy)(pw_thread_loop*);
+	int (*thread_loop_start)(pw_thread_loop*);
+	void (*thread_loop_stop)(pw_thread_loop*);
+	void (*thread_loop_lock)(pw_thread_loop*);
+	void (*thread_loop_unlock)(pw_thread_loop*);
+	void (*thread_loop_signal)(pw_thread_loop*, bool);
+	void (*thread_loop_wait)(pw_thread_loop*);
+	pw_loop* (*thread_loop_get_loop)(pw_thread_loop*);
+
+	pw_context* (*context_new)(pw_loop*, pw_properties*, size_t);
+	void (*context_destroy)(pw_context*);
+	pw_core* (*context_connect)(pw_context*, pw_properties*, size_t);
+	void (*core_disconnect)(pw_core*);
+
+	pw_stream* (*stream_new_simple)(pw_loop*, const char*,
+		pw_properties*, const pw_stream_events*, void*);
+	pw_stream* (*stream_new)(pw_core*, const char*, pw_properties*);
+	void (*stream_add_listener)(pw_stream*, spa_hook*,
+		const pw_stream_events*, void*);
+	void (*stream_destroy)(pw_stream*);
+	int (*stream_connect)(pw_stream*, enum pw_direction, uint32_t,
+		enum pw_stream_flags, const struct spa_pod**, uint32_t);
+	int (*stream_set_active)(pw_stream*, bool);
+	enum pw_stream_state (*stream_get_state)(pw_stream*, const char**);
+	pw_buffer* (*stream_dequeue_buffer)(pw_stream*);
+	int (*stream_queue_buffer)(pw_stream*, pw_buffer*);
+
+	pw_properties* (*properties_new)(const char*, ...);
+	int (*properties_set)(pw_properties*, const char*, const char*);
+};
+
+static PwApi sPw;
+
+static bool
+pw_load()
+{
+	if (sPw.handle != NULL)
+		return true;
+
+	void* h = dlopen("libpipewire-0.3.so.0", RTLD_NOW | RTLD_GLOBAL);
+	if (h == NULL) {
+		fprintf(stderr, "BSoundPlayer: %s\n", dlerror());
+		return false;
+	}
+
+	#define PW_SYM(name, sym) \
+		*(void**)&sPw.name = dlsym(h, sym); \
+		if (sPw.name == NULL) { \
+			fprintf(stderr, "BSoundPlayer: missing %s\n", sym); \
+			dlclose(h); return false; \
+		}
+
+	PW_SYM(init, "pw_init")
+	PW_SYM(thread_loop_new, "pw_thread_loop_new")
+	PW_SYM(thread_loop_destroy, "pw_thread_loop_destroy")
+	PW_SYM(thread_loop_start, "pw_thread_loop_start")
+	PW_SYM(thread_loop_stop, "pw_thread_loop_stop")
+	PW_SYM(thread_loop_lock, "pw_thread_loop_lock")
+	PW_SYM(thread_loop_unlock, "pw_thread_loop_unlock")
+	PW_SYM(thread_loop_signal, "pw_thread_loop_signal")
+	PW_SYM(thread_loop_wait, "pw_thread_loop_wait")
+	PW_SYM(thread_loop_get_loop, "pw_thread_loop_get_loop")
+	PW_SYM(context_new, "pw_context_new")
+	PW_SYM(context_destroy, "pw_context_destroy")
+	PW_SYM(context_connect, "pw_context_connect")
+	PW_SYM(core_disconnect, "pw_core_disconnect")
+	PW_SYM(stream_new_simple, "pw_stream_new_simple")
+	PW_SYM(stream_new, "pw_stream_new")
+	PW_SYM(stream_add_listener, "pw_stream_add_listener")
+	PW_SYM(stream_destroy, "pw_stream_destroy")
+	PW_SYM(stream_connect, "pw_stream_connect")
+	PW_SYM(stream_set_active, "pw_stream_set_active")
+	PW_SYM(stream_get_state, "pw_stream_get_state")
+	PW_SYM(stream_dequeue_buffer, "pw_stream_dequeue_buffer")
+	PW_SYM(stream_queue_buffer, "pw_stream_queue_buffer")
+	PW_SYM(properties_new, "pw_properties_new")
+	PW_SYM(properties_set, "pw_properties_set")
+
+	#undef PW_SYM
+
+	sPw.handle = h;
+	return true;
+}
+
+#endif  // KANSO_HAVE_PIPEWIRE
+
+
 // ---- PipeWire state, hidden from the header ----
 
 struct PwPlayerState {
@@ -49,9 +146,9 @@ struct PwPlayerState {
 	pw_thread_loop*	loop;
 	pw_context*		context;
 	pw_core*		core;
-	pw_stream*		stream;
 	spa_hook		coreListener;
-	int				lost;
+	pw_stream*		stream;
+	spa_hook		streamListener;
 #endif
 	BSoundPlayer*	player;
 };
@@ -67,14 +164,14 @@ on_core_error(void* userdata, uint32_t id, int seq, int res,
 {
 	(void)seq;
 	(void)res;
-	(void)message;
 	PwPlayerState* state = static_cast<PwPlayerState*>(userdata);
-	if (id == PW_ID_CORE)
-		__atomic_store_n(&state->lost, 1, __ATOMIC_RELEASE);
+	fprintf(stderr, "BSoundPlayer: core error id=%u res=%d: %s\n",
+		id, res, message ? message : "(null)");
+	(void)state;
 }
 
 const pw_core_events*
-core_events()
+pw_player_core_events()
 {
 	static pw_core_events events;
 	static bool ready = false;
@@ -85,6 +182,20 @@ core_events()
 		ready = true;
 	}
 	return &events;
+}
+
+void
+on_state_changed(void* userdata, enum pw_stream_state old,
+	enum pw_stream_state state, const char* error)
+{
+	PwPlayerState* ps = static_cast<PwPlayerState*>(userdata);
+	(void)old;
+	if (error != NULL)
+		fprintf(stderr, "BSoundPlayer: stream error: %s\n", error);
+	if (state == PW_STREAM_STATE_PAUSED
+			|| state == PW_STREAM_STATE_ERROR) {
+		sPw.thread_loop_signal(ps->loop, false);
+	}
 }
 
 }  // namespace
@@ -98,39 +209,55 @@ pw_on_process(void* userdata)
 #ifdef KANSO_HAVE_PIPEWIRE
 	PwPlayerState* state = static_cast<PwPlayerState*>(userdata);
 	BSoundPlayer* player = state->player;
-	pw_buffer* buf = pw_stream_dequeue_buffer(state->stream);
+	pw_buffer* buf = sPw.stream_dequeue_buffer(state->stream);
 	if (buf == NULL)
 		return;
 	spa_data* data = &buf->buffer->datas[0];
 	if (data->data == NULL) {
-		pw_stream_queue_buffer(state->stream, buf);
+		sPw.stream_queue_buffer(state->stream, buf);
 		return;
 	}
 
-	uint32_t stride = 4;  // int16 stereo
-	uint32_t frames = data->maxsize / stride;
+	media_raw_audio_format fmt = player->Format();
+	uint32_t sampleSize = fmt.format & media_raw_audio_format::B_AUDIO_SIZE_MASK;
+	if (sampleSize == 0)
+		sampleSize = 2;
+	uint32_t channels = fmt.channel_count > 0 ? (uint32_t)fmt.channel_count : 2;
+	uint32_t frameSize = sampleSize * channels;
+	uint32_t frames = data->maxsize / frameSize;
 	if (buf->requested > 0 && buf->requested < frames)
 		frames = (uint32_t)buf->requested;
-	size_t size = frames * stride;
+	size_t size = frames * frameSize;
 
 	if (player->HasData())
-		player->PlayBuffer(data->data, size, player->Format());
+		player->PlayBuffer(data->data, size, fmt);
 	else
 		memset(data->data, 0, size);
 
 	float gain = player->fGain;
 	if (gain < 0.999f) {
-		int16_t* samples = static_cast<int16_t*>(data->data);
-		for (uint32_t i = 0; i < frames * 2; i++)
-			samples[i] = (int16_t)(samples[i] * gain);
+		uint32_t totalSamples = frames * channels;
+		if (fmt.format == media_raw_audio_format::B_AUDIO_FLOAT) {
+			float* s = static_cast<float*>(data->data);
+			for (uint32_t i = 0; i < totalSamples; i++)
+				s[i] *= gain;
+		} else if (fmt.format == media_raw_audio_format::B_AUDIO_SHORT) {
+			int16_t* s = static_cast<int16_t*>(data->data);
+			for (uint32_t i = 0; i < totalSamples; i++)
+				s[i] = (int16_t)(s[i] * gain);
+		} else if (fmt.format == media_raw_audio_format::B_AUDIO_INT) {
+			int32_t* s = static_cast<int32_t*>(data->data);
+			for (uint32_t i = 0; i < totalSamples; i++)
+				s[i] = (int32_t)((int64_t)s[i] * (int64_t)(gain * 65536.0f) >> 16);
+		}
 	}
 
 	if (data->chunk != NULL) {
 		data->chunk->offset = 0;
-		data->chunk->stride = (int32_t)stride;
-		data->chunk->size = frames * stride;
+		data->chunk->stride = (int32_t)frameSize;
+		data->chunk->size = frames * frameSize;
 	}
-	pw_stream_queue_buffer(state->stream, buf);
+	sPw.stream_queue_buffer(state->stream, buf);
 #else
 	(void)userdata;
 #endif
@@ -188,17 +315,17 @@ BSoundPlayer::~BSoundPlayer()
 		Stop(true, false);
 
 #ifdef KANSO_HAVE_PIPEWIRE
-	if (fPwState != NULL) {
+	if (fPwState != NULL && sPw.handle != NULL) {
 		if (fPwState->loop != NULL)
-			pw_thread_loop_stop(fPwState->loop);
+			sPw.thread_loop_stop(fPwState->loop);
 		if (fPwState->stream != NULL)
-			pw_stream_destroy(fPwState->stream);
+			sPw.stream_destroy(fPwState->stream);
 		if (fPwState->core != NULL)
-			pw_core_disconnect(fPwState->core);
+			sPw.core_disconnect(fPwState->core);
 		if (fPwState->context != NULL)
-			pw_context_destroy(fPwState->context);
+			sPw.context_destroy(fPwState->context);
 		if (fPwState->loop != NULL)
-			pw_thread_loop_destroy(fPwState->loop);
+			sPw.thread_loop_destroy(fPwState->loop);
 		delete fPwState;
 	}
 #endif
@@ -233,9 +360,9 @@ BSoundPlayer::Start()
 
 #ifdef KANSO_HAVE_PIPEWIRE
 	if (fPwState != NULL && fPwState->stream != NULL) {
-		pw_thread_loop_lock(fPwState->loop);
-		pw_stream_set_active(fPwState->stream, true);
-		pw_thread_loop_unlock(fPwState->loop);
+		sPw.thread_loop_lock(fPwState->loop);
+		sPw.stream_set_active(fPwState->stream, true);
+		sPw.thread_loop_unlock(fPwState->loop);
 	}
 #endif
 
@@ -261,13 +388,14 @@ BSoundPlayer::Stop(bool block, bool flush)
 
 #ifdef KANSO_HAVE_PIPEWIRE
 	if (fPwState != NULL && fPwState->stream != NULL) {
-		pw_thread_loop_lock(fPwState->loop);
-		pw_stream_set_active(fPwState->stream, false);
-		pw_thread_loop_unlock(fPwState->loop);
+		sPw.thread_loop_lock(fPwState->loop);
+		sPw.stream_set_active(fPwState->stream, false);
+		sPw.thread_loop_unlock(fPwState->loop);
 	}
 #endif
 
 	atomic_and(&fFlags, ~F_IS_STARTED);
+	SetHasData(false);
 
 	if (block)
 		usleep(10000);
@@ -677,80 +805,147 @@ BSoundPlayer::_Init(const media_raw_audio_format* format,
 	fFormat.channel_count = 2;
 	fFormat.frame_rate = 48000.0f;
 	fFormat.byte_order = B_MEDIA_LITTLE_ENDIAN;
-	fFormat.buffer_size = 1024;  // 256 frames * 4 bytes
+	fFormat.buffer_size = 1024;
 
 	if (format != NULL) {
 		if (format->frame_rate > 0)
 			fFormat.frame_rate = format->frame_rate;
 		if (format->channel_count > 0)
 			fFormat.channel_count = format->channel_count;
+		if (format->format != 0)
+			fFormat.format = format->format;
+		if (format->byte_order != 0)
+			fFormat.byte_order = format->byte_order;
+		if (format->buffer_size > 0)
+			fFormat.buffer_size = format->buffer_size;
 	}
 
 #ifdef KANSO_HAVE_PIPEWIRE
 	kanso_session::EnsureRuntimeEnv();
-	pw_init(NULL, NULL);
+	if (!pw_load()) {
+		fprintf(stderr, "BSoundPlayer: PipeWire not available\n");
+		fInitStatus = B_NOT_SUPPORTED;
+		return;
+	}
+	sPw.init(NULL, NULL);
 
 	PwPlayerState* state = new PwPlayerState();
 	memset(state, 0, sizeof(*state));
 	state->player = this;
 
-	state->loop = pw_thread_loop_new("kanso-sound", NULL);
+	state->loop = sPw.thread_loop_new("kanso-sound", NULL);
 	if (state->loop == NULL) {
 		fprintf(stderr, "BSoundPlayer: pw_thread_loop_new failed\n");
 		delete state;
 		return;
 	}
 
-	state->context = pw_context_new(pw_thread_loop_get_loop(state->loop),
-		NULL, 0);
+	state->context = sPw.context_new(
+		sPw.thread_loop_get_loop(state->loop), NULL, 0);
 	if (state->context == NULL) {
 		fprintf(stderr, "BSoundPlayer: pw_context_new failed\n");
-		pw_thread_loop_destroy(state->loop);
+		sPw.thread_loop_destroy(state->loop);
 		delete state;
 		return;
 	}
 
-	state->core = pw_context_connect(state->context, NULL, 0);
+	state->core = sPw.context_connect(state->context, NULL, 0);
 	if (state->core == NULL) {
-		fprintf(stderr, "BSoundPlayer: pw_context_connect failed "
-			"(is PipeWire running?)\n");
-		pw_context_destroy(state->context);
-		pw_thread_loop_destroy(state->loop);
+		fprintf(stderr, "BSoundPlayer: pw_context_connect failed\n");
+		sPw.context_destroy(state->context);
+		sPw.thread_loop_destroy(state->loop);
 		delete state;
 		return;
 	}
 
-	pw_core_add_listener(state->core, &state->coreListener, core_events(),
-		state);
+	pw_core_add_listener(state->core, &state->coreListener,
+		pw_player_core_events(), state);
 
-	// Stream events
-	pw_stream_events* streamEvents = new pw_stream_events;
-	memset(streamEvents, 0, sizeof(*streamEvents));
-	streamEvents->version = PW_VERSION_STREAM_EVENTS;
-	streamEvents->process = pw_on_process;
+	uint32_t sampleSize = fFormat.format
+		& media_raw_audio_format::B_AUDIO_SIZE_MASK;
+	if (sampleSize == 0)
+		sampleSize = 2;
+	uint32_t periodFrames = (uint32_t)(fFormat.buffer_size
+		/ (sampleSize * fFormat.channel_count));
+	if (periodFrames == 0)
+		periodFrames = 256;
 
-	pw_properties* props = pw_properties_new(
+	char latencyStr[64];
+	snprintf(latencyStr, sizeof(latencyStr), "%u/%u",
+		periodFrames, (uint32_t)fFormat.frame_rate);
+
+	char targetBuf[128];
+	targetBuf[0] = '\0';
+	const char* targetNode = getenv("KANSO_AUDIO_SINK");
+	if (targetNode == NULL || targetNode[0] == '\0') {
+		std::string sinkPath = kanso_session::RuntimeFile(
+			"kanso-default.sink");
+		FILE* sf = fopen(sinkPath.c_str(), "r");
+		if (sf != NULL) {
+			if (fgets(targetBuf, sizeof(targetBuf), sf) != NULL)
+				targetBuf[strcspn(targetBuf, "\r\n")] = '\0';
+			fclose(sf);
+		}
+		if (targetBuf[0] != '\0')
+			targetNode = targetBuf;
+	}
+
+	pw_properties* props = sPw.properties_new(
 		PW_KEY_MEDIA_TYPE, "Audio",
 		PW_KEY_MEDIA_CATEGORY, "Playback",
 		PW_KEY_MEDIA_ROLE, "Music",
 		PW_KEY_APP_NAME, "Kanso",
 		PW_KEY_NODE_NAME, name ? name : "BSoundPlayer",
-		PW_KEY_NODE_LATENCY, "256/48000",
+		PW_KEY_NODE_LATENCY, latencyStr,
+		"adapter.auto-port-config",
+			"{ mode = dsp monitor = false control = false position = preserve }",
 		NULL);
 
-	state->stream = pw_stream_new_simple(
-		pw_thread_loop_get_loop(state->loop),
-		name ? name : "BSoundPlayer",
-		props, streamEvents, state);
+	if (targetNode != NULL && targetNode[0] != '\0')
+		sPw.properties_set(props, PW_KEY_TARGET_OBJECT, targetNode);
+
+	state->stream = sPw.stream_new(state->core,
+		name ? name : "BSoundPlayer", props);
 
 	if (state->stream == NULL) {
-		fprintf(stderr, "BSoundPlayer: pw_stream_new_simple failed\n");
-		pw_core_disconnect(state->core);
-		pw_context_destroy(state->context);
-		pw_thread_loop_destroy(state->loop);
-		delete streamEvents;
+		fprintf(stderr, "BSoundPlayer: pw_stream_new failed\n");
+		sPw.core_disconnect(state->core);
+		sPw.context_destroy(state->context);
+		sPw.thread_loop_destroy(state->loop);
 		delete state;
 		return;
+	}
+
+	pw_stream_events* streamEvents = new pw_stream_events;
+	memset(streamEvents, 0, sizeof(*streamEvents));
+	streamEvents->version = PW_VERSION_STREAM_EVENTS;
+	streamEvents->process = pw_on_process;
+	streamEvents->state_changed = on_state_changed;
+
+	sPw.stream_add_listener(state->stream, &state->streamListener,
+		streamEvents, state);
+
+	// Map BeAPI audio format to SPA
+	enum spa_audio_format spaFmt = SPA_AUDIO_FORMAT_S16_LE;
+	switch (fFormat.format) {
+		case media_raw_audio_format::B_AUDIO_FLOAT:
+			spaFmt = (fFormat.byte_order == B_MEDIA_BIG_ENDIAN)
+				? SPA_AUDIO_FORMAT_F32_BE : SPA_AUDIO_FORMAT_F32_LE;
+			break;
+		case media_raw_audio_format::B_AUDIO_INT:
+			spaFmt = (fFormat.byte_order == B_MEDIA_BIG_ENDIAN)
+				? SPA_AUDIO_FORMAT_S32_BE : SPA_AUDIO_FORMAT_S32_LE;
+			break;
+		case media_raw_audio_format::B_AUDIO_SHORT:
+			spaFmt = (fFormat.byte_order == B_MEDIA_BIG_ENDIAN)
+				? SPA_AUDIO_FORMAT_S16_BE : SPA_AUDIO_FORMAT_S16_LE;
+			break;
+		case media_raw_audio_format::B_AUDIO_UCHAR:
+			spaFmt = SPA_AUDIO_FORMAT_U8;
+			break;
+		case media_raw_audio_format::B_AUDIO_CHAR:
+			spaFmt = SPA_AUDIO_FORMAT_S8;
+			break;
 	}
 
 	// Build the SPA format pod
@@ -758,7 +953,7 @@ BSoundPlayer::_Init(const media_raw_audio_format* format,
 	spa_pod_builder builder = SPA_POD_BUILDER_INIT(pod, sizeof(pod));
 	spa_audio_info_raw info;
 	memset(&info, 0, sizeof(info));
-	info.format = SPA_AUDIO_FORMAT_S16_LE;
+	info.format = spaFmt;
 	info.channels = (uint32_t)fFormat.channel_count;
 	info.rate = (uint32_t)fFormat.frame_rate;
 	if (info.channels >= 1)
@@ -770,21 +965,42 @@ BSoundPlayer::_Init(const media_raw_audio_format* format,
 		&info);
 
 	int flags = PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS
-		| PW_STREAM_FLAG_RT_PROCESS | PW_STREAM_FLAG_INACTIVE;
+		| PW_STREAM_FLAG_RT_PROCESS;
 
-	if (pw_stream_connect(state->stream, PW_DIRECTION_OUTPUT, PW_ID_ANY,
+	if (sPw.stream_connect(state->stream, PW_DIRECTION_OUTPUT, PW_ID_ANY,
 			(pw_stream_flags)flags, params, 1) < 0) {
 		fprintf(stderr, "BSoundPlayer: pw_stream_connect failed\n");
-		pw_stream_destroy(state->stream);
-		pw_core_disconnect(state->core);
-		pw_context_destroy(state->context);
-		pw_thread_loop_destroy(state->loop);
+		sPw.stream_destroy(state->stream);
+		sPw.core_disconnect(state->core);
+		sPw.context_destroy(state->context);
+		sPw.thread_loop_destroy(state->loop);
 		delete streamEvents;
 		delete state;
 		return;
 	}
 
-	pw_thread_loop_start(state->loop);
+	sPw.thread_loop_start(state->loop);
+
+	sPw.thread_loop_lock(state->loop);
+	for (int tries = 0; tries < 50; tries++) {
+		enum pw_stream_state st = sPw.stream_get_state(state->stream, NULL);
+		if (st == PW_STREAM_STATE_PAUSED || st == PW_STREAM_STATE_STREAMING)
+			break;
+		if (st == PW_STREAM_STATE_ERROR) {
+			fprintf(stderr, "BSoundPlayer: stream failed during setup\n");
+			sPw.thread_loop_unlock(state->loop);
+			sPw.thread_loop_stop(state->loop);
+			sPw.stream_destroy(state->stream);
+			sPw.core_disconnect(state->core);
+			sPw.context_destroy(state->context);
+			sPw.thread_loop_destroy(state->loop);
+			delete streamEvents;
+			delete state;
+			return;
+		}
+		sPw.thread_loop_wait(state->loop);
+	}
+	sPw.thread_loop_unlock(state->loop);
 
 	fPwState = state;
 	fInitStatus = B_OK;

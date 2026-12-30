@@ -26,7 +26,22 @@ pkg_check_modules(KANSO_FT REQUIRED freetype2)
 pkg_check_modules(KANSO_DRM REQUIRED libdrm)
 pkg_check_modules(KANSO_CURL REQUIRED libcurl)
 pkg_check_modules(KANSO_BLKID REQUIRED blkid)
+set(_kanso_br_sysroot "$ENV{HOME}/kanso-br/host/x86_64-buildroot-linux-gnu/sysroot")
+if(IS_DIRECTORY "${_kanso_br_sysroot}/usr/lib/pkgconfig")
+	set(ENV{PKG_CONFIG_PATH}
+		"${_kanso_br_sysroot}/usr/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
+endif()
 pkg_check_modules(KANSO_AUDIO_PW libpipewire-0.3)
+if(KANSO_AUDIO_PW_FOUND
+		AND IS_DIRECTORY "${_kanso_br_sysroot}/usr/include/pipewire-0.3")
+	set(KANSO_AUDIO_PW_INCLUDE_DIRS
+		"${_kanso_br_sysroot}/usr/include/pipewire-0.3"
+		"${_kanso_br_sysroot}/usr/include/spa-0.2"
+		CACHE INTERNAL "" FORCE)
+	set(KANSO_AUDIO_PW_LIBRARY_DIRS
+		"${_kanso_br_sysroot}/usr/lib"
+		CACHE INTERNAL "" FORCE)
+endif()
 pkg_check_modules(KANSO_AUDIO_ALSA alsa)
 find_package(Threads REQUIRED)
 
@@ -114,10 +129,7 @@ kanso_catalog_stub(kanso_media_so)
 target_link_libraries(kanso_media_so PRIVATE
 	kanso_media_plugin kanso_be kanso Threads::Threads)
 if(KANSO_AUDIO_PW_FOUND)
-	target_link_directories(kanso_media_so PRIVATE
-		${KANSO_AUDIO_PW_LIBRARY_DIRS})
-	target_link_libraries(kanso_media_so PRIVATE
-		${KANSO_AUDIO_PW_LIBRARIES})
+	target_link_libraries(kanso_media_so PRIVATE dl)
 endif()
 
 kanso_shared_library(kanso_translation_so translation)
