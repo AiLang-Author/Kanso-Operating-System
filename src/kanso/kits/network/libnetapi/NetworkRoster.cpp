@@ -207,6 +207,25 @@ BNetworkRoster::AddPersistentNetwork(const wireless_network& network)
 }
 
 
+/*!	Hands one interface's settings to net_server, which stores them in the
+	system settings and applies them. The settings folder belongs to root,
+	so a panel run by a user saves through the server.
+*/
+status_t
+BNetworkRoster::SetInterfaceSettings(const BMessage& interface)
+{
+	BMessage message(interface);
+	message.what = kMsgSetInterfaceSettings;
+
+	BMessage reply;
+	status_t status = kanso::SendToNetServer(message, &reply);
+	if (status == B_OK)
+		reply.FindInt32("status", &status);
+
+	return status;
+}
+
+
 status_t
 BNetworkRoster::RemovePersistentNetwork(const char* name)
 {

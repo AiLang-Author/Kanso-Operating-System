@@ -171,12 +171,6 @@ class BMessage::Private {
 		}
 
 		status_t
-		FlattenToArea(message_header **header) const
-		{
-			return fMessage->_FlattenToArea(header);
-		}
-
-		status_t
 		SendMessage(port_id port, team_id portOwner, int32 token,
 			bigtime_t timeout, bool replyRequired, BMessenger &replyTo) const
 		{

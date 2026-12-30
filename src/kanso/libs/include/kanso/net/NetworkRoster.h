@@ -10,6 +10,7 @@
 #include <NetworkNotifications.h>
 #include <ObjectList.h>
 
+class BMessage;
 class BMessenger;
 class BNetworkInterface;
 struct wireless_network;
@@ -36,6 +37,9 @@ public:
 			status_t			AddPersistentNetwork(
 									const wireless_network& network);
 			status_t			RemovePersistentNetwork(const char* name);
+
+			status_t			SetInterfaceSettings(
+									const BMessage& interface);
 
 			status_t			StartWatching(const BMessenger& target,
 									uint32 eventMask);

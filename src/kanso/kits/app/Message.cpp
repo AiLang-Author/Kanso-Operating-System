@@ -137,7 +137,6 @@ const char* B_SPECIFIER_ENTRY = "specifiers";
 const char* B_PROPERTY_ENTRY = "property";
 const char* B_PROPERTY_NAME_ENTRY = "name";
 
-static const char* kMessageDataAreaName = "BMessage data";
 
 #ifndef MFD_CLOEXEC
 #define MFD_CLOEXEC 0x0001U
@@ -555,8 +554,6 @@ BMessage::_Clear()
 		// one now.
 		if (IsSourceWaiting())
 			SendReply(B_NO_REPLY);
-
-		_Dereference();
 
 		free(fHeader);
 		fHeader = NULL;
@@ -1276,127 +1273,6 @@ BMessage::Flatten(BDataIO* stream, ssize_t* _size) const
 }
 
 
-/*	The concept of message sending by area:
-
-	The traditional way of sending a message is to send it by flattening it to
-	a buffer, pushing it through a port, reading it into the outputbuffer and
-	unflattening it from there (copying the data again). While this works ok
-	for small messages it does not make any sense for larger ones and may even
-	hit some port capacity limit.
-	Often in the life of a BMessage, it will be sent to someone. Almost as
-	often the one receiving the message will not need to change the message
-	in any way, but uses it "read only" to get information from it. This means
-	that all that copying is pretty pointless in the first place since we
-	could simply pass the original buffers on.
-	It's obviously not exactly as simple as this, since we cannot just use the
-	memory of one application in another - but we can share areas with
-	eachother.
-	Therefore instead of flattening into a buffer, we copy the message data
-	into an area, put this information into the message header and only push
-	this through the port. The receiving looper then builds a BMessage from
-	the header, that only references the data in the area (not copying it),
-	allowing read only access to it.
-	Only if write access is necessary the message will be copyed from the area
-	to its own buffers (like in the unflatten step before).
-	The double copying is reduced to a single copy in most cases and we safe
-	the slower route of moving the data through a port.
-	Additionally we save us the reference counting with the use of areas that
-	are reference counted internally. So we don't have to worry about leaving
-	an area behind or deleting one that is still in use.
-*/
-
-status_t
-BMessage::_FlattenToArea(message_header** _header) const
-{
-	DEBUG_FUNCTION_ENTER;
-	if (fHeader == NULL)
-		return B_NO_INIT;
-
-	message_header* header = (message_header*)malloc(sizeof(message_header));
-	if (header == NULL)
-		return B_NO_MEMORY;
-
-	memcpy(header, fHeader, sizeof(message_header));
-
-	header->what = what;
-	header->message_area = -1;
-	*_header = header;
-
-	if (header->field_count == 0 && header->data_size == 0)
-		return B_OK;
-
-	char* address = NULL;
-	size_t fieldsSize = header->field_count * sizeof(field_header);
-	size_t size = fieldsSize + header->data_size;
-	size = (size + B_PAGE_SIZE) & ~(B_PAGE_SIZE - 1);
-	area_id area = create_area(kMessageDataAreaName, (void**)&address,
-		B_ANY_ADDRESS, size, B_NO_LOCK, B_READ_AREA | B_WRITE_AREA);
-
-	if (area < 0) {
-		free(header);
-		*_header = NULL;
-		return area;
-	}
-
-	memcpy(address, fFields, fieldsSize);
-	memcpy(address + fieldsSize, fData, fHeader->data_size);
-	header->flags |= MESSAGE_FLAG_PASS_BY_AREA;
-	header->message_area = area;
-	return B_OK;
-}
-
-
-status_t
-BMessage::_Reference()
-{
-	DEBUG_FUNCTION_ENTER;
-	if (fHeader == NULL)
-		return B_NO_INIT;
-
-	fHeader->flags &= ~MESSAGE_FLAG_PASS_BY_AREA;
-
-	// if there is no data at all, we don't need the area
-	if (fHeader->field_count == 0 && fHeader->data_size == 0)
-		return B_OK;
-
-	area_info areaInfo;
-	status_t result = get_area_info(fHeader->message_area, &areaInfo);
-	if (result != B_OK)
-		return result;
-
-	if (areaInfo.team != BPrivate::current_team()
-			|| areaInfo.size < (size_t)FlattenedSize()
-			|| (areaInfo.protection & B_WRITE_AREA) == 0
-			|| strcmp(areaInfo.name, kMessageDataAreaName) != 0)
-		return B_BAD_VALUE;
-
-	set_area_protection(fHeader->message_area, B_READ_AREA);
-
-	uint8* address = (uint8*)areaInfo.address;
-
-	fFields = (field_header*)address;
-	fData = address + fHeader->field_count * sizeof(field_header);
-	return B_OK;
-}
-
-
-status_t
-BMessage::_Dereference()
-{
-	DEBUG_FUNCTION_ENTER;
-	if (fHeader == NULL)
-		return B_NO_INIT;
-	if (fHeader->message_area < 0)
-		return B_OK;
-
-	delete_area(fHeader->message_area);
-	fHeader->message_area = -1;
-	fFields = NULL;
-	fData = NULL;
-	return B_OK;
-}
-
-
 status_t
 BMessage::_CopyForWrite()
 {
@@ -1425,8 +1301,6 @@ BMessage::_CopyForWrite()
 
 		memcpy(newData, fData, fHeader->data_size);
 	}
-
-	_Dereference();
 
 	fFieldsAvailable = 0;
 	fDataAvailable = 0;
@@ -1542,47 +1416,38 @@ BMessage::Unflatten(BDataIO* stream)
 
 	what = fHeader->what;
 
-	if ((fHeader->flags & MESSAGE_FLAG_PASS_BY_AREA) != 0
-		&& fHeader->message_area >= 0) {
-		status_t result = _Reference();
-		if (result != B_OK) {
+	fHeader->message_area = -1;
+
+	if (fHeader->field_count > 0) {
+		ssize_t fieldsSize = fHeader->field_count * sizeof(field_header);
+		fFields = (field_header*)malloc(fieldsSize);
+		if (fFields == NULL) {
 			_InitHeader();
-			return result;
-		}
-	} else {
-		fHeader->message_area = -1;
-
-		if (fHeader->field_count > 0) {
-			ssize_t fieldsSize = fHeader->field_count * sizeof(field_header);
-			fFields = (field_header*)malloc(fieldsSize);
-			if (fFields == NULL) {
-				_InitHeader();
-				return B_NO_MEMORY;
-			}
-
-			status = stream->ReadExactly(fFields, fieldsSize);
-			if (status != B_OK)
-				return status == B_PARTIAL_READ ? B_BAD_VALUE : status;
+			return B_NO_MEMORY;
 		}
 
-		if (fHeader->data_size > 0) {
-			fData = (uint8*)malloc(fHeader->data_size);
-			if (fData == NULL) {
-				free(fFields);
-				fFields = NULL;
-				_InitHeader();
-				return B_NO_MEMORY;
-			}
+		status = stream->ReadExactly(fFields, fieldsSize);
+		if (status != B_OK)
+			return status == B_PARTIAL_READ ? B_BAD_VALUE : status;
+	}
 
-			status = stream->ReadExactly(fData, fHeader->data_size);
-			if (status != B_OK) {
-				free(fData);
-				fData = NULL;
-				free(fFields);
-				fFields = NULL;
-				_InitHeader();
-				return status == B_PARTIAL_READ ? B_BAD_VALUE : status;
-			}
+	if (fHeader->data_size > 0) {
+		fData = (uint8*)malloc(fHeader->data_size);
+		if (fData == NULL) {
+			free(fFields);
+			fFields = NULL;
+			_InitHeader();
+			return B_NO_MEMORY;
+		}
+
+		status = stream->ReadExactly(fData, fHeader->data_size);
+		if (status != B_OK) {
+			free(fData);
+			fData = NULL;
+			free(fFields);
+			fFields = NULL;
+			_InitHeader();
+			return status == B_PARTIAL_READ ? B_BAD_VALUE : status;
 		}
 	}
 

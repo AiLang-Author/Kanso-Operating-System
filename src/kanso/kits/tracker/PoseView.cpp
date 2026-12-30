@@ -98,7 +98,6 @@ All rights reserved.
 #include "Navigator.h"
 #include "Pose.h"
 #include "Shortcuts.h"
-#include "Tests.h"
 #include "Thread.h"
 #include "Tracker.h"
 #include "TrackerString.h"
@@ -2701,10 +2700,6 @@ BPoseView::MessageReceived(BMessage* message)
 			break;
 
 #if DEBUG
-		case kTestIconCache:
-			RunIconCacheTests();
-			break;
-
 		case 'dbug':
 		{
 			int32 selectCount = CountSelected();

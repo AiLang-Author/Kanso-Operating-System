@@ -42,6 +42,7 @@ target_include_directories(kanso_media PRIVATE
 )
 kanso_configure_kit(kanso_media)
 target_link_libraries(kanso_media PUBLIC kanso_interface kanso_media_plugin)
+include(${CMAKE_SOURCE_DIR}/cmake/KansoPipeWire.cmake)
 if(KANSO_AUDIO_PW_FOUND)
 	target_compile_definitions(kanso_media PRIVATE KANSO_HAVE_PIPEWIRE)
 	target_include_directories(kanso_media PRIVATE ${KANSO_AUDIO_PW_INCLUDE_DIRS})

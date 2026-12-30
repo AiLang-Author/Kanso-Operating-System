@@ -1,0 +1,11 @@
+config BR2_PACKAGE_SEVENZIP
+	bool "sevenzip"
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_x86_64
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	help
+	  7-Zip's command-line program, 7zz, also installed as 7z. It opens
+	  7z, zip, rar, iso, cab, msi and many more. Newer than Buildroot's
+	  p7zip, which is a port of an old 7-Zip.
+
+	  https://www.7-zip.org/

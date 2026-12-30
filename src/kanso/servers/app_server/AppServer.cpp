@@ -18,7 +18,6 @@
 #include <syslog.h>
 
 #include <AutoDeleter.h>
-#include <LaunchRoster.h>
 #include <PortLink.h>
 #include <RosterPrivate.h>
 

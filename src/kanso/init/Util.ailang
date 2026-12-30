@@ -459,3 +459,139 @@ Function.Rk_IsX86_64 {
         ReturnValue(ok)
     }
 }
+
+
+// Small private files: the login offer between the login picture and PID 1.
+
+// Zero a string in place, its terminator included.
+Function.Util_Wipe {
+    Input: text: Address
+    Body: {
+        IfCondition EqualTo(text, 0) ThenBlock: { ReturnValue(0) }
+        n = StringLength(text)
+        MemorySet(text, 0, Add(n, 1))
+    }
+}
+
+// Write text to path, mode 0600. Returns 1 when the file opened.
+Function.Util_WriteSecret {
+    Input: path: Address
+    Input: text: Address
+    Output: Integer
+    Body: {
+        flags = Add(RkConst.O_WRONLY, RkConst.O_CREAT)
+        flags = Add(flags, RkConst.O_TRUNC)
+        fd = SystemCall(RkSys.SYS_OPEN, path, flags, 384)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        n = 0
+        IfCondition NotEqual(text, 0) ThenBlock: { n = StringLength(text) }
+        IfCondition GreaterThan(n, 0) ThenBlock: {
+            SystemCall(RkSys.SYS_WRITE, fd, text, n)
+        }
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        SystemCall(RkSys.SYS_CHMOD, path, 384, 0)
+        ReturnValue(1)
+    }
+}
+
+// Read up to cap - 1 bytes of path into a new zeroed buffer of cap bytes.
+// Returns 0 when the file is missing or empty.
+Function.Util_ReadSmall {
+    Input: path: Address
+    Input: cap: Integer
+    Output: Address
+    Body: {
+        IfCondition LessEqual(cap, 1) ThenBlock: { ReturnValue(0) }
+        fd = SystemCall(RkSys.SYS_OPEN, path, RkConst.O_RDONLY, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        buf = Allocate(cap)
+        MemorySet(buf, 0, cap)
+        n = SystemCall(RkSys.SYS_READ, fd, buf, Subtract(cap, 1))
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        IfCondition LessEqual(n, 0) ThenBlock: {
+            Deallocate(buf, cap)
+            ReturnValue(0)
+        }
+        WRMEM_8(buf, n, 0)
+        ReturnValue(buf)
+    }
+}
+
+// Overwrite the first 256 bytes of path with zeros, then unlink it.
+Function.Util_Shred {
+    Input: path: Address
+    Body: {
+        fd = SystemCall(RkSys.SYS_OPEN, path, RkConst.O_WRONLY, 0)
+        IfCondition GreaterEqual(fd, 0) ThenBlock: {
+            zeros = Allocate(256)
+            MemorySet(zeros, 0, 256)
+            SystemCall(RkSys.SYS_WRITE, fd, zeros, 256)
+            SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+            Deallocate(zeros, 256)
+        }
+        SystemCall(RkSys.SYS_UNLINK, path, 0, 0)
+    }
+}
+
+// Index of the first newline within cap bytes, or -1.
+Function.Util_LineEnd {
+    Input: text: Address
+    Input: cap: Integer
+    Output: Integer
+    Body: {
+        i = 0
+        WhileLoop LessThan(i, cap) {
+            c = RDMEM_8(text, i)
+            IfCondition EqualTo(c, 10) ThenBlock: { ReturnValue(i) }
+            IfCondition EqualTo(c, 0) ThenBlock: { ReturnValue(-1) }
+            i = Add(i, 1)
+        }
+        ReturnValue(-1)
+    }
+}
+
+// A copy of the line starting at text[at], at most cap bytes. Returns 0
+// when the line is longer than cap.
+Function.Util_LineAt {
+    Input: text: Address
+    Input: at: Integer
+    Input: cap: Integer
+    Output: Address
+    Body: {
+        room = Add(cap, 1)
+        buf = Allocate(room)
+        MemorySet(buf, 0, room)
+        i = 0
+        WhileLoop LessThan(i, cap) {
+            c = RDMEM_8(text, Add(at, i))
+            IfCondition EqualTo(c, 0) ThenBlock: { ReturnValue(buf) }
+            IfCondition EqualTo(c, 10) ThenBlock: { ReturnValue(buf) }
+            WRMEM_8(buf, i, c)
+            i = Add(i, 1)
+        }
+        Deallocate(buf, room)
+        ReturnValue(0)
+    }
+}
+
+Function.Util_FirstLine {
+    Input: text: Address
+    Input: cap: Integer
+    Output: Address
+    Body: {
+        IfCondition EqualTo(text, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(Util_LineAt(text, 0, cap))
+    }
+}
+
+Function.Util_SecondLine {
+    Input: text: Address
+    Input: cap: Integer
+    Output: Address
+    Body: {
+        IfCondition EqualTo(text, 0) ThenBlock: { ReturnValue(0) }
+        nl = Util_LineEnd(text, 256)
+        IfCondition LessThan(nl, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(Util_LineAt(text, Add(nl, 1), cap))
+    }
+}

@@ -24,9 +24,6 @@ struct screen_mode {
 	color_space		space;
 	float			refresh;
 	combine_mode	combine;
-	bool			swap_displays;
-	bool			use_laptop_panel;
-	uint32			tv_standard;
 
 	void SetTo(const display_mode& mode);
 	int32 BitsPerPixel() const;

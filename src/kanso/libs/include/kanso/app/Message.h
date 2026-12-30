@@ -538,10 +538,7 @@ private:
 			status_t			_InitHeader();
 			status_t			_Clear();
 
-			status_t			_FlattenToArea(message_header** _header) const;
 			status_t			_CopyForWrite();
-			status_t			_Reference();
-			status_t			_Dereference();
 
 			status_t			_ValidateMessage();
 

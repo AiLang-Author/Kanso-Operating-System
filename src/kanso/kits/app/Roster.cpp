@@ -44,7 +44,6 @@ extern char** environ;
 
 #include <AppMisc.h>
 #include <DesktopLink.h>
-#include <LaunchRoster.h>
 #include <MessengerPrivate.h>
 #include <PortLink.h>
 #include <RosterPrivate.h>
@@ -2744,20 +2743,6 @@ BRoster::_InitMessenger()
 	// find the registrar port
 
 #ifndef KANSO_TARGET_PLATFORM_LIBBE_TEST
-	BMessage data;
-	if (BLaunchRoster().GetData(B_REGISTRAR_SIGNATURE, data) == B_OK) {
-		port_id port = data.GetInt32("port", -1);
-		team_id team = data.GetInt32("team", -1);
-
-		if (port >= 0 && team != current_team()) {
-			// Make sure we aren't the registrar ourselves.
-
-			DBG(OUT("  found roster port\n"));
-
-			BMessenger::Private(fMessenger).SetTo(team, port,
-				B_PREFERRED_TOKEN);
-		}
-	}
 	// Kanso has no launch_daemon. The registrar publishes this name
 	// from ReadyToRun, and clients resolve it with find_port.
 	if (!fMessenger.IsValid()) {

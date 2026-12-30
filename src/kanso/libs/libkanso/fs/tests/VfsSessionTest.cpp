@@ -1,5 +1,6 @@
 // Document paths go to the filetree socket. With no server they fail
 // closed. A host path stays a kernel fd.
+#include "core/session_user.h"
 #include "fs/path_cache.h"
 #include "fs/query_scan.h"
 #include "fs/vfs_session.h"
@@ -842,6 +843,7 @@ TEST(VfsSession, DocumentQueryMergesSimpleHits)
 			if (had)
 				old = value;
 			unsetenv("KANSO_SESSION_FILE");
+			kanso::TestingReloadSessionUser();
 		}
 		~EnvHold()
 		{
@@ -849,6 +851,7 @@ TEST(VfsSession, DocumentQueryMergesSimpleHits)
 				setenv("KANSO_SESSION_FILE", old.c_str(), 1);
 			else
 				unsetenv("KANSO_SESSION_FILE");
+			kanso::TestingReloadSessionUser();
 		}
 	} env;
 	struct ScanHold {
@@ -915,6 +918,7 @@ TEST(VfsSession, DocumentQueryMergesSimpleHits)
 	fputs("user", file);
 	fclose(file);
 	setenv("KANSO_SESSION_FILE", session.c_str(), 1);
+	kanso::TestingReloadSessionUser();
 
 	auto merged = names_of(simple);
 	ASSERT_EQ(merged.size(), 2u);

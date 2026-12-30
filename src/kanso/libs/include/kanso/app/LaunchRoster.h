@@ -59,23 +59,8 @@ public:
 			status_t			GetLog(BMessage& info);
 			status_t			GetLog(const BMessage& filter, BMessage& info);
 
-	class Private;
-
 private:
-	friend class Private;
-
-			void				_InitMessenger();
-			status_t			_SendRequest(BMessage& request);
-			status_t			_SendRequest(BMessage& request,
-									BMessage& reply);
-			status_t			_UpdateEvent(uint32 what,
-									const BMessenger& source, const char* name,
-									uint32 flags = 0);
-			status_t			_GetInfo(uint32 what, const char* name,
-									BMessage& info);
-			status_t			_GetLog(const BMessage* filter, BMessage& info);
-
-private:
+			// Kept for the class size the SDK was built with.
 			BMessenger			fMessenger;
 			uint32				_reserved[5];
 };

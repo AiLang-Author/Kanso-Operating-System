@@ -24,7 +24,7 @@ The compat layer in `libs/libkanso/` already implements the Linux-native replace
 | `_kern_open` / `_kern_read` / `_kern_write` / `_kern_close` etc. | Standard POSIX: `open`, `read`, `write`, `close` | glibc |
 | `_kern_read_stat` / `_kern_write_stat` | `fstat` / `fchmod` / `futimens` | glibc |
 | `_kern_open_attr` / `_kern_read_attr` / `_kern_write_attr` | `fgetxattr` / `fsetxattr` / `flistxattr` | `libs/libkanso/fs/fs_attr.cpp` |
-| `_kern_open_query` | PostgreSQL-backed VFS query | `libs/libkanso/fs/vfs_query_backend.cpp` |
+| `_kern_open_query` | VFS query | `libs/libkanso/fs/query_scan.cpp` |
 | `_kern_start_watching` / `_kern_stop_watching` | `inotify_init1` + `inotify_add_watch` | `libs/libkanso/fs/node_monitor.cpp` |
 
 ---

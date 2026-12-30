@@ -5,9 +5,14 @@
 #include "fs/vfs_volume.h"
 
 #include <errno.h>
+#include <sched.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <vector>
 
@@ -149,4 +154,54 @@ TEST(VfsVolumeClassify, FiletreeRootIsADesktopDisk)
 	EXPECT_FALSE(vfs->shared);
 	ASSERT_NE(host, nullptr);
 	EXPECT_EQ(host->name, "Kanso");
+}
+
+// A disk mounted right after a lookup. The node monitor lists the volumes
+// when the kernel reports the mount, then Tracker looks the new one up.
+// In a child with its own mount namespace, so the host sees nothing.
+TEST_F(VfsVolume, NewMountSeenRightAfterALookup)
+{
+	char dir[] = "/tmp/kanso-newmount-XXXXXX";
+	ASSERT_NE(mkdtemp(dir), nullptr);
+	pid_t child = fork();
+	ASSERT_GE(child, 0);
+	if (child == 0) {
+		if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0)
+			_exit(77);
+		struct stat st;
+		struct fs_info info;
+		if (stat("/", &st) != 0 || fs_stat_dev(st.st_dev, &info) != 0)
+			_exit(2);
+		if (mount("none", dir, "tmpfs", 0, nullptr) != 0)
+			_exit(77);
+		if (stat(dir, &st) != 0)
+			_exit(3);
+		std::vector<kanso::fs::ListedVolume> listed;
+		if (!kanso::fs::list_unique_volumes(&listed))
+			_exit(4);
+		bool found = false;
+		for (const kanso::fs::ListedVolume& volume : listed)
+			found = found || volume.dev == st.st_dev;
+		if (!found)
+			_exit(5);
+		if (fs_stat_dev(st.st_dev, &info) != 0)
+			_exit(6);
+		if (umount(dir) != 0)
+			_exit(7);
+		if (!kanso::fs::list_unique_volumes(&listed))
+			_exit(8);
+		for (const kanso::fs::ListedVolume& volume : listed) {
+			if (volume.dev == st.st_dev)
+				_exit(9);
+		}
+		_exit(fs_stat_dev(st.st_dev, &info) == 0 ? 10 : 0);
+	}
+	int status = 0;
+	ASSERT_EQ(waitpid(child, &status, 0), child);
+	rmdir(dir);
+	ASSERT_TRUE(WIFEXITED(status));
+	if (WEXITSTATUS(status) == 77)
+		GTEST_SKIP() << "no user namespace here";
+	EXPECT_EQ(WEXITSTATUS(status), 0)
+		<< "5: not listed, 6: listed but not found, 9: still listed after umount";
 }

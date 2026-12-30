@@ -4,8 +4,6 @@
 // errno to ENOENT (kits apply B_FROM_POSIX_ERROR), and a write at pos > 0
 // read-modifies-writes instead of zeroing the prefix.
 #include "fs/descriptors.h"
-#include "fs/filetree_api.h"
-#include "fs/filetree_hook.h"
 #include "fs/fs_attr_xattr.h"
 #include "fs/path_cache.h"
 #include "fs/posix_status.h"
@@ -215,144 +213,6 @@ dirent_bytes(size_t nameLen, size_t bufferLeft, size_t* used)
 	return *used;
 }
 
-// AILang Array header: [magic:8][capacity:8][size:8][data:8]
-// AILang Hash header: [magic:8][capacity:8][size:8][entries:8]...
-// Hash slot: [hash:8][key:8][value:8][pad:8]. hash 0 empty, hash -1 tombstone.
-// ListAttrs values are C strings. Copied out before PG_DestroyResult.
-constexpr int64_t kAilangArrayMagic = 7133856912LL;
-constexpr int64_t kAilangHashMagic = 8244561397LL;
-
-static const struct FileTreeAPI* gFileTreeAPI = nullptr;
-static thread_local int64_t tl_vfs_conn = 0;
-
-static bool
-read_i64(const void* base, size_t offset, int64_t* out)
-{
-	if (base == nullptr || out == nullptr)
-		return false;
-	memcpy(out, static_cast<const char*>(base) + offset, sizeof(*out));
-	return true;
-}
-
-static bool
-vfs_live(const Descriptor& descriptor)
-{
-	if (descriptor.vfs_file_id == 0)
-		return false;
-	return gFileTreeAPI != nullptr && tl_vfs_conn != 0;
-}
-
-static bool
-hash_cstr(int64_t table, const char* key, std::string* out)
-{
-	if (table < 4000000 || key == nullptr)
-		return false;
-	int64_t magic = 0;
-	int64_t capacity = 0;
-	int64_t entries = 0;
-	if (!read_i64(reinterpret_cast<void*>(table), 0, &magic))
-		return false;
-	if (magic != kAilangHashMagic)
-		return false;
-	if (!read_i64(reinterpret_cast<void*>(table), 8, &capacity))
-		return false;
-	if (!read_i64(reinterpret_cast<void*>(table), 24, &entries))
-		return false;
-	if (capacity <= 0 || capacity > (1 << 20) || (capacity & (capacity - 1)) != 0)
-		return false;
-	if (entries < 4000000)
-		return false;
-	for (int64_t slot = 0; slot < capacity; slot++) {
-		int64_t hash = 0;
-		int64_t keyPtr = 0;
-		int64_t value = 0;
-		size_t base = static_cast<size_t>(slot) * 32;
-		if (!read_i64(reinterpret_cast<void*>(entries), base, &hash))
-			return false;
-		if (hash == 0 || hash == -1)
-			continue;
-		if (!read_i64(reinterpret_cast<void*>(entries), base + 8, &keyPtr))
-			return false;
-		if (!read_i64(reinterpret_cast<void*>(entries), base + 16, &value))
-			return false;
-		if (keyPtr < 4000000)
-			continue;
-		if (strcmp(reinterpret_cast<const char*>(keyPtr), key) != 0)
-			continue;
-		if (out != nullptr && value >= 4000000)
-			*out = reinterpret_cast<const char*>(value);
-		return true;
-	}
-	return false;
-}
-
-// NUL-separated Haiku attribute names. false means the result was not an array.
-static bool
-attr_names_from_result(int64_t result, std::string* names)
-{
-	if (names == nullptr || result < 4000000)
-		return false;
-	int64_t magic = 0;
-	int64_t count = 0;
-	int64_t data = 0;
-	if (!read_i64(reinterpret_cast<void*>(result), 0, &magic))
-		return false;
-	if (magic != kAilangArrayMagic)
-		return false;
-	if (!read_i64(reinterpret_cast<void*>(result), 16, &count))
-		return false;
-	if (!read_i64(reinterpret_cast<void*>(result), 24, &data))
-		return false;
-	if (count < 0 || count > 100000)
-		return false;
-	names->clear();
-	if (count == 0)
-		return true;
-	if (data < 4000000)
-		return false;
-	for (int64_t row = 0; row < count; row++) {
-		int64_t hash = 0;
-		size_t off = static_cast<size_t>(row) * 8;
-		if (!read_i64(reinterpret_cast<void*>(data), off, &hash))
-			return false;
-		std::string name;
-		if (!hash_cstr(hash, "name", &name))
-			continue;
-		if (name.empty() || name.size() >= B_FILE_NAME_LENGTH)
-			continue;
-		if (names->size() + name.size() + 1 > kMaxAttributeListingLength) {
-			errno = E2BIG;
-			return false;
-		}
-		names->append(name);
-		names->push_back('\0');
-	}
-	return true;
-}
-
-static status_t
-vfs_list_names(int64_t fileId, std::string* names)
-{
-	if (gFileTreeAPI == nullptr || gFileTreeAPI->FileTree_ListAttrs == nullptr
-		|| gFileTreeAPI->PG_DestroyResult == nullptr) {
-		errno = EIO;
-		return posix_status();
-	}
-	int64_t result = gFileTreeAPI->FileTree_ListAttrs(tl_vfs_conn, fileId);
-	if (result == 0) {
-		errno = EIO;
-		return posix_status();
-	}
-	bool ok = attr_names_from_result(result, names);
-	gFileTreeAPI->PG_DestroyResult(result);
-	if (!ok) {
-		if (errno != E2BIG)
-			errno = EIO;
-		return posix_status();
-	}
-	return B_OK;
-}
-
 static bool
 vfs_name_ok(const char* name)
 {
@@ -365,203 +225,6 @@ vfs_name_ok(const char* name)
 		return false;
 	}
 	return true;
-}
-
-static int
-vfs_stat_raw(const Descriptor& descriptor, const char* name,
-	int64_t* typeOut, int64_t* sizeOut)
-{
-	if (gFileTreeAPI == nullptr || gFileTreeAPI->FileTree_StatAttr == nullptr) {
-		errno = EIO;
-		return -1;
-	}
-	if (gFileTreeAPI->FileTree_StatAttr(tl_vfs_conn, descriptor.vfs_file_id,
-			name, typeOut, sizeOut) != 0) {
-		errno = ENOENT;
-		return -1;
-	}
-	if (sizeOut != nullptr && *sizeOut < 0) {
-		errno = EIO;
-		return -1;
-	}
-	return 0;
-}
-
-static status_t
-vfs_load(const Descriptor& descriptor, const char* name, uint32* type,
-	std::vector<char>* bytes)
-{
-	int64_t typeCode = 0;
-	int64_t size = 0;
-	if (vfs_stat_raw(descriptor, name, &typeCode, &size) != 0)
-		return posix_status();
-	if (static_cast<uint64_t>(size) > kMaxAttributeLength) {
-		errno = E2BIG;
-		return posix_status();
-	}
-	bytes->assign(static_cast<size_t>(size), 0);
-	if (size > 0) {
-		if (gFileTreeAPI == nullptr || gFileTreeAPI->FileTree_GetAttr == nullptr) {
-			errno = EIO;
-			return posix_status();
-		}
-		int64_t got = gFileTreeAPI->FileTree_GetAttr(tl_vfs_conn,
-			descriptor.vfs_file_id, name, bytes->data(), size, &typeCode);
-		if (got < 0) {
-			errno = EIO;
-			return posix_status();
-		}
-		bytes->resize(static_cast<size_t>(got));
-	}
-	*type = static_cast<uint32>(typeCode);
-	return B_OK;
-}
-
-static status_t
-vfs_store(const Descriptor& descriptor, const char* name, uint32 type,
-	const std::vector<char>& bytes)
-{
-	if (gFileTreeAPI == nullptr || gFileTreeAPI->FileTree_SetAttr == nullptr) {
-		errno = EIO;
-		return posix_status();
-	}
-	const char empty = 0;
-	const void* data = bytes.empty() ? static_cast<const void*>(&empty) : bytes.data();
-	int64_t rc = gFileTreeAPI->FileTree_SetAttr(tl_vfs_conn, descriptor.vfs_file_id,
-		name, static_cast<int64_t>(type), data, static_cast<int64_t>(bytes.size()));
-	if (rc != 0) {
-		errno = EIO;
-		return posix_status();
-	}
-	return B_OK;
-}
-
-static ssize_t
-vfs_read_attr(const Descriptor& descriptor, const char* attribute, off_t pos,
-	void* buffer, size_t readBytes)
-{
-	int64_t typeCode = 0;
-	int64_t size = 0;
-	if (vfs_stat_raw(descriptor, attribute, &typeCode, &size) != 0)
-		return -1;
-	if (static_cast<uint64_t>(pos) > static_cast<uint64_t>(size)) {
-		errno = EINVAL;
-		return -1;
-	}
-	size_t available = static_cast<size_t>(size - pos);
-	size_t copy = available < readBytes ? available : readBytes;
-	if (copy == 0)
-		return 0;
-	std::vector<char> payload;
-	uint32 type = 0;
-	if (vfs_load(descriptor, attribute, &type, &payload) != B_OK)
-		return -1;
-	if (static_cast<uint64_t>(pos) >= payload.size())
-		return 0;
-	size_t have = payload.size() - static_cast<size_t>(pos);
-	if (copy > have)
-		copy = have;
-	memcpy(buffer, payload.data() + pos, copy);
-	return static_cast<ssize_t>(copy);
-}
-
-static ssize_t
-vfs_write_attr(const Descriptor& descriptor, const char* attribute, uint32 type,
-	off_t pos, const void* buffer, size_t writeBytes)
-{
-	std::vector<char> payload;
-	int64_t typeCode = 0;
-	int64_t size = 0;
-	if (vfs_stat_raw(descriptor, attribute, &typeCode, &size) == 0) {
-		uint32 oldType = 0;
-		if (vfs_load(descriptor, attribute, &oldType, &payload) != B_OK)
-			return -1;
-	} else if (errno != ENOENT) {
-		return -1;
-	}
-	errno = 0;
-	size_t end = static_cast<size_t>(pos) + writeBytes;
-	if (payload.size() < end)
-		payload.resize(end, 0);
-	if (writeBytes > 0)
-		memcpy(payload.data() + static_cast<size_t>(pos), buffer, writeBytes);
-	if (vfs_store(descriptor, attribute, type, payload) != B_OK)
-		return -1;
-	return static_cast<ssize_t>(writeBytes);
-}
-
-static int
-vfs_remove_attr(const Descriptor& descriptor, const char* attribute)
-{
-	int64_t typeCode = 0;
-	int64_t size = 0;
-	if (vfs_stat_raw(descriptor, attribute, &typeCode, &size) != 0)
-		return -1;
-	if (gFileTreeAPI == nullptr || gFileTreeAPI->FileTree_RemoveAttr == nullptr) {
-		errno = EIO;
-		return -1;
-	}
-	if (gFileTreeAPI->FileTree_RemoveAttr(tl_vfs_conn, descriptor.vfs_file_id,
-			attribute) != 0) {
-		errno = EIO;
-		return -1;
-	}
-	return 0;
-}
-
-static int
-vfs_stat_attr(const Descriptor& descriptor, const char* attribute,
-	struct attr_info* attrInfo)
-{
-	int64_t typeCode = 0;
-	int64_t size = 0;
-	if (vfs_stat_raw(descriptor, attribute, &typeCode, &size) != 0)
-		return -1;
-	attrInfo->type = static_cast<uint32>(typeCode);
-	attrInfo->size = static_cast<off_t>(size);
-	return 0;
-}
-
-static std::string
-vfs_join(const Descriptor& base, const char* path)
-{
-	if (path == nullptr || path[0] == '\0')
-		return base.path;
-	if (path[0] == '/')
-		return normalize_path(path);
-	if (base.path.empty())
-		return std::string();
-	if (base.path == "/")
-		return normalize_path(std::string("/") + path);
-	return normalize_path(base.path + "/" + path);
-}
-
-static int
-open_vfs_attr_dir(const Descriptor& base, const char* path)
-{
-	int64_t fileId = base.vfs_file_id;
-	std::string full = base.path;
-	if (path != nullptr) {
-		full = vfs_join(base, path);
-		if (full.empty()) {
-			errno = ENOENT;
-			return posix_status();
-		}
-		if (gFileTreeAPI != nullptr && gFileTreeAPI->FileTree_Resolve != nullptr) {
-			fileId = gFileTreeAPI->FileTree_Resolve(tl_vfs_conn, full.c_str());
-		} else {
-			errno = ENOENT;
-			return posix_status();
-		}
-		if (fileId <= 0) {
-			errno = ENOENT;
-			return posix_status();
-		}
-	}
-	int id = add_attr_dir(-1, full, base.dev, static_cast<ino_t>(fileId));
-	if (id >= 0)
-		set_descriptor_vfs_file(id, fileId);
-	return id;
 }
 
 static std::string
@@ -601,14 +264,7 @@ read_attr_dir(Descriptor& descriptor, struct dirent* buffer, size_t bufferSize,
 
 	std::lock_guard<std::mutex> guard(descriptor.attr_lock);
 	if (!descriptor.listing_valid) {
-		if (vfs_live(descriptor)) {
-			std::string names;
-			status_t listed = vfs_list_names(descriptor.vfs_file_id, &names);
-			if (listed != B_OK)
-				return listed;
-			descriptor.listing = std::move(names);
-			descriptor.listing_plain = true;
-		} else if (vfs_session_node(descriptor)) {
+		if (vfs_session_node(descriptor)) {
 			std::string names;
 			status_t listed = vfs_session_list_attr_names(descriptor.vfs_file_id, &names);
 			if (listed != B_OK)
@@ -696,60 +352,6 @@ rewind_attr_dir(Descriptor& descriptor)
 	descriptor.listing_index = 0;
 }
 
-void
-set_filetree_api(const struct FileTreeAPI* api, int64_t conn)
-{
-	gFileTreeAPI = api;
-	tl_vfs_conn = conn;
-}
-
-void
-set_filetree_session(int64_t conn)
-{
-	tl_vfs_conn = conn;
-}
-
-int64_t
-get_filetree_session()
-{
-	return tl_vfs_conn;
-}
-
-const struct FileTreeAPI*
-filetree_api()
-{
-	return gFileTreeAPI;
-}
-
-int64_t
-filetree_conn()
-{
-	return get_filetree_session();
-}
-
-status_t
-copy_file_attributes(int srcFd, int dstFd)
-{
-	auto src = lookup(srcFd);
-	auto dst = lookup(dstFd);
-	if (!src || !dst)
-		return B_FILE_ERROR;
-	if (src->vfs_file_id == 0 || dst->vfs_file_id == 0)
-		return B_UNSUPPORTED;
-	if (gFileTreeAPI != nullptr && tl_vfs_conn != 0
-		&& gFileTreeAPI->FileTree_CopyAttrs != nullptr) {
-		if (gFileTreeAPI->FileTree_CopyAttrs(tl_vfs_conn, src->vfs_file_id,
-				dst->vfs_file_id) != 0) {
-			errno = EIO;
-			return posix_status();
-		}
-		return B_OK;
-	}
-	if (vfs_session_node(*src) && vfs_session_node(*dst))
-		return vfs_session_copy_attrs(srcFd, dstFd);
-	return B_UNSUPPORTED;
-}
-
 }  // namespace fs
 }  // namespace kanso
 
@@ -778,11 +380,6 @@ fs_read_attr(int fd, const char* attribute, uint32 /*type*/, off_t pos,
 	if (!descriptor) {
 		errno = EBADF;
 		return -1;
-	}
-	if (kanso::fs::vfs_live(*descriptor)) {
-		if (!kanso::fs::vfs_name_ok(attribute))
-			return -1;
-		return kanso::fs::vfs_read_attr(*descriptor, attribute, pos, buffer, readBytes);
 	}
 	if (kanso::fs::vfs_session_node(*descriptor))
 		return kanso::fs::vfs_session_read_attr(*descriptor, attribute, pos, buffer, readBytes);
@@ -821,12 +418,6 @@ fs_write_attr(int fd, const char* attribute, uint32 type, off_t pos,
 	if (!descriptor) {
 		errno = EBADF;
 		return -1;
-	}
-	if (kanso::fs::vfs_live(*descriptor)) {
-		if (!kanso::fs::vfs_name_ok(attribute))
-			return -1;
-		return kanso::fs::vfs_write_attr(*descriptor, attribute, type, pos,
-			buffer, writeBytes);
 	}
 	if (kanso::fs::vfs_session_node(*descriptor)) {
 		return kanso::fs::vfs_session_write_attr(*descriptor, attribute, type, pos,
@@ -879,11 +470,6 @@ fs_remove_attr(int fd, const char* attribute)
 		errno = EBADF;
 		return -1;
 	}
-	if (kanso::fs::vfs_live(*descriptor)) {
-		if (!kanso::fs::vfs_name_ok(attribute))
-			return -1;
-		return kanso::fs::vfs_remove_attr(*descriptor, attribute);
-	}
 	if (kanso::fs::vfs_session_node(*descriptor))
 		return kanso::fs::vfs_session_remove_attr(*descriptor, attribute);
 	std::string mangled;
@@ -907,11 +493,6 @@ fs_stat_attr(int fd, const char* attribute, struct attr_info* attrInfo)
 	if (!descriptor) {
 		errno = EBADF;
 		return -1;
-	}
-	if (kanso::fs::vfs_live(*descriptor)) {
-		if (!kanso::fs::vfs_name_ok(attribute))
-			return -1;
-		return kanso::fs::vfs_stat_attr(*descriptor, attribute, attrInfo);
 	}
 	if (kanso::fs::vfs_session_node(*descriptor))
 		return kanso::fs::vfs_session_stat_attr(*descriptor, attribute, attrInfo);
@@ -953,19 +534,15 @@ _kern_rename_attr(int fromFile, const char* fromName, int toFile, const char* to
 	if (fromFile == toFile && strcmp(fromName, toName) == 0)
 		return B_OK;
 
-	bool fromVfs = kanso::fs::vfs_live(*from);
-	bool toVfs = kanso::fs::vfs_live(*to);
-	bool fromSession = !fromVfs && kanso::fs::vfs_session_node(*from);
-	bool toSession = !toVfs && kanso::fs::vfs_session_node(*to);
-	if (fromVfs || toVfs || fromSession || toSession) {
+	bool fromSession = kanso::fs::vfs_session_node(*from);
+	bool toSession = kanso::fs::vfs_session_node(*to);
+	if (fromSession || toSession) {
 		if (!kanso::fs::vfs_name_ok(fromName) || !kanso::fs::vfs_name_ok(toName))
 			return kanso::fs::posix_status();
 		uint32 type = 0;
 		std::vector<char> bytes;
 		status_t moved = B_OK;
-		if (fromVfs) {
-			moved = kanso::fs::vfs_load(*from, fromName, &type, &bytes);
-		} else if (fromSession) {
+		if (fromSession) {
 			moved = kanso::fs::vfs_session_load_attr(*from, fromName, &type, &bytes);
 		} else {
 			std::string fromX;
@@ -982,9 +559,7 @@ _kern_rename_attr(int fromFile, const char* fromName, int toFile, const char* to
 		}
 		if (moved != B_OK)
 			return moved;
-		if (toVfs) {
-			moved = kanso::fs::vfs_store(*to, toName, type, bytes);
-		} else if (toSession) {
+		if (toSession) {
 			moved = kanso::fs::vfs_session_store_attr(*to, toName, type, bytes);
 		} else {
 			std::string toX;
@@ -1000,10 +575,7 @@ _kern_rename_attr(int fromFile, const char* fromName, int toFile, const char* to
 		}
 		if (moved != B_OK)
 			return moved;
-		if (fromVfs) {
-			if (kanso::fs::vfs_remove_attr(*from, fromName) != 0)
-				return kanso::fs::posix_status();
-		} else if (fromSession) {
+		if (fromSession) {
 			if (kanso::fs::vfs_session_remove_attr(*from, fromName) != 0)
 				return kanso::fs::posix_status();
 		} else {
@@ -1052,8 +624,6 @@ _kern_open_attr_dir(int fd, const char* path, bool traverseLeafLink)
 {
 	if (fd >= 0) {
 		auto base = kanso::fs::lookup(fd);
-		if (base && kanso::fs::vfs_live(*base))
-			return kanso::fs::open_vfs_attr_dir(*base, path);
 		if (base && kanso::fs::vfs_session_node(*base)) {
 			if (path == nullptr)
 				return kanso::fs::vfs_session_open_attr_dir(*base);

@@ -127,6 +127,7 @@ headers/loader are for future use).
 BusyBox (shell, init fallback), Bash, coreutils, util-linux, iproute2,
 dropbear (SSH), PostgreSQL, wpa_supplicant, wget, curl, git, Python 3,
 nano, vim, tmux, rsync, pciutils, nftables, htop, jq, ripgrep, mandoc,
+7-Zip, innoextract,
 ca-certificates, dosfstools, sqlite, SDL2.
 
 ## Image layout

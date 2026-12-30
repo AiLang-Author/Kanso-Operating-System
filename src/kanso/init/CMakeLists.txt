@@ -70,7 +70,6 @@ if(EXISTS "${AILANG_COMPILER}")
             AppList.ailang
             Util.ailang
             Syscalls.ailang
-            Seed.ailang
             Login.ailang
             Sessions.ailang
             DeviceBroker.ailang
@@ -93,7 +92,6 @@ if(EXISTS "${AILANG_COMPILER}")
         DEPENDS
             LoginScreen.ailang
             Util.ailang
-            Seed.ailang
         VERBATIM
     )
     add_custom_command(

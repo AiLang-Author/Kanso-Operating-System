@@ -117,7 +117,6 @@ const uint32 kQuitTracker = 'Tqit';
 const uint32 kSwitchToDesktop = 'TswD';
 const uint32 kSwitchToHome = 'Tswh';
 
-const uint32 kTestIconCache = 'TicC';
 
 // thumbnail generator thread sends this message to be_app when done
 const uint32 kUpdateThumbnail = 'TUTb';

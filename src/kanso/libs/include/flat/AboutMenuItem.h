@@ -1,1 +1,0 @@
-../kanso/shared/AboutMenuItem.h

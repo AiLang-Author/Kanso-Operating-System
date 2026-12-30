@@ -43,7 +43,6 @@ LibraryImport.PostgreSQL_Complete
 Import.Syscalls
 Import.Util
 Import.FtProbe
-Import.Seed
 Import.Control
 Import.FileTreeServe
 Import.AppList
@@ -252,9 +251,8 @@ Function.Init_BootSplash {
 }
 
 // Login picture. The child collects a username and a password, then
-// exits. PID 1 checks them. The seed algorithm is passed in the
-// environment. The key stays in /run/kanso/seed. Returns the child's
-// exit code, or 2 when this boot does not show the picture.
+// exits. PID 1 checks them. Returns the child's exit code, or 2 when
+// this boot does not show the picture.
 Function.Init_LoginScreen {
     Output: Integer
     Body: {
@@ -277,14 +275,11 @@ Function.Init_LoginScreen {
         MemorySet(envp, 0, 64)
         WRMEM_64(envp, 0, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         WRMEM_64(envp, 8, "HOME=/root")
-        WRMEM_64(envp, 16, "KANSO_SEED_FILE=/run/kanso/seed")
-        alg_env = StringConcat("KANSO_SEED_ALG=", Seed_Alg())
-        WRMEM_64(envp, 24, alg_env)
         hold = "KANSO_LOGIN_HOLD=5000"
         IfCondition EqualTo(InitRun.screen_hold, 0) ThenBlock: {
             hold = "KANSO_LOGIN_HOLD=0"
         }
-        WRMEM_64(envp, 32, hold)
+        WRMEM_64(envp, 16, hold)
         code = Init_Exec(path, argv, envp, -1, 0, -1)
         PrintMessage("[INIT] login child ")
         PrintNumber(code)
@@ -858,12 +853,12 @@ Function.Init_ReadOffer {
     Output: Integer
     Body: {
         path = "/run/kanso/login-offer"
-        text = Seed_ReadFile(path, 256)
-        Seed_Drop(path)
+        text = Util_ReadSmall(path, 256)
+        Util_Shred(path)
         IfCondition EqualTo(text, 0) ThenBlock: { ReturnValue(0) }
-        user = Seed_FirstLine(text, 48)
-        pass = Seed_SecondLine(text, 64)
-        Seed_Wipe(text)
+        user = Util_FirstLine(text, 48)
+        pass = Util_SecondLine(text, 64)
+        Util_Wipe(text)
         Deallocate(text, 256)
         IfCondition EqualTo(user, 0) ThenBlock: { ReturnValue(0) }
         IfCondition EqualTo(pass, 0) ThenBlock: { ReturnValue(0) }
@@ -872,35 +867,6 @@ Function.Init_ReadOffer {
         InitRun.offer_user = user
         InitRun.offer_pass = pass
         ReturnValue(1)
-    }
-}
-
-// The login child writes the algorithm it saw. A match means the name
-// travelled from this process into the picture and back.
-Function.Init_SeedSeen {
-    Body: {
-        path = "/run/kanso/seed-seen"
-        text = Seed_ReadFile(path, 64)
-        Seed_Drop(path)
-        IfCondition EqualTo(text, 0) ThenBlock: {
-            PrintMessage("[INIT] seed seen missing\n")
-            ReturnValue(0)
-        }
-        seen = Seed_FirstLine(text, 32)
-        Seed_Wipe(text)
-        Deallocate(text, 64)
-        IfCondition EqualTo(seen, 0) ThenBlock: {
-            PrintMessage("[INIT] seed seen missing\n")
-            ReturnValue(0)
-        }
-        same = Rk_StrEq(seen, Seed_Alg())
-        IfCondition EqualTo(same, 1) ThenBlock: {
-            PrintMessage("[INIT] seed path ok\n")
-            ReturnValue(0)
-        }
-        PrintMessage("[INIT] seed seen ")
-        PrintString(seen)
-        PrintMessage("\n")
     }
 }
 
@@ -937,7 +903,7 @@ Function.Init_LoginGate {
                 IfCondition EqualTo(ident, 1) ThenBlock: {
                     InitRun.login_ok = Login_Validate(conn, user, pass)
                 }
-                Seed_Wipe(pass)
+                Util_Wipe(pass)
                 InitRun.offer_pass = 0
                 IfCondition EqualTo(InitRun.login_ok, 1) ThenBlock: {
                     InitRun.session = user
@@ -952,7 +918,6 @@ Function.Init_LoginGate {
             PrintMessage("[INIT] login accepted ")
             PrintString(InitRun.session)
             PrintMessage("\n")
-            Init_SeedSeen()
             ReturnValue(InitRun.session)
         }
         PrintMessage("[INIT] login using ")
@@ -1003,8 +968,6 @@ Function.Init_FileSession {
         IfCondition EqualTo(name, 0) ThenBlock: {
             name = Init_SessionUser()
         }
-        // The seed record is already loaded. Decryption is not in this boot.
-        Seed_Hold()
         c = Login_OpenSession(host, port, db, name)
         IfCondition EqualTo(c, 0) ThenBlock: {
             PrintMessage("[INIT] filetree session failed\n")
@@ -1345,18 +1308,15 @@ Function.Init_LockScreen {
         MemorySet(envp, 0, 72)
         WRMEM_64(envp, 0, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         WRMEM_64(envp, 8, "HOME=/root")
-        WRMEM_64(envp, 16, "KANSO_SEED_FILE=/run/kanso/seed")
-        alg_env = StringConcat("KANSO_SEED_ALG=", Seed_Alg())
-        WRMEM_64(envp, 24, alg_env)
-        WRMEM_64(envp, 32, "KANSO_LOGIN_HOLD=0")
-        WRMEM_64(envp, 40, "KANSO_LOGIN_LOCK=1")
+        WRMEM_64(envp, 16, "KANSO_LOGIN_HOLD=0")
+        WRMEM_64(envp, 24, "KANSO_LOGIN_LOCK=1")
         name = InitRun.session
         IfCondition EqualTo(name, 0) ThenBlock: { name = "admin" }
         user_env = StringConcat("KANSO_LOGIN_USER=", name)
-        WRMEM_64(envp, 48, user_env)
+        WRMEM_64(envp, 32, user_env)
         // Switch user opens the lock with an empty name to fill in.
         IfCondition EqualTo(InitRun.lock_switch, 1) ThenBlock: {
-            WRMEM_64(envp, 56, "KANSO_LOGIN_SWITCH=1")
+            WRMEM_64(envp, 40, "KANSO_LOGIN_SWITCH=1")
         }
         code = Init_Exec(path, argv, envp, -1, 0, -1)
         PrintMessage("[INIT] lock child ")
@@ -1751,7 +1711,7 @@ Function.Init_ResumeLock {
                         valid = Login_Validate(conn, ouser, opass)
                     }
                 }
-                Seed_Wipe(opass)
+                Util_Wipe(opass)
                 InitRun.offer_pass = 0
                 IfCondition And(EqualTo(valid, 1), EqualTo(mine, 1)) ThenBlock: {
                     PrintMessage("[INIT] lock accepted\n")
@@ -2239,7 +2199,6 @@ Function.Init_Boot {
         }
         IfCondition EqualTo(real_pid1, 1) ThenBlock: {
             Init_MountAll()
-            Seed_Load()
             // Boot splash is its own program. It uses the display system
             // on the firmware framebuffer, then again after the GPU module
             // replaces that framebuffer. Login is not this program.
@@ -2249,9 +2208,6 @@ Function.Init_Boot {
             Init_Hostname()
             Init_Bringup()
             Init_BootAttrs()
-        }
-        IfCondition EqualTo(real_pid1, 0) ThenBlock: {
-            Seed_Load()
         }
         Init_ResolveRegistrar()
         IfCondition EqualTo(InitRun.external, 0) ThenBlock: {

@@ -100,6 +100,73 @@ RemoveLinkLocal(BNetworkInterface& interface)
 }
 
 
+/* Removes the interface's addresses of one family, and its default route
+   for that family. IPv6 link-local addresses stay: the link needs them. */
+static void
+RemoveFamily(BNetworkInterface& interface, int family)
+{
+	for (int32 index = interface.CountAddresses() - 1; index >= 0; index--) {
+		BNetworkInterfaceAddress address;
+		if (interface.GetAddressAt(index, address) != B_OK
+			|| address.Address().Family() != family) {
+			continue;
+		}
+		if (family == AF_INET6 && address.Address().IsLinkLocal())
+			continue;
+		interface.RemoveAddress(address.Address());
+	}
+	interface.RemoveDefaultRoute(family);
+}
+
+
+/* Tells whether the peer on a service connection may use this server: root
+   or a login account (uid 1000 and up), outside every jail. A store
+   package runs in a jail cgroup on the host network, so it reaches the
+   abstract socket; it gets nothing here, neither the saved Wi-Fi
+   passwords nor the interface settings. A peer that cannot be read is
+   refused. */
+static bool
+PeerAllowed(int client)
+{
+	struct ucred cred;
+	socklen_t length = sizeof(cred);
+	if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &cred, &length) != 0
+		|| cred.pid <= 0) {
+		return false;
+	}
+	if (cred.uid != 0 && cred.uid < 1000)
+		return false;
+
+	char path[64];
+	snprintf(path, sizeof(path), "/proc/%d/cgroup", (int)cred.pid);
+	FILE* file = fopen(path, "r");
+	if (file == NULL)
+		return false;
+	char line[512];
+	bool read = fgets(line, sizeof(line), file) != NULL;
+	fclose(file);
+	if (!read)
+		return false;
+	return strstr(line, "/jail-") == NULL;
+}
+
+
+/* Tells whether interface settings hold an address entry for a family. */
+static bool
+NamesFamily(const BMessage& settings, int family)
+{
+	BMessage addressMessage;
+	for (int32 index = 0; settings.FindMessage("address", index,
+			&addressMessage) == B_OK; index++) {
+		if (BNetworkInterfaceAddressSettings(addressMessage).Family()
+				== family) {
+			return true;
+		}
+	}
+	return false;
+}
+
+
 NetServer::NetServer()
 	:
 	fListen(-1),
@@ -199,7 +266,16 @@ NetServer::AcceptLoop()
 
 		std::vector<char> incoming(256 * 1024);
 		ssize_t got = recv(client, &incoming[0], incoming.size(), 0);
-		if (got > 0) {
+		if (got > 0 && !PeerAllowed(client)) {
+			BMessage refused(B_REPLY);
+			refused.AddInt32("status", B_NOT_ALLOWED);
+			ssize_t flatSize = refused.FlattenedSize();
+			std::vector<char> outgoing(flatSize > 0 ? (size_t)flatSize : 0);
+			if (flatSize > 0
+				&& refused.Flatten(&outgoing[0], flatSize) == B_OK) {
+				send(client, &outgoing[0], outgoing.size(), MSG_NOSIGNAL);
+			}
+		} else if (got > 0) {
 			BMessage message;
 			if (message.Unflatten(&incoming[0], (size_t)got) == B_OK) {
 				BMessage reply(B_REPLY);
@@ -265,6 +341,11 @@ NetServer::Deliver(const BMessage& event)
 		StopWirelessSupplicant(leaf);
 		return;
 	}
+	/* Address and route changes arrive as B_NETWORK_INTERFACE_CHANGED with
+	   an "event" string. Consider() makes such changes itself, so they
+	   are not a reason to consider the interface again. */
+	if (event.HasString("event"))
+		return;
 	if (opcode == B_NETWORK_INTERFACE_ADDED
 		|| opcode == B_NETWORK_INTERFACE_CHANGED
 		|| opcode == B_NETWORK_DEVICE_LINK_CHANGED) {
@@ -464,7 +545,10 @@ NetServer::ConfigureInterface(BMessage& message, bool& startDhcp,
 		if (status != B_OK)
 			return status;
 
-		if (!address.Gateway().IsEmpty()) {
+		BNetworkAddress current;
+		if (!address.Gateway().IsEmpty()
+			&& (interface.GetDefaultGateway(address.Family(), current) != B_OK
+				|| current != address.Gateway())) {
 			interface.RemoveDefaultRoute(address.Family());
 			interface.AddDefaultRoute(address.Gateway());
 		}
@@ -490,6 +574,80 @@ NetServer::ConfigureInterface(BMessage& message, bool& startDhcp,
 		startDhcp = true;
 	else
 		stopDevice = name;
+	return B_OK;
+}
+
+
+/* Stores one interface's settings, the panel's choice, and clears the
+   addresses of each family it names. Consider() then applies them.
+   Settings without an address entry remove the stored entry: the
+   interface goes back to the default, DHCP. */
+status_t
+NetServer::SetInterface(BMessage& message, std::string& device)
+{
+	const char* raw = NULL;
+	if (message.FindString("device", &raw) != B_OK)
+		return B_BAD_VALUE;
+
+	char name[IF_NAMESIZE];
+	if (Leaf(raw, name, sizeof(name)) == NULL)
+		return B_BAD_VALUE;
+
+	StopDhcp(name);
+
+	std::lock_guard<std::recursive_mutex> guard(fLock);
+	if (!message.HasMessage("address"))
+		return ForgetInterface(name, device);
+
+	BMessage settings(message);
+	settings.what = 0;
+	if (!NamesFamily(settings, AF_INET)) {
+		/* An interface without settings runs DHCP. Settings that name
+		   only IPv6 keep that for IPv4. */
+		BMessage dhcp;
+		dhcp.AddInt32("family", AF_INET);
+		dhcp.AddBool("auto_config", true);
+		settings.AddMessage("address", &dhcp);
+	}
+	status_t status = fSettings.AddInterface(settings);
+	if (status != B_OK)
+		return status;
+	fAutoDevices.erase(name);
+
+	BNetworkInterface interface(name);
+	if (interface.Exists()) {
+		BMessage addressMessage;
+		for (int32 index = 0; settings.FindMessage("address", index,
+				&addressMessage) == B_OK; index++) {
+			BNetworkInterfaceAddressSettings address(addressMessage);
+			RemoveFamily(interface, address.Family());
+		}
+	}
+
+	device = name;
+	return B_OK;
+}
+
+
+/* Removes an interface's stored settings and the addresses of each family
+   they named. The caller holds fLock. */
+status_t
+NetServer::ForgetInterface(const char* name, std::string& device)
+{
+	BMessage stored;
+	fSettings.GetInterface(name, stored);
+	status_t status = fSettings.RemoveInterface(name);
+	if (status != B_OK && status != B_ENTRY_NOT_FOUND)
+		return status;
+
+	BNetworkInterface interface(name);
+	if (interface.Exists()) {
+		if (NamesFamily(stored, AF_INET))
+			RemoveFamily(interface, AF_INET);
+		if (NamesFamily(stored, AF_INET6))
+			RemoveFamily(interface, AF_INET6);
+	}
+	device = name;
 	return B_OK;
 }
 
@@ -712,6 +870,7 @@ NetServer::Handle(BMessage& message, BMessage* reply)
 	status_t status = B_OK;
 	bool start = false;
 	std::string stop;
+	std::string changed;
 
 	switch (message.what) {
 		case kMsgConfigureInterface:
@@ -720,6 +879,10 @@ NetServer::Handle(BMessage& message, BMessage* reply)
 			status = ConfigureInterface(message, start, stop);
 			break;
 		}
+
+		case kMsgSetInterfaceSettings:
+			status = SetInterface(message, changed);
+			break;
 
 		case kMsgAutoConfigureFailed:
 		{
@@ -818,5 +981,7 @@ NetServer::Handle(BMessage& message, BMessage* reply)
 				StartDhcp(leaf);
 		}
 	}
+	if (!changed.empty())
+		Consider(changed.c_str());
 	return status;
 }

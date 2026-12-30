@@ -48,7 +48,6 @@
 #include "AppServer.h"
 #include "ClickTarget.h"
 #include "Compositor.h"
-#include "WindowBuffer.h"
 #include "DecorManager.h"
 #include "DesktopSettingsPrivate.h"
 #include "DrawingEngine.h"
