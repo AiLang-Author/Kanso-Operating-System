@@ -358,8 +358,6 @@ BTimeSource::PublishTime(bigtime_t performance_time,
 		", perf %16" B_PRId64 ", real %16" B_PRId64 ", drift %2.2f\n", ID(),
 		performance_time, real_time, drift);
 	if (fBuf == NULL) {
-		ERROR("BTimeSource::PublishTime timesource %" B_PRId32
-			", fBuf = NULL\n", ID());
 		fStarted = true;
 		return;
 	}

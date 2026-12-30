@@ -6,11 +6,8 @@
 #include <KansoSessionPaths.h>
 #include "DeviceTimeSource.h"
 #include "Engine.h"
-#include "MixerNode.h"
 
 #include <Application.h>
-#include <MediaRoster.h>
-#include <MediaMisc.h>
 #include <OS.h>
 
 #include <stdio.h>
@@ -66,8 +63,7 @@ public:
 	PresenterApp()
 		:
 		BApplication(kSignature),
-		fClock(NULL),
-		fMixer(NULL)
+		fClock(NULL)
 	{
 	}
 
@@ -75,37 +71,7 @@ public:
 	{
 		kanso_session::EnsureRuntimeEnv();
 
-		for (int i = 0; i < 100; i++) {
-			if (find_port(MEDIA_SERVER_PORT_NAME) >= 0)
-				break;
-			snooze(100000);
-		}
-
-		status_t status = B_OK;
-		BMediaRoster* roster = BMediaRoster::Roster(&status);
-		if (roster == NULL || status != B_OK) {
-			fprintf(stderr, "media_presenter: roster: %s\n", strerror(status));
-			Quit();
-			return;
-		}
-
 		fClock = new kanso::media::DeviceTimeSource();
-		fMixer = new kanso::media::MixerNode();
-		status = roster->RegisterNode(fClock);
-		if (status != B_OK) {
-			fprintf(stderr, "media_presenter: clock: %s\n", strerror(status));
-			Quit();
-			return;
-		}
-		status = roster->RegisterNode(fMixer);
-		if (status != B_OK) {
-			fprintf(stderr, "media_presenter: mixer: %s\n", strerror(status));
-			Quit();
-			return;
-		}
-		roster->SetTimeSourceFor(fMixer->ID(), fClock->ID());
-		roster->StartNode(fClock->Node(), 0);
-		roster->StartNode(fMixer->Node(), 0);
 
 		const char* forced = getenv("KANSO_AUDIO_BACKEND");
 		bool wantPipeWire = pipewire_installed();
@@ -118,7 +84,7 @@ public:
 		read_sink(device, sizeof(device));
 		kanso::media::EngineBackend backend = wantPipeWire
 			? kanso::media::kEnginePipeWire : kanso::media::kEngineAlsa;
-		status = kanso::media::engine_start(backend, fClock, device);
+		status_t status = kanso::media::engine_start(backend, fClock, device);
 		if (status != B_OK) {
 			fprintf(stderr, "media_presenter: %s engine: %s\n",
 				wantPipeWire ? "PipeWire" : "ALSA", strerror(status));
@@ -128,7 +94,6 @@ public:
 
 private:
 	kanso::media::DeviceTimeSource*	fClock;
-	kanso::media::MixerNode*		fMixer;
 };
 
 }  // namespace
