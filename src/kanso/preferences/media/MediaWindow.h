@@ -5,6 +5,8 @@
  * Authors:
  *		Sikosis, Jérôme Duval
  *		yourpalal, Alex Wilson
+ *
+ * Rewritten for Kanso: PipeWire device enumeration.
  */
 #ifndef MEDIA_WINDOW_H
 #define MEDIA_WINDOW_H
@@ -13,7 +15,6 @@
 #include <Alert.h>
 #include <ListView.h>
 #include <MediaAddOn.h>
-#include <ParameterWeb.h>
 #include <StringView.h>
 #include <Window.h>
 
@@ -62,8 +63,6 @@ private:
 			status_t			_InitMedia(bool first);
 
 			void				_FindNodes();
-			void				_FindNodes(media_type type, uint64 kind,
-									NodeList& into);
 			void				_AddNodeItems(NodeList &from,
 									MediaListItem::media_type type);
 			void				_EmptyNodeLists();
@@ -74,23 +73,7 @@ private:
 	static	status_t			_RestartMediaServices(void* data);
 
 			void				_ClearParamView();
-			void				_MakeParamView();
 			void				_MakeEmptyParamView();
-
-	struct SmartNode {
-								SmartNode(const BMessenger& notifyHandler);
-								~SmartNode();
-
-			void				SetTo(const dormant_node_info* node);
-			void				SetTo(const media_node& node);
-			bool				IsSet();
-								operator media_node();
-
-	private:
-			void				_FreeNode();
-			media_node*			fNode;
-			BMessenger			fMessenger;
-	};
 
 			BListView*			fListView;
 			BSeparatorView*		fTitleView;
@@ -98,10 +81,6 @@ private:
 			AudioSettingsView*	fAudioView;
 			VideoSettingsView*	fVideoView;
 			MidiSettingsView*	fMidiView;
-
-			SmartNode			fCurrentNode;
-			BParameterWeb*		fParamWeb;
-
 
 			NodeList			fAudioInputs;
 			NodeList			fAudioOutputs;

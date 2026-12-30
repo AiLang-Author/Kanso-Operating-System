@@ -20,7 +20,7 @@
 #include <LayoutBuilder.h>
 #include <Locale.h>
 #include <MediaAddOn.h>
-#include <MediaRoster.h>
+#include "PwDeviceList.h"
 #include <MenuField.h>
 #include <PopUpMenu.h>
 #include <String.h>
@@ -221,32 +221,23 @@ NodeMenuItem::Invoke(BMessage* message)
 }
 
 
-ChannelMenuItem::ChannelMenuItem(media_input* input, BMessage* message,
+ChannelMenuItem::ChannelMenuItem(BMessage* message,
 	char shortcut, uint32 modifiers)
 	:
-	BMenuItem(input->name, message, shortcut, modifiers),
-	fInput(input)
+	BMenuItem("Default", message, shortcut, modifiers)
 {
 }
 
 
 ChannelMenuItem::~ChannelMenuItem()
 {
-	delete fInput;
 }
 
 
 int32
 ChannelMenuItem::DestinationID()
 {
-	return fInput->destination.id;
-}
-
-
-media_input*
-ChannelMenuItem::Input()
-{
-	return fInput;
+	return 0;
 }
 
 
@@ -318,18 +309,6 @@ AudioSettingsView::MessageReceived(BMessage* message)
 {
 	switch (message->what) {
 		case ML_DEFAULT_CHANNEL_CHANGED:
-			{
-				int32 index;
-				if (message->FindInt32("index", &index) != B_OK)
-					break;
-				ChannelMenuItem* item = _ChannelMenuItemAt(index);
-
-				if (item) {
-					BMediaRoster* roster = BMediaRoster::Roster();
-					roster->SetAudioOutput(*item->Input());
-				} else
-					fprintf(stderr, "ChannelMenuItem not found\n");
-			}
 			break;
 		case MEDIA_SHOW_HIDE_VOLUME_CONTROL:
 		{
@@ -351,7 +330,9 @@ AudioSettingsView::SetDefaultInput(const dormant_node_info* info)
 {
 	SettingsView::SetDefaultInput(info);
 	_MediaWindow()->UpdateInputListItem(MediaListItem::AUDIO_TYPE, info);
-	BMediaRoster::Roster()->SetAudioInput(*info);
+	const char* nodeName = PwDeviceList::NodeNameFromInfo(info);
+	if (nodeName != NULL)
+		PwDeviceList::SetDefaultSource(nodeName);
 }
 
 
@@ -360,8 +341,9 @@ AudioSettingsView::SetDefaultOutput(const dormant_node_info* info)
 {
 	SettingsView::SetDefaultOutput(info);
 	_MediaWindow()->UpdateOutputListItem(MediaListItem::AUDIO_TYPE, info);
-	_FillChannelMenu(info);
-	BMediaRoster::Roster()->SetAudioOutput(*info);
+	const char* nodeName = PwDeviceList::NodeNameFromInfo(info);
+	if (nodeName != NULL)
+		PwDeviceList::SetDefaultSink(nodeName);
 }
 
 
@@ -391,60 +373,10 @@ AudioSettingsView::_MakeVolumeCheckBox()
 
 
 void
-AudioSettingsView::_FillChannelMenu(const dormant_node_info* nodeInfo)
+AudioSettingsView::_FillChannelMenu(const dormant_node_info* /*nodeInfo*/)
 {
 	_EmptyMenu(fChannelMenu);
-
-	BMediaRoster* roster = BMediaRoster::Roster();
-	media_node node;
-	media_node_id node_id;
-	int32 instanceCount = 1;
-
-	status_t err
-		= roster->GetInstancesFor(nodeInfo->addon, nodeInfo->flavor_id, &node_id, &instanceCount);
-	if (err != B_OK || instanceCount == 0)
-		err = roster->InstantiateDormantNode(*nodeInfo, &node,
-			B_FLAVOR_IS_GLOBAL);
-	else
-		err = roster->GetNodeFor(node_id, &node);
-
-	if (err == B_OK) {
-		int32 inputCount = 4;
-		media_input* inputs = new media_input[inputCount];
-		BPrivate::ArrayDeleter<media_input> inputDeleter(inputs);
-
-		while (true) {
-			int32 realInputCount = 0;
-			err = roster->GetAllInputsFor(node, inputs,
-				inputCount, &realInputCount);
-			if (realInputCount > inputCount) {
-				inputCount *= 2;
-				inputs = new media_input[inputCount];
-				inputDeleter.SetTo(inputs);
-			} else {
-				inputCount = realInputCount;
-				break;
-			}
-		}
-
-		if (err == B_OK) {
-			BMessage message(ML_DEFAULT_CHANNEL_CHANGED);
-
-			for (int32 i = 0; i < inputCount; i++) {
-				media_input* input = new media_input();
-				*input = inputs[i];
-				ChannelMenuItem* channelItem = new ChannelMenuItem(input,
-					new BMessage(message));
-				fChannelMenu->AddItem(channelItem);
-
-				if (channelItem->DestinationID() == 0)
-					channelItem->SetMarked(true);
-			}
-		}
-	}
-
-	if (Window())
-		fChannelMenu->SetTargetForItems(BMessenger(this));
+	// PipeWire handles channel routing internally
 }
 
 
@@ -523,7 +455,6 @@ VideoSettingsView::SetDefaultInput(const dormant_node_info* info)
 {
 	SettingsView::SetDefaultInput(info);
 	_MediaWindow()->UpdateInputListItem(MediaListItem::VIDEO_TYPE, info);
-	BMediaRoster::Roster()->SetVideoInput(*info);
 }
 
 
@@ -532,5 +463,4 @@ VideoSettingsView::SetDefaultOutput(const dormant_node_info* info)
 {
 	SettingsView::SetDefaultOutput(info);
 	_MediaWindow()->UpdateOutputListItem(MediaListItem::VIDEO_TYPE, info);
-	BMediaRoster::Roster()->SetVideoOutput(*info);
 }

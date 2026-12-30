@@ -54,18 +54,14 @@ private:
 class ChannelMenuItem : public BMenuItem
 {
 public:
-								ChannelMenuItem(media_input* input,
-									BMessage* message, char shortcut = 0,
+								ChannelMenuItem(BMessage* message,
+									char shortcut = 0,
 									uint32 modifiers = 0);
 	virtual						~ChannelMenuItem();
 
 			int32				DestinationID();
-			media_input*		Input();
 
 	virtual	status_t			Invoke(BMessage* message = NULL);
-
-private:
-			media_input*		fInput;
 };
 
 
