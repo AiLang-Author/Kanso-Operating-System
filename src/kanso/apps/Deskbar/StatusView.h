@@ -150,6 +150,9 @@ private:
 				void				RemoveItem(int32 id);
 
 				void				MoveItem(entry_ref*, ino_t toDirectory);
+				bool				ReloadReplacedAddOn(DeskbarItemInfo* item);
+				void				RecheckRemovedAddOn(BMessage* message);
+				void				LoadDefaultAddOns();
 #endif
 
 				BPoint				TrayOrigin();

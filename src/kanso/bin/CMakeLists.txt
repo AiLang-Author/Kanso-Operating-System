@@ -88,16 +88,8 @@ kanso_cli_tool(waitfor LIBS kanso_bnetapi)
 kanso_cli_tool(message)
 kanso_cli_tool(spybmessage)
 
-kanso_cli_tool(desklink
-	RDEFS desklink/desklink.rdef desklink/SpeakerBox.rdef)
-# Media kit is a static archive, not part of libbe. Link the archive
-# file so its public interface kit is not pulled in beside libbe.
-if(TARGET kanso_media)
-	target_link_libraries(desklink PRIVATE
-		$<TARGET_FILE:kanso_media>
-		kanso_media_plugin)
-	add_dependencies(desklink kanso_media kanso_media_plugin)
-endif()
+# desklink is a tray add-on: src/kanso/bin/desklink/CMakeLists.txt builds it
+# beside the ported apps.
 kanso_cli_tool(alert)
 kanso_cli_tool(notify LIBS kanso_translation_so RDEFS notify/notify.rdef)
 kanso_cli_tool(clipboard)

@@ -57,6 +57,7 @@ All rights reserved.
 #include <FindDirectory.h>
 #include <Locale.h>
 #include <MenuItem.h>
+#include <MessageRunner.h>
 #include <NodeInfo.h>
 #include <NodeMonitor.h>
 #include <Path.h>
@@ -97,6 +98,8 @@ const char* const kInstantiateItemCFunctionName = "instantiate_deskbar_item";
 const char* const kInstantiateEntryCFunctionName = "instantiate_deskbar_entry";
 const char* const kReplicantSettingsFile = "replicants";
 const char* const kReplicantPathField = "replicant_path";
+const uint32 kRecheckAddOn = 'RchA';
+const bigtime_t kRecheckAddOnDelay = 2000000;
 
 
 static void
@@ -381,6 +384,10 @@ TReplicantTray::MessageReceived(BMessage* message)
 		case B_NODE_MONITOR:
 			HandleEntryUpdate(message);
 			break;
+
+		case kRecheckAddOn:
+			RecheckRemovedAddOn(message);
+			break;
 #endif
 
 		case kRealignReplicants:
@@ -521,6 +528,95 @@ TReplicantTray::InitAddOnSupport()
 			}
 		}
 	}
+
+	LoadDefaultAddOns();
+}
+
+
+/*!	The volume control, ProcessController and NetworkStatus are always in
+	the tray: each start adds the ones missing from the saved list. PowerStatus
+	joins them on a machine with a battery.
+*/
+void
+TReplicantTray::LoadDefaultAddOns()
+{
+	const char* const kDefaultAddOns[] = {
+		"/usr/bin/ProcessController",
+		"/usr/bin/NetworkStatus",
+		"/usr/bin/desklink",
+	};
+
+	for (size_t i = 0; i < sizeof(kDefaultAddOns) / sizeof(kDefaultAddOns[0]);
+			i++) {
+		BEntry entry(kDefaultAddOns[i]);
+		int32 id;
+		if (entry.Exists())
+			LoadAddOn(&entry, &id, true);
+	}
+
+	BDirectory supplies("/sys/class/power_supply");
+	BEntry supply;
+	while (supplies.GetNextEntry(&supply, false) == B_OK) {
+		BPath typePath;
+		supply.GetPath(&typePath);
+		typePath.Append("type");
+		char type[16] = {};
+		FILE* file = fopen(typePath.Path(), "r");
+		if (file == NULL)
+			continue;
+		fgets(type, sizeof(type), file);
+		fclose(file);
+		if (strncmp(type, "Battery", 7) == 0) {
+			BEntry entry("/usr/bin/PowerStatus");
+			int32 id;
+			if (entry.Exists())
+				LoadAddOn(&entry, &id, true);
+			break;
+		}
+	}
+}
+
+
+/*!	The add-on's file was removed a moment ago. A new file at its path
+	brings the item back; an empty path removes it from the tray.
+*/
+void
+TReplicantTray::RecheckRemovedAddOn(BMessage* message)
+{
+	node_ref nodeRef;
+	int32 device;
+	int64 node;
+	if (message->FindInt32("device", &device) != B_OK
+		|| message->FindInt64("node", &node) != B_OK)
+		return;
+	nodeRef.device = device;
+	nodeRef.node = node;
+
+	DeskbarItemInfo* item = DeskbarItemFor(nodeRef);
+	if (item == NULL || ReloadReplacedAddOn(item))
+		return;
+
+	UnloadAddOn(&nodeRef, NULL, true, false);
+}
+
+
+/*!	The add-on's old file is gone and a new file holds its path: the item is
+	loaded again from the new file and stays in the saved list.
+*/
+bool
+TReplicantTray::ReloadReplacedAddOn(DeskbarItemInfo* item)
+{
+	BEntry fresh(&item->entryRef);
+	node_ref freshNode;
+	if (!fresh.Exists() || fresh.GetNodeRef(&freshNode) != B_OK
+		|| freshNode == item->nodeRef)
+		return false;
+
+	node_ref oldNode = item->nodeRef;
+	UnloadAddOn(&oldNode, NULL, true, false);
+
+	int32 id;
+	return LoadAddOn(&fresh, &id, true) == B_OK;
 }
 
 
@@ -635,7 +731,19 @@ TReplicantTray::HandleEntryUpdate(BMessage* message)
 				if (be_roster->IsRunning(&item->entryRef))
 					break;
 
-				UnloadAddOn(&nodeRef, NULL, true, false);
+				// An update that writes a new file over the add-on's path
+				// reports the old file as removed: the item is kept.
+				if (ReloadReplacedAddOn(item))
+					break;
+
+				// An update that deletes the file before writing the new one
+				// leaves the path empty for a moment: the item is checked
+				// again once the update has had time to finish.
+				BMessage recheck(kRecheckAddOn);
+				recheck.AddInt32("device", nodeRef.device);
+				recheck.AddInt64("node", nodeRef.node);
+				BMessageRunner::StartSending(BMessenger(this), &recheck,
+					kRecheckAddOnDelay, 1);
 			}
 			break;
 		}

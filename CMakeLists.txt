@@ -157,6 +157,8 @@ if(KANSO_BUILD_KITS)
     foreach(app IN LISTS KANSO_TIER1_APPS)
         add_subdirectory(src/kanso/apps/${app})
     endforeach()
+    # The volume control: a Deskbar tray add-on, so a ported module.
+    add_subdirectory(src/kanso/bin/desklink)
 
     # Depot is the store window. It is not in KANSO_TIER1_APPS. The
     # sandbox row is the net profile: network, its private directory,
