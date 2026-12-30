@@ -255,50 +255,7 @@ class SDL_BLooper : public BLooper
         }
         win = GetSDLWindow(winID);
 
-        if (SDL_GetMouse()->relative_mode) {
-            if (_rel_mouse_warp_pending) {
-                if (abs(x - _rel_mouse_warp_x) < 4 &&
-                    abs(y - _rel_mouse_warp_y) < 4) {
-                    _rel_mouse_warp_pending = false;
-                    _rel_mouse_last_x = x;
-                    _rel_mouse_last_y = y;
-                    return;
-                }
-            }
-            if (!_rel_mouse_valid || _rel_mouse_winID != winID) {
-                _rel_mouse_valid = true;
-                _rel_mouse_winID = winID;
-                _rel_mouse_last_x = x;
-                _rel_mouse_last_y = y;
-                return;
-            }
-            int dx = x - _rel_mouse_last_x;
-            int dy = y - _rel_mouse_last_y;
-            _rel_mouse_last_x = x;
-            _rel_mouse_last_y = y;
-            if (dx != 0 || dy != 0)
-                SDL_SendMouseMotion(0, win, SDL_DEFAULT_MOUSE_ID, true, (float)dx, (float)dy);
-
-            int edge = 50;
-            int vcx = win->w / 2;
-            int vcy = win->h / 2;
-            if (x < edge || x > win->w - edge ||
-                y < edge || y > win->h - edge) {
-                set_mouse_position(win->x + vcx, win->y + vcy);
-                _rel_mouse_warp_pending = true;
-                _rel_mouse_warp_x = vcx;
-                _rel_mouse_warp_y = vcy;
-                _rel_mouse_last_x = vcx;
-                _rel_mouse_last_y = vcy;
-            }
-
-            if (!be_app->IsCursorHidden())
-                be_app->HideCursor();
-        } else {
-            SDL_SendMouseMotion(0, win, SDL_DEFAULT_MOUSE_ID, false, (float)x, (float)y);
-            if (SDL_CursorVisible() && be_app->IsCursorHidden())
-                be_app->ShowCursor();
-        }
+        SDL_SendMouseMotion(0, win, SDL_DEFAULT_MOUSE_ID, false, (float)x, (float)y);
     }
 
     void _HandleMouseButton(BMessage *msg)
@@ -394,7 +351,7 @@ class SDL_BLooper : public BLooper
     {
         SDL_Window *win;
         int32 winID;
-        bool bSetFocus; // If false, lose focus
+        bool bSetFocus;
         if (
             !_GetWinID(msg, &winID) ||
             msg->FindBool("focusGained", &bSetFocus) != B_OK) {
@@ -404,7 +361,6 @@ class SDL_BLooper : public BLooper
         if (bSetFocus) {
             SDL_SetKeyboardFocus(win);
         } else if (SDL_GetKeyboardFocus() == win) {
-            // Only lose all focus if this window was the current focus
             SDL_SetKeyboardFocus(NULL);
         }
     }

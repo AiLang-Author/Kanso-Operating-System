@@ -25,7 +25,6 @@
 
 #include "SDL_BWin.h"
 #include <new>
-#include <Screen.h>
 
 #include "SDL_syswm.h"
 
@@ -83,7 +82,7 @@ int HAIKU_CreateWindow(_THIS, SDL_Window *window) {
     if (_InitWindow(_this, window) < 0) {
         return -1;
     }
-
+    
     /* Start window loop */
     _ToBeWin(window)->Show();
     return 0;
@@ -216,17 +215,7 @@ void HAIKU_SetWindowMinimumSize(_THIS, SDL_Window * window) {
 }
 
 void HAIKU_SetWindowMouseGrab(_THIS, SDL_Window * window, SDL_bool grabbed) {
-    SDL_BWin *bwin = _ToBeWin(window);
-    bwin->Lock();
-    BView *view = bwin->GetCurView();
-    if (view != NULL) {
-        if (grabbed) {
-            view->SetEventMask(B_POINTER_EVENTS, B_NO_POINTER_HISTORY);
-        } else {
-            view->SetEventMask(0, 0);
-        }
-    }
-    bwin->Unlock();
+    /* TODO: Implement this! */
 }
 
 void HAIKU_DestroyWindow(_THIS, SDL_Window * window) {

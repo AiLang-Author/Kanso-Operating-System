@@ -26,7 +26,7 @@ SDL2 or SDL3  (libSDL2-2.0.so / libSDL3.so)
     |     |
     |     +-- EGL pbuffer --> glReadPixels --> BBitmap --> BView::Draw
     |     +-- Fullscreen via BScreen
-    |     +-- Mouse grab via SetEventMask (B_POINTER_EVENTS)
+    |     +-- No mouse grab: the cursor is never held or moved
     |
     +-- Audio: Haiku backend (BSoundPlayer)
     |     |
@@ -35,7 +35,7 @@ SDL2 or SDL3  (libSDL2-2.0.so / libSDL3.so)
     +-- Input: routed through BWindow::DispatchMessage
           |
           +-- Keyboard: B_KEY_DOWN/UP --> SDL scancodes
-          +-- Mouse: B_MOUSE_MOVED --> warp-on-edge relative mode
+          +-- Mouse: B_MOUSE_MOVED --> window x,y, unchanged
 ```
 
 SDL does **not** talk to ALSA, PipeWire, PulseAudio, or any Linux audio
@@ -45,33 +45,20 @@ build time.
 
 ## Building
 
-Cross-compile with the Kanso toolchain:
+The App Store repository has a script that builds both with the Kanso compiler:
 
 ```bash
-# SDL2
-cd src/kanso/kits/3d/sdl2
-cmake -B build \
-  -DCMAKE_C_COMPILER=$KANSO_BR/host/bin/x86_64-buildroot-linux-gnu-gcc \
-  -DCMAKE_CXX_COMPILER=$KANSO_BR/host/bin/x86_64-buildroot-linux-gnu-g++ \
-  -DCMAKE_SYSROOT=$KANSO_BR/host/x86_64-buildroot-linux-gnu/sysroot \
-  -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j$(nproc)
-
-# SDL3
-cd src/kanso/kits/3d/sdl3
-cmake -B build \
-  -DCMAKE_C_COMPILER=$KANSO_BR/host/bin/x86_64-buildroot-linux-gnu-gcc \
-  -DCMAKE_CXX_COMPILER=$KANSO_BR/host/bin/x86_64-buildroot-linux-gnu-g++ \
-  -DCMAKE_SYSROOT=$KANSO_BR/host/x86_64-buildroot-linux-gnu/sysroot \
-  -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j$(nproc)
+OS_DIR=~/kanso-wt/main App-Store-Scripts-Tools-Packager/kanso-sdl.sh sdl2|sdl3 <build folder> <library folder>
 ```
 
-Where `KANSO_BR` is `~/kanso-br` (the buildroot tree).
+It needs CC, CXX, AR, RANLIB, STRIP, SYSROOT and JOBS, which `kpac-port.sh`
+sets for every recipe. SDL3 has to be configured with `-DHAIKU=ON`, SDL2 with
+`-DSDL_KANSO_VIDEO=ON`; without them SDL is built with no native video.
+After a change to `SDL_BApp.h` or `SDL_BWin.h`, build every file again: an old
+object file with another class layout crashes in `BGLView::UnlockGL()`.
 
-The built libraries install to:
-- `/usr/lib/libSDL2-2.0.so.0` (SDL2)
-- `/usr/lib/libSDL3.so` (SDL3)
+Each game package carries its own copy in `/usr/lib/kanso/<game>/`. The base
+image has no SDL3, and its SDL2 has no native video.
 
 ## Porting Games to Kanso
 
@@ -90,7 +77,7 @@ port is:
 - OpenGL rendering (GL 4.6 Compatibility via Mesa/radeonsi)
 - Windowed and fullscreen modes
 - Keyboard and mouse input
-- Relative mouse mode (FPS games)
+- Mouse aiming (FPS games), while the mouse is in the window
 - Window resize with live GL framebuffer update
 - BSoundPlayer audio (SDL_mixer, SDL_audio)
 - Alt+Enter fullscreen toggle
@@ -169,8 +156,8 @@ BGLView, and BSoundPlayer.
 1. Build a clean release image (`scripts/kanso-release.sh`)
 2. Install the game package with `kpac`
 3. Launch from Terminal or from a Tracker shortcut
-4. Test: windowed, fullscreen (Alt+Enter), resize, close button, mouse
-   grab (FPS mode), audio
+4. Test: windowed, fullscreen (Alt+Enter), resize, close button,
+   aiming (FPS games), audio
 5. Run as the `admin` user (not root) for PipeWire audio access
 
 ### Common port fixes
@@ -179,8 +166,8 @@ BGLView, and BSoundPlayer.
 |---------|-------|-----|
 | No sound | Running as root | Run as `admin` (PipeWire socket is per-user) |
 | No sound | Game opens ALSA directly | Use SDL_audio / SDL_mixer |
-| Mouse stuck at window edge | Old B_LOCK_WINDOW_FOCUS grab | Update to patched SDL |
-| Mouse super fast / jittery | Center-warp every frame | Update to patched SDL (warp-on-edge) |
+| Menu cursor is offset from the mouse | Game adds up `xrel`/`yrel` | Patch it to use the position (see Sauerbraten in the App Store) |
+| Aiming stops at the window edge | The mouse left the window | Expected: SDL does not hold the mouse |
 | Black screen after resize | Old BGLView unbinds context | Update libGL.so (feb22c99 fix) |
 | Tiny render after resize | Game doesn't call glViewport | Add a resize callback |
 | Window too large at start | No size clamp | Launch with `-w` `-h` flags |
@@ -198,20 +185,16 @@ and install to `/usr/lib/`.
 
 ### Video backend (`src/video/haiku/`)
 
-- **Mouse grab**: `SetEventMask(B_POINTER_EVENTS, B_NO_POINTER_HISTORY)`
-  instead of `B_LOCK_WINDOW_FOCUS` (which traps the cursor at window
-  borders)
-- **Relative mouse**: warp-on-edge algorithm — tracks deltas from last
-  position, only warps to center when cursor nears the window edge
-  (50px margin). Absorbs the warp-back event to prevent feedback loops
+- **Mouse**: the position in the window goes to SDL unchanged, also in
+  relative mode. SDL works out `xrel`/`yrel` from it. Nothing warps, holds or
+  hides the cursor. `SetWindowMouseGrab` does nothing and
+  `SetRelativeMouseMode` only reports success, so that SDL does not fall back
+  to its own warping
 - **Close button**: `QuitRequested()` sends `SDL_QUIT`, waits 100ms,
   then calls `exit(0)` to force-terminate apps that don't handle the
   event
 - **Fullscreen**: Alt+Enter toggles `SDL_WINDOW_FULLSCREEN_DESKTOP`
   (SDL2) or `SDL_SetWindowFullscreen` (SDL3)
-- **Transit bypass**: In relative mouse mode, `B_EXITED_VIEW` transit
-  events are ignored so the cursor isn't lost when it leaves the view
-  bounds during a warp
 
 ### Audio backend (`src/audio/haiku/`)
 
@@ -256,7 +239,7 @@ and install to `/usr/lib/`.
    button does nothing.
 
 4. **SDL3 not build-tested.** All SDL3 fixes are ported from the working
-   SDL2 patches but SDL3 has not been cross-compiled or run on Kanso yet.
+   SDL2 patches but this version of SDL3 has only been compiled, not run.
    API differences (e.g., `SDL_SetWindowFullscreen` takes `bool` not
    flags) are accounted for in the patches.
 
@@ -266,13 +249,6 @@ and install to `/usr/lib/`.
    design — PipeWire is session-scoped — but it trips up developers who
    test as root over SSH. Future: a system-wide PipeWire instance or a
    BSoundPlayer fallback that opens ALSA directly.
-
-6. **`set_mouse_position()` is IPC.** The warp-on-edge algorithm reduces
-   warps from every-frame to edge-only, but each warp still round-trips
-   through the input_server. Under heavy load (thousands of mouse events
-   per second), the warp acknowledgment can lag. The 50px edge margin and
-   4px warp-absorb tolerance handle this in practice, but a raw input
-   path (evdev direct) would eliminate the IPC entirely.
 
 7. **No multi-monitor.** BGLView and the SDL Haiku backend assume one
    screen (`BScreen(this)`). Fullscreen always uses the primary display.

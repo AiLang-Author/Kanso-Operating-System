@@ -214,17 +214,6 @@ void HAIKU_SetWindowMinimumSize(SDL_VideoDevice *_this, SDL_Window * window)
 
 bool HAIKU_SetWindowMouseGrab(SDL_VideoDevice *_this, SDL_Window * window, bool grabbed)
 {
-    SDL_BWin *bwin = _ToBeWin(window);
-    bwin->Lock();
-    BView *view = bwin->GetCurView();
-    if (view != NULL) {
-        if (grabbed) {
-            view->SetEventMask(B_POINTER_EVENTS, B_NO_POINTER_HISTORY);
-        } else {
-            view->SetEventMask(0, 0);
-        }
-    }
-    bwin->Unlock();
     return true;
 }
 

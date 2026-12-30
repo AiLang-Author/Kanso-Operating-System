@@ -89,20 +89,11 @@ class SDL_BLooper : public BLooper
 #if SDL_VIDEO_OPENGL
         _current_context = NULL;
 #endif
-        _rel_mouse_last_x = 0;
-        _rel_mouse_last_y = 0;
-        _rel_mouse_valid = false;
-        _rel_mouse_winID = -1;
-        _rel_mouse_warp_pending = false;
-        _rel_mouse_warp_x = 0;
-        _rel_mouse_warp_y = 0;
     }
 
     virtual ~SDL_BLooper()
     {
     }
-
-    void ResetRelativeMouseState() { _rel_mouse_valid = false; _rel_mouse_warp_pending = false; }
 
     /* Event-handling functions */
     virtual void MessageReceived(BMessage *message)
@@ -246,54 +237,14 @@ class SDL_BLooper : public BLooper
         int32 x = 0, y = 0;
         if (
             !_GetWinID(msg, &winID) ||
-            msg->FindInt32("x", &x) != B_OK ||
-            msg->FindInt32("y", &y) != B_OK
+            msg->FindInt32("x", &x) != B_OK || /* x movement */
+            msg->FindInt32("y", &y) != B_OK    /* y movement */
         ) {
             return;
         }
         win = GetSDLWindow(winID);
 
-        if (SDL_GetMouse()->relative_mode) {
-            if (_rel_mouse_warp_pending) {
-                if (abs(x - _rel_mouse_warp_x) < 4 &&
-                    abs(y - _rel_mouse_warp_y) < 4) {
-                    _rel_mouse_warp_pending = false;
-                    _rel_mouse_last_x = x;
-                    _rel_mouse_last_y = y;
-                    return;
-                }
-            }
-            if (!_rel_mouse_valid || _rel_mouse_winID != winID) {
-                _rel_mouse_valid = true;
-                _rel_mouse_winID = winID;
-                _rel_mouse_last_x = x;
-                _rel_mouse_last_y = y;
-                return;
-            }
-            int dx = x - _rel_mouse_last_x;
-            int dy = y - _rel_mouse_last_y;
-            _rel_mouse_last_x = x;
-            _rel_mouse_last_y = y;
-            if (dx != 0 || dy != 0)
-                SDL_SendMouseMotion(win, 0, 1, dx, dy);
-
-            int edge = 50;
-            int vcx = win->w / 2;
-            int vcy = win->h / 2;
-            if (x < edge || x > win->w - edge ||
-                y < edge || y > win->h - edge) {
-                set_mouse_position(win->x + vcx, win->y + vcy);
-                _rel_mouse_warp_pending = true;
-                _rel_mouse_warp_x = vcx;
-                _rel_mouse_warp_y = vcy;
-                _rel_mouse_last_x = vcx;
-                _rel_mouse_last_y = vcy;
-            }
-        } else {
-            SDL_SendMouseMotion(win, 0, 0, x, y);
-            if (SDL_ShowCursor(-1) && be_app->IsCursorHidden())
-                be_app->ShowCursor();
-        }
+        SDL_SendMouseMotion(win, 0, 0, x, y);
     }
 
     void _HandleMouseButton(BMessage *msg)
@@ -340,6 +291,7 @@ class SDL_BLooper : public BLooper
             return;
         }
         HAIKU_SetKeyState(scancode, state);
+        SDL_SendKeyboardKey(state, HAIKU_GetScancodeFromBeKey(scancode));
 
         if (state == SDL_PRESSED && scancode == 0x47 &&
             (SDL_GetModState() & KMOD_ALT)) {
@@ -351,8 +303,6 @@ class SDL_BLooper : public BLooper
                 return;
             }
         }
-
-        SDL_SendKeyboardKey(state, HAIKU_GetScancodeFromBeKey(scancode));
 
         if (state == SDL_PRESSED && SDL_EventState(SDL_TEXTINPUT, SDL_QUERY)) {
             const int8 *keyUtf8;
@@ -389,7 +339,7 @@ class SDL_BLooper : public BLooper
     {
         SDL_Window *win;
         int32 winID;
-        bool bSetFocus;
+        bool bSetFocus; /* If false, lose focus */
         if (
             !_GetWinID(msg, &winID) ||
             msg->FindBool("focusGained", &bSetFocus) != B_OK) {
@@ -398,16 +348,8 @@ class SDL_BLooper : public BLooper
         win = GetSDLWindow(winID);
         if (bSetFocus) {
             SDL_SetKeyboardFocus(win);
-            if (SDL_GetMouse()->relative_mode) {
-                _rel_mouse_valid = false;
-                if (!be_app->IsCursorHidden())
-                    be_app->HideCursor();
-            }
         } else if (SDL_GetKeyboardFocus() == win) {
-            if (SDL_GetMouse()->relative_mode) {
-                if (be_app->IsCursorHidden())
-                    be_app->ShowCursor();
-            }
+            /* Only lose all focus if this window was the current focus */
             SDL_SetKeyboardFocus(NULL);
         }
     }
@@ -442,8 +384,6 @@ class SDL_BLooper : public BLooper
         }
         win = GetSDLWindow(winID);
         SDL_SendWindowEvent(win, SDL_WINDOWEVENT_RESIZED, w, h);
-        if (SDL_GetMouse()->relative_mode)
-            _rel_mouse_valid = false;
     }
 
     bool _GetWinID(BMessage *msg, int32 *winID)
@@ -474,16 +414,7 @@ class SDL_BLooper : public BLooper
     }
 
     /* Members */
-    std::vector<SDL_Window *> _window_map;
-
-    /* Relative mouse tracking */
-    int _rel_mouse_last_x;
-    int _rel_mouse_last_y;
-    int32 _rel_mouse_winID;
-    bool _rel_mouse_valid;
-    bool _rel_mouse_warp_pending;
-    int _rel_mouse_warp_x;
-    int _rel_mouse_warp_y;
+    std::vector<SDL_Window *> _window_map; /* Keeps track of SDL_Windows by index-id */
 
 #if SDL_VIDEO_OPENGL
     BGLView *_current_context;

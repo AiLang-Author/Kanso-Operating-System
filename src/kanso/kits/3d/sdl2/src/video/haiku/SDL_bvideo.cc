@@ -233,19 +233,7 @@ static int HAIKU_ShowCursor(SDL_Cursor *cursor)
 
 static int HAIKU_SetRelativeMouseMode(SDL_bool enabled)
 {
-    SDL_Window *window = SDL_GetMouseFocus();
-    if (window == NULL)
-        return 0;
-
-    if (enabled) {
-        SDL_Looper->ResetRelativeMouseState();
-        if (!be_app->IsCursorHidden())
-            be_app->HideCursor();
-    } else {
-        if (be_app->IsCursorHidden())
-            be_app->ShowCursor();
-    }
-
+    (void)enabled;
     return 0;
 }
 

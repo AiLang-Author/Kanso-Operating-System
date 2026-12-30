@@ -3185,9 +3185,16 @@ elseif(HAIKU)
     "${SDL3_SOURCE_DIR}/src/core/haiku/*.cc"
     "${SDL3_SOURCE_DIR}/src/core/haiku/*.h"
   )
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Kanso: Haiku kits on a Linux kernel, so SDL_PLATFORM_LINUX is defined
+    sdl_sources(
+      "${SDL3_SOURCE_DIR}/src/core/linux/SDL_threadprio.c"
+      "${SDL3_SOURCE_DIR}/src/core/linux/SDL_ubuntu_touch.c"
+    )
+  endif()
 
   CheckPTHREAD()
-  sdl_link_dependency(base LIBS be kanso)
+  sdl_link_dependency(base LIBS be kanso media)
 
 elseif(RISCOS)
   sdl_glob_sources("${SDL3_SOURCE_DIR}/src/misc/riscos/*.c")

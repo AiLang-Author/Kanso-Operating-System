@@ -30,13 +30,14 @@ extern "C" {
 #include "SDL.h"
 #include "SDL_syswm.h"
 #include "SDL_bframebuffer.h"
-#include "../../events/SDL_mouse_c.h"
 
 #ifdef __cplusplus
 }
 #endif
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 #include <AppKit.h>
 #include <Cursor.h>
 #include <InterfaceKit.h>
@@ -256,8 +257,6 @@ class SDL_BWin : public BWindow
     {
         BMessage msg(BAPP_WINDOW_CLOSE_REQUESTED);
         _PostWindowEvent(msg);
-
-        /* Give the app a moment to handle SDL_QUIT, then force exit */
         usleep(100000);
         exit(0);
         return false;
@@ -502,14 +501,6 @@ class SDL_BWin : public BWindow
     /* Event redirection */
     void _MouseMotionEvent(BPoint &where, int32 transit)
     {
-        if (SDL_GetMouse()->relative_mode) {
-            BMessage msg(BAPP_MOUSE_MOVED);
-            msg.AddInt32("x", (int)where.x);
-            msg.AddInt32("y", (int)where.y);
-            _PostWindowEvent(msg);
-            return;
-        }
-
         if (transit == B_EXITED_VIEW) {
             /* Change mouse focus */
             if (_mouse_focused) {

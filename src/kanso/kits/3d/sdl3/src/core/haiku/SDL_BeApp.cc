@@ -20,7 +20,7 @@
 */
 #include "SDL_internal.h"
 
-#ifdef SDL_PLATFORM_HAIKU
+#if defined(SDL_PLATFORM_HAIKU) || defined(SDL_VIDEO_DRIVER_HAIKU)
 
 // Handle the BeApp specific portions of the application
 

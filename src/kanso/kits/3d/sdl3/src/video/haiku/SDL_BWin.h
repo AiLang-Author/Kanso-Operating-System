@@ -503,15 +503,6 @@ class SDL_BWin : public BWindow
     // Event redirection
     void _MouseMotionEvent(BPoint &where, int32 transit)
     {
-        if (SDL_GetMouse()->relative_mode) {
-            if (!_mouse_focused)
-                _MouseFocusEvent(true);
-            BMessage msg(BAPP_MOUSE_MOVED);
-            msg.AddInt32("x", (int)where.x);
-            msg.AddInt32("y", (int)where.y);
-            _PostWindowEvent(msg);
-            return;
-        }
         if (transit == B_EXITED_VIEW) {
             if (_mouse_focused) {
                 _MouseFocusEvent(false);

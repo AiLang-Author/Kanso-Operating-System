@@ -243,26 +243,7 @@ static bool HAIKU_ShowCursor(SDL_Cursor *cursor)
 
 static bool HAIKU_SetRelativeMouseMode(bool enabled)
 {
-    SDL_Window *window = SDL_GetMouseFocus();
-    if (!window) {
-      return true;
-    }
-
-	SDL_BWin *bewin = _ToBeWin(window);
-	BView *_SDL_View = bewin->GetGLView();
-	if (!_SDL_View) {
-		_SDL_View = bewin->GetView();
-		if (!_SDL_View)
-			return false;
-	}
-
-	bewin->Lock();
-	if (enabled)
-		_SDL_View->SetEventMask(B_POINTER_EVENTS, B_NO_POINTER_HISTORY);
-	else
-		_SDL_View->SetEventMask(0, 0);
-	bewin->Unlock();
-
+    (void)enabled;
     return true;
 }
 
