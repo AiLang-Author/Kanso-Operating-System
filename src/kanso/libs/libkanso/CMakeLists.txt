@@ -24,11 +24,17 @@ foreach(lane ${KANSO_LANES})
 	list(APPEND LIBKANSO_SOURCES ${lane_sources})
 endforeach()
 
+# BJoystick opens its device through Init, with the code the servers use.
+list(APPEND LIBKANSO_SOURCES ${KANSO_SOURCE_DIR}/libs/hw/DeviceBroker.cpp)
+set_source_files_properties(${KANSO_SOURCE_DIR}/libs/hw/DeviceBroker.cpp
+	PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
+
 add_library(kanso SHARED ${LIBKANSO_SOURCES})
 set_target_properties(kanso PROPERTIES OUTPUT_NAME kanso)
 target_include_directories(kanso
 	PUBLIC ${KANSO_SOURCE_DIR}/libs/include/flat
 	PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+	PRIVATE ${KANSO_SOURCE_DIR}/libs/hw
 	PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/compat/include)
 target_compile_features(kanso PUBLIC cxx_std_17)
 target_compile_options(kanso PRIVATE -Wall -Wextra -Wno-multichar)
