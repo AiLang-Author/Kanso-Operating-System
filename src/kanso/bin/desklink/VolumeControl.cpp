@@ -21,7 +21,6 @@
 #include <ControlLook.h>
 #include <Dragger.h>
 #include <IconUtils.h>
-#include <MediaRoster.h>
 #include <MenuItem.h>
 #include <MessageRunner.h>
 #include <PopUpMenu.h>
@@ -148,10 +147,6 @@ VolumeControl::AttachedToWindow()
 		SetEventMask(B_POINTER_EVENTS, B_NO_POINTER_HISTORY);
 	}
 
-	BMediaRoster* roster = BMediaRoster::Roster();
-	roster->StartWatching(BMessenger(this), B_MEDIA_SERVER_STARTED);
-	roster->StartWatching(BMessenger(this), B_MEDIA_SERVER_QUIT);
-
 	_ConnectVolume();
 
 	if (!fMixerControl->IsConnected()) {
@@ -167,11 +162,6 @@ VolumeControl::AttachedToWindow()
 void
 VolumeControl::DetachedFromWindow()
 {
-	_DisconnectVolume();
-
-	BMediaRoster* roster = BMediaRoster::CurrentRoster();
-	roster->StopWatching(BMessenger(this), B_MEDIA_SERVER_STARTED);
-	roster->StopWatching(BMessenger(this), B_MEDIA_SERVER_QUIT);
 }
 
 
@@ -322,29 +312,6 @@ VolumeControl::MessageReceived(BMessage* message)
 			break;
 		}
 
-		case B_MEDIA_NEW_PARAMETER_VALUE:
-			if (!IsTracking())
-				SetValue((int32)fMixerControl->Volume());
-
-			Invalidate();
-			break;
-
-		case B_MEDIA_SERVER_STARTED:
-		{
-			BMessage reconnect(kMsgReconnectVolume);
-			BMessageRunner::StartSending(this, &reconnect, 1000000LL, 1);
-			fConnectRetries = 3;
-			break;
-		}
-
-		case B_MEDIA_SERVER_QUIT:
-		{
-			// No media server around
-			SetLabel(B_TRANSLATE("No media server running"));
-			SetEnabled(false);
-			break;
-		}
-
 		case B_QUIT_REQUESTED:
 			Window()->MessageReceived(message);
 			break;
@@ -384,7 +351,7 @@ VolumeControl::Invoke(BMessage* message)
 		fOriginalValue = Value();
 	}
 
-	fMixerControl->SetVolume(Value());
+	fMixerControl->SetVolume(Value() / 100.0f);
 
 	return BSlider::Invoke(message);
 }
@@ -473,7 +440,7 @@ VolumeControl::UpdateText() const
 	if (!IsEnabled())
 		return NULL;
 
-	fText.SetToFormat(B_TRANSLATE("%" B_PRId32 " dB"), Value());
+	fText.SetToFormat("%" B_PRId32 "%%", Value());
 	return fText.String();
 }
 
@@ -481,42 +448,29 @@ VolumeControl::UpdateText() const
 void
 VolumeControl::_DisconnectVolume()
 {
-	BMediaRoster* roster = BMediaRoster::CurrentRoster();
-	if (roster != NULL && fMixerControl->GainNode() != media_node::null) {
-		roster->StopWatching(this, fMixerControl->GainNode(),
-			B_MEDIA_NEW_PARAMETER_VALUE);
-	}
 }
 
 
 void
 VolumeControl::_ConnectVolume()
 {
-	_DisconnectVolume();
-
 	const char* errorString = NULL;
 	float volume = 0.0f;
 	fMixerControl->Connect(&volume, &errorString);
 
 	if (errorString != NULL) {
 		SetLabel(errorString);
-		SetLimits(-60, 18);
+		SetLimits(0, 100);
 	} else {
 		SetLabel(B_TRANSLATE("Volume"));
-		SetLimits((int32)floorf(fMixerControl->Minimum()),
-			(int32)ceilf(fMixerControl->Maximum()));
-
-		BMediaRoster* roster = BMediaRoster::CurrentRoster();
-		if (roster != NULL && fMixerControl->GainNode() != media_node::null) {
-			roster->StartWatching(this, fMixerControl->GainNode(),
-				B_MEDIA_NEW_PARAMETER_VALUE);
-		}
+		SetLimits(0, 100);
 	}
 
 	SetEnabled(errorString == NULL);
 
-	fOriginalValue = (int32)volume;
-	SetValue((int32)volume);
+	int32 pct = (int32)(volume * 100.0f);
+	fOriginalValue = pct;
+	SetValue(pct);
 }
 
 

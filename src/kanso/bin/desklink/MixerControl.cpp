@@ -2,46 +2,50 @@
  * Copyright 2003-2026, Haiku. All rights reserved.
  * Distributed under the terms of the MIT license.
  *
- * Authors:
- *		Jérôme Duval
- *		François Revol
- *		Axel Dörfler, axeld@pinc-software.de.
- *		Puck Meerburg, puck@puckipedia.nl
- *		Dario Casalinuovo, b.vitruvio@gmail.com
- *		John Scipione, jscipione@gmail.com
+ * Rewritten for Kanso: PipeWire volume control via pw-cli.
  */
 
 
 #include "MixerControl.h"
 
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 
-#include <Debug.h>
 #include <File.h>
 #include <FindDirectory.h>
-#include <ParameterWeb.h>
+#include <Message.h>
 #include <Path.h>
+#include <KansoSessionPaths.h>
 
 
 static const char* kSettingsFile = "x-vnd.Kanso-desklink";
+
+
+static std::string
+_FindDefaultSink()
+{
+	kanso_session::EnsureRuntimeEnv();
+	std::string path = kanso_session::RuntimeFile("kanso-default.sink");
+	FILE* f = fopen(path.c_str(), "r");
+	if (f == NULL)
+		return std::string();
+
+	char buf[256];
+	buf[0] = '\0';
+	if (fgets(buf, sizeof(buf), f) != NULL)
+		buf[strcspn(buf, "\r\n")] = '\0';
+	fclose(f);
+	return std::string(buf);
+}
 
 
 MixerControl::MixerControl()
 	:
 	fVolumeWhich(VOLUME_USE_MIXER),
 	fBeep(true),
-	fGainMediaNode(media_node::null),
-	fMuteMediaNode(media_node::null),
-	fParameterWeb(NULL),
-	fMixerParameter(NULL),
-	fMuteParameter(NULL),
-	fMin(0.0f),
-	fMax(0.0f),
-	fStep(0.0f),
-	fRoster(NULL)
+	fConnected(false)
 {
-	fRoster = BMediaRoster::Roster();
-
 	_LoadSettings();
 }
 
@@ -49,7 +53,6 @@ MixerControl::MixerControl()
 MixerControl::~MixerControl()
 {
 	_SaveSettings();
-	_Disconnect();
 }
 
 
@@ -58,228 +61,156 @@ MixerControl::Connect(float* _value, const char** _error)
 {
 	_Disconnect();
 
-	status_t status = B_OK;
-	const char* errorString = NULL;
-	if (fRoster == NULL)
-		fRoster = BMediaRoster::Roster(&status);
-
-	if (BMediaRoster::IsRunning() && fRoster != NULL && status == B_OK) {
-		switch (fVolumeWhich) {
-			case VOLUME_USE_MIXER:
-				status = fRoster->GetAudioMixer(&fGainMediaNode);
-				break;
-
-			case VOLUME_USE_PHYS_OUTPUT:
-				status = fRoster->GetAudioOutput(&fGainMediaNode);
-				break;
-		}
-
-		if (status == B_OK) {
-			status = fRoster->GetParameterWebFor(fGainMediaNode, &fParameterWeb);
-			if (status == B_OK) {
-				// Finding the Mixer slider in the audio output ParameterWeb
-				int32 numParams = fParameterWeb->CountParameters();
-				BParameter* param = NULL;
-				bool foundMixerLabel = false;
-				for (int i = 0; i < numParams; i++) {
-					param = fParameterWeb->ParameterAt(i);
-
-					// assume the mute preceeding master gain control
-					if (strcmp(param->Kind(), B_MUTE) == 0) {
-						fMuteParameter = param;
-						fMuteMediaNode = fMuteParameter->Web()->Node();
-					}
-
-					PRINT(("BParameter[%i]: %s\n", i, param->Name()));
-					if (fVolumeWhich == VOLUME_USE_MIXER) {
-						if (strcmp(param->Kind(), B_MASTER_GAIN) == 0)
-							break;
-					} else if (fVolumeWhich == VOLUME_USE_PHYS_OUTPUT) {
-						/* not all cards use the same name, and
-						 * they don't seem to use Kind() == B_MASTER_GAIN
-						 */
-						if (strcmp(param->Kind(), B_MASTER_GAIN) == 0)
-							break;
-
-						PRINT(("not MASTER_GAIN \n"));
-
-						/* some audio card
-						 */
-						if (strcmp(param->Name(), "Master") == 0)
-							break;
-						PRINT(("not 'Master' \n"));
-
-						/* some Ensonic card have all controls names 'Volume', so
-						 * need to fint the one that has the 'Mixer' text label
-						 */
-						if (foundMixerLabel && strcmp(param->Name(), "Volume") == 0)
-							break;
-
-						if (strcmp(param->Name(), "Mixer") == 0)
-							foundMixerLabel = true;
-
-						PRINT(("not 'Mixer' \n"));
-					}
-#if 0
-					//if (strcmp(param->Name(), "Master") == 0) {
-					if (strcmp(param->Kind(), B_MASTER_GAIN) == 0) {
-						for (; i < numParams; i++) {
-							param = fParameterWeb->ParameterAt(i);
-							if (strcmp(param->Kind(), B_MASTER_GAIN) == 0)
-								break;
-							else
-								param = NULL;
-						}
-						break;
-					} else {
-						param = NULL;
-					}
-#endif
-					param = NULL;
-				}
-
-				if (param == NULL) {
-					errorString = fVolumeWhich
-						? "Could not find the soundcard"
-						: "Could not find the mixer";
-				} else if (param->Type() != BParameter::B_CONTINUOUS_PARAMETER) {
-					errorString = fVolumeWhich
-						? "Soundcard control unknown"
-						: "Mixer control unknown";
-				} else {
-					fMixerParameter = static_cast<BContinuousParameter*>(param);
-					fMin = fMixerParameter->MinValue();
-					fMax = fMixerParameter->MaxValue();
-					fStep = fMixerParameter->ValueStep();
-
-					if (_value != NULL) {
-						float volume;
-						bigtime_t lastChange;
-						size_t size = sizeof(float);
-						fMixerParameter->GetValue(&volume, &size, &lastChange);
-
-						*_value = volume;
-					}
-				}
-			} else {
-				errorString = "No parameter web";
-				fParameterWeb = NULL;
-			}
-		} else {
-			errorString = fVolumeWhich
-				? "No Audio output"
-				: "No Mixer";
-		}
-	} else {
-		errorString = "Media services not running";
-	}
-
-	if (status != B_OK) {
-		_Disconnect();
-		fMuteMediaNode = media_node::null;
-	}
-
-	if (errorString != NULL) {
-		fprintf(stderr, "MixerControl: %s.\n", errorString);
+	fSinkName = _FindDefaultSink();
+	if (fSinkName.empty()) {
 		if (_error != NULL)
-			*_error = errorString;
+			*_error = "No default audio sink";
+		if (_value != NULL)
+			*_value = 0;
+		return false;
 	}
 
-	if (fMixerParameter == NULL && _value != NULL)
-		*_value = 0;
+	fConnected = true;
 
-	return errorString == NULL;
+	if (_value != NULL) {
+		float vol = 0.0f;
+		if (_ReadProps(&vol, NULL))
+			*_value = vol;
+		else
+			*_value = 0.0f;
+	}
+
+	return true;
 }
 
 
 bool
 MixerControl::IsConnected()
 {
-	return fGainMediaNode != media_node::null;
+	return fConnected;
 }
 
 
 void
 MixerControl::SetMuted(bool mute)
 {
-	if (fMuteParameter == NULL)
+	if (!fConnected || fSinkName.empty())
 		return;
 
-	int32 muted = mute ? 1 : 0;
-	fMuteParameter->SetValue(&muted, sizeof(int32), system_time());
+	char cmd[512];
+	snprintf(cmd, sizeof(cmd),
+		"pw-cli set-param %s Props '{ mute: %s }' >/dev/null 2>&1",
+		fSinkName.c_str(), mute ? "true" : "false");
+	system(cmd);
 }
 
 
 bool
 MixerControl::IsMuted()
 {
-	if (fMuteParameter == NULL)
+	if (!fConnected)
 		return false;
 
-	int32 muted = 0;
-	bigtime_t lastChange = 0;
-	size_t size = sizeof(int32);
-	fMuteParameter->GetValue(&muted, &size, &lastChange);
-	return muted != 0;
+	bool mute = false;
+	_ReadProps(NULL, &mute);
+	return mute;
 }
 
 
 void
 MixerControl::SetVolume(float volume)
 {
-	if (fMixerParameter == NULL)
+	if (!fConnected || fSinkName.empty())
 		return;
 
-	if (volume < fMin)
-		volume = fMin;
-	else if (volume > fMax)
-		volume = fMax;
+	if (volume < 0.0f)
+		volume = 0.0f;
+	else if (volume > 1.0f)
+		volume = 1.0f;
 
-	if (volume != Volume())
-		fMixerParameter->SetValue(&volume, sizeof(float), system_time());
+	char cmd[512];
+	snprintf(cmd, sizeof(cmd),
+		"pw-cli set-param %s Props '{ volume: %f }' >/dev/null 2>&1",
+		fSinkName.c_str(), volume);
+	system(cmd);
 }
 
 
 void
 MixerControl::ChangeVolumeBy(float value)
 {
-	if (fMixerParameter == NULL || value == 0.0f)
+	if (!fConnected || value == 0.0f)
 		return;
 
-	float volume = Volume();
-	SetVolume(volume + value);
+	float vol = Volume();
+	SetVolume(vol + value);
 }
 
 
 float
 MixerControl::Volume() const
 {
-	if (fMixerParameter == NULL)
+	if (!fConnected)
 		return 0.0f;
 
-	float volume = 0;
-	bigtime_t lastChange;
-	size_t size = sizeof(float);
-	fMixerParameter->GetValue(&volume, &size, &lastChange);
-
-	return volume;
+	float vol = 0.0f;
+	_ReadProps(&vol, NULL);
+	return vol;
 }
 
 
 void
 MixerControl::_Disconnect()
 {
-	delete fParameterWeb;
-	fParameterWeb = NULL;
-	fMixerParameter = NULL;
+	fConnected = false;
+	fSinkName.clear();
+}
 
-	if (fRoster == NULL)
-		fRoster = BMediaRoster::Roster();
 
-	if (fRoster != NULL && fGainMediaNode != media_node::null)
-		fRoster->ReleaseNode(fGainMediaNode);
+bool
+MixerControl::_ReadProps(float* volume, bool* mute) const
+{
+	if (fSinkName.empty())
+		return false;
 
-	fGainMediaNode = media_node::null;
+	char cmd[512];
+	snprintf(cmd, sizeof(cmd),
+		"pw-cli enum-params %s Props 2>/dev/null",
+		fSinkName.c_str());
+
+	FILE* pipe = popen(cmd, "r");
+	if (pipe == NULL)
+		return false;
+
+	bool gotVolume = false;
+	bool gotMute = false;
+	char line[256];
+
+	while (fgets(line, sizeof(line), pipe) != NULL) {
+		if (volume != NULL && !gotVolume
+				&& strstr(line, "Props:volume") != NULL) {
+			if (fgets(line, sizeof(line), pipe) != NULL) {
+				char* fval = strstr(line, "Float");
+				if (fval != NULL) {
+					*volume = strtof(fval + 6, NULL);
+					gotVolume = true;
+				}
+			}
+		}
+
+		if (mute != NULL && !gotMute
+				&& strstr(line, "Props:mute") != NULL
+				&& strstr(line, "softMute") == NULL
+				&& strstr(line, "monitorMute") == NULL) {
+			if (fgets(line, sizeof(line), pipe) != NULL) {
+				*mute = (strstr(line, "true") != NULL);
+				gotMute = true;
+			}
+		}
+	}
+
+	pclose(pipe);
+	return gotVolume || gotMute;
 }
 
 

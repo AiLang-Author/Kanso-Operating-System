@@ -93,7 +93,7 @@ public:
 			view->SetText(fMuteMessage.String());
 		} else {
 			BString text;
-			text.SetToFormat(B_TRANSLATE("%g dB"), control->Volume());
+			text.SetToFormat("%d%%", (int)(control->Volume() * 100.0f));
 			view->SetText(text.String());
 		}
 
@@ -327,53 +327,13 @@ MediaReplicant::MessageReceived(BMessage* message)
 			float deltaY;
 			if (message->FindFloat("be:wheel_delta_y", &deltaY) == B_OK
 				&& deltaY != 0 && fMixerControl != NULL) {
-				fMixerControl->ChangeVolumeBy(deltaY < 0 ? 6 : -6);
+				fMixerControl->ChangeVolumeBy(deltaY < 0 ? 0.05f : -0.05f);
 
 				VolumeToolTip* tip = dynamic_cast<VolumeToolTip*>(ToolTip());
 				if (tip != NULL) {
 					tip->Update(fMixerControl);
 					ShowToolTip(tip);
 				}
-			}
-			break;
-		}
-
-		case B_MEDIA_NEW_PARAMETER_VALUE:
-		{
-			if (fMixerControl != NULL && !fMixerControl->IsConnected())
-				return;
-
-			VolumeToolTip* tip = dynamic_cast<VolumeToolTip*>(ToolTip());
-			if (tip != NULL)
-				tip->Update(fMixerControl);
-
-			Invalidate();
-			break;
-		}
-
-		case B_MEDIA_SERVER_STARTED:
-			_ConnectMixer();
-			break;
-
-		case B_MEDIA_SERVER_QUIT:
-			_DisconnectMixer();
-			break;
-
-		case B_MEDIA_NODE_CREATED:
-		{
-			// It's not enough to wait for B_MEDIA_SERVER_STARTED message, as
-			// the mixer will still be getting loaded by the media server
-			media_node mixerNode;
-			media_node_id mixerNodeID;
-			BMediaRoster* roster = BMediaRoster::CurrentRoster();
-			if (roster != NULL
-				&& message->FindInt32("media_node_id", &mixerNodeID) == B_OK
-				&& roster->GetNodeFor(mixerNodeID, &mixerNode) == B_OK) {
-				if (mixerNode.kind == B_SYSTEM_MIXER)
-					_ConnectMixer();
-
-				roster->ReleaseNode(mixerNode);
-				Invalidate();
 			}
 			break;
 		}
@@ -488,23 +448,8 @@ MediaReplicant::_LoadIcon(BResources& resources, const char* name)
 status_t
 MediaReplicant::_DisconnectMixer()
 {
-	BMediaRoster* roster = BMediaRoster::CurrentRoster();
-	if (roster == NULL)
-		return B_ERROR;
-
-	roster->StopWatching(this, B_MEDIA_SERVER_STARTED);
-	roster->StopWatching(this, B_MEDIA_SERVER_QUIT);
-	roster->StopWatching(this, B_MEDIA_NODE_CREATED);
-
-	if (fMixerControl == NULL)
-		return B_OK;
-
-	if (fMixerControl->MuteNode() != media_node::null)
-		roster->StopWatching(this, fMixerControl->MuteNode(), B_MEDIA_NEW_PARAMETER_VALUE);
-
 	delete fMixerControl;
 	fMixerControl = NULL;
-
 	return B_OK;
 }
 
@@ -513,14 +458,6 @@ status_t
 MediaReplicant::_ConnectMixer()
 {
 	_DisconnectMixer();
-
-	BMediaRoster* roster = BMediaRoster::Roster();
-	if (roster == NULL)
-		return B_ERROR;
-
-	roster->StartWatching(this, B_MEDIA_SERVER_STARTED);
-	roster->StartWatching(this, B_MEDIA_SERVER_QUIT);
-	roster->StartWatching(this, B_MEDIA_NODE_CREATED);
 
 	fMixerControl = new(std::nothrow) MixerControl();
 	if (fMixerControl == NULL)
@@ -540,9 +477,6 @@ MediaReplicant::_ConnectMixer()
 	VolumeToolTip* tip = new VolumeToolTip(fMixerControl->VolumeWhich());
 	SetToolTip(tip);
 	tip->Update(fMixerControl);
-
-	if (fMixerControl->MuteNode() != media_node::null)
-		roster->StartWatching(this, fMixerControl->MuteNode(), B_MEDIA_NEW_PARAMETER_VALUE);
 
 	return B_OK;
 }
