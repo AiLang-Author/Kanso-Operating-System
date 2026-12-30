@@ -10,7 +10,11 @@ namespace kanso {
 
 // Empty when the file is missing or the text is not one ident
 // ([A-Za-z_][A-Za-z0-9_]*, 1..48). A trailing newline is ignored.
+// The file is read once per process.
 std::string SessionUserName();
+
+// Tests only: reads the file again. No other thread may be asking.
+void TestingReloadSessionUser();
 
 }  // namespace kanso
 

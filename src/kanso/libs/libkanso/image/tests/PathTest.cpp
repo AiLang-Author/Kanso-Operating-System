@@ -1,3 +1,5 @@
+#include "core/session_user.h"
+
 #include <FindDirectory.h>
 
 #include <sys/stat.h>
@@ -32,6 +34,7 @@ public:
 		setenv("XDG_CACHE_HOME", (root + "/cache").c_str(), 1);
 		setenv("XDG_STATE_HOME", (root + "/state").c_str(), 1);
 		setenv("KANSO_SESSION_FILE", (root + "/no-session").c_str(), 1);
+		kanso::TestingReloadSessionUser();
 		mkdir((root + "/config").c_str(), 0755);
 		mkdir((root + "/data").c_str(), 0755);
 		mkdir((root + "/cache").c_str(), 0755);
@@ -44,6 +47,7 @@ public:
 			setenv("KANSO_SESSION_FILE", oldSession.c_str(), 1);
 		else
 			unsetenv("KANSO_SESSION_FILE");
+		kanso::TestingReloadSessionUser();
 	}
 
 	std::string root;
@@ -221,6 +225,7 @@ TEST(L4Paths, SessionFileRedirectsDocuments)
 	fputs("pathprobe\n", out);
 	fclose(out);
 	setenv("KANSO_SESSION_FILE", file.c_str(), 1);
+	kanso::TestingReloadSessionUser();
 
 	EXPECT_EQ(lookup(B_USER_DIRECTORY), "/users/pathprobe");
 	EXPECT_EQ(lookup(B_DESKTOP_DIRECTORY), "/users/pathprobe/Desktop");
@@ -257,6 +262,7 @@ TEST(L4Paths, SessionFileRedirectsDocuments)
 	ASSERT_NE(out, nullptr);
 	fputs("1bad\n", out);
 	fclose(out);
+	kanso::TestingReloadSessionUser();
 	EXPECT_EQ(lookup(B_USER_DIRECTORY), tree.root);
 	EXPECT_EQ(lookup(B_DESKTOP_DIRECTORY), tree.root + "/MyDesk");
 
@@ -264,5 +270,6 @@ TEST(L4Paths, SessionFileRedirectsDocuments)
 	ASSERT_NE(out, nullptr);
 	fputs("user guest\n", out);
 	fclose(out);
+	kanso::TestingReloadSessionUser();
 	EXPECT_EQ(lookup(B_USER_DIRECTORY), tree.root);
 }

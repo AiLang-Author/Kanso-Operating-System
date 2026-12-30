@@ -50,11 +50,25 @@ read_session_file()
 
 }  // namespace
 
-std::string
-SessionUserName()
+// A program starts after the sign-in and belongs to that user until it ends,
+// so the file is read once.
+static std::string&
+session_user()
 {
 	static std::string cached = read_session_file();
 	return cached;
+}
+
+std::string
+SessionUserName()
+{
+	return session_user();
+}
+
+void
+TestingReloadSessionUser()
+{
+	session_user() = read_session_file();
 }
 
 }  // namespace kanso

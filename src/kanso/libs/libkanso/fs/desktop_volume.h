@@ -38,7 +38,8 @@ void classify_desktop_volumes(const std::vector<DesktopMountRow>& rows,
 	std::vector<DesktopDisk>* disks);
 
 // One row per dev_t. The row is the mount at "/", else a filesystem-root
-// mount, else the first mountinfo line. Locks the mount table.
+// mount, else the first mountinfo line. Locks the mount table. Always reads
+// the current mounts.
 bool list_unique_volumes(std::vector<ListedVolume>* out);
 
 // Same list, no mount-table lock. The node-monitor thread calls this while

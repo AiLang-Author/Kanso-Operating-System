@@ -391,8 +391,25 @@ read_mounts(std::vector<Mount>* mounts, int* errorOut)
 	return true;
 }
 
+// Volume lookups come in bursts, so they share one parsed list for 500 ms.
+// Both are guarded by gMountLock.
 static std::vector<Mount> gCachedMounts;
 static struct timespec gCacheTime = {0, 0};
+
+// Reads the list and keeps it. The node monitor comes here when the kernel
+// reports a mount: an old list would show it no change, and the event would
+// be lost. The lookups that follow the event then see the new list too.
+static bool
+read_mounts_fresh(std::vector<Mount>* mounts, int* errorOut)
+{
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	if (!read_mounts(mounts, errorOut))
+		return false;
+	gCachedMounts = *mounts;
+	gCacheTime = now;
+	return true;
+}
 
 static bool
 read_mounts_cached(std::vector<Mount>* mounts, int* errorOut)
@@ -405,11 +422,7 @@ read_mounts_cached(std::vector<Mount>* mounts, int* errorOut)
 		*mounts = gCachedMounts;
 		return true;
 	}
-	if (!read_mounts(mounts, errorOut))
-		return false;
-	gCachedMounts = *mounts;
-	gCacheTime = now;
-	return true;
+	return read_mounts_fresh(mounts, errorOut);
 }
 
 // True when path is under the registered filetree mount. Relative paths
@@ -594,13 +607,9 @@ classify_desktop_volumes(const std::vector<DesktopMountRow>& rows,
 	}
 }
 
-static bool
-list_unique_volumes_unlocked(std::vector<ListedVolume>* out)
+static void
+unique_volumes(const std::vector<Mount>& mounts, std::vector<ListedVolume>* out)
 {
-	std::vector<Mount> mounts;
-	int error = 0;
-	if (!read_mounts_cached(&mounts, &error))
-		return false;
 	out->clear();
 	std::vector<dev_t> seen;
 	for (const Mount& mount : mounts) {
@@ -617,22 +626,40 @@ list_unique_volumes_unlocked(std::vector<ListedVolume>* out)
 		item.fsroot = rep->fsroot;
 		out->push_back(item);
 	}
-	return true;
 }
 
 bool
 list_unique_volumes(std::vector<ListedVolume>* out)
 {
 	std::lock_guard<std::mutex> guard(gMountLock);
-	return list_unique_volumes_unlocked(out);
+	std::vector<Mount> mounts;
+	int error = 0;
+	if (!read_mounts_fresh(&mounts, &error))
+		return false;
+	unique_volumes(mounts, out);
+	return true;
 }
 
 // Called while the node-monitor lock is held. Does not take gMountLock,
-// so that lock cannot be acquired in the opposite order.
+// so that lock cannot be acquired in the opposite order. For the same
+// reason it leaves the kept list alone.
 bool
 list_unique_volumes_for_monitor(std::vector<ListedVolume>* out)
 {
-	return list_unique_volumes_unlocked(out);
+	std::vector<Mount> mounts;
+	int error = 0;
+	if (!read_mounts(&mounts, &error))
+		return false;
+	unique_volumes(mounts, out);
+	return true;
+}
+
+// The filetree volume is part of the kept list.
+static void
+forget_kept_mounts()
+{
+	std::lock_guard<std::mutex> guard(gMountLock);
+	gCachedMounts.clear();
 }
 
 void
@@ -642,12 +669,14 @@ register_vfs_volume(dev_t dev)
 		return;
 	gVfsDev.store(dev, std::memory_order_relaxed);
 	gVfsRegistered.store(true, std::memory_order_release);
+	forget_kept_mounts();
 }
 
 void
 unregister_vfs_volume()
 {
 	gVfsRegistered.store(false, std::memory_order_release);
+	forget_kept_mounts();
 }
 
 }  // namespace fs
