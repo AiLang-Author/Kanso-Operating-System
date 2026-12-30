@@ -98,9 +98,18 @@ NodeManager::InitCheck()
 void
 NodeManager::SetPlayMode(int32 mode, bool continuePlaying)
 {
-	// video run mode is managed by the video rendering thread
-
 	PlaybackManager::SetPlayMode(mode, continuePlaying);
+
+	if (fSoundPlayer) {
+		bool playing = (mode == MODE_PLAYING_FORWARD
+			|| mode == MODE_PLAYING_BACKWARD);
+		if (playing) {
+			fSoundPlayer->SetHasData(true);
+			fSoundPlayer->Start();
+		} else {
+			fSoundPlayer->SetHasData(false);
+		}
+	}
 }
 
 
@@ -247,7 +256,6 @@ NodeManager::_SoundPlayerCallback(void* cookie, void* buffer, size_t size,
 	}
 
 	manager->fAudioFramesSent += frameCount;
-	manager->SetCurrentAudioTime(endTime);
 }
 
 
@@ -406,11 +414,6 @@ NodeManager::_StartNodes()
 			B_DISPLAY_PRIORITY, this);
 		if (fVideoThread >= 0)
 			resume_thread(fVideoThread);
-	}
-
-	if (fSoundPlayer) {
-		fSoundPlayer->SetHasData(true);
-		status = fSoundPlayer->Start();
 	}
 
 	return status;
