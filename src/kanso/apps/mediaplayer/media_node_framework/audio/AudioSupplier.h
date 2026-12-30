@@ -5,21 +5,16 @@
 #define AUDIO_SUPPLIER_H
 
 
-/*!	This class is an interface used by the AudioProducer to retreive the
-	audio data to be played. */
+/*!	This class is an interface used to retrieve the audio data to be played. */
 
 
 #include <MediaDefs.h>
 
 
-class AudioProducer;
-
 class AudioSupplier {
 public:
 								AudioSupplier();
 	virtual						~AudioSupplier();
-
-	virtual	void				SetAudioProducer(AudioProducer* producer);
 
 	virtual	status_t			InitCheck() const;
 
@@ -30,9 +25,6 @@ public:
 									bigtime_t endTime) = 0;
 
 	virtual	void				SetFormat(const media_format& format) = 0;
-
-protected:
-	AudioProducer*				fAudioProducer;
 };
 
 

@@ -26,7 +26,6 @@
 #include <LayoutBuilder.h>
 #include <Language.h>
 #include <Locale.h>
-#include <MediaRoster.h>
 #include <Menu.h>
 #include <MenuBar.h>
 #include <MenuItem.h>
@@ -41,7 +40,10 @@
 #include <TypeConstants.h>
 #include <View.h>
 
-#include "AudioProducer.h"
+enum {
+	MSG_PEAK_NOTIFICATION = 'pknt'
+};
+
 #include "ControllerObserver.h"
 #include "DurationToString.h"
 #include "FilePlaylistItem.h"
@@ -370,19 +372,12 @@ MainWin::MainWin(bool isFirstWindow, BMessage* message)
 	if (message != NULL)
 		PostMessage(message);
 
-	BMediaRoster* roster = BMediaRoster::Roster();
-	roster->StartWatching(BMessenger(this, this), B_MEDIA_SERVER_STARTED);
-	roster->StartWatching(BMessenger(this, this),  B_MEDIA_SERVER_QUIT);
 }
 
 
 MainWin::~MainWin()
 {
 //	printf("MainWin::~MainWin\n");
-
-	BMediaRoster* roster = BMediaRoster::CurrentRoster();
-	roster->StopWatching(BMessenger(this, this), B_MEDIA_SERVER_STARTED);
-	roster->StopWatching(BMessenger(this, this), B_MEDIA_SERVER_QUIT);
 
 	Settings::Default()->RemoveListener(&fGlobalSettingsListener);
 	fPlaylist->RemoveListener(fPlaylistObserver);

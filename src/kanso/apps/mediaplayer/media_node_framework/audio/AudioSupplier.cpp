@@ -5,8 +5,6 @@
 
 #include "AudioSupplier.h"
 
-#include "AudioProducer.h"
-
 
 AudioSupplier::AudioSupplier()
 {
@@ -18,16 +16,8 @@ AudioSupplier::~AudioSupplier()
 }
 
 
-void
-AudioSupplier::SetAudioProducer(AudioProducer* producer)
-{
-	fAudioProducer = producer;
-}
-
-
 status_t
 AudioSupplier::InitCheck() const
 {
-	return fAudioProducer ? B_OK : B_NO_INIT;
+	return B_OK;
 }
-

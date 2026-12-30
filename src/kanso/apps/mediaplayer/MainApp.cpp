@@ -17,7 +17,6 @@
 #include <FilePanel.h>
 #include <Locale.h>
 #include <MediaDefs.h>
-#include <MediaRoster.h>
 #include <MimeType.h>
 #include <Path.h>
 #include <Resources.h>
@@ -57,22 +56,6 @@ MainApp::MainApp()
 	fLastSavedAudioWindowCreationTime(0)
 {
 	fLastFilePanelFolder = Settings::Default()->FilePanelFolder();
-
-	if (!BMediaRoster::IsRunning()) {
-		BAlert* alert = new BAlert("start_media_server",
-			B_TRANSLATE("It appears the media server is not running.\n"
-			"Would you like to start it ?"), B_TRANSLATE("Quit"),
-			B_TRANSLATE("Start media server"), NULL,
-			B_WIDTH_AS_USUAL, B_WARNING_ALERT);
-		alert->SetShortcut(0, B_ESCAPE);
-
-		if (alert->Go() == 0) {
-			PostMessage(B_QUIT_REQUESTED);
-			return;
-		}
-
-		launch_media_server();
-	}
 }
 
 
