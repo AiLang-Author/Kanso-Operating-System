@@ -176,9 +176,14 @@ ApplyRoute(bool add, const char* name, int family, const BNetworkRoute& route)
 	size_t sourceLength = 0;
 	const uint8* source = BytesFromAddress(route.Source(), family,
 		sourceLength);
+	/* A phone's internet over Bluetooth is slow and often metered. Its
+	   default route stays behind the others, and takes over without them. */
+	unsigned priority = 0;
+	if (add && prefix == 0 && strncmp(link.name, "bnep", 4) == 0)
+		priority = 750;
 	return kanso::ChangeRoute(add, family, link.index, prefix, destination,
 		destinationLength, gateway, gatewayLength, source, sourceLength,
-		route.MTU());
+		route.MTU(), priority);
 }
 
 

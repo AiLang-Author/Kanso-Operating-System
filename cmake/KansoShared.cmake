@@ -134,6 +134,20 @@ target_link_libraries(kanso_bnetapi PRIVATE
 	kanso_be kanso ${KANSO_SSL_LIBRARIES} ${KANSO_ICU_LIBRARIES}
 	${KANSO_CURL_LIBRARIES})
 
+# Not "bluetooth": BlueZ's library has that name, and ported programs that
+# look for it must not find this one.
+if(TARGET kanso_bluetooth)
+	kanso_shared_library(kanso_btkit btkit)
+	kanso_whole_archive(kanso_btkit kanso_bluetooth)
+	kanso_catalog_stub(kanso_btkit)
+	target_link_libraries(kanso_btkit PRIVATE
+		${KANSO_OPENOBEX_LIBRARY} kanso_be kanso Threads::Threads)
+endif()
+
+kanso_shared_library(kanso_device_so device)
+kanso_whole_archive(kanso_device_so kanso_device)
+target_link_libraries(kanso_device_so PRIVATE kanso_be kanso Threads::Threads)
+
 kanso_shared_library(kanso_tracker_so tracker)
 kanso_whole_archive(kanso_tracker_so kanso_tracker)
 kanso_catalog_stub(kanso_tracker_so)
@@ -271,6 +285,18 @@ if(TARGET bluetooth_server)
 	kanso_adopt_build(bluetooth_server kanso_bluetooth_server)
 	kanso_whole_archive(bluetooth_server kanso_bluetooth_server)
 	target_link_libraries(bluetooth_server PRIVATE kanso_be kanso)
+endif()
+if(TARGET phone_server)
+	set_target_properties(phone_server PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/kanso")
+	target_link_options(phone_server PRIVATE "-Wl,-z,defs")
+	kanso_configure_kit(phone_server)
+	target_link_libraries(phone_server PRIVATE
+		kanso_btkit kanso_be kanso Threads::Threads)
+endif()
+if(TARGET joystick_check)
+	kanso_configure_kit(joystick_check)
+	target_link_libraries(joystick_check PRIVATE kanso_be kanso)
 endif()
 if(TARGET bluetooth_check)
 	set_target_properties(bluetooth_check PROPERTIES

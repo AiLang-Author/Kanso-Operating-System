@@ -3,6 +3,8 @@
  * Kanso has no udev. GPU drivers are modules because their firmware lives
  * on the root filesystem. Only PCI devices are walked: USB and other bus
  * modules are not needed at boot and a hanging USB probe can block init.
+ * "kanso-coldplug --watch" does the rest in the background: it walks every
+ * other bus once, then loads modules for devices as they are plugged in.
  * modules.alias does the matching. A device whose alias matches more than
  * one module (GCN 1.0/1.1 is both amdgpu and radeon) loads each of them;
  * the module options decide which one binds. Each modprobe has a 30-second
@@ -14,15 +16,19 @@
  * card still leaves the framebuffer driver to load.
  */
 
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <fnmatch.h>
+#include <linux/netlink.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -480,6 +486,175 @@ walk_sys(const char* modprobe, const char* sysfs, int pass)
 	walk_bus(modprobe, devices, pass);
 }
 
+/* Every bus but PCI. Loading one module can add devices, such as an I2C
+ * controller with a touchpad behind it. Those arrive as uevents, so the
+ * socket has to be open before this walk.
+ */
+static void
+walk_other_buses(const char* modprobe, const char* sysfs)
+{
+	char buses[4096];
+	DIR* dir;
+	struct dirent* ent;
+	int n;
+
+	n = snprintf(buses, sizeof(buses), "%s/bus", sysfs);
+	if (n < 0 || (size_t)n >= sizeof(buses))
+		return;
+	dir = opendir(buses);
+	if (dir == NULL)
+		return;
+	while ((ent = readdir(dir)) != NULL) {
+		char devices[4096 + 300];
+
+		if (ent->d_name[0] == '.' || strcmp(ent->d_name, "pci") == 0)
+			continue;
+		n = snprintf(devices, sizeof(devices), "%s/%s/devices", buses,
+			ent->d_name);
+		if (n < 0 || (size_t)n >= sizeof(devices))
+			continue;
+		walk_bus(modprobe, devices, 0);
+	}
+	closedir(dir);
+}
+
+static int
+open_uevents(void)
+{
+	struct sockaddr_nl addr;
+	int size = 1024 * 1024;
+	int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_KOBJECT_UEVENT);
+
+	if (fd < 0)
+		return -1;
+	setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &size, sizeof(size));
+	memset(&addr, 0, sizeof(addr));
+	addr.nl_family = AF_NETLINK;
+	addr.nl_groups = 1;
+	if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+/* Dev_GiveSession in PID 1 hands these nodes to the account at sign-in. A
+ * device that turns up later stays root's, so nothing can play through it: a
+ * USB headset, or an Intel sound card that waits up to a minute for the
+ * graphics driver. The names match Dev_GiveSession's list. PID 1 empties
+ * active-uid before it takes the nodes back at sign-out.
+ */
+static void
+give_to_session(const char* devname)
+{
+	const char* uidfile = getenv("KANSO_ACTIVE_UID");
+	const char* devroot = getenv("KANSO_DEV");
+	char path[512];
+	struct stat st;
+	long uid = 0;
+	FILE* f;
+
+	if (strstr(devname, "..") != NULL)
+		return;
+	if (strncmp(devname, "snd/", 4) != 0
+		&& strncmp(devname, "dri/renderD", 11) != 0
+		&& strncmp(devname, "video", 5) != 0
+		&& strncmp(devname, "media", 5) != 0
+		&& strcmp(devname, "kvm") != 0)
+		return;
+	f = fopen(uidfile != NULL ? uidfile : "/run/kanso/active-uid", "r");
+	if (f == NULL)
+		return;
+	if (fscanf(f, "%ld", &uid) != 1)
+		uid = 0;
+	fclose(f);
+	if (uid <= 0)
+		return;
+	if (snprintf(path, sizeof(path), "%s/%s",
+		devroot != NULL ? devroot : "/dev", devname) >= (int)sizeof(path))
+		return;
+	if (lstat(path, &st) != 0 || !S_ISCHR(st.st_mode))
+		return;
+	if (chown(path, (uid_t)uid, (gid_t)uid) != 0 || chmod(path, 0600) != 0) {
+		fprintf(stderr, "kanso-coldplug: %s not given, errno %d\n", path, errno);
+		return;
+	}
+	printf("kanso-coldplug: %s to uid %ld\n", path, uid);
+	fflush(stdout);
+}
+
+/* A uevent is "action@path", then KEY=value strings, each ended by a NUL. */
+static void
+handle_uevent(const char* modprobe, const char* sysfs, const char* buf,
+	size_t len)
+{
+	const char* devpath = NULL;
+	const char* modalias = NULL;
+	const char* devname = NULL;
+	int add = 0;
+	size_t at = 0;
+	char devdir[4096];
+
+	while (at < len) {
+		const char* s = buf + at;
+
+		if (strcmp(s, "ACTION=add") == 0)
+			add = 1;
+		else if (strncmp(s, "DEVPATH=", 8) == 0)
+			devpath = s + 8;
+		else if (strncmp(s, "DEVNAME=", 8) == 0)
+			devname = s + 8;
+		else if (strncmp(s, "MODALIAS=", 9) == 0)
+			modalias = s + 9;
+		at += strlen(s) + 1;
+	}
+	if (add && devname != NULL)
+		give_to_session(devname);
+	if (!add || devpath == NULL || modalias == NULL || modalias[0] == '\0')
+		return;
+	if (snprintf(devdir, sizeof(devdir), "%s%s", sysfs, devpath)
+		>= (int)sizeof(devdir))
+		return;
+	coldplug_prefer_kms(modprobe, devdir, modalias, 0);
+}
+
+static int
+watch(const char* modprobe, const char* sysfs)
+{
+	static char buf[16384];
+	int fd = open_uevents();
+
+	if (fd < 0)
+		fprintf(stderr, "kanso-coldplug: no uevents, errno %d\n", errno);
+	walk_other_buses(modprobe, sysfs);
+	printf("kanso-coldplug: watching, %zu modules\n", nloaded);
+	fflush(stdout);
+	if (fd < 0)
+		return 1;
+	for (;;) {
+		struct sockaddr_nl from;
+		socklen_t fromlen = sizeof(from);
+		ssize_t n = recvfrom(fd, buf, sizeof(buf) - 1, 0,
+			(struct sockaddr*)&from, &fromlen);
+
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			/* Events were dropped. Look at every device again. */
+			if (errno == ENOBUFS) {
+				walk_other_buses(modprobe, sysfs);
+				continue;
+			}
+			return 1;
+		}
+		/* Only the kernel sends from port 0. */
+		if (from.nl_pid != 0)
+			continue;
+		buf[n] = '\0';
+		handle_uevent(modprobe, sysfs, buf, (size_t)n);
+	}
+}
+
 static const char*
 modprobe_path(void)
 {
@@ -544,7 +719,7 @@ dep_path(char* out, size_t outlen, const char* aliasfile)
 }
 
 int
-main(void)
+main(int argc, char** argv)
 {
 	const char* sysfs = getenv("KANSO_SYSFS");
 	char aliasfile[4096];
@@ -558,6 +733,13 @@ main(void)
 	modprobe = modprobe_path();
 	load_alias_file(aliasfile);
 	load_dep_file(depfile);
+	if (argc > 1 && strcmp(argv[1], "--walk-others") == 0) {
+		walk_other_buses(modprobe, sysfs);
+		printf("kanso-coldplug: %zu modules\n", nloaded);
+		return 0;
+	}
+	if (argc > 1 && strcmp(argv[1], "--watch") == 0)
+		return watch(modprobe, sysfs);
 	walk_sys(modprobe, sysfs, 0);
 	walk_sys(modprobe, sysfs, 1);
 	printf("kanso-coldplug: %zu modules\n", nloaded);

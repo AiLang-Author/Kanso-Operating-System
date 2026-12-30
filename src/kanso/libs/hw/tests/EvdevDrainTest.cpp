@@ -58,3 +58,48 @@ TEST(EvdevDrain, PipeFeedsKeyUntilEagain) {
 
 	::close(fds[1]);
 }
+
+namespace {
+
+struct Masks {
+	uint8_t keys[KEY_MAX / 8 + 1] = {};
+	uint8_t rel[REL_MAX / 8 + 1] = {};
+	uint8_t absb[ABS_MAX / 8 + 1] = {};
+
+	static void Set(uint8_t* mask, int bit) { mask[bit / 8] |= 1 << (bit % 8); }
+	kanso::DeviceKind Kind() const {
+		return kanso::ClassifyDevice(keys, sizeof(keys), rel, sizeof(rel),
+			absb, sizeof(absb));
+	}
+};
+
+}  // namespace
+
+TEST(EvdevClassify, GamepadIsLeftForGames) {
+	Masks pad;
+	Masks::Set(pad.absb, ABS_X);
+	Masks::Set(pad.absb, ABS_Y);
+	Masks::Set(pad.keys, BTN_SOUTH);
+	EXPECT_EQ(pad.Kind(), kanso::DeviceKind::Other);
+	Masks::Set(pad.keys, KEY_POWER);
+	EXPECT_EQ(pad.Kind(), kanso::DeviceKind::Other);
+}
+
+TEST(EvdevClassify, DesktopDevicesKeepTheirKind) {
+	Masks touchpad;
+	Masks::Set(touchpad.absb, ABS_X);
+	Masks::Set(touchpad.absb, ABS_Y);
+	Masks::Set(touchpad.keys, BTN_TOUCH);
+	Masks::Set(touchpad.keys, BTN_LEFT);
+	EXPECT_EQ(touchpad.Kind(), kanso::DeviceKind::Touchpad);
+
+	Masks mouse;
+	Masks::Set(mouse.rel, REL_X);
+	Masks::Set(mouse.rel, REL_Y);
+	Masks::Set(mouse.keys, BTN_LEFT);
+	EXPECT_EQ(mouse.Kind(), kanso::DeviceKind::Mouse);
+
+	Masks power;
+	Masks::Set(power.keys, KEY_POWER);
+	EXPECT_EQ(power.Kind(), kanso::DeviceKind::Keyboard);
+}

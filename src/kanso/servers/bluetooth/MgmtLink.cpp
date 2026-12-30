@@ -2,6 +2,7 @@
 
 #include <bt_server.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -13,6 +14,9 @@
 #include <sys/wait.h>
 
 #include <OS.h>
+
+#include <fstream>
+#include <vector>
 
 
 namespace {
@@ -35,6 +39,7 @@ const uint16 kOpSetSsp = 0x000B;
 const uint16 kOpSetLe = 0x000D;
 const uint16 kOpSetDevClass = 0x000E;
 const uint16 kOpSetLocalName = 0x000f;
+const uint16 kOpLoadLinkKeys = 0x0012;
 const uint16 kOpDisconnect = 0x0014;
 const uint16 kOpGetConnections = 0x0015;
 const uint16 kOpPinReply = 0x0016;
@@ -49,12 +54,15 @@ const uint16 kOpPasskey = 0x001E;
 const uint16 kOpPasskeyNeg = 0x001F;
 const uint16 kOpStartDiscovery = 0x0023;
 const uint16 kOpStopDiscovery = 0x0024;
+const uint16 kOpConfirmName = 0x0025;
 const uint16 kOpSetAdvertising = 0x0029;
 const uint16 kOpSetBredr = 0x002A;
 const uint16 kOpSetSecureConn = 0x002D;
 
 const uint16 kEvCmdComplete = 0x0001;
 const uint16 kEvCmdStatus = 0x0002;
+const uint16 kEvIndexRemoved = 0x0005;
+const uint16 kEvNewLinkKey = 0x0009;
 const uint16 kEvConnected = 0x000B;
 const uint16 kEvDisconnected = 0x000C;
 const uint16 kEvPin = 0x000E;
@@ -73,6 +81,8 @@ const uint8 kNameShort = 0x08;
 const uint8 kScanBredrAndLe = 0x07;
 
 const int kRemoteCap = 32;
+const int kLinkKeyInfo = 25;
+const int kLoadKeysCap = 32;
 const uint16 kNameField = 249;
 const uint16 kShortField = 11;
 
@@ -94,17 +104,6 @@ FormatAddress(char* out, size_t outSize, const uint8* raw)
 {
 	snprintf(out, outSize, "%02X:%02X:%02X:%02X:%02X:%02X",
 		raw[5], raw[4], raw[3], raw[2], raw[1], raw[0]);
-}
-
-
-const char*
-KindName(uint8 type)
-{
-	if (type == 0)
-		return "BR/EDR";
-	if (type == 1 || type == 2)
-		return "LE";
-	return "other";
 }
 
 
@@ -134,6 +133,23 @@ NameFromEir(const uint8* eir, uint16 len, char* name, size_t nameSize)
 	}
 	if (name[0] == '\0' && shortName[0] != '\0')
 		snprintf(name, nameSize, "%s", shortName);
+}
+
+
+// The class of device, or 0 when the device did not send it.
+uint32
+ClassFromEir(const uint8* eir, uint16 len)
+{
+	const uint8 kClassOfDevice = 0x0d;
+	for (uint16 i = 0; i + 1 < len; i = (uint16)(i + 1 + eir[i])) {
+		if (eir[i] == 0 || (uint16)(i + 1 + eir[i]) > len)
+			break;
+		if (eir[i + 1] == kClassOfDevice && eir[i] == 4) {
+			return (uint32)eir[i + 2] | ((uint32)eir[i + 3] << 8)
+				| ((uint32)eir[i + 4] << 16);
+		}
+	}
+	return 0;
 }
 
 
@@ -186,8 +202,10 @@ PackAddr(uint8* out, const uint8 raw[6], uint8 type)
 }  // namespace
 
 
-MgmtLink::MgmtLink()
+MgmtLink::MgmtLink(BondStore* store)
 	:
+	fStore(store),
+	fPrepared(-1),
 	fFd(-1),
 	fVersion(0),
 	fRevision(0),
@@ -215,6 +233,7 @@ MgmtLink::MgmtLink()
 	fPromptValue(0),
 	fRemoteCount(0)
 {
+	fPairTarget[0] = '\0';
 	fDetail[0] = '\0';
 	fPairNote[0] = '\0';
 	fAddress[0] = '\0';
@@ -264,6 +283,29 @@ MgmtLink::RemoteConnected(int index) const
 	if (index < 0 || index >= fRemoteCount)
 		return false;
 	return fRemote[index].connected;
+}
+
+
+bool
+MgmtLink::RemotePaired(int index) const
+{
+	return index >= 0 && index < fRemoteCount && fRemote[index].paired;
+}
+
+
+uint32
+MgmtLink::RemoteClass(int index) const
+{
+	return index >= 0 && index < fRemoteCount ? fRemote[index].deviceClass : 0;
+}
+
+
+const char*
+MgmtLink::RemoteName(int index) const
+{
+	if (index < 0 || index >= fRemoteCount)
+		return "";
+	return fRemote[index].name;
 }
 
 
@@ -324,6 +366,7 @@ MgmtLink::Close()
 	if (fFd >= 0)
 		close(fFd);
 	fFd = -1;
+	fPrepared = -1;
 }
 
 
@@ -371,7 +414,7 @@ MgmtLink::OpenSocket()
 
 
 bool
-MgmtLink::LoadModule()
+MgmtLink::LoadModule(const char* name)
 {
 	const char* paths[] = { "/sbin/modprobe", "/bin/modprobe", NULL };
 	const char* path = NULL;
@@ -387,7 +430,7 @@ MgmtLink::LoadModule()
 	if (pid < 0)
 		return false;
 	if (pid == 0) {
-		execl(path, "modprobe", "bluetooth", (char*)NULL);
+		execl(path, "modprobe", name, (char*)NULL);
 		_exit(127);
 	}
 	int status = 0;
@@ -405,7 +448,7 @@ MgmtLink::Ensure()
 	if (OpenSocket())
 		return true;
 	int saved = errno;
-	if ((saved == EAFNOSUPPORT || saved == EPROTONOSUPPORT) && LoadModule()) {
+	if ((saved == EAFNOSUPPORT || saved == EPROTONOSUPPORT) && LoadModule("bluetooth")) {
 		if (OpenSocket())
 			return true;
 		saved = errno;
@@ -433,33 +476,26 @@ MgmtLink::ComposeDetail()
 {
 	char base[192];
 	if (fCount <= 0) {
+		snprintf(base, sizeof(base), "No Bluetooth adapter found.");
+	} else if (!fPowered)
+		snprintf(base, sizeof(base), "Bluetooth is off.");
+	else if (fDiscovering) {
 		snprintf(base, sizeof(base),
-			"Kernel control is open (mgmt %d.%d). No Bluetooth adapter.",
-			fVersion, fRevision);
-	} else {
-		snprintf(base, sizeof(base), "hci%d  %s  %s%s%s%s%s",
-			fIndex,
-			fName[0] != '\0' ? fName : "(unnamed)",
-			fAddress,
-			fPowered ? "  powered" : "  off",
-			fDiscoverable ? "  discoverable" : "",
-			fDiscovering ? "  scanning" : "",
-			fPairing ? "  pairing" : "");
-	}
-	if (fPairNote[0] != '\0')
-		snprintf(fDetail, sizeof(fDetail), "%s  %s", base, fPairNote);
-	else
-		snprintf(fDetail, sizeof(fDetail), "%s", base);
+			"Searching. Put the device in pairing mode.");
+	} else
+		snprintf(base, sizeof(base), "Bluetooth is on.");
+	snprintf(fDetail, sizeof(fDetail), "%s",
+		fPairNote[0] != '\0' && fCount > 0 && fPowered ? fPairNote : base);
 }
 
 
 void
 MgmtLink::RewriteLine(Remote* remote)
 {
-	const char* shown = remote->name[0] != '\0' ? remote->name : "(no name)";
-	snprintf(remote->line, sizeof(remote->line), "%s    %s    %s    %d%s",
-		shown, remote->address, KindName(remote->type), remote->rssi,
-		remote->connected ? "    connected" : "");
+	const char* state = remote->connected ? "Connected"
+		: remote->paired ? "Paired, not connected" : "Not paired";
+	snprintf(remote->line, sizeof(remote->line), "%s  \xe2\x80\x94  %s",
+		remote->name[0] != '\0' ? remote->name : remote->address, state);
 }
 
 
@@ -517,8 +553,10 @@ MgmtLink::NotePairDone(uint8 status)
 {
 	fPairing = false;
 	ClearPrompt();
-	if (status == 0 || status == 0x13)
+	if (status == 0 || status == 0x13) {
 		snprintf(fPairNote, sizeof(fPairNote), "Paired.");
+		fPaired = fPairTarget;
+	}
 	else {
 		const char* text = StatusText(status);
 		if (text != NULL)
@@ -535,6 +573,14 @@ MgmtLink::Absorb(uint16 opcode, const uint8* body, uint16 len)
 {
 	if (opcode == kEvDeviceFound) {
 		NoteDevice(body, len);
+		return;
+	}
+	if (opcode == kEvNewLinkKey) {
+		NoteKey(body, len);
+		return;
+	}
+	if (opcode == kEvIndexRemoved) {
+		fPrepared = -1;
 		return;
 	}
 	if (opcode == kEvDiscovering && len >= 2) {
@@ -603,6 +649,9 @@ MgmtLink::NoteDevice(const uint8* body, uint16 len)
 	if (len < 14)
 		return;
 	uint8 type = body[6];
+	static const uint8 kNoAddress[6] = { 0 };
+	if (memcmp(body, kNoAddress, 6) == 0)
+		return;
 	int rssi = (int)(int8)body[7];
 	uint16 eirLen = Get16(body + 12);
 	if ((uint16)(14 + eirLen) > len)
@@ -610,13 +659,39 @@ MgmtLink::NoteDevice(const uint8* body, uint16 len)
 	char name[128];
 	NameFromEir(body + 14, eirLen, name, sizeof(name));
 
+	// A phone answers on both radios with one address. Type 0 is classic
+	// Bluetooth, the one Kanso pairs with, and it stands for both.
+	char address[18];
+	FormatAddress(address, sizeof(address), body);
+	if (type == 1 && FindRemote(address, 0) != NULL)
+		return;
+	if (type == 0)
+		DropRemote(address, 1);
+
 	Remote* remote = EnsureRemote(body, type);
 	if (remote == NULL)
 		return;
 	if (name[0] != '\0')
 		snprintf(remote->name, sizeof(remote->name), "%s", name);
 	remote->rssi = rssi;
+	uint32 deviceClass = ClassFromEir(body + 14, eirLen);
+	if (deviceClass != 0)
+		remote->deviceClass = deviceClass;
 	RewriteLine(remote);
+	Bond bond;
+	if (type == 0 && remote->name[0] != '\0'
+		&& fStore->Find(address, &bond) && bond.name != remote->name) {
+		bond.name = remote->name;
+		fStore->Put(bond);
+	}
+
+	// The kernel holds this device until it hears whether the name is known.
+	if ((body[8] & 0x01) != 0) {
+		uint8 param[8];
+		memcpy(param, body, 7);
+		param[7] = remote->name[0] != '\0' ? 1 : 0;
+		SendCommand(kOpConfirmName, (uint16)fIndex, param, sizeof(param));
+	}
 }
 
 
@@ -629,22 +704,8 @@ MgmtLink::Transact(uint16 opcode, uint16 index, const void* param,
 	*dataLen = 0;
 	if (complete != NULL)
 		*complete = false;
-	if (fFd < 0)
+	if (!SendCommand(opcode, index, param, paramLen))
 		return false;
-	uint8 packet[520];
-	if ((uint32)paramLen + 6 > sizeof(packet))
-		return false;
-	Put16(packet, opcode);
-	Put16(packet + 2, index);
-	Put16(packet + 4, paramLen);
-	if (paramLen > 0 && param != NULL)
-		memcpy(packet + 6, param, paramLen);
-	ssize_t sent = send(fFd, packet, (size_t)paramLen + 6, 0);
-	if (sent < 0) {
-		Close();
-		ExplainErrno();
-		return false;
-	}
 
 	bigtime_t deadline = system_time() + 10000000;
 	while (system_time() < deadline) {
@@ -686,8 +747,7 @@ MgmtLink::Transact(uint16 opcode, uint16 index, const void* param,
 			uint16 cmd = Get16(body);
 			uint8 st = body[2];
 			if (cmd != opcode) {
-				if (cmd == kOpPair && ev == kEvCmdComplete)
-					NotePairDone(st);
+				Answered(cmd, st);
 				continue;
 			}
 			if (ev == kEvCmdStatus && st == 0 && !statusIsEnough)
@@ -708,6 +768,250 @@ MgmtLink::Transact(uint16 opcode, uint16 index, const void* param,
 	}
 	SetDetail("The kernel did not answer the control socket.");
 	return false;
+}
+
+
+bool
+MgmtLink::SendCommand(uint16 opcode, uint16 index, const void* param,
+	uint16 paramLen)
+{
+	if (fFd < 0)
+		return false;
+	uint8 packet[1024];
+	if ((uint32)paramLen + 6 > sizeof(packet))
+		return false;
+	Put16(packet, opcode);
+	Put16(packet + 2, index);
+	Put16(packet + 4, paramLen);
+	if (paramLen > 0 && param != NULL)
+		memcpy(packet + 6, param, paramLen);
+	if (send(fFd, packet, (size_t)paramLen + 6, 0) < 0) {
+		int saved = errno;
+		Close();
+		errno = saved;
+		ExplainErrno();
+		return false;
+	}
+	return true;
+}
+
+
+// The answer to a command nobody is waiting for. Pairing takes as long as
+// the person does, so its answer always arrives here.
+void
+MgmtLink::Answered(uint16 opcode, uint8 status)
+{
+	if (opcode == kOpPair && fPairing)
+		NotePairDone(status);
+}
+
+
+void
+MgmtLink::Pump()
+{
+	uint8 buf[2048];
+	while (fFd >= 0) {
+		ssize_t got = recv(fFd, buf, sizeof(buf), MSG_DONTWAIT);
+		if (got < 0) {
+			if (errno == EINTR)
+				continue;
+			if (errno != EAGAIN)
+				Close();
+			return;
+		}
+		if (got < 6)
+			return;
+		uint16 ev = Get16(buf);
+		uint16 len = Get16(buf + 4);
+		if (got < (ssize_t)(6 + len))
+			continue;
+		if (ev == kEvCmdComplete || ev == kEvCmdStatus) {
+			if (len >= 3)
+				Answered(Get16(buf + 6), buf[8]);
+		} else
+			Absorb(ev, buf + 6, len);
+	}
+}
+
+
+void
+MgmtLink::NoteKey(const uint8* body, uint16 len)
+{
+	// store_hint(1) addr(6) addr_type(1) key_type(1) key(16) pin_len(1)
+	if (len < 1 + kLinkKeyInfo || body[0] == 0 || body[7] != 0)
+		return;
+	char address[18];
+	FormatAddress(address, sizeof(address), body + 1);
+	Bond bond;
+	fStore->Find(address, &bond);
+	bond.address = address;
+	Remote* remote = EnsureRemote(body + 1, 0);
+	if (remote != NULL && remote->name[0] != '\0')
+		bond.name = remote->name;
+	bond.keyType = body[8];
+	memcpy(bond.key, body + 9, sizeof(bond.key));
+	bond.pinLength = body[25];
+	if (fStore->Put(bond) != B_OK)
+		fprintf(stderr, "bluetooth_server: could not save the pairing\n");
+	MarkBonds();
+}
+
+
+bool
+MgmtLink::LoadKeys(uint16 index)
+{
+	// debug_keys(1) count(2) then one kLinkKeyInfo entry per device
+	std::vector<Bond> bonds = fStore->All();
+	uint8 param[3 + kLoadKeysCap * kLinkKeyInfo];
+	memset(param, 0, sizeof(param));
+	uint16 count = 0;
+	for (const Bond& bond : bonds) {
+		uint8 raw[6];
+		if (count >= kLoadKeysCap || !ParseAddress(bond.address.c_str(), raw))
+			continue;
+		uint8* entry = param + 3 + count * kLinkKeyInfo;
+		PackAddr(entry, raw, 0);
+		entry[7] = bond.keyType;
+		memcpy(entry + 8, bond.key, sizeof(bond.key));
+		entry[24] = bond.pinLength;
+		count++;
+	}
+	Put16(param + 1, count);
+	uint8 status = 0;
+	uint16 got = 0;
+	return Transact(kOpLoadLinkKeys, index, param,
+		(uint16)(3 + count * kLinkKeyInfo), &status, NULL, 0, &got)
+		&& status == 0;
+}
+
+
+void
+MgmtLink::MarkBonds()
+{
+	for (int i = 0; i < fRemoteCount; i++)
+		fRemote[i].paired = false;
+	for (const Bond& bond : fStore->All()) {
+		uint8 raw[6];
+		if (!ParseAddress(bond.address.c_str(), raw))
+			continue;
+		Remote* remote = EnsureRemote(raw, 0);
+		if (remote == NULL)
+			continue;
+		remote->paired = true;
+		if (remote->name[0] == '\0')
+			snprintf(remote->name, sizeof(remote->name), "%s",
+				bond.name.c_str());
+	}
+	for (int i = 0; i < fRemoteCount; i++)
+		RewriteLine(&fRemote[i]);
+}
+
+
+// Boot loads drivers once. An adapter that turns up later has none.
+void
+MgmtLink::Tick()
+{
+	// kanso-coldplug --watch loads the driver. Without it there is nothing to talk to yet.
+	if (access("/sys/class/bluetooth", F_OK) != 0 || !Ensure())
+		return;
+	Pump();
+	if (fPrepared >= 0)
+		return;
+	if (Refresh() != B_OK || fCount == 0)
+		return;
+	int index = fIndex;
+	if (!LoadKeys((uint16)index))
+		fprintf(stderr, "bluetooth_server: could not load the pairings\n");
+	if (ApplyDefaults() != B_OK)
+		fprintf(stderr, "bluetooth_server: %s\n", fDetail);
+	fPrepared = index;
+}
+
+
+status_t
+MgmtLink::ApplyDefaults()
+{
+	status_t status = Refresh();
+	if (status != B_OK || fCount == 0)
+		return status;
+	AdapterDefaults want = fStore->Defaults();
+	bool canSsp = (fSupported & BT_SETTING_SSP) != 0;
+	bool canSecure = (fSupported & BT_SETTING_SECURE_CONN) != 0;
+	bool canLe = (fSupported & BT_SETTING_LE) != 0;
+
+	status_t first = B_OK;
+	auto keep = [&first](status_t result) {
+		if (first == B_OK)
+			first = result;
+	};
+
+	// Some adapters answer "busy" to these while the radio is on.
+	bool ssp = canSsp && fSsp != want.ssp;
+	bool secure = canSecure && fSecureConn != (want.secure && want.ssp);
+	bool le = canLe && fLe != want.le;
+	if (fPowered && (ssp || secure || le || !want.powered)) {
+		keep(SetPowered(false));
+		fPowered = false;
+	}
+	if (ssp)
+		keep(SetMode(kOpSetSsp, want.ssp));
+	if (secure)
+		keep(SetMode(kOpSetSecureConn, want.secure && want.ssp));
+	if (le)
+		keep(SetMode(kOpSetLe, want.le));
+	if (fPairable != want.pairable)
+		keep(SetPairable(want.pairable));
+	if (fConnectable != want.connectable)
+		keep(SetConnectable(want.connectable));
+
+	std::string name = want.name;
+	if (name.empty()) {
+		char host[65] = "";
+		gethostname(host, sizeof(host) - 1);
+		name = host[0] != '\0' ? host : "Kanso";
+	}
+	if (name != fName)
+		keep(SetName(name.c_str()));
+	keep(SetClass((uint8)want.major, (uint8)(want.minor << 2)));
+	if (want.powered && !fPowered)
+		keep(SetPowered(true));
+	if (want.powered && fDiscoverable != want.discoverable)
+		keep(SetDiscoverable(want.discoverable));
+	return first;
+}
+
+
+std::string
+MgmtLink::TakePaired()
+{
+	std::string address;
+	address.swap(fPaired);
+	return address;
+}
+
+
+void
+MgmtLink::SetNote(const char* text)
+{
+	snprintf(fPairNote, sizeof(fPairNote), "%s", text);
+	ComposeDetail();
+}
+
+
+status_t
+MgmtLink::SetWhileOff(uint16 opcode, bool on)
+{
+	bool wasOn = Refresh() == B_OK && fPowered;
+	if (wasOn)
+		SetPowered(false);
+	status_t status = SetMode(opcode, on);
+	char why[256];
+	snprintf(why, sizeof(why), "%s", fDetail);
+	if (wasOn)
+		SetPowered(true);
+	if (status != B_OK)
+		SetDetail(why);
+	return status;
 }
 
 
@@ -831,13 +1135,6 @@ MgmtLink::CommandAddress(uint16 opcode, const char* address, uint8 type,
 	if (!Transact(opcode, index, param, (uint16)(7 + extraLen), &status,
 			NULL, 0, &got, statusIsEnough, &complete))
 		return B_ERROR;
-	if (opcode == kOpPair && status == 0x13) {
-		snprintf(fPairNote, sizeof(fPairNote), "Already paired.");
-		fPairing = false;
-		return B_OK;
-	}
-	if (opcode == kOpPair && status == 0 && complete)
-		NotePairDone(0);
 	return Fail(status);
 }
 
@@ -948,6 +1245,7 @@ MgmtLink::Refresh()
 			RewriteLine(&fRemote[i]);
 		}
 	}
+	MarkBonds();
 	ComposeDetail();
 	return B_OK;
 }
@@ -1028,6 +1326,7 @@ MgmtLink::StartInquiry()
 	if (status != 0 && status != 0x0a)
 		return Fail(status);
 	fDiscovering = true;
+	fPairNote[0] = '\0';
 	return B_OK;
 }
 
@@ -1067,7 +1366,7 @@ MgmtLink::SetLinkSecurity(bool on)
 status_t
 MgmtLink::SetSsp(bool on)
 {
-	return SetMode(kOpSetSsp, on);
+	return SetWhileOff(kOpSetSsp, on);
 }
 
 
@@ -1095,7 +1394,7 @@ MgmtLink::SetAdvertising(bool on)
 status_t
 MgmtLink::SetSecureConn(bool on)
 {
-	return SetMode(kOpSetSecureConn, on);
+	return SetWhileOff(kOpSetSecureConn, on);
 }
 
 
@@ -1139,27 +1438,36 @@ MgmtLink::Pair(const char* address, uint8 type)
 		StopInquiry();
 		SetDetail(saved);
 	}
-	uint8 io = kIoDisplayYesNo;
+	Remote* remote = FindRemote(address, type);
+	snprintf(fPairTarget, sizeof(fPairTarget), "%s", address);
+	snprintf(fPairNote, sizeof(fPairNote), "Pairing with %s.",
+		remote != NULL && remote->name[0] != '\0' ? remote->name : address);
 	fPairing = true;
-	snprintf(fPairNote, sizeof(fPairNote), "Pairing with %s.", address);
-	status_t result = CommandAddress(kOpPair, address, type, &io, 1, true);
-	if (result != B_OK) {
+	uint8 param[8];
+	PackAddr(param, raw, type);
+	param[7] = kIoDisplayYesNo;
+	if (!SendCommand(kOpPair, index, param, sizeof(param))) {
 		fPairing = false;
-		fPairNote[0] = '\0';
+		return B_ERROR;
 	}
-	return result;
+	return B_OK;
 }
 
 
 status_t
 MgmtLink::Unpair(const char* address, uint8 type)
 {
+	// Forget it here first: it must not get back in if the adapter refuses.
+	fStore->Remove(address);
 	uint8 disconnect = 1;
-	status_t status = CommandAddress(kOpUnpair, address, type, &disconnect, 1,
-		false);
-	if (status == B_OK)
-		DropRemote(address, type);
-	return status;
+	CommandAddress(kOpUnpair, address, type, &disconnect, 1, false);
+	// It stays in the list under its name, ready to be paired again.
+	Remote* remote = FindRemote(address, type);
+	if (remote != NULL)
+		remote->connected = false;
+	MarkBonds();
+	fPairNote[0] = '\0';
+	return B_OK;
 }
 
 

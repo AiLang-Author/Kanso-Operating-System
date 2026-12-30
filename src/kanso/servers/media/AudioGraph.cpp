@@ -31,6 +31,8 @@ struct PcmDev {
 	int		stream;
 	int		channels;
 	int		known;
+	int		digitalMic;
+	char	format[12];
 	char	node[64];
 };
 
@@ -74,8 +76,10 @@ node_name(char* out, size_t size, int stream, int card, int device)
 		card, device);
 }
 
+// format gets PipeWire's name for the sample format, or stays as it is for a
+// line written before the format was kept.
 int
-cache_channels(int stream, int card, int device)
+cache_channels(int stream, int card, int device, char* format, size_t size)
 {
 	char text[8192];
 	if (read_file(kanso_session::AudioFile("channels").c_str(), text, sizeof(text)) < 0)
@@ -89,19 +93,45 @@ cache_channels(int stream, int card, int device)
 		int c = 0;
 		int d = 0;
 		int ch = 0;
-		if (sscanf(cursor, "%c %d %d %d", &kind, &c, &d, &ch) == 4) {
+		char saved[12] = "";
+		if (sscanf(cursor, "%c %d %d %d %11s", &kind, &c, &d, &ch, saved) >= 4) {
 			int want = kind == 'c' ? SND_PCM_STREAM_CAPTURE
 				: SND_PCM_STREAM_PLAYBACK;
-			if (want == stream && c == card && d == device && ch > 0)
+			if (want == stream && c == card && d == device && ch > 0) {
+				if (saved[0] != '\0')
+					snprintf(format, size, "%s", saved);
 				return ch;
+			}
 		}
 		cursor = next;
 	}
 	return 0;
 }
 
+// The built-in microphones of newer laptops take 32 bits only, and some USB
+// devices 24 bits only. ALSA's S24_LE is S24_32LE in PipeWire, and its S24_3LE
+// is S24LE.
+const char*
+probe_format(snd_pcm_t* pcm, snd_pcm_hw_params_t* params)
+{
+	static const struct {
+		snd_pcm_format_t	alsa;
+		const char*			name;
+	} kFormats[] = {
+		{ SND_PCM_FORMAT_S16_LE, "S16LE" },
+		{ SND_PCM_FORMAT_S32_LE, "S32LE" },
+		{ SND_PCM_FORMAT_S24_LE, "S24_32LE" },
+		{ SND_PCM_FORMAT_S24_3LE, "S24LE" },
+	};
+	for (const auto& format : kFormats) {
+		if (snd_pcm_hw_params_test_format(pcm, params, format.alsa) == 0)
+			return format.name;
+	}
+	return "S16LE";
+}
+
 int
-probe_channels(int card, int device, int stream)
+probe_channels(int card, int device, int stream, char* format, size_t size)
 {
 	char hw[32];
 	snprintf(hw, sizeof(hw), "hw:%d,%d", card, device);
@@ -115,8 +145,10 @@ probe_channels(int card, int device, int stream)
 	snd_pcm_hw_params_t* params;
 	snd_pcm_hw_params_alloca(&params);
 	unsigned int max = 2;
-	if (snd_pcm_hw_params_any(pcm, params) >= 0)
+	if (snd_pcm_hw_params_any(pcm, params) >= 0) {
 		snd_pcm_hw_params_get_channels_max(params, &max);
+		snprintf(format, size, "%s", probe_format(pcm, params));
+	}
 	snd_pcm_close(pcm);
 	if (max < 1)
 		max = 1;
@@ -154,14 +186,20 @@ enumerate(PcmDev* devs, int maxDevs)
 				dev->device = device;
 				dev->stream = stream;
 				node_name(dev->node, sizeof(dev->node), stream, card, device);
-				int cached = cache_channels(stream, card, device);
-				if (cached > 0) {
+				dev->digitalMic = stream == SND_PCM_STREAM_CAPTURE
+					&& strncmp(snd_pcm_info_get_id(info), "DMIC", 4) == 0;
+				int cached = cache_channels(stream, card, device, dev->format,
+					sizeof(dev->format));
+				if (cached > 0 && dev->format[0] != '\0') {
 					dev->channels = cached;
 					dev->known = 1;
 				} else {
-					int probed = probe_channels(card, device, stream);
+					int probed = probe_channels(card, device, stream,
+						dev->format, sizeof(dev->format));
+					if (dev->format[0] == '\0')
+						snprintf(dev->format, sizeof(dev->format), "S16LE");
 					if (probed < 0) {
-						dev->channels = 2;
+						dev->channels = cached > 0 ? cached : 2;
 						dev->known = 0;
 					} else {
 						dev->channels = probed;
@@ -195,9 +233,9 @@ save_cache(const PcmDev* devs, int count)
 	for (int i = 0; i < count; i++) {
 		if (!devs[i].known)
 			continue;
-		fprintf(file, "%c %d %d %d\n",
+		fprintf(file, "%c %d %d %d %s\n",
 			devs[i].stream == SND_PCM_STREAM_CAPTURE ? 'c' : 'p',
-			devs[i].card, devs[i].device, devs[i].channels);
+			devs[i].card, devs[i].device, devs[i].channels, devs[i].format);
 	}
 	fclose(file);
 }
@@ -570,12 +608,13 @@ write_node(FILE* file, const PcmDev* dev)
 		"            api.alsa.path = \"hw:%d,%d\"\n"
 		"            api.alsa.period-size = 256\n"
 		"            api.alsa.headroom = 512\n"
-		"            audio.format = S16LE\n"
+		"            audio.format = %s\n"
 		"            audio.rate = 48000\n"
 		"            audio.channels = %d\n"
 		"        }\n"
 		"    }\n",
-		dev->card, dev->device, channels);
+		dev->card, dev->device, dev->format[0] != '\0' ? dev->format : "S16LE",
+		channels);
 }
 
 int
@@ -637,9 +676,9 @@ build_set_id(const PcmDev* devs, int count, char* out, size_t size)
 		return;
 	out[0] = '\0';
 	for (int i = 0; i < count; i++) {
-		int wrote = snprintf(out + used, size - used, "%s%d:%d:%d,",
+		int wrote = snprintf(out + used, size - used, "%s%d:%d:%d:%s,",
 			devs[i].stream == SND_PCM_STREAM_CAPTURE ? "c" : "p",
-			devs[i].card, devs[i].device, devs[i].channels);
+			devs[i].card, devs[i].device, devs[i].channels, devs[i].format);
 		if (wrote < 0 || used + (size_t)wrote >= size) {
 			out[size - 1] = '\0';
 			return;
@@ -1223,6 +1262,56 @@ card_is_usb(int card)
 	return access(path, F_OK) == 0;
 }
 
+bool
+mic_plugged_in(int card)
+{
+	char hw[16];
+	snd_ctl_t* ctl = NULL;
+	snprintf(hw, sizeof(hw), "hw:%d", card);
+	if (snd_ctl_open(&ctl, hw, 0) < 0)
+		return false;
+	bool plugged = false;
+	snd_ctl_elem_list_t* list;
+	snd_ctl_elem_list_alloca(&list);
+	if (snd_ctl_elem_list(ctl, list) == 0
+		&& snd_ctl_elem_list_alloc_space(list,
+			snd_ctl_elem_list_get_count(list)) == 0) {
+		int count = snd_ctl_elem_list(ctl, list) == 0
+			? (int)snd_ctl_elem_list_get_used(list) : 0;
+		for (int i = 0; i < count && !plugged; i++) {
+			const char* name = snd_ctl_elem_list_get_name(list, i);
+			if (strstr(name, "Mic") == NULL || strstr(name, " Jack") == NULL
+				|| strstr(name, "Phantom") != NULL)
+				continue;
+			snd_ctl_elem_id_t* id;
+			snd_ctl_elem_value_t* value;
+			snd_ctl_elem_id_alloca(&id);
+			snd_ctl_elem_value_alloca(&value);
+			snd_ctl_elem_list_get_id(list, i, id);
+			snd_ctl_elem_value_set_id(value, id);
+			plugged = snd_ctl_elem_read(ctl, value) == 0
+				&& snd_ctl_elem_value_get_boolean(value, 0);
+		}
+		snd_ctl_elem_list_free_space(list);
+	}
+	snd_ctl_close(ctl);
+	return plugged;
+}
+
+// A laptop's built-in microphones are a device of their own next to the
+// microphone socket. They are in use until something is plugged in there.
+const PcmDev*
+prefer_digital_mic(const PcmDev* source, const PcmDev* devs, int count)
+{
+	if (source == NULL || source->digitalMic)
+		return source;
+	for (int i = 0; i < count; i++) {
+		if (devs[i].digitalMic && devs[i].card == source->card)
+			return mic_plugged_in(source->card) ? source : &devs[i];
+	}
+	return source;
+}
+
 // A headset's own microphone goes with its speakers. Next comes a card that
 // can only record, such as a webcam: someone plugged it in to use it. The
 // inputs on the main sound card are last, since often nothing is plugged in.
@@ -1253,7 +1342,29 @@ capture_for(const RouteCatalog* catalog, const PcmDev* devs, int count)
 		return sameCard;
 	if (recordOnly != NULL)
 		return recordOnly;
-	return sameCard != NULL ? sameCard : first;
+	return prefer_digital_mic(sameCard != NULL ? sameCard : first, devs, count);
+}
+
+// PipeWire 0.3.81 can start a card before any sound is queued when a playing
+// stream moves to it (snd_pcm_start: Broken pipe), and the card then stays
+// silent. A fresh daemon starts it properly. Only a pick in Media preferences,
+// or going back to automatic, takes this path.
+void
+restart_for_pick(const RouteCatalog* catalog)
+{
+	static bool seen = false;
+	static bool manual = false;
+	static int card = -1;
+	static int device = -1;
+	const RouteChoice& now = catalog->choice;
+	bool picked = now.automatic == 0;
+	if (seen && (picked || manual) && now.card >= 0
+		&& (now.card != card || now.device != device))
+		kill_pipewire();
+	seen = true;
+	manual = picked;
+	card = now.card;
+	device = now.device;
 }
 
 }  // namespace
@@ -1274,8 +1385,11 @@ graph_apply(RouteCatalog* catalog, bool hardware)
 		append_port_suffix(catalog->outputs[i].name,
 			sizeof(catalog->outputs[i].name), channels);
 	}
-	if (hardware)
+	if (hardware) {
 		add_uncovered(catalog, devs, count);
+		if (catalog->choice.automatic)
+			route_apply_saved(catalog, catalog->choice.overrideId);
+	}
 	ensure_volumes(catalog);
 	write_catalog_file(catalog, devs, count);
 	if (!hardware)
@@ -1291,6 +1405,7 @@ graph_apply(RouteCatalog* catalog, bool hardware)
 	apply_volumes(catalog);
 	if (count > 0 && write_conf(devs, count) == 0)
 		maybe_restart(devs, count);
+	restart_for_pick(catalog);
 	char sinkNode[64];
 	sinkNode[0] = '\0';
 	if (catalog->choice.card >= 0) {

@@ -3,15 +3,26 @@
 
 #include <SupportDefs.h>
 
+#include <string>
+
+#include "BondStore.h"
+
 // Kernel Bluetooth management socket (AF_BLUETOOTH, HCI control channel).
 // This is the interface bluetoothd would use. There is no BlueZ daemon.
 
 class MgmtLink {
 public:
-								MgmtLink();
+	explicit					MgmtLink(BondStore* store);
 								~MgmtLink();
 
 			status_t			Refresh();
+			// Reads what the kernel sent on its own. Brings a new adapter to
+			// the saved state first.
+			void				Tick();
+			status_t			ApplyDefaults();
+			// The device that finished pairing, once.
+			std::string			TakePaired();
+			void				SetNote(const char* text);
 			status_t			SetPowered(bool on);
 			status_t			SetDiscoverable(bool on);
 			status_t			SetPairable(bool on);
@@ -69,6 +80,9 @@ public:
 			const char*			RemoteAddress(int index) const;
 			int					RemoteType(int index) const;
 			bool				RemoteConnected(int index) const;
+			bool				RemotePaired(int index) const;
+			const char*			RemoteName(int index) const;
+			uint32				RemoteClass(int index) const;
 
 private:
 			struct Remote {
@@ -78,12 +92,22 @@ private:
 				uint8			type;
 				int				rssi;
 				bool			connected;
+				bool			paired;
+				uint32			deviceClass;
 				char			line[160];
 			};
 
 			bool				Ensure();
 			bool				OpenSocket();
-			bool				LoadModule();
+			bool				LoadModule(const char* name);
+			void				Pump();
+			bool				SendCommand(uint16 opcode, uint16 index,
+									const void* param, uint16 paramLen);
+			void				Answered(uint16 opcode, uint8 status);
+			void				NoteKey(const uint8* body, uint16 len);
+			bool				LoadKeys(uint16 index);
+			void				MarkBonds();
+			status_t			SetWhileOff(uint16 opcode, bool on);
 			void				Close();
 			void				ExplainErrno();
 			bool				Transact(uint16 opcode, uint16 index,
@@ -117,9 +141,13 @@ private:
 			static uint16		Get16(const uint8* in);
 			static uint32		Get32(const uint8* in);
 
+			BondStore*			fStore;
+			int					fPrepared;
+			char				fPairTarget[18];
+			std::string			fPaired;
 			int					fFd;
 			char				fDetail[256];
-			char				fPairNote[96];
+			char				fPairNote[192];
 			int					fVersion;
 			int					fRevision;
 			int					fCount;

@@ -27,15 +27,18 @@ LibraryImport.Socket
 Import.Syscalls
 Import.Util
 Import.Control
+Import.UsbSession
 
 FixedPool.DevRun {
     "card":    Initialize=-1, CanChange=True
     "inputs":  Initialize=0, CanChange=True
     "ninputs": Initialize=0, CanChange=True
+    "events":  Initialize=-1, CanChange=True
+    "due":     Initialize=0, CanChange=True
 }
 
 FixedPool.DevConst {
-    "MAX_INPUTS":    Initialize=32
+    "MAX_INPUTS":    Initialize=256
     "EVIOCREVOKE":   Initialize=1074021777
 }
 
@@ -471,10 +474,12 @@ Function.Dev_OwnMatching {
     }
 }
 
-// Render nodes, sound devices, cameras and KVM to uid. uid 0 takes them
-// back. /dev/kvm exists only when the CPU has AMD-V or VT-x switched on.
-Function.Dev_GiveSession {
+// Render nodes, sound devices, cameras, KVM and personal USB devices to
+// uid. uid 0 takes them back. /dev/kvm exists only when the CPU has
+// AMD-V or VT-x switched on. Returns how many nodes the session has.
+Function.Dev_GiveNodes {
     Input: uid: Integer
+    Output: Integer
     Body: {
         u = uid
         IfCondition LessThan(u, 0) ThenBlock: { u = 0 }
@@ -484,11 +489,44 @@ Function.Dev_GiveSession {
         d = Dev_OwnMatching("/dev/", "media", u)
         k = Dev_OwnMatching("/dev/", "kvm", u)
         f = Dev_OwnMatching("/dev/", "fb", u)
-        n = Add(Add(Add(a, b), Add(c, d)), Add(k, f))
+        usb = Usb_Share(u)
+        n = Add(Add(Add(a, b), Add(c, d)), Add(Add(k, f), usb))
+        ReturnValue(n)
+    }
+}
+
+Function.Dev_GiveSession {
+    Input: uid: Integer
+    Body: {
+        n = Dev_GiveNodes(uid)
         PrintMessage("[INIT] session devices ")
         PrintNumber(n)
         PrintMessage(" to uid ")
-        PrintNumber(u)
+        PrintNumber(uid)
         PrintMessage("\n")
+    }
+}
+
+// Called on every pass of the main loop. A device that comes or goes, or
+// gains a driver, brings a look at all of them half a second later, when
+// the drivers have settled.
+Function.Dev_Follow {
+    Input: uid: Integer
+    Body: {
+        IfCondition LessThan(DevRun.events, 0) ThenBlock: {
+            DevRun.events = Usb_OpenEvents()
+        }
+        IfCondition EqualTo(DevRun.events, 0) ThenBlock: { ReturnValue(0) }
+        seen = Usb_DrainEvents(DevRun.events)
+        IfCondition And(EqualTo(seen, 1), EqualTo(DevRun.due, 0)) ThenBlock: {
+            DevRun.due = Add(Rk_NowMs(), 500)
+        }
+        IfCondition EqualTo(DevRun.due, 0) ThenBlock: { ReturnValue(0) }
+        now = Rk_NowMs()
+        IfCondition GreaterEqual(now, DevRun.due) ThenBlock: {
+            DevRun.due = 0
+            Dev_GiveNodes(uid)
+        }
+        ReturnValue(0)
     }
 }

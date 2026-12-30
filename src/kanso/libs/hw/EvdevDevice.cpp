@@ -135,6 +135,35 @@ int EvdevDevice::Adopt(int fd) {
 	return 0;
 }
 
+DeviceKind ClassifyDevice(const uint8_t* keys, int keysSize,
+	const uint8_t* rel, int relSize, const uint8_t* absb, int absSize) {
+	if (TestLetters(keys, keysSize))
+		return DeviceKind::Keyboard;
+
+	bool absXY = TestBit(absb, absSize, ABS_X)
+		&& TestBit(absb, absSize, ABS_Y);
+	// A stick reports ABS_X and ABS_Y like a touchpad. Games read the node
+	// themselves, so it must not be grabbed.
+	if (absXY) {
+		for (int code = BTN_JOYSTICK; code < BTN_DIGI; code++) {
+			if (TestBit(keys, keysSize, code))
+				return DeviceKind::Other;
+		}
+	}
+
+	// The ACPI power button is a key device with KEY_POWER and no letters;
+	// it reads as a keyboard so input_server sees the press.
+	if (TestBit(keys, keysSize, KEY_POWER))
+		return DeviceKind::Keyboard;
+	if (TestBit(rel, relSize, REL_X) && TestBit(rel, relSize, REL_Y)
+		&& TestBit(keys, keysSize, BTN_LEFT))
+		return DeviceKind::Mouse;
+	if (absXY || (TestBit(absb, absSize, ABS_MT_POSITION_X)
+			&& TestBit(absb, absSize, ABS_MT_POSITION_Y)))
+		return DeviceKind::Touchpad;
+	return DeviceKind::Other;
+}
+
 void EvdevDevice::Probe() {
 	kind_ = DeviceKind::Other;
 	hasMt_ = false;
@@ -166,27 +195,14 @@ void EvdevDevice::Probe() {
 	ioctl(fd_, EVIOCGBIT(EV_ABS, sizeof(absb)), absb);
 	(void)types;
 
-	// The ACPI power button is a key device with KEY_POWER and no letters;
-	// it reads as a keyboard so input_server sees the press.
-	bool letters = TestLetters(keys, (int)sizeof(keys))
-		|| TestBit(keys, (int)sizeof(keys), KEY_POWER);
-	bool mouse = TestBit(rel, (int)sizeof(rel), REL_X)
-		&& TestBit(rel, (int)sizeof(rel), REL_Y)
-		&& TestBit(keys, (int)sizeof(keys), BTN_LEFT);
 	bool absXY = TestBit(absb, (int)sizeof(absb), ABS_X)
 		&& TestBit(absb, (int)sizeof(absb), ABS_Y);
 	bool mt = TestBit(absb, (int)sizeof(absb), ABS_MT_POSITION_X)
 		&& TestBit(absb, (int)sizeof(absb), ABS_MT_POSITION_Y);
 	hasMt_ = mt;
 
-	if (letters)
-		kind_ = DeviceKind::Keyboard;
-	else if (mouse)
-		kind_ = DeviceKind::Mouse;
-	else if (absXY || mt)
-		kind_ = DeviceKind::Touchpad;
-	else
-		kind_ = DeviceKind::Other;
+	kind_ = ClassifyDevice(keys, (int)sizeof(keys), rel, (int)sizeof(rel),
+		absb, (int)sizeof(absb));
 
 	bool useMt = !absXY && mt;
 	assembler_.SetMtOnly(useMt);

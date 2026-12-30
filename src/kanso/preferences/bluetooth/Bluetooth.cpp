@@ -1,11 +1,13 @@
-// Bluetooth preferences. The window follows the Haiku preflet: Server and
-// Help menus, a Remote devices tab, a Settings tab, and Defaults / Revert.
+// Bluetooth preferences. The Devices tab is all most people need: switch
+// it on, pick a device, press the one button that fits. The window searches
+// when it opens. The kernel's own switches are on the Advanced tab.
 // bluetooth_server owns the kernel management socket. Inquiry time is a
 // timer in this window. The kernel does not take a duration.
 #include <Alert.h>
 #include <Application.h>
 #include <Button.h>
 #include <CheckBox.h>
+#include <FilePanel.h>
 #include <Font.h>
 #include <LayoutBuilder.h>
 #include <ListView.h>
@@ -26,7 +28,9 @@
 #include <TextControl.h>
 #include <Window.h>
 
+#include <bluetooth/FileSender.h>
 #include <bt_server.h>
+#include <PhoneServer.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -50,13 +54,18 @@ const uint32 kClass = 'sDC0';
 const uint32 kInquiry = 'afEa';
 const uint32 kAdd = 'ddDv';
 const uint32 kRemove = 'rmDv';
-const uint32 kPair = 'trDv';
-const uint32 kDisconnect = 'dsDv';
-const uint32 kCancel = 'cnDv';
+const uint32 kMain = 'main';
+const uint32 kDefaults = 'dflt';
 const uint32 kStartServices = 'SrSR';
 const uint32 kStopServices = 'StST';
 const uint32 kShowPrompt = 'prmt';
 const uint32 kPinDone = 'pinR';
+const uint32 kSend = 'send';
+const uint32 kNetwork = 'netw';
+const uint32 kPhoneFolders = 'phfo';
+const uint32 kAskPhones = 'phas';
+const uint32 kSendRefs = 'srfs';
+const bigtime_t kSendTextStays = 10000000;
 const int kDeviceCap = 32;
 
 
@@ -154,9 +163,12 @@ class BluetoothWindow : public BWindow {
 public:
 	BluetoothWindow()
 		:
-		BWindow(BRect(80, 40, 980, 700), "Bluetooth", B_TITLED_WINDOW,
+		BWindow(BRect(80, 40, 640, 480), "Bluetooth", B_TITLED_WINDOW,
 			B_NOT_ZOOMABLE | B_AUTO_UPDATE_SIZE_LIMITS | B_QUIT_ON_WINDOW_CLOSE),
 		fPulse(NULL),
+		fPanel(NULL),
+		fSender(NULL),
+		fSendTextUntil(0),
 		fDeviceCount(0),
 		fInquiryDeadline(0),
 		fPromptKind(BT_PROMPT_NONE),
@@ -165,6 +177,7 @@ public:
 		fPromptType(0),
 		fDiscovering(false),
 		fPairing(false),
+		fSearched(false),
 		fPromptVisible(false)
 	{
 		fPromptAddress[0] = '\0';
@@ -172,12 +185,13 @@ public:
 		for (int i = 0; i < kDeviceCap; i++) {
 			fAddress[i][0] = '\0';
 			fType[i] = 0;
+			fPaired[i] = false;
+			fConnected[i] = false;
+			fInput[i] = false;
+			fNetwork[i] = false;
 		}
 
-		fDefaults = new BButton("defaults", "Defaults", new BMessage('dflt'));
-		fDefaults->SetEnabled(false);
-		fRevert = new BButton("revert", "Revert", new BMessage('rvrt'));
-		fRevert->SetEnabled(false);
+		fDefaults = new BButton("defaults", "Defaults", new BMessage(kDefaults));
 
 		fMenuBar = new BMenuBar(Bounds(), "menu_bar");
 		fServerMenu = new BMenu("Server");
@@ -198,33 +212,45 @@ public:
 			new BMessage(B_ABOUT_REQUESTED)));
 		fMenuBar->AddItem(fHelpMenu);
 
+		fPower = MakeBox("power", "Bluetooth on", kPower);
 		fDevices = new DeviceList();
-		fAdd = new BButton("add", "Add" B_UTF8_ELLIPSIS, new BMessage(kAdd));
-		fRemove = new BButton("remove", "Remove", new BMessage(kRemove));
-		fPair = new BButton("pair", "Pair" B_UTF8_ELLIPSIS, new BMessage(kPair));
-		fPair->SetEnabled(false);
-		fDisconnect = new BButton("disconnect", "Disconnect",
-			new BMessage(kDisconnect));
-		fDisconnect->SetEnabled(false);
-		fCancel = new BButton("cancel", "Cancel", new BMessage(kCancel));
-		fCancel->SetEnabled(false);
-		BView* remote = new BView("Remote devices", 0);
-		BLayoutBuilder::Group<>(remote, B_HORIZONTAL, 10)
-			.SetInsets(5)
-			.Add(new BScrollView("ScrollView", fDevices, 0, false, true))
-			.AddGroup(B_VERTICAL)
-				.SetInsets(0, 15, 0, 15)
-				.Add(fAdd)
-				.Add(fRemove)
-				.AddGlue()
-				.Add(fPair)
-				.Add(fDisconnect)
-				.Add(fCancel)
-				.AddGlue()
+		fDevices->SetInvocationMessage(new BMessage(kMain));
+		fAdd = new BButton("search", "Stop searching", new BMessage(kAdd));
+		fMain = new BButton("main", "Disconnect", new BMessage(kMain));
+		fMain->SetEnabled(false);
+		fSend = new BButton("send", "Send files" B_UTF8_ELLIPSIS,
+			new BMessage(kSend));
+		fSend->SetEnabled(false);
+		fInternet = new BButton("internet", "Use internet",
+			new BMessage(kNetwork));
+		fInternet->SetEnabled(false);
+		fRemove = new BButton("forget", "Forget", new BMessage(kRemove));
+		fRemove->SetEnabled(false);
+		fStatus = new BStringView("status", "Bluetooth server is not running.");
+		fStatus->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNSET));
+		fStatus->SetTruncation(B_TRUNCATE_END);
+		BStringView* hint = new BStringView("hint",
+			"To add a device, put it in pairing mode, then pick it here.");
+		BView* remote = new BView("Devices", 0);
+		BLayoutBuilder::Group<>(remote, B_VERTICAL, 8)
+			.SetInsets(10)
+			.Add(fPower)
+			.AddGroup(B_HORIZONTAL, 10)
+				.Add(new BScrollView("ScrollView", fDevices, 0, false, true))
+				.AddGroup(B_VERTICAL)
+					.Add(fMain)
+					.Add(fSend)
+					.Add(fInternet)
+					.Add(fRemove)
+					.AddGlue()
+					.Add(fAdd)
+				.End()
 			.End()
+			.Add(hint)
+			.Add(fStatus)
 		.End();
 
-		fClassMenu = new BOptionPopUp("DeviceClass", "Identify host as:",
+		fClassMenu = new BOptionPopUp("DeviceClass", "Show this PC as:",
 			new BMessage(kClass));
 		fClassMenu->AddOption("Desktop", 1);
 		fClassMenu->AddOption("Server", 2);
@@ -233,9 +259,9 @@ public:
 		fClassMenu->AddOption("Smart phone", 5);
 		fClassMenu->SetValue(1);
 
-		fName = new BTextControl("FriendlyName", "Friendly name:", "",
+		fName = new BTextControl("FriendlyName", "Name of this PC:", "",
 			new BMessage(kName));
-		fInquiry = new BSlider("time", "Default inquiry time: 15",
+		fInquiry = new BSlider("time", "Search for 15 seconds",
 			new BMessage(kInquiry), 15, 61, B_HORIZONTAL);
 		fInquiry->SetLimitLabels("15 secs", "61 secs");
 		fInquiry->SetHashMarks(B_HASH_MARKS_BOTTOM);
@@ -245,7 +271,7 @@ public:
 		fLocalMenu = new BPopUpMenu("No Bluetooth adapter.");
 		fLocalMenu->AddItem(new BMenuItem("No Bluetooth adapter.", NULL));
 		fLocalField = new BMenuField("devices",
-			"Local devices found on system:", fLocalMenu);
+			"Adapter:", fLocalMenu);
 
 		fIdentityName = new BStringView("id-name", "");
 		fIdentityName->SetFont(be_bold_font);
@@ -254,12 +280,12 @@ public:
 		fIdentityService = new BStringView("id-service", "");
 		fIdentityHci = new BStringView("id-hci", "");
 		fIdentityMfg = new BStringView("id-mfg", "");
-		fStatus = new BStringView("status", "Bluetooth server is not running.");
 
-		fPower = MakeBox("power", "Powered", kPower);
-		fDiscover = MakeBox("discover", "Discoverable", kDiscover);
-		fConnectableBox = MakeBox("connectable", "Connectable", kConnectable);
-		fPairableBox = MakeBox("pairable", "Pairable", kPairable);
+		fDiscover = MakeBox("discover", "Let other devices find this PC", kDiscover);
+		fPhoneFolders = MakeBox("folders",
+			"Keep a folder for each phone on the Desktop", kPhoneFolders);
+		fConnectableBox = MakeBox("connectable", "Accept connections", kConnectable);
+		fPairableBox = MakeBox("pairable", "Allow pairing", kPairable);
 		fSecurity = MakeBox("auth", "Authenticate", kSecurity);
 		fSspBox = MakeBox("ssp", "Secure Simple Pairing", kSsp);
 		fBredrBox = MakeBox("bredr", "BR/EDR", kBredr);
@@ -268,11 +294,19 @@ public:
 		fSecureBox = MakeBox("secure", "Secure connections", kSecure);
 
 		BView* settings = new BView("Settings", 0);
-		BLayoutBuilder::Group<>(settings, B_VERTICAL, 4)
+		BLayoutBuilder::Group<>(settings, B_VERTICAL, 8)
 			.SetInsets(10)
-			.Add(fClassMenu)
 			.Add(fName)
+			.Add(fClassMenu)
 			.Add(fInquiry)
+			.Add(fDiscover)
+			.Add(fPhoneFolders)
+			.AddGlue()
+		.End();
+
+		BView* advanced = new BView("Advanced", 0);
+		BLayoutBuilder::Group<>(advanced, B_VERTICAL, 4)
+			.SetInsets(10)
 			.Add(fLocalField)
 			.Add(fIdentityName)
 			.Add(fIdentityAddr)
@@ -280,21 +314,18 @@ public:
 			.Add(fIdentityService)
 			.Add(fIdentityHci)
 			.Add(fIdentityMfg)
-			.Add(fStatus)
 			.AddGroup(B_HORIZONTAL, 12)
 				.AddGroup(B_VERTICAL, 0)
-					.Add(fPower)
-					.Add(fDiscover)
 					.Add(fConnectableBox)
 					.Add(fPairableBox)
-					.Add(fSecurity)
+					.Add(fSspBox)
+					.Add(fSecureBox)
 				.End()
 				.AddGroup(B_VERTICAL, 0)
-					.Add(fSspBox)
+					.Add(fSecurity)
 					.Add(fBredrBox)
 					.Add(fLeBox)
 					.Add(fAdvertisingBox)
-					.Add(fSecureBox)
 				.End()
 				.AddGlue()
 			.End()
@@ -305,6 +336,7 @@ public:
 		tabs->SetBorder(B_NO_BORDER);
 		tabs->AddTab(remote);
 		tabs->AddTab(settings);
+		tabs->AddTab(advanced);
 
 		BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
 			.SetInsets(0)
@@ -314,18 +346,18 @@ public:
 			.AddGroup(B_HORIZONTAL)
 				.SetInsets(10, 8, 10, 10)
 				.Add(fDefaults)
-				.Add(fRevert)
 				.AddGlue()
 			.End()
 		.End();
 
 		BControl* controls[] = {
-			fAdd, fRemove, fPair, fDisconnect, fCancel, fClassMenu, fName,
+			fAdd, fRemove, fMain, fSend, fInternet, fDefaults, fClassMenu, fName,
 			fInquiry, fPower, fDiscover, fConnectableBox, fPairableBox,
-			fSecurity, fSspBox, fBredrBox, fLeBox, fAdvertisingBox, fSecureBox
+			fPhoneFolders, fSecurity, fSspBox, fBredrBox, fLeBox, fAdvertisingBox, fSecureBox
 		};
 		for (uint32 i = 0; i < sizeof(controls) / sizeof(controls[0]); i++)
 			controls[i]->SetTarget(this);
+		fDevices->SetTarget(this);
 	}
 
 	void Show() override
@@ -338,6 +370,7 @@ public:
 			fPulse = new BMessageRunner(BMessenger(this), &tick, 2000000);
 		}
 		PostMessage(kRefresh);
+		PostMessage(kAskPhones);
 	}
 
 	void MessageReceived(BMessage* message) override
@@ -397,6 +430,11 @@ public:
 				UpdateInquiryLabel();
 				return;
 			case kAdd:
+				if (fDiscovering) {
+					fInquiryDeadline = 0;
+					Reload(BTSV_STOP_INQUIRY);
+					return;
+				}
 				fInquiryDeadline = system_time()
 					+ (bigtime_t)fInquiry->Value() * 1000000;
 				Reload(BTSV_START_INQUIRY);
@@ -404,14 +442,36 @@ public:
 			case kRemove:
 				SendDevice(BTSV_UNPAIR);
 				return;
-			case kPair:
-				SendDevice(BTSV_PAIR);
+			case kAskPhones:
+				AskPhones(PHSV_GET_SETTINGS);
 				return;
-			case kDisconnect:
-				SendDevice(BTSV_DISCONNECT);
+			case kPhoneFolders:
+				AskPhones(PHSV_SET_SETTINGS);
 				return;
-			case kCancel:
-				CancelWork();
+			case kSend:
+				if (fSender != NULL)
+					fSender->Cancel();
+				else
+					ChooseFiles();
+				return;
+			case kSendRefs:
+			case B_SIMPLE_DATA:
+				SendFiles(message);
+				return;
+			case B_BLUETOOTH_SEND_PROGRESS:
+				SendProgress(message);
+				return;
+			case B_BLUETOOTH_SEND_DONE:
+				SendDone(message);
+				return;
+			case kNetwork:
+				SwitchNetwork();
+				return;
+			case kMain:
+				MainAction();
+				return;
+			case kDefaults:
+				Reload(BTSV_RESET_DEFAULTS);
 				return;
 			case kStartServices:
 				StartServices();
@@ -444,6 +504,10 @@ public:
 	{
 		delete fPulse;
 		fPulse = NULL;
+		delete fPanel;
+		fPanel = NULL;
+		delete fSender;
+		fSender = NULL;
 		be_app->PostMessage(B_QUIT_REQUESTED);
 		return true;
 	}
@@ -452,9 +516,31 @@ public:
 	{
 		int32 sel = fDevices->CurrentSelection();
 		bool chosen = sel >= 0 && sel < fDeviceCount;
-		fPair->SetEnabled(chosen);
-		fDisconnect->SetEnabled(chosen);
-		fCancel->SetEnabled(fDiscovering || fPairing || fPromptKind != 0);
+		const char* label = "Pair";
+		if (fPairing)
+			label = "Cancel";
+		else if (chosen && fConnected[sel])
+			label = "Disconnect";
+		else if (chosen && fPaired[sel])
+			label = "Connect";
+		if (strcmp(fMain->Label(), label) != 0)
+			fMain->SetLabel(label);
+		bool on = fPower->Value() == B_CONTROL_ON;
+		fMain->SetEnabled(on && (chosen || fPairing));
+		fRemove->SetEnabled(on && chosen && fPaired[sel]);
+		label = fSender != NULL ? "Stop sending"
+			: "Send files" B_UTF8_ELLIPSIS;
+		if (strcmp(fSend->Label(), label) != 0)
+			fSend->SetLabel(label);
+		fSend->SetEnabled(fSender != NULL || CanSend(sel));
+		label = chosen && fNetwork[sel] ? "Stop internet" : "Use internet";
+		if (strcmp(fInternet->Label(), label) != 0)
+			fInternet->SetLabel(label);
+		fInternet->SetEnabled(CanSend(sel));
+		label = fDiscovering ? "Stop searching" : "Search";
+		if (strcmp(fAdd->Label(), label) != 0)
+			fAdd->SetLabel(label);
+		fAdd->SetEnabled(on);
 	}
 
 private:
@@ -468,7 +554,7 @@ private:
 	void UpdateInquiryLabel()
 	{
 		char label[64];
-		snprintf(label, sizeof(label), "Default inquiry time: %ld",
+		snprintf(label, sizeof(label), "Search for %ld seconds",
 			(long)fInquiry->Value());
 		fInquiry->SetLabel(label);
 	}
@@ -519,25 +605,167 @@ private:
 		Apply(&request);
 	}
 
-	void CancelWork()
+	void AskPhones(uint32 what)
 	{
-		fInquiryDeadline = 0;
-		BMessage stop(BTSV_STOP_INQUIRY);
-		Apply(&stop);
-		char address[18];
-		int32 type = 0;
-		bool have = SelectedDevice(address, sizeof(address), &type);
-		if (!have && fPromptAddress[0] != '\0') {
-			snprintf(address, sizeof(address), "%s", fPromptAddress);
-			type = fPromptType;
-			have = true;
+		BMessage request(what);
+		if (what == PHSV_SET_SETTINGS) {
+			request.AddBool("folders",
+				fPhoneFolders->Value() == B_CONTROL_ON);
 		}
-		if (!have)
+		BMessage reply;
+		bool answered = BMessenger(PHSV_SIGNATURE_TYPE).SendMessage(&request,
+			&reply, 2000000, 2000000) == B_OK;
+		SetBox(fPhoneFolders, reply.GetBool("folders", false), answered);
+	}
+
+	// A controller or a headset takes no files.
+	bool CanSend(int32 index)
+	{
+		return index >= 0 && index < fDeviceCount && fPaired[index]
+			&& !fInput[index] && fPower->Value() == B_CONTROL_ON;
+	}
+
+	void ChooseFiles()
+	{
+		if (!CanSend(fDevices->CurrentSelection()))
 			return;
+		if (fPanel == NULL) {
+			BMessenger me(this);
+			BMessage chosen(kSendRefs);
+			fPanel = new BFilePanel(B_OPEN_PANEL, &me, NULL, B_FILE_NODE, true,
+				&chosen);
+			fPanel->SetButtonLabel(B_DEFAULT_BUTTON, "Send");
+		}
+		fPanel->Show();
+	}
+
+	void SendFiles(BMessage* message)
+	{
+		int32 sel = fDevices->CurrentSelection();
+		if (fSender != NULL || !message->HasRef("refs"))
+			return;
+		if (!CanSend(sel)) {
+			ShowSendText("Pick a paired phone or computer first.");
+			return;
+		}
+		snprintf(fSendTo, sizeof(fSendTo), "%s", DeviceName(fAddress[sel]));
+		FileSender* sender = new FileSender(fAddress[sel], BMessenger(this));
+		entry_ref ref;
+		int32 files = 0;
+		for (int32 i = 0; message->FindRef("refs", i, &ref) == B_OK; i++) {
+			if (sender->AddFile(ref) == B_OK)
+				files++;
+		}
+		if (files == 0 || sender->Start() != B_OK) {
+			delete sender;
+			ShowSendText("Only files can be sent, not folders.");
+			return;
+		}
+		fSender = sender;
+		char text[320];
+		snprintf(text, sizeof(text), "Connecting to %s" B_UTF8_ELLIPSIS,
+			fSendTo);
+		ShowSendText(text);
+		DeviceSelected();
+	}
+
+	void SendProgress(BMessage* message)
+	{
+		int64 sent = message->GetInt64("sent", 0);
+		int64 size = message->GetInt64("size", 0);
+		int32 count = message->GetInt32("count", 1);
+		char place[32] = "";
+		if (count > 1) {
+			snprintf(place, sizeof(place), " (%d of %d)",
+				(int)message->GetInt32("index", 0) + 1, (int)count);
+		}
+		char text[600];
+		if (sent == 0) {
+			snprintf(text, sizeof(text), "Accept \"%s\"%s on %s.",
+				message->GetString("name", ""), place, fSendTo);
+		} else {
+			snprintf(text, sizeof(text), "Sending \"%s\"%s: %d%%",
+				message->GetString("name", ""), place,
+				(int)(size > 0 ? sent * 100 / size : 100));
+		}
+		ShowSendText(text);
+	}
+
+	void SendDone(BMessage* message)
+	{
+		delete fSender;
+		fSender = NULL;
+		int32 sent = message->GetInt32("sent", 0);
+		char text[600];
+		if (message->GetInt32("error", B_ERROR) == B_OK) {
+			snprintf(text, sizeof(text), "Sent %d %s to %s.", (int)sent,
+				sent == 1 ? "file" : "files", fSendTo);
+		} else
+			snprintf(text, sizeof(text), "%s", message->GetString("text", ""));
+		ShowSendText(text);
+		DeviceSelected();
+	}
+
+	// The status line shows this instead of the server's text for a while.
+	void ShowSendText(const char* text)
+	{
+		fStatus->SetText(text);
+		fSendTextUntil = system_time() + kSendTextStays;
+	}
+
+	void MainAction()
+	{
+		if (fPairing) {
+			CancelPairing();
+			return;
+		}
+		int32 sel = fDevices->CurrentSelection();
+		if (sel < 0 || sel >= fDeviceCount)
+			return;
+		if (fConnected[sel])
+			SendDevice(BTSV_DISCONNECT);
+		else if (fPaired[sel])
+			SendDevice(BTSV_CONNECT);
+		else {
+			// Pairing is unreliable while the radio is still searching.
+			if (fDiscovering) {
+				fInquiryDeadline = 0;
+				Reload(BTSV_STOP_INQUIRY);
+			}
+			snprintf(fPairAddress, sizeof(fPairAddress), "%s", fAddress[sel]);
+			fPairType = fType[sel];
+			SendDevice(BTSV_PAIR);
+		}
+	}
+
+	void SwitchNetwork()
+	{
+		int32 sel = fDevices->CurrentSelection();
+		if (!CanSend(sel))
+			return;
+		BMessage request(BTSV_SET_NETWORK);
+		request.AddString("address", fAddress[sel]);
+		request.AddBool("on", !fNetwork[sel]);
+		Apply(&request);
+	}
+
+	void CancelPairing()
+	{
 		BMessage cancel(BTSV_CANCEL_PAIR);
-		cancel.AddString("address", address);
-		cancel.AddInt32("type", type);
+		bool prompted = fPromptAddress[0] != '\0';
+		cancel.AddString("address", prompted ? fPromptAddress : fPairAddress);
+		cancel.AddInt32("type", prompted ? fPromptType : fPairType);
 		Apply(&cancel);
+	}
+
+	// The name the list shows for an address, or the address itself.
+	const char* DeviceName(const char* address)
+	{
+		for (int32 i = 0; i < fDeviceCount; i++) {
+			if (strcmp(fAddress[i], address) == 0 && fNames[i][0] != '\0')
+				return fNames[i];
+		}
+		return address;
 	}
 
 	void StartServices()
@@ -606,7 +834,8 @@ private:
 		const char* detail = "";
 		if (reply.FindString("detail", &detail) != B_OK || detail == NULL)
 			detail = "";
-		fStatus->SetText(detail);
+		if (fSender == NULL && system_time() >= fSendTextUntil)
+			fStatus->SetText(detail);
 
 		int32 count = reply.FindInt32("count");
 		bool has = count > 0;
@@ -707,6 +936,14 @@ private:
 				deviceAddress = "";
 			snprintf(fAddress[i], sizeof(fAddress[i]), "%s", deviceAddress);
 			fType[i] = reply.FindInt32("device_type", i);
+			fPaired[i] = reply.FindBool("device_paired", i);
+			fConnected[i] = reply.FindBool("device_connected", i);
+			fInput[i] = reply.FindBool("device_input", i);
+			fNetwork[i] = reply.FindBool("device_network", i);
+			const char* deviceName = "";
+			reply.FindString("device_name", i, &deviceName);
+			snprintf(fNames[i], sizeof(fNames[i]), "%s",
+				deviceName != NULL ? deviceName : "");
 			fDeviceCount++;
 		}
 		RestoreSelection();
@@ -727,6 +964,11 @@ private:
 			PostMessage(kShowPrompt);
 		}
 		DeviceSelected();
+		if (!fSearched && fPower->Value() == B_CONTROL_ON) {
+			fSearched = true;
+			if (!fDiscovering)
+				PostMessage(kAdd);
+		}
 	}
 
 	void ApplyFlags(bool has, uint32 supported, BMessage* request)
@@ -785,14 +1027,14 @@ private:
 		if (fPromptKind == BT_PROMPT_CONFIRM) {
 			char text[256];
 			if (fPromptHint != 0) {
-				snprintf(text, sizeof(text), "Accept the connection from %s?",
-					fPromptAddress);
+				snprintf(text, sizeof(text), "Pair with %s?",
+					DeviceName(fPromptAddress));
 			} else {
 				snprintf(text, sizeof(text),
-					"Confirm %s is showing passkey %06u.",
-					fPromptAddress, fPromptValue);
+					"Is %s showing the number %06u?",
+					DeviceName(fPromptAddress), fPromptValue);
 			}
-			BAlert* alert = new BAlert("Pair", text, "Reject", "Confirm", NULL,
+			BAlert* alert = new BAlert("Pair", text, "Cancel", "Pair", NULL,
 				B_WIDTH_AS_USUAL, B_WARNING_ALERT);
 			int32 which = alert->Go();
 			BMessage request(BTSV_CONFIRM);
@@ -833,13 +1075,12 @@ private:
 	BMenu*			fServerMenu;
 	BMenu*			fHelpMenu;
 	BButton*		fDefaults;
-	BButton*		fRevert;
 	DeviceList*		fDevices;
 	BButton*		fAdd;
 	BButton*		fRemove;
-	BButton*		fPair;
-	BButton*		fDisconnect;
-	BButton*		fCancel;
+	BButton*		fMain;
+	BButton*		fSend;
+	BButton*		fInternet;
 	BOptionPopUp*	fClassMenu;
 	BTextControl*	fName;
 	BSlider*		fInquiry;
@@ -854,6 +1095,7 @@ private:
 	BStringView*	fStatus;
 	BCheckBox*		fPower;
 	BCheckBox*		fDiscover;
+	BCheckBox*		fPhoneFolders;
 	BCheckBox*		fConnectableBox;
 	BCheckBox*		fPairableBox;
 	BCheckBox*		fSecurity;
@@ -863,8 +1105,19 @@ private:
 	BCheckBox*		fAdvertisingBox;
 	BCheckBox*		fSecureBox;
 	BMessageRunner*	fPulse;
+	BFilePanel*		fPanel;
+	FileSender*		fSender;
+	bigtime_t		fSendTextUntil;
+	char			fSendTo[250] = "";
 	char			fAddress[kDeviceCap][18];
 	int32			fType[kDeviceCap];
+	bool			fPaired[kDeviceCap];
+	bool			fConnected[kDeviceCap];
+	bool			fInput[kDeviceCap];
+	bool			fNetwork[kDeviceCap];
+	char			fNames[kDeviceCap][250];
+	char			fPairAddress[18] = "";
+	int32			fPairType = 0;
 	int32			fDeviceCount;
 	char			fKeepAddress[18];
 	int32			fKeepType;
@@ -877,6 +1130,7 @@ private:
 	int32			fPromptType;
 	bool			fDiscovering;
 	bool			fPairing;
+	bool			fSearched;
 	bool			fPromptVisible;
 };
 

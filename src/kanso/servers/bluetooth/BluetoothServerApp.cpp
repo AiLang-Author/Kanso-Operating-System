@@ -129,8 +129,91 @@ FormatService(char* out, size_t outSize, uint8 c0, uint8 c1, uint8 c2)
 
 BluetoothServerApp::BluetoothServerApp()
 	:
-	BApplication(BTSV_SIGNATURE_TYPE)
+	BApplication(BTSV_SIGNATURE_TYPE),
+	fStore("/var/lib/kanso-bluetooth"),
+	fLink(&fStore),
+	fHid(&fStore),
+	fPan(&fStore)
 {
+}
+
+
+void
+BluetoothServerApp::ReadyToRun()
+{
+	fStore.Load();
+	fHid.Start();
+	fSdp.Start();
+	SetPulseRate(1000000);
+	Pulse();
+}
+
+
+void
+BluetoothServerApp::Pulse()
+{
+	fLink.Tick();
+	Settle();
+}
+
+
+void
+BluetoothServerApp::Settle()
+{
+	std::string paired = fLink.TakePaired();
+	if (!paired.empty())
+		fHid.Connect(paired);
+	std::string note = fHid.TakeNote();
+	if (!note.empty())
+		fLink.SetNote(note.c_str());
+	note = fPan.TakeNote();
+	if (!note.empty())
+		fLink.SetNote(note.c_str());
+}
+
+
+// What the preflet set is what the next boot restores.
+void
+BluetoothServerApp::Remember(BMessage* message)
+{
+	AdapterDefaults d = fStore.Defaults();
+	switch (message->what) {
+		case BTSV_SET_POWERED:
+			d.powered = message->FindBool("powered");
+			break;
+		case BTSV_SET_DISCOVERABLE:
+			d.discoverable = message->FindBool("discoverable");
+			break;
+		case BTSV_SET_PAIRABLE:
+			d.pairable = message->FindBool("pairable");
+			break;
+		case BTSV_SET_CONNECTABLE:
+			d.connectable = message->FindBool("connectable");
+			break;
+		case BTSV_SET_SSP:
+			d.ssp = message->FindBool("ssp");
+			break;
+		case BTSV_SET_LE:
+			d.le = message->FindBool("le");
+			break;
+		case BTSV_SET_SECURE_CONN:
+			d.secure = message->FindBool("secure");
+			break;
+		case BTSV_SET_CLASS:
+			d.major = message->FindInt32("major");
+			d.minor = message->FindInt32("minor");
+			break;
+		case BTSV_SET_NAME:
+		{
+			const char* name = NULL;
+			if (message->FindString("name", &name) == B_OK && name != NULL)
+				d.name = name;
+			break;
+		}
+		default:
+			return;
+	}
+	fStore.SetDefaults(d);
 }
 
 
@@ -195,6 +278,15 @@ BluetoothServerApp::Fill(BMessage* reply)
 		reply->AddString("device_address", fLink.RemoteAddress(i));
 		reply->AddInt32("device_type", fLink.RemoteType(i));
 		reply->AddBool("device_connected", fLink.RemoteConnected(i));
+		reply->AddBool("device_paired", fLink.RemotePaired(i));
+		reply->AddString("device_name", fLink.RemoteName(i));
+		reply->AddInt32("device_class", (int32)fLink.RemoteClass(i));
+		Bond bond;
+		reply->AddBool("device_input",
+			fStore.Find(fLink.RemoteAddress(i), &bond)
+				&& !bond.descriptor.empty());
+		reply->AddBool("device_network", fLink.RemoteConnected(i)
+			&& fPan.IsOn(fLink.RemoteAddress(i)));
 	}
 }
 
@@ -264,7 +356,7 @@ BluetoothServerApp::MessageReceived(BMessage* message)
 		case BTSV_SET_CLASS:
 			message->FindInt32("major", &major);
 			message->FindInt32("minor", &minor);
-			status = fLink.SetClass((uint8)major, (uint8)minor);
+			status = fLink.SetClass((uint8)major, (uint8)(minor << 2));
 			break;
 		case BTSV_START_INQUIRY:
 			status = fLink.StartInquiry();
@@ -297,6 +389,28 @@ BluetoothServerApp::MessageReceived(BMessage* message)
 			else
 				status = fLink.CancelPair(address, (uint8)type);
 			break;
+		case BTSV_CONNECT:
+			if (message->FindString("address", &address) == B_OK
+				&& address != NULL) {
+				fHid.Connect(address);
+				fLink.SetNote("Connecting" B_UTF8_ELLIPSIS);
+			}
+			break;
+		case BTSV_SET_NETWORK:
+			if (message->FindString("address", &address) != B_OK
+				|| address == NULL)
+				break;
+			if (message->FindBool("on")) {
+				fPan.Join(address);
+				fLink.SetNote("Asking the phone for its internet"
+					B_UTF8_ELLIPSIS);
+			} else
+				fPan.Leave(address);
+			break;
+		case BTSV_RESET_DEFAULTS:
+			fStore.SetDefaults(AdapterDefaults());
+			status = fLink.ApplyDefaults();
+			break;
 		case BTSV_CONFIRM:
 			status = fLink.Confirm(message->FindBool("accept"));
 			break;
@@ -314,6 +428,9 @@ BluetoothServerApp::MessageReceived(BMessage* message)
 			status = B_BAD_VALUE;
 			break;
 	}
+	if (status == B_OK)
+		Remember(message);
+	Settle();
 	Reply(message, status);
 }
 

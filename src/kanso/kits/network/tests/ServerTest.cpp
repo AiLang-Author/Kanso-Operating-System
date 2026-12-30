@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
+#include <NetServer.h>
 #include <NetworkInterface.h>
 #include <NetworkRoster.h>
 #include <NetworkSettings.h>
@@ -285,6 +286,89 @@ TEST(NET_Server, DhcpLeaseOverVeth)
 	unlink(configPath);
 	unlink(lease.c_str());
 	unlink(pidFile.c_str());
+	unsetenv("KANSO_SETTINGS_DIRECTORY");
+}
+
+
+static void
+Lease(NetServer& server, const char* device, const char* address,
+	const char* gateway)
+{
+	BMessage lease(kMsgConfigureInterface);
+	lease.AddString("device", device);
+	lease.AddBool("auto_configured", true);
+	BMessage v4;
+	v4.AddString("family", "inet");
+	v4.AddString("address", address);
+	v4.AddString("mask", "255.255.255.0");
+	v4.AddString("gateway", gateway);
+	lease.AddMessage("address", &v4);
+	EXPECT_EQ(server.Handle(lease, NULL), B_OK);
+	BMessage resolver(kMsgConfigureResolver);
+	resolver.AddString("device", device);
+	resolver.AddString("nameserver", gateway);
+	EXPECT_EQ(server.Handle(resolver, NULL), B_OK);
+}
+
+
+static std::string
+NameServers(const char* settings)
+{
+	std::string all;
+	FILE* file = fopen((std::string(settings) + "/network/resolv.conf")
+		.c_str(), "r");
+	char line[256];
+	while (file != NULL && fgets(line, sizeof(line), file) != NULL) {
+		if (line[0] != '#')
+			all += line;
+	}
+	if (file != NULL)
+		fclose(file);
+	return all;
+}
+
+
+// A phone's internet waits behind the cable and takes over without it.
+TEST(NET_Server, PhoneIsTheFallback)
+{
+	ASSERT_TRUE(PrivateNetns())
+		<< "refusing to run outside a private network namespace";
+	TempTree settings("/tmp/kanso-phone-XXXXXX");
+	ASSERT_TRUE(settings.OK());
+	ASSERT_EQ(setenv("KANSO_SETTINGS_DIRECTORY", settings.Path(), 1), 0);
+	if (CreateDummy("cable0") != B_OK || CreateDummy("bnep0") != B_OK) {
+		unsetenv("KANSO_SETTINGS_DIRECTORY");
+		GTEST_SKIP() << "dummy network device is not available";
+	}
+	ASSERT_EQ(mkdir((std::string(settings.Path()) + "/network").c_str(), 0755),
+		0);
+	NetServer server;
+	for (const char* name : { "cable0", "bnep0" })
+		ASSERT_EQ(BNetworkRoster::Default().AddInterface(name), B_OK);
+
+	Lease(server, "cable0", "192.0.2.5", "192.0.2.1");
+	Lease(server, "bnep0", "198.51.100.5", "198.51.100.1");
+	EXPECT_EQ(NameServers(settings.Path()), "nameserver 192.0.2.1\n");
+	BNetworkAddress gateway;
+	EXPECT_EQ(BNetworkInterface("cable0").GetDefaultGateway(AF_INET, gateway),
+		B_OK);
+	EXPECT_EQ(BNetworkInterface("bnep0").GetDefaultGateway(AF_INET, gateway),
+		B_OK);
+
+	// The server that starts again learns what the cable had.
+	{
+		NetServer again;
+		Lease(again, "bnep0", "198.51.100.5", "198.51.100.1");
+		EXPECT_EQ(NameServers(settings.Path()), "nameserver 192.0.2.1\n");
+	}
+
+	BMessage gone(B_NETWORK_MONITOR);
+	gone.AddInt32("opcode", B_NETWORK_INTERFACE_REMOVED);
+	gone.AddString("interface", "cable0");
+	server.Deliver(gone);
+	EXPECT_EQ(NameServers(settings.Path()), "nameserver 198.51.100.1\n");
+	Lease(server, "cable0", "192.0.2.5", "192.0.2.1");
+	EXPECT_EQ(NameServers(settings.Path()), "nameserver 192.0.2.1\n");
 	unsetenv("KANSO_SETTINGS_DIRECTORY");
 }
 

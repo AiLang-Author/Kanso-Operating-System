@@ -51,7 +51,7 @@ BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_CUSTOM_VERSION=y
 BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="6.6.18"
 BR2_LINUX_KERNEL_USE_ARCH_DEFAULT_CONFIG=y
-BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-wired.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-display.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-wifi.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-sandbox.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-camera.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-kvm.fragment"
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-wired.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-display.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-wifi.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-sandbox.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-camera.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-kvm.fragment $(BR2_EXTERNAL_KANSO_PATH)/board/kanso/qemu-x86_64/linux-drivers.fragment"
 BR2_LINUX_KERNEL_NEEDS_HOST_LIBELF=y
 
 # OpenGL (G28). Keep these rows together; G26 and G29 also edit this file.
@@ -272,6 +272,12 @@ BR2_PACKAGE_LINUX_FIRMWARE_MEDIATEK_MT7922_BT=y
 BR2_PACKAGE_LINUX_FIRMWARE_RALINK_RT61=y
 BR2_PACKAGE_LINUX_FIRMWARE_RALINK_RT73=y
 BR2_PACKAGE_LINUX_FIRMWARE_RALINK_RT2XX=y
+# Firmware that is not in linux-firmware: Intel sound DSPs, studio sound
+# cards, and two old kinds of USB Wi-Fi stick.
+BR2_PACKAGE_SOF_FIRMWARE=y
+BR2_PACKAGE_ALSA_FIRMWARE=y
+BR2_PACKAGE_ATMEL_FIRMWARE=y
+BR2_PACKAGE_ZD1211_FIRMWARE=y
 BR2_PACKAGE_WIRELESS_REGDB=y
 # Wi-Fi join from Network preferences. The control socket is Unix.
 # D-Bus stays off: Kanso has no D-Bus.
@@ -366,6 +372,8 @@ BR2_PACKAGE_SDL2=y
 # Printing: kanso-printers runs CUPS. Ghostscript turns PDF pages into what
 # the printer takes, and only reads PDF with OpenJPEG and jbig2dec.
 BR2_PACKAGE_LIBUSB=y
+# Sends files over Bluetooth, for the Bluetooth Kit.
+BR2_PACKAGE_OPENOBEX=y
 BR2_PACKAGE_CUPS=y
 BR2_PACKAGE_CUPS_FILTERS=y
 BR2_PACKAGE_GHOSTSCRIPT=y

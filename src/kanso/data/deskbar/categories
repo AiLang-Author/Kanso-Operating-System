@@ -176,7 +176,7 @@ preferences DataTranslations
 preferences DeskbarPreferences Deskbar
 preferences FileTypes
 preferences Input
-preferences JoystickUtilizer
+preferences JoystickSetup Joystick Setup
 preferences KeyCursor
 preferences Keymap
 preferences Locale

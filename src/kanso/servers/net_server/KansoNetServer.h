@@ -11,7 +11,10 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
+#include <Message.h>
 #include <NetworkSettings.h>
 #include <SupportDefs.h>
 
@@ -48,6 +51,9 @@ private:
 			status_t			ForgetInterface(const char* name,
 									std::string& device);
 			status_t			ConfigureResolver(BMessage& message);
+			void				AdoptResolver(const std::string& except);
+			status_t			WriteResolver();
+			void				DropResolver(const char* device);
 			status_t			JoinNetwork(BMessage& message);
 			status_t			LeaveNetwork(BMessage& message);
 			status_t			AutoJoin(BMessage& message);
@@ -63,6 +69,9 @@ private:
 			// Interfaces without settings that this server runs DHCP on.
 			std::set<std::string>
 								fAutoDevices;
+			// What each interface said about name servers, first one first.
+			std::vector<std::pair<std::string, BMessage> >
+								fResolvers;
 			std::thread			fAcceptThread;
 			int					fListen;
 			bool				fStopAccept;
