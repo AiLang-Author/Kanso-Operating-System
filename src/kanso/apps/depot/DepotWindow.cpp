@@ -1734,6 +1734,7 @@ DepotWindow::MessageReceived(BMessage* message)
 			Remember(name, !remove, version);
 		}
 		RefreshInstalled();
+		FillCategories();
 		Refill();
 		return;
 	}
