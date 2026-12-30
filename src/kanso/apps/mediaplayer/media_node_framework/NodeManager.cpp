@@ -247,15 +247,6 @@ NodeManager::_SoundPlayerCallback(void* cookie, void* buffer, size_t size,
 	}
 
 	manager->fAudioFramesSent += frameCount;
-
-	static int audioDbg = 0;
-	if (audioDbg < 5) {
-		fprintf(stderr, "AudioCB: sent=%llu fc=%lld start=%lld end=%lld rate=%.0f\n",
-			(unsigned long long)manager->fAudioFramesSent, (long long)frameCount,
-			(long long)startTime, (long long)endTime, format.frame_rate);
-		audioDbg++;
-	}
-
 	manager->SetCurrentAudioTime(endTime);
 }
 
@@ -272,11 +263,9 @@ void
 NodeManager::_VideoLoop()
 {
 	bigtime_t frameInterval = bigtime_t(1000000.0 / FramesPerSecond());
+	int64 frameNumber = 0;
 
-	int debugCount = 0;
 	while (fVideoRunning) {
-		int64 frameNumber = CurrentFrame();
-
 		if (fVideoSupplier && fVideoBitmap && fVideoTarget) {
 			media_raw_video_format vidFormat = {};
 			vidFormat.display.format = fVideoColorSpace;
@@ -288,23 +277,27 @@ NodeManager::_VideoLoop()
 			bool wasCached = false;
 			status_t err = fVideoSupplier->FillBuffer(frameNumber,
 				fVideoBitmap->Bits(), vidFormat, false, wasCached);
-			if (debugCount < 10) {
-				fprintf(stderr, "VideoLoop: frame=%lld err=%s cached=%d fps=%.1f\n",
-					(long long)frameNumber, strerror(err), wasCached, FramesPerSecond());
-				debugCount++;
-			}
 			if (err == B_OK) {
 				fVideoTarget->SetBitmap(fVideoBitmap);
-				bigtime_t videoTime = TimeForFrame(frameNumber);
+				bigtime_t videoTime = bigtime_t(double(frameNumber)
+					* 1000000.0 / FramesPerSecond());
 				SetCurrentVideoTime(videoTime);
 			}
-		} else if (debugCount < 5) {
-			fprintf(stderr, "VideoLoop: skip supplier=%p bitmap=%p target=%p\n",
-				fVideoSupplier, (void*)fVideoBitmap, fVideoTarget);
-			debugCount++;
 		}
 
-		snooze(frameInterval);
+		bigtime_t targetTime = fPerformanceTimeBase
+			+ bigtime_t(double(frameNumber + 1) * 1000000.0 / FramesPerSecond());
+		bigtime_t now = system_time();
+		bigtime_t waitTime = targetTime - now;
+		if (waitTime > 0 && waitTime < frameInterval * 2)
+			snooze(waitTime);
+		else if (waitTime < -frameInterval) {
+			if (LockWithTimeout(10000) == B_OK) {
+				FrameDropped();
+				Unlock();
+			}
+		}
+		frameNumber++;
 	}
 }
 
@@ -329,9 +322,6 @@ NodeManager::_SetUpNodes(color_space preferredVideoFormat, uint32 enabledNodes,
 			fVideoBitmap = NULL;
 			return B_NO_MEMORY;
 		}
-		fprintf(stderr, "NodeManager: video bitmap %dx%d cs=%d supplier=%p target=%p\n",
-			(int)(fVideoBounds.IntegerWidth()+1), (int)(fVideoBounds.IntegerHeight()+1),
-			(int)fVideoColorSpace, fVideoSupplier, fVideoTarget);
 	} else
 		printf("running without video node\n");
 
