@@ -46,6 +46,7 @@ private:
 			void				_BuildProfilesMenu(BMenu* menu, int32 what);
 			void				_ScanInterfaces();
 			void				_ScanAddOns();
+			void				_AddAddOn(BNetworkSettingsAddOn* addOn);
 			BNetworkSettingsItem*
 								_SettingsItemFor(BListItem* item);
 			void				_SortItemsUnder(BListItem* item);

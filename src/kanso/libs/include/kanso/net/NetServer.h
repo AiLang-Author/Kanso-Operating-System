@@ -22,6 +22,7 @@
 #define kMsgLeaveNetwork			'LVnw'
 #define kMsgAutoJoinNetwork			'AJnw'
 #define kMsgIsServiceRunning		'IRsv'
+#define kMsgSetInterfaceSettings	'SIif'
 
 
 #endif	// _NET_SERVER_H

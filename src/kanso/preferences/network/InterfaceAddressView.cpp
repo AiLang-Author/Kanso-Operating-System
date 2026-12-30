@@ -17,6 +17,7 @@
 #include <ControlLook.h>
 #include <LayoutBuilder.h>
 #include <MenuItem.h>
+#include <NetworkRoster.h>
 #include <MenuField.h>
 #include <PopUpMenu.h>
 #include <Screen.h>
@@ -162,7 +163,7 @@ InterfaceAddressView::MessageReceived(BMessage* message)
 status_t
 InterfaceAddressView::Revert()
 {
-	return fSettings.AddInterface(fOriginalSettings);
+	return _Store(fOriginalSettings);
 }
 
 
@@ -295,9 +296,27 @@ InterfaceAddressView::_UpdateSettings()
 	// TODO: better error reporting!
 	status_t status = settings.GetMessage(interface);
 	if (status == B_OK)
-		fSettings.AddInterface(interface);
-	else
+		status = _Store(interface);
+	if (status != B_OK)
 		fprintf(stderr, "Could not add interface: %s\n", strerror(status));
+}
+
+
+/*!	Saves the interface settings through net_server, which owns the system
+	settings folder and applies the change. The panel's own copy follows,
+	so the list and the fields show the new state at once; its file write
+	is refused for a user and repeats the server's for root.
+*/
+status_t
+InterfaceAddressView::_Store(const BMessage& interface)
+{
+	status_t status = BNetworkRoster::Default().SetInterfaceSettings(
+		interface);
+	if (status != B_OK)
+		return status;
+
+	fSettings.AddInterface(interface);
+	return B_OK;
 }
 
 

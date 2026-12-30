@@ -43,6 +43,7 @@
 #	include <PopUpMenu.h>
 #endif
 
+#include "AddressAddOn.h"
 #include "InterfaceListItem.h"
 #include "InterfaceView.h"
 #include "ServiceListItem.h"
@@ -364,6 +365,8 @@ NetworkWindow::_ScanInterfaces()
 void
 NetworkWindow::_ScanAddOns()
 {
+	_AddAddOn(CreateAddressAddOn(fSettings));
+
 	BStringList paths;
 	BPathFinder::FindPaths(B_FIND_PATH_ADD_ONS_DIRECTORY, "Network Settings",
 		paths);
@@ -417,46 +420,54 @@ NetworkWindow::_ScanAddOns()
 			continue;
 		}
 
-		fAddOns.AddItem(addOn);
-
-		// Per interface items
-		ItemMap::const_iterator iterator = fInterfaceItemMap.begin();
-		for (; iterator != fInterfaceItemMap.end(); iterator++) {
-			const BString& interface = iterator->first;
-			BListItem* interfaceItem = iterator->second;
-
-			uint32 cookie = 0;
-			while (true) {
-				BNetworkSettingsItem* item = addOn->CreateNextInterfaceItem(
-					cookie, interface.String());
-				if (item == NULL)
-					break;
-
-				fSettingsMap[item->ListItem()] = item;
-				fListView->AddUnder(item->ListItem(), interfaceItem);
-			}
-			fListView->SortItemsUnder(interfaceItem, true,
-				NetworkWindow::_CompareListItems);
-		}
-
-		// Generic items
-		uint32 cookie = 0;
-		while (true) {
-			BNetworkSettingsItem* item = addOn->CreateNextItem(cookie);
-			if (item == NULL)
-				break;
-
-			fSettingsMap[item->ListItem()] = item;
-			fListView->AddUnder(item->ListItem(),
-				_ListItemFor(item->Type()));
-		}
-
-		_SortItemsUnder(fServicesItem);
-		_SortItemsUnder(fOtherItem);
+		_AddAddOn(addOn);
 	}
 
 	fListView->SortItemsUnder(NULL, true,
 		NetworkWindow::_CompareTopLevelListItems);
+}
+
+
+/*!	Adds the items of one add-on under its interfaces and sections. */
+void
+NetworkWindow::_AddAddOn(BNetworkSettingsAddOn* addOn)
+{
+	fAddOns.AddItem(addOn);
+
+	// Per interface items
+	ItemMap::const_iterator iterator = fInterfaceItemMap.begin();
+	for (; iterator != fInterfaceItemMap.end(); iterator++) {
+		const BString& interface = iterator->first;
+		BListItem* interfaceItem = iterator->second;
+
+		uint32 cookie = 0;
+		while (true) {
+			BNetworkSettingsItem* item = addOn->CreateNextInterfaceItem(
+				cookie, interface.String());
+			if (item == NULL)
+				break;
+
+			fSettingsMap[item->ListItem()] = item;
+			fListView->AddUnder(item->ListItem(), interfaceItem);
+		}
+		fListView->SortItemsUnder(interfaceItem, true,
+			NetworkWindow::_CompareListItems);
+	}
+
+	// Generic items
+	uint32 cookie = 0;
+	while (true) {
+		BNetworkSettingsItem* item = addOn->CreateNextItem(cookie);
+		if (item == NULL)
+			break;
+
+		fSettingsMap[item->ListItem()] = item;
+		fListView->AddUnder(item->ListItem(),
+			_ListItemFor(item->Type()));
+	}
+
+	_SortItemsUnder(fServicesItem);
+	_SortItemsUnder(fOtherItem);
 }
 
 

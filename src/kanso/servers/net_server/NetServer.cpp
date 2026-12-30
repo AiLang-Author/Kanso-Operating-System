@@ -100,6 +100,41 @@ RemoveLinkLocal(BNetworkInterface& interface)
 }
 
 
+/* Removes the interface's addresses of one family, and its default route
+   for that family. IPv6 link-local addresses stay: the link needs them. */
+static void
+RemoveFamily(BNetworkInterface& interface, int family)
+{
+	for (int32 index = interface.CountAddresses() - 1; index >= 0; index--) {
+		BNetworkInterfaceAddress address;
+		if (interface.GetAddressAt(index, address) != B_OK
+			|| address.Address().Family() != family) {
+			continue;
+		}
+		if (family == AF_INET6 && address.Address().IsLinkLocal())
+			continue;
+		interface.RemoveAddress(address.Address());
+	}
+	interface.RemoveDefaultRoute(family);
+}
+
+
+/* Tells whether interface settings hold an address entry for a family. */
+static bool
+NamesFamily(const BMessage& settings, int family)
+{
+	BMessage addressMessage;
+	for (int32 index = 0; settings.FindMessage("address", index,
+			&addressMessage) == B_OK; index++) {
+		if (BNetworkInterfaceAddressSettings(addressMessage).Family()
+				== family) {
+			return true;
+		}
+	}
+	return false;
+}
+
+
 NetServer::NetServer()
 	:
 	fListen(-1),
@@ -265,6 +300,11 @@ NetServer::Deliver(const BMessage& event)
 		StopWirelessSupplicant(leaf);
 		return;
 	}
+	/* Address and route changes arrive as B_NETWORK_INTERFACE_CHANGED with
+	   an "event" string. Consider() makes such changes itself, so they
+	   are not a reason to consider the interface again. */
+	if (event.HasString("event"))
+		return;
 	if (opcode == B_NETWORK_INTERFACE_ADDED
 		|| opcode == B_NETWORK_INTERFACE_CHANGED
 		|| opcode == B_NETWORK_DEVICE_LINK_CHANGED) {
@@ -464,7 +504,10 @@ NetServer::ConfigureInterface(BMessage& message, bool& startDhcp,
 		if (status != B_OK)
 			return status;
 
-		if (!address.Gateway().IsEmpty()) {
+		BNetworkAddress current;
+		if (!address.Gateway().IsEmpty()
+			&& (interface.GetDefaultGateway(address.Family(), current) != B_OK
+				|| current != address.Gateway())) {
 			interface.RemoveDefaultRoute(address.Family());
 			interface.AddDefaultRoute(address.Gateway());
 		}
@@ -490,6 +533,52 @@ NetServer::ConfigureInterface(BMessage& message, bool& startDhcp,
 		startDhcp = true;
 	else
 		stopDevice = name;
+	return B_OK;
+}
+
+
+/* Stores one interface's settings, the panel's choice, and clears the
+   addresses of each family it names. Consider() then applies them. */
+status_t
+NetServer::SetInterface(BMessage& message, std::string& device)
+{
+	const char* raw = NULL;
+	if (message.FindString("device", &raw) != B_OK)
+		return B_BAD_VALUE;
+
+	char name[IF_NAMESIZE];
+	if (Leaf(raw, name, sizeof(name)) == NULL)
+		return B_BAD_VALUE;
+
+	StopDhcp(name);
+
+	std::lock_guard<std::recursive_mutex> guard(fLock);
+	BMessage settings(message);
+	settings.what = 0;
+	if (!NamesFamily(settings, AF_INET)) {
+		/* An interface without settings runs DHCP. Settings that name
+		   only IPv6 keep that for IPv4. */
+		BMessage dhcp;
+		dhcp.AddInt32("family", AF_INET);
+		dhcp.AddBool("auto_config", true);
+		settings.AddMessage("address", &dhcp);
+	}
+	status_t status = fSettings.AddInterface(settings);
+	if (status != B_OK)
+		return status;
+	fAutoDevices.erase(name);
+
+	BNetworkInterface interface(name);
+	if (interface.Exists()) {
+		BMessage addressMessage;
+		for (int32 index = 0; settings.FindMessage("address", index,
+				&addressMessage) == B_OK; index++) {
+			BNetworkInterfaceAddressSettings address(addressMessage);
+			RemoveFamily(interface, address.Family());
+		}
+	}
+
+	device = name;
 	return B_OK;
 }
 
@@ -712,6 +801,7 @@ NetServer::Handle(BMessage& message, BMessage* reply)
 	status_t status = B_OK;
 	bool start = false;
 	std::string stop;
+	std::string changed;
 
 	switch (message.what) {
 		case kMsgConfigureInterface:
@@ -720,6 +810,10 @@ NetServer::Handle(BMessage& message, BMessage* reply)
 			status = ConfigureInterface(message, start, stop);
 			break;
 		}
+
+		case kMsgSetInterfaceSettings:
+			status = SetInterface(message, changed);
+			break;
 
 		case kMsgAutoConfigureFailed:
 		{
@@ -818,5 +912,7 @@ NetServer::Handle(BMessage& message, BMessage* reply)
 				StartDhcp(leaf);
 		}
 	}
+	if (!changed.empty())
+		Consider(changed.c_str());
 	return status;
 }

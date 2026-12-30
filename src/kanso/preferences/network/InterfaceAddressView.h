@@ -47,6 +47,7 @@ private:
 			void				_EnableFields(bool enable);
 			void				_UpdateFields();
 			void				_SetModeField(uint32 mode);
+			status_t			_Store(const BMessage& interface);
 			void				_UpdateSettings();
 			uint32				_Mode() const;
 

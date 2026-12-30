@@ -43,6 +43,8 @@ private:
 			void				StopAllDhcp();
 			status_t			ConfigureInterface(BMessage& message,
 									bool& startDhcp, std::string& stopDevice);
+			status_t			SetInterface(BMessage& message,
+									std::string& device);
 			status_t			ConfigureResolver(BMessage& message);
 			status_t			JoinNetwork(BMessage& message);
 			status_t			LeaveNetwork(BMessage& message);

@@ -19,10 +19,10 @@
 namespace kanso {
 
 static status_t
-SendOverService(BMessage& message, BMessage* reply)
+SendOverService(BMessage& message, BMessage* reply, uid_t owner)
 {
 	sockaddr_un address;
-	socklen_t length = kanso_net_server_address(&address, getuid());
+	socklen_t length = kanso_net_server_address(&address, owner);
 	if (length == 0)
 		return B_NAME_TOO_LONG;
 
@@ -95,7 +95,12 @@ SendToNetServer(BMessage& message, BMessage* reply)
 			return messenger.SendMessage(&message, reply);
 		}
 	}
-	return SendOverService(message, reply);
+	/* A net_server of this user's own comes first: tests and dev setups
+	   run one. The system net_server runs as root, one per machine. */
+	status_t status = SendOverService(message, reply, getuid());
+	if (status == B_NAME_NOT_FOUND && getuid() != 0)
+		status = SendOverService(message, reply, 0);
+	return status;
 }
 
 } // namespace kanso

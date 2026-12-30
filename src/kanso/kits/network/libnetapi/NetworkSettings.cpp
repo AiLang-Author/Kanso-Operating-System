@@ -1280,33 +1280,15 @@ BNetworkInterfaceSettings::RemoveAddress(int32 index)
 bool
 BNetworkInterfaceSettings::IsAutoConfigure(int family) const
 {
-	BNetworkInterface interface(fName);
-	// Linux has no interface flag for "auto configuration in progress".
-	// An empty address falls through to the persistent auto_config setting.
+	// Linux has no interface flag for "configured automatically". The
+	// stored setting for the family is the record of the mode.
+	int32 index = FindFirstAddress(family);
+	if (index < 0)
+		index = FindFirstAddress(AF_UNSPEC);
+	if (index < 0)
+		return false;
 
-	BNetworkInterfaceAddress address;
-	status_t status = B_ERROR;
-
-	int32 index = interface.FindFirstAddress(family);
-	if (index >= 0)
-		status = interface.GetAddressAt(index, address);
-	if (index < 0 || status != B_OK || address.Address().IsEmpty()) {
-		if (status == B_OK) {
-			// Check persistent settings for the mode -- the address
-			// can also be empty if the automatic configuration hasn't
-			// started yet (for example, because there is no link).
-			int32 index = FindFirstAddress(family);
-			if (index < 0)
-				index = FindFirstAddress(AF_UNSPEC);
-			if (index >= 0) {
-				const BNetworkInterfaceAddressSettings& address
-					= AddressAt(index);
-				return address.IsAutoConfigure();
-			}
-		}
-	}
-
-	return false;
+	return AddressAt(index).IsAutoConfigure();
 }
 
 
