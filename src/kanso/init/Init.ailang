@@ -1947,6 +1947,7 @@ Function.Init_Watchdog {
             IfCondition And(GreaterThan(act, 0), LessThan(act, 3)) ThenBlock: {
                 Init_Shutdown(act)
             }
+            Dev_Follow(InitRun.session_uid)
             Init_Reap()
         }
     }
