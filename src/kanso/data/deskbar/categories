@@ -225,6 +225,7 @@ skip media_server
 skip mimeset
 skip mount_server
 skip net_server
+skip notification_server
 skip notify
 skip OpenOriginPackage Open Origin Package
 skip print_server

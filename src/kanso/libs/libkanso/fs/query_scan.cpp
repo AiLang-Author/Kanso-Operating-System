@@ -8,7 +8,7 @@
 #include "fs/desktop_volume.h"
 #include "fs/fs_attr_xattr.h"
 #include "fs/path_cache.h"
-#include "fs/vfs_query_backend.h"
+#include "fs/document_query.h"
 #include "fs/vfs_session.h"
 
 #include <errno.h>

@@ -39,7 +39,6 @@
 #include "ServerWindow.h"
 #include "WindowBehaviour.h"
 #include "Workspace.h"
-#include "WindowBuffer.h"
 #include "WorkspacesView.h"
 
 
@@ -120,10 +119,7 @@ Window::Window(const BRect& frame, const char *name,
 	fMinHeight(1),
 	fMaxHeight(32768),
 
-	fWorkspacesViewCount(0),
-
-	fBufferReady(false),
-	fBufferLost(false)
+	fWorkspacesViewCount(0)
 {
 	_InitWindowStack();
 
@@ -173,9 +169,6 @@ Window::Window(const BRect& frame, const char *name,
 
 Window::~Window()
 {
-	if (fBufferInterface.IsSet() && fDrawingEngine.IsSet())
-		fDrawingEngine->SetHWInterface(NULL);
-
 	if (fTopView.IsSet()) {
 		fTopView->DetachedFromWindow();
 	}
@@ -278,25 +271,6 @@ Window::GetOnScreenContentRegion(BRegion* region)
 }
 
 
-void
-Window::SetBufferInterface(WindowBufferHWInterface* interface)
-{
-	fBufferInterface.SetTo(interface);
-	fBufferReady = false;
-	fBufferLost = false;
-
-	if (fDrawingEngine.IsSet())
-		fDrawingEngine->SetHWInterface(interface);
-
-	::Decorator* decorator = Decorator();
-	if (decorator != NULL) {
-		DrawingEngine* decorEngine = decorator->GetDrawingEngine();
-		if (decorEngine != NULL)
-			decorEngine->SetHWInterface(interface);
-	}
-}
-
-
 // #pragma mark -
 
 
@@ -356,9 +330,6 @@ Window::MoveBy(int32 x, int32 y, bool moveStack)
 			window->MoveBy(x, y, false);
 		}
 	}
-
-	if (fBufferInterface.IsSet())
-		fBufferInterface->SetFrame(fFrame);
 
 	// the desktop will take care of dirty regions
 
@@ -425,9 +396,6 @@ Window::ResizeBy(int32 x, int32 y, BRegion* dirtyRegion, bool resizeStack)
 			window->ResizeBy(x, y, dirtyRegion, false);
 		}
 	}
-
-	if (fBufferInterface.IsSet())
-		fBufferInterface->SetFrame(fFrame);
 
 	// send a message to the client informing about the changed size
 	BRect frame(Frame());
@@ -842,9 +810,6 @@ Window::RedrawDirtyRegion()
 	// the read lock for the whole time.
 	fDirtyRegion.MakeEmpty();
 	fExposeRegion.MakeEmpty();
-
-	if (!fBufferReady && fBufferInterface.IsSet())
-		fBufferReady = true;
 }
 
 
@@ -1135,10 +1100,7 @@ Window::SetFocus(bool focus)
 		dirty = fRegionPool.GetRegion(decorator->GetFootprint());
 	if (dirty) {
 		dirty->IntersectWith(&fVisibleRegion);
-		if (fBufferInterface.IsSet())
-			ProcessDirtyRegion(*dirty);
-		else
-			fDesktop->MarkDirty(*dirty);
+		fDesktop->MarkDirty(*dirty);
 		fRegionPool.Recycle(dirty);
 	}
 

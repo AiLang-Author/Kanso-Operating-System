@@ -27,12 +27,18 @@ for f in "$HERE"/ailang-lib/*.ailang; do
 	cp "$f" "$LIB/${f##*/}"
 done
 march=
+shake=
 for arg in "$@"; do
 	case $arg in
 	-march=*) march=set ;;
+	-TS) shake=set ;;
 	esac
 done
 if [ -z "$march" ]; then
 	set -- -march=sse2 "$@"
+fi
+# Tree-shake: a program carries only the library functions it reaches.
+if [ -z "$shake" ]; then
+	set -- -TS "$@"
 fi
 AILANG_LIB_PATH=$LIB "$COMPILER" "$@"

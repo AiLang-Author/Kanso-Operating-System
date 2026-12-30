@@ -4,9 +4,7 @@
 // tree under /usr/share/kanso/login, rasterised at that size.
 // Sign In writes /run/kanso/login-offer and exits. PID 1
 // checks the password. This program does not open PostgreSQL and
-// does not change the video mode. The seed-key algorithm is read
-// from /run/kanso/seed and echoed to /run/kanso/seed-seen. Nothing
-// here encrypts.
+// does not change the video mode.
 // Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
 
 LibraryImport.Arena
@@ -21,7 +19,6 @@ LibraryImport.Display.Render.Fonts
 LibraryImport.Display.Render.VIF
 
 Import.Util
-Import.Seed
 Import.ScreenKeys
 
 Function.DebugLog_Push {
@@ -1276,30 +1273,6 @@ Function.Login_Power {
     }
 }
 
-Function.Login_NoteSeed {
-    Body: {
-        path = Rk_EnvOr("KANSO_SEED_FILE", "/run/kanso/seed")
-        got = Seed_LoadFile(path)
-        IfCondition EqualTo(got, 0) ThenBlock: {
-            env_alg = Rk_EnvOr("KANSO_SEED_ALG", "none")
-            IfCondition EqualTo(Seed_AlgOk(env_alg), 1) ThenBlock: {
-                SeedBox.alg = env_alg
-                SeedBox.key = ""
-            }
-        }
-        n = StringLength(Seed_Key())
-        num = Allocate(16)
-        MemorySet(num, 0, 16)
-        Login_PutDec(num, n)
-        msg = StringConcat("kanso-login: seed alg ", Seed_Alg())
-        msg = StringConcat(msg, " key ")
-        msg = StringConcat(msg, num)
-        msg = StringConcat(msg, "\n")
-        Login_Mark(msg)
-        Deallocate(num, 16)
-    }
-}
-
 Function.Login_WriteOffer {
     Input: user: Address
     Input: pass: Address
@@ -1309,11 +1282,9 @@ Function.Login_WriteOffer {
         line = StringConcat(user, "\n")
         line = StringConcat(line, pass)
         line = StringConcat(line, "\n")
-        Seed_WriteText("/run/kanso/login-offer", line)
-        Seed_Wipe(line)
-        Seed_Wipe(Login.pbuf)
-        seen = StringConcat(Seed_Alg(), "\n")
-        Seed_WriteText("/run/kanso/seed-seen", seen)
+        Util_WriteSecret("/run/kanso/login-offer", line)
+        Util_Wipe(line)
+        Util_Wipe(Login.pbuf)
         note = StringConcat("kanso-login: offer ", user)
         note = StringConcat(note, "\n")
         Login_Mark(note)
@@ -2242,7 +2213,6 @@ SubRoutine.Main {
     Login_LoadArt()
     Login_Host()
     Login_Live()
-    Login_NoteSeed()
     IfCondition EqualTo(Login.word, 0) ThenBlock: {
         Login_Mark("kanso-login: no art\n")
     }

@@ -1,5 +1,5 @@
 // TestCapabilities.ailang
-// Capability grants, prefix checks, the sandbox seed, and the C pool.
+// Capability grants, prefix checks and the sandbox seed.
 // Build from a directory where OS/ is src/kanso/vfs:
 //   ./ailang.x OS/TestCapabilities.ailang -o /tmp/test_caps.x
 
@@ -12,7 +12,6 @@ LibraryImport.PostgreSQL_Complete
 
 Import.OS.Schema
 Import.OS.Capabilities
-Import.OS.CapabilitiesExports
 
 FixedPool.TC {
     "fails": Initialize=0, CanChange=True
@@ -165,6 +164,132 @@ SubRoutine.Main {
     TC_Is(b1, 1, "first bootstrap")
     b2 = VFS_Schema_Bootstrap(conn)
     TC_Is(b2, 1, "second bootstrap")
+    TC_Cleanup(conn)
+
+    exists = TC_Count(conn, "SELECT count(*) AS n FROM information_schema.tables WHERE table_schema='public' AND table_name='capabilities'")
+    TC_Is(exists, 1, "capabilities table exists")
+    TC_Expect(conn, "SELECT count(*) AS n FROM capabilities", 12, "twelve default grants")
+    TC_Expect(conn, "SELECT count(*) AS n FROM capabilities WHERE principal='chrome'", 3, "chrome has three grants")
+    TC_Expect(conn, "SELECT count(*) AS n FROM capabilities WHERE principal='grok'", 4, "grok has four grants")
+    TC_Expect(conn, "SELECT count(*) AS n FROM capabilities WHERE principal='iceweasel'", 5, "iceweasel has five grants")
+
+    b3 = VFS_Schema_Bootstrap(conn)
+    TC_Is(b3, 1, "third bootstrap")
+    TC_Expect(conn, "SELECT count(*) AS n FROM capabilities", 12, "re-seed does not duplicate")
+
+    g = Cap_Grant(conn, "chrome", "path_prefix", "/shared/Downloads/", "read")
+    TC_Is(g, 1, "grant chrome read on /shared/Downloads/")
+    read_pdf = Cap_Check(conn, "chrome", "path_prefix", "/shared/Downloads/test.pdf", "read")
+    TC_Is(read_pdf, 1, "chrome can read a file under Downloads")
+    read_deep = Cap_Check(conn, "chrome", "path_prefix", "/shared/Downloads/a/b/c.pdf", "read")
+    TC_Is(read_deep, 1, "prefix covers a nested path")
+    read_edge = Cap_Check(conn, "chrome", "path_prefix", "/shared/DownloadsX/nope.pdf", "read")
+    TC_Is(read_edge, 0, "a longer sibling name is not a sub-path")
+    read_secret = Cap_Check(conn, "chrome", "path_prefix", "/shared/Documents/secret.txt", "read")
+    TC_Is(read_secret, 0, "chrome cannot read Documents")
+    write_pdf = Cap_Check(conn, "chrome", "path_prefix", "/shared/Downloads/test.pdf", "write")
+    TC_Is(write_pdf, 0, "chrome has no write on Downloads")
+
+    gw = Cap_Grant(conn, "chrome", "path_prefix", "/shared/Downloads/", "write")
+    TC_Is(gw, 1, "grant chrome write on Downloads")
+    write_yes = Cap_Check(conn, "chrome", "path_prefix", "/shared/Downloads/test.pdf", "write")
+    TC_Is(write_yes, 1, "chrome can write under Downloads")
+    rv = Cap_Revoke(conn, "chrome", "path_prefix", "/shared/Downloads/", "write")
+    TC_Is(rv, 1, "revoke chrome write")
+    write_no = Cap_Check(conn, "chrome", "path_prefix", "/shared/Downloads/test.pdf", "write")
+    TC_Is(write_no, 0, "chrome write is gone")
+
+    grok_read = Cap_Check(conn, "grok", "path_prefix", "/shared/Documents/notes.txt", "read")
+    TC_Is(grok_read, 1, "grok can read Documents")
+    grok_write = Cap_Check(conn, "grok", "path_prefix", "/shared/Documents/notes.txt", "write")
+    TC_Is(grok_write, 1, "grok can write Documents")
+    grok_dl = Cap_Check(conn, "grok", "path_prefix", "/shared/Downloads/test.pdf", "read")
+    TC_Is(grok_dl, 0, "grok cannot read Downloads")
+    grok_priv = Cap_Check(conn, "grok", "path_prefix", "/sandboxes/grok/private/cache", "write")
+    TC_Is(grok_priv, 1, "grok can write its private tree")
+    grok_other = Cap_Check(conn, "grok", "path_prefix", "/sandboxes/chrome/private/x", "read")
+    TC_Is(grok_other, 0, "grok cannot read chrome private")
+    chrome_priv = Cap_Check(conn, "chrome", "path_prefix", "/sandboxes/chrome/private/x", "write")
+    TC_Is(chrome_priv, 1, "chrome can write its private tree")
+
+    iw_read = Cap_Check(conn, "iceweasel", "path_prefix", "/users/admin/Downloads/5MB.zip", "read")
+    TC_Is(iw_read, 1, "iceweasel can read a user download")
+    iw_write = Cap_Check(conn, "iceweasel", "path_prefix", "/users/admin/Downloads/5MB.zip", "write")
+    TC_Is(iw_write, 1, "iceweasel can write a user download")
+    iw_exec = Cap_Check(conn, "iceweasel", "path_prefix", "/users/admin/Downloads/5MB.zip", "execute")
+    TC_Is(iw_exec, 0, "iceweasel cannot execute a download")
+    iw_sh = Cap_Check(conn, "iceweasel", "path_prefix", "/bin/sh", "execute")
+    TC_Is(iw_sh, 0, "iceweasel cannot execute a shell")
+    iw_bin = Cap_Check(conn, "iceweasel", "path_prefix", "/usr/lib/iceweasel/iceweasel", "execute")
+    TC_Is(iw_bin, 1, "iceweasel can execute its engine")
+    iw_priv = Cap_Check(conn, "iceweasel", "path_prefix", "/sandboxes/iceweasel/private/cache", "write")
+    TC_Is(iw_priv, 1, "iceweasel can write its private tree")
+
+    before = TC_Count(conn, "SELECT count(*) AS n FROM capabilities WHERE principal='chrome' AND object='/shared/Downloads/' AND verb='read'")
+    g2 = Cap_Grant(conn, "chrome", "path_prefix", "/shared/Downloads/", "read")
+    TC_Is(g2, 1, "second grant succeeds")
+    after = TC_Count(conn, "SELECT count(*) AS n FROM capabilities WHERE principal='chrome' AND object='/shared/Downloads/' AND verb='read'")
+    TC_Is(after, before, "second grant does not duplicate")
+    TC_Is(after, 1, "one read grant remains")
+
+    rows = Cap_List(conn, "chrome")
+    list_ok = NotEqual(rows, 0)
+    TC_Check(list_ok, "Cap_List returns a result")
+    IfCondition NotEqual(rows, 0) ThenBlock: {
+        n = Array.Size(rows)
+        TC_Is(n, 3, "Cap_List(chrome) has three grants")
+        has_dl = TC_Listed(rows, "path_prefix", "/shared/Downloads/", "read")
+        TC_Is(has_dl, 1, "list has Downloads read")
+        has_rd = TC_Listed(rows, "path_prefix", "/sandboxes/chrome/private/", "read")
+        TC_Is(has_rd, 1, "list has private read")
+        has_wr = TC_Listed(rows, "path_prefix", "/sandboxes/chrome/private/", "write")
+        TC_Is(has_wr, 1, "list has private write")
+        no_wr = TC_Listed(rows, "path_prefix", "/shared/Downloads/", "write")
+        TC_Is(no_wr, 0, "list does not have Downloads write")
+        PG_DestroyResult(rows)
+    }
+
+    fid = Cap_Grant(conn, "chrome", "files_id", "42", "read")
+    TC_Is(fid, 1, "grant chrome read on file 42")
+    fid_yes = Cap_Check(conn, "chrome", "files_id", "42", "read")
+    TC_Is(fid_yes, 1, "files_id 42 matches")
+    fid_no = Cap_Check(conn, "chrome", "files_id", "43", "read")
+    TC_Is(fid_no, 0, "files_id 43 does not match")
+    fid_path = Cap_Check(conn, "chrome", "path_prefix", "42", "read")
+    TC_Is(fid_path, 0, "a file id is not a path prefix")
+    fid2 = Cap_Grant(conn, "chrome", "files_id", "42", "read")
+    TC_Is(fid2, 1, "second files_id grant succeeds")
+    TC_Expect(conn, "SELECT count(*) AS n FROM capabilities WHERE principal='chrome' AND object_kind='files_id'", 1, "files_id grant is not duplicated")
+    Cap_Revoke(conn, "chrome", "files_id", "42", "read")
+    fid_gone = Cap_Check(conn, "chrome", "files_id", "42", "read")
+    TC_Is(fid_gone, 0, "files_id grant revoked")
+
+    usr = PG_Connect("127.0.0.1", 5432, "ailang_system", "user_user", "")
+    usr_ok = GreaterThan(usr, 0)
+    TC_Check(usr_ok, "connect as user_user")
+    IfCondition GreaterThan(usr, 0) ThenBlock: {
+        seen = TC_Count(usr, "SELECT count(*) AS n FROM capabilities")
+        TC_Is(seen, 12, "user can read the capability catalog")
+        denied = PG_Query(usr, "INSERT INTO capabilities (principal, object_kind, object, verb) VALUES ('admin', 'path_prefix', '/tmp/', 'read')")
+        deny_ok = EqualTo(denied, 0)
+        TC_Check(deny_ok, "user cannot insert a capability")
+        IfCondition NotEqual(denied, 0) ThenBlock: { PG_DestroyResult(denied) }
+        PG_Disconnect(usr)
+    }
+
+    sys = PG_Connect("127.0.0.1", 5432, "ailang_system", "display_server", "")
+    sys_ok = GreaterThan(sys, 0)
+    TC_Check(sys_ok, "connect as display_server")
+    IfCondition GreaterThan(sys, 0) ThenBlock: {
+        setr = PG_Query(sys, "SET ROLE ailang_system_role")
+        set_ok = NotEqual(setr, 0)
+        IfCondition NotEqual(setr, 0) ThenBlock: { PG_DestroyResult(setr) }
+        TC_Check(set_ok, "SET ROLE ailang_system_role")
+        sys_n = TC_Count(sys, "SELECT count(*) AS n FROM capabilities")
+        TC_Is(sys_n, 12, "system role sees every grant")
+        PG_Disconnect(sys)
+    }
+
     TC_Cleanup(conn)
 
     exists = TC_Count(conn, "SELECT count(*) AS n FROM information_schema.tables WHERE table_schema='public' AND table_name='capabilities'")

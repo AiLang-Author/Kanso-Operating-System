@@ -177,7 +177,7 @@ Done. AOS Init runs as PID 1, starts PostgreSQL, populates services, launches th
 | INIT-008 (conditional launch) | done |
 | INIT-014 (exponential backoff) | done |
 | TX-023 (libnetapi review) | in progress — kits/network exists, not fully ported |
-| FS-007 (BQuery + live queries) | in progress — query_scan and vfs_query_backend exist |
+| FS-007 (BQuery + live queries) | in progress — query_scan exists; document_query parses one comparison for it |
 
 ---
 

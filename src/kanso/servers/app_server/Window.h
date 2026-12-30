@@ -22,7 +22,6 @@
 #include "WindowList.h"
 
 #include <AutoDeleter.h>
-class WindowBufferHWInterface;
 #include <ObjectList.h>
 #include <Referenceable.h>
 #include <Region.h>
@@ -121,13 +120,6 @@ public:
 
 			void				GetOnScreenContentRegion(BRegion* region);
 
-			void				SetBufferInterface(
-									WindowBufferHWInterface* interface);
-			WindowBufferHWInterface* BufferInterface() const
-									{ return fBufferInterface.Get(); }
-			bool				IsBufferReady() const { return fBufferReady; }
-			const BRegion&		CompositeRegion() const
-									{ return fCompositeRegion; }
 
 			// TODO: not protected by a lock, but no one should need this anyways
 			// make private? when used inside Window, it has the ReadLock()
@@ -461,14 +453,6 @@ private:
 			WindowStack*		_InitWindowStack();
 
 			BReference<WindowStack>		fCurrentStack;
-
-			ObjectDeleter<WindowBufferHWInterface>
-								fBufferInterface;
-			BRegion				fCompositeRegion;
-			BRegion				fOnScreenRegion;
-			BPoint				fBufferOffset;
-			bool				fBufferReady;
-			bool				fBufferLost;
 };
 
 
