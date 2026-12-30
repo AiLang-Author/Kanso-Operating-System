@@ -128,9 +128,8 @@ if(KANSO_BUILD_KITS)
     # Tracker kit before the Tracker and Deskbar archives that link it.
     add_subdirectory(src/kanso/kits/tracker)
 
-    # OpenGL kit. libGL.so is BGLView. Desktop GL entry points stay in
-    # Mesa libglapi. The guest image has no Mesa libGL.so.
-    add_subdirectory(src/kanso/kits/opengl)
+    # 3D kit: OpenGL (BGLView/libGL.so), SDL2, SDL3
+    add_subdirectory(src/kanso/kits/3d/opengl)
 
     # --- Apps ---
     add_subdirectory(src/kanso/apps/Tracker)
@@ -289,6 +288,9 @@ if(KANSO_BUILD_TESTS)
     endif()
     if(KANSO_BUILD_KITS)
         add_subdirectory(src/kanso/servers/srv_tests)
+        if(TARGET GTest::gtest_main)
+            add_subdirectory(src/kanso/servers/bluetooth/tests)
+        endif()
     endif()
 endif()
 
