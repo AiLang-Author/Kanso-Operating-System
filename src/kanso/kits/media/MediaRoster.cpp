@@ -1146,6 +1146,9 @@ BMediaRoster::Connect(const media_source& from, const media_destination& to,
 			"BBufferConsumer::Connected, status = %#" B_PRIx32 "\n",
 			con_status);
 		// we do NOT return here!
+		// The consumer did not describe the connection, but the producer
+		// still has to know which one failed.
+		reply4.input = request4.input;
 	}
 	// con_status contains the status code to be supplied to
 	// BBufferProducer::Connect's status argument
@@ -1201,8 +1204,19 @@ BMediaRoster::Connect(const media_source& from, const media_destination& to,
 	if (MediaRosterEx(this)->GetAllInputs(out_input->node , &inlist) == B_OK)
 		MediaRosterEx(this)->PublishInputs(out_input->node, &inlist);
 
-	// TODO: if (mute) BBufferProducer::EnableOutput(false)
-	if (in_flags & B_CONNECT_MUTED) {
+	if ((in_flags & B_CONNECT_MUTED) != 0) {
+		producer_enable_output_command command;
+		command.source = out_output->source;
+		command.destination = out_output->destination;
+		command.enabled = false;
+		command.user_data = NULL;
+		command.change_tag = 0;
+		rv = SendToPort(command.source.Team(), command.source.port,
+			PRODUCER_ENABLE_OUTPUT, &command, sizeof(command));
+		if (rv != B_OK) {
+			ERROR("BMediaRoster::Connect: muting failed, status = %#"
+				B_PRIx32 "\n", rv);
+		}
 	}
 
 	// send a notification
