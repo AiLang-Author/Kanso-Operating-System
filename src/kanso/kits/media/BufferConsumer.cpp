@@ -126,10 +126,13 @@ BBufferConsumer::SetVideoClippingFor(const media_source& output,
 		return B_MEDIA_BAD_SOURCE;
 	if (IS_INVALID_DESTINATION(destination))
 		return B_MEDIA_BAD_DESTINATION;
+	if (shortCount < 0)
+		return B_BAD_VALUE;
 	if (shortCount > int(B_MEDIA_MESSAGE_SIZE
 			- sizeof(producer_video_clipping_changed_command)) / 2) {
 		debugger("BBufferConsumer::SetVideoClippingFor short_count too large "
 			"(8000 limit)\n");
+		return B_BAD_VALUE;
 	}
 
 	producer_video_clipping_changed_command* command;
@@ -222,6 +225,8 @@ BBufferConsumer::RequestAdditionalBuffer(const media_source &source,
 	CALLED();
 	if (IS_INVALID_SOURCE(source))
 		return B_MEDIA_BAD_SOURCE;
+	if (prev_buffer == NULL)
+		return B_BAD_VALUE;
 
 	producer_additional_buffer_requested_command command;
 
@@ -443,7 +448,7 @@ BBufferConsumer::HandleMessage(int32 message, const void* data, size_t size)
 			rv = FormatChanged(request->producer, request->consumer, request->change_tag, request->format);
 			request->SendReply(rv, &reply, sizeof(reply));
 
-			// XXX is this RequestCompleted() correct?
+			// The producer asked for this change, see ChangeFormat().
 			node_request_completed_command completedcommand;
 			completedcommand.info.what = media_request_info::B_FORMAT_CHANGED;
 			completedcommand.info.change_tag = request->change_tag;
@@ -453,7 +458,7 @@ BBufferConsumer::HandleMessage(int32 message, const void* data, size_t size)
 			completedcommand.info.source = request->producer;
 			completedcommand.info.destination = request->consumer;
 			completedcommand.info.format = request->format;
-			SendToPort(request->consumer.Team(), request->consumer.port, NODE_REQUEST_COMPLETED, &completedcommand, sizeof(completedcommand));
+			SendToPort(request->producer.Team(), request->producer.port, NODE_REQUEST_COMPLETED, &completedcommand, sizeof(completedcommand));
 			return B_OK;
 		}
 
@@ -506,8 +511,12 @@ BBufferConsumer::SetVideoClippingFor(const media_source &output,
 	CALLED();
 	if (IS_INVALID_SOURCE(output))
 		return B_MEDIA_BAD_SOURCE;
-	if (short_count > int(B_MEDIA_MESSAGE_SIZE - sizeof(producer_video_clipping_changed_command)) / 2)
+	if (short_count < 0)
+		return B_BAD_VALUE;
+	if (short_count > int(B_MEDIA_MESSAGE_SIZE - sizeof(producer_video_clipping_changed_command)) / 2) {
 		debugger("BBufferConsumer::SetVideoClippingFor short_count too large (8000 limit)\n");
+		return B_BAD_VALUE;
+	}
 
 	producer_video_clipping_changed_command *command;
 	size_t size;
@@ -515,6 +524,8 @@ BBufferConsumer::SetVideoClippingFor(const media_source &output,
 
 	size = sizeof(producer_video_clipping_changed_command) + short_count * sizeof(short);
 	command = static_cast<producer_video_clipping_changed_command *>(malloc(size));
+	if (command == NULL)
+		return B_NO_MEMORY;
 	command->source = output;
 	command->destination = media_destination::null;
 	command->display = display;

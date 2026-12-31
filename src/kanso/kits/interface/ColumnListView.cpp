@@ -1379,7 +1379,6 @@ BColumnListView::AddRow(BRow* row, BRow* parentRow)
 void
 BColumnListView::AddRow(BRow* row, int32 index, BRow* parentRow)
 {
-	row->fChildList = 0;
 	row->fList = this;
 	row->ValidateFields();
 	fOutlineView->AddRow(row, index, parentRow);
@@ -1391,7 +1390,6 @@ BColumnListView::AddRows(BList* rows, int32 index, BRow* parent)
 {
 	for (int32 i = rows->CountItems() - 1; i >= 0; i--) {
 		BRow* row = static_cast<BRow*>(rows->ItemAt(i));
-		row->fChildList = 0;
 		row->fList = this;
 		row->ValidateFields();
 	}
@@ -1466,8 +1464,10 @@ BColumnListView::SwapRows(int32 index1, int32 index2, BRow* parentRow1,
 	if (row2 == NULL)
 		return false;
 
-	container1->ReplaceItem(index2, row1);
-	container2->ReplaceItem(index1, row2);
+	container1->ReplaceItem(index1, row2);
+	container2->ReplaceItem(index2, row1);
+	row1->fParent = parentRow2;
+	row2->fParent = parentRow1;
 
 	BRect rect1;
 	BRect rect2;
@@ -4725,6 +4725,23 @@ OutlineView::AddRowToParentOnly(BRow* row, int32 index, BRow* parentRow)
 }
 
 
+/*!	The height of the children that show when \a row does. A row can already
+	have some when it is added, like one that was removed before.
+*/
+static float
+OpenBranchHeight(BRow* row, BRowContainer* children)
+{
+	float height = 0.0f;
+	if (row->IsExpanded() && children != NULL) {
+		for (RecursiveOutlineIterator iterator(children); iterator.CurrentRow();
+				iterator.GoToNext()) {
+			height += iterator.CurrentRow()->Height() + 1;
+		}
+	}
+	return height;
+}
+
+
 void
 OutlineView::AddRows(BList* addedRows, int32 index, BRow* parentRow)
 {
@@ -4733,7 +4750,7 @@ OutlineView::AddRows(BList* addedRows, int32 index, BRow* parentRow)
 
 	bool parentRowEmptyOnEntry = true;
 
-	if (parentRow)
+	if (parentRow != NULL && parentRow->fChildList != NULL)
 		parentRowEmptyOnEntry = parentRow->fChildList->CountItems() == 0;
 
 	float maxRowHeight = 0.0f;
@@ -4754,7 +4771,7 @@ OutlineView::AddRows(BList* addedRows, int32 index, BRow* parentRow)
 
 			float rowHeight = row->Height();
 
-			sumRowHeight += rowHeight;
+			sumRowHeight += rowHeight + OpenBranchHeight(row, row->fChildList);
 
 			if (rowHeight > maxRowHeight)
 				maxRowHeight = rowHeight;
@@ -4821,7 +4838,7 @@ OutlineView::AddRow(BRow* row, int32 Index, BRow* parentRow)
 #endif
 
 	if (parentRow == 0 || parentRow->fIsExpanded)
-		fItemsHeight += row->Height() + 1;
+		fItemsHeight += row->Height() + 1 + OpenBranchHeight(row, row->fChildList);
 
 	FixScrollBar(false);
 

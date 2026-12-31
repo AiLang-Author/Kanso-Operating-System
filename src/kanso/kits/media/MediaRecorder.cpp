@@ -443,14 +443,18 @@ BMediaRecorder::Connect(const media_format& format)
 		return B_ERROR;
 	}
 
-	pw_stream_events* streamEvents = new pw_stream_events;
-	memset(streamEvents, 0, sizeof(*streamEvents));
-	streamEvents->version = PW_VERSION_STREAM_EVENTS;
-	streamEvents->process = on_rec_process;
-	streamEvents->state_changed = on_rec_state_changed;
+	// PipeWire keeps the pointer as long as the stream exists.
+	static const pw_stream_events streamEvents = [] {
+		pw_stream_events events;
+		memset(&events, 0, sizeof(events));
+		events.version = PW_VERSION_STREAM_EVENTS;
+		events.process = on_rec_process;
+		events.state_changed = on_rec_state_changed;
+		return events;
+	}();
 
 	sRPw.stream_add_listener(fPwState->stream, &fPwState->streamListener,
-		streamEvents, fPwState);
+		&streamEvents, fPwState);
 
 	enum spa_audio_format spaFmt = SPA_AUDIO_FORMAT_S16_LE;
 	switch (raw.format) {
@@ -497,7 +501,6 @@ BMediaRecorder::Connect(const media_format& format)
 		fprintf(stderr, "BMediaRecorder: pw_stream_connect failed\n");
 		sRPw.stream_destroy(fPwState->stream);
 		fPwState->stream = NULL;
-		delete streamEvents;
 		return B_ERROR;
 	}
 
@@ -515,7 +518,6 @@ BMediaRecorder::Connect(const media_format& format)
 			sRPw.thread_loop_stop(fPwState->loop);
 			sRPw.stream_destroy(fPwState->stream);
 			fPwState->stream = NULL;
-			delete streamEvents;
 			return B_ERROR;
 		}
 		sRPw.thread_loop_wait(fPwState->loop);

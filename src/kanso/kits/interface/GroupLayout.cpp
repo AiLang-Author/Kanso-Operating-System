@@ -226,7 +226,10 @@ status_t
 BGroupLayout::ItemArchived(BMessage* into,
 	BLayoutItem* item, int32 index) const
 {
-	return into->AddFloat(kItemWeightField, _LayoutDataForItem(item)->weight);
+	ItemLayoutData* data = _LayoutDataForItem(item);
+	if (data == NULL)
+		return B_BAD_VALUE;
+	return into->AddFloat(kItemWeightField, data->weight);
 }
 
 
@@ -234,11 +237,15 @@ status_t
 BGroupLayout::ItemUnarchived(const BMessage* from,
 	BLayoutItem* item, int32 index)
 {
+	ItemLayoutData* data = _LayoutDataForItem(item);
+	if (data == NULL)
+		return B_BAD_VALUE;
+
 	float weight;
 	status_t result = from->FindFloat(kItemWeightField, index, &weight);
 
 	if (result == B_OK)
-		_LayoutDataForItem(item)->weight = weight;
+		data->weight = weight;
 
 	return result;
 }

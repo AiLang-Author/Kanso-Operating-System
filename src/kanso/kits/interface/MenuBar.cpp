@@ -477,8 +477,10 @@ BMenuBar::StartMenuBar(int32 menuIndex, bool sticky, bool showMenu,
 		return;
 
 	BWindow* window = Window();
-	if (window == NULL)
+	if (window == NULL) {
 		debugger("MenuBar must be added to a window before it can be used.");
+		return;
+	}
 
 	BAutolock lock(window);
 	if (!lock.IsLocked())
@@ -495,6 +497,7 @@ BMenuBar::StartMenuBar(int32 menuIndex, bool sticky, bool showMenu,
 	_set_menu_sem_(window, fMenuSem);
 
 	fTrackingPID = spawn_thread(_TrackTask, "menu_tracking", B_DISPLAY_PRIORITY, NULL);
+	status_t status = fTrackingPID;
 	if (fTrackingPID >= 0) {
 		menubar_data data;
 		data.menuBar = this;
@@ -505,12 +508,17 @@ BMenuBar::StartMenuBar(int32 menuIndex, bool sticky, bool showMenu,
 		if (data.useRect)
 			data.rect = *specialRect;
 
-		resume_thread(fTrackingPID);
-		send_data(fTrackingPID, 0, &data, sizeof(data));
-	} else {
+		status = send_data(fTrackingPID, 0, &data, sizeof(data));
+		if (status == B_OK)
+			status = resume_thread(fTrackingPID);
+		if (status != B_OK)
+			kill_thread(fTrackingPID);
+	}
+	if (status < B_OK) {
 		fTracking = false;
 		_set_menu_sem_(window, B_NO_MORE_SEMS);
 		delete_sem(fMenuSem);
+		window->MenusEnded();
 	}
 }
 

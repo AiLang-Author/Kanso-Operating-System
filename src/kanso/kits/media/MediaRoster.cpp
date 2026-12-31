@@ -1146,6 +1146,9 @@ BMediaRoster::Connect(const media_source& from, const media_destination& to,
 			"BBufferConsumer::Connected, status = %#" B_PRIx32 "\n",
 			con_status);
 		// we do NOT return here!
+		// The consumer did not describe the connection, but the producer
+		// still has to know which one failed.
+		reply4.input = request4.input;
 	}
 	// con_status contains the status code to be supplied to
 	// BBufferProducer::Connect's status argument
@@ -1201,8 +1204,19 @@ BMediaRoster::Connect(const media_source& from, const media_destination& to,
 	if (MediaRosterEx(this)->GetAllInputs(out_input->node , &inlist) == B_OK)
 		MediaRosterEx(this)->PublishInputs(out_input->node, &inlist);
 
-	// TODO: if (mute) BBufferProducer::EnableOutput(false)
-	if (in_flags & B_CONNECT_MUTED) {
+	if ((in_flags & B_CONNECT_MUTED) != 0) {
+		producer_enable_output_command command;
+		command.source = out_output->source;
+		command.destination = out_output->destination;
+		command.enabled = false;
+		command.user_data = NULL;
+		command.change_tag = 0;
+		rv = SendToPort(command.source.Team(), command.source.port,
+			PRODUCER_ENABLE_OUTPUT, &command, sizeof(command));
+		if (rv != B_OK) {
+			ERROR("BMediaRoster::Connect: muting failed, status = %#"
+				B_PRIx32 "\n", rv);
+		}
 	}
 
 	// send a notification
@@ -1630,16 +1644,9 @@ BMediaRoster::SetProducerRate(const media_node& producer, int32 numer,
 	producer_set_play_rate_request request;
 	request.numer = numer;
 	request.denom = denom;
-	status_t status = write_port(producer.port, PRODUCER_SET_PLAY_RATE,
-		&request, sizeof(request));
-	if (status != B_OK)
-		return status;
-
 	producer_set_play_rate_reply reply;
-	int32 code;
-	status = read_port(request.reply_port, &code, &reply, sizeof(reply));
-
-	return status < B_OK ? status : reply.result;
+	return QueryPort(producer.Team(), producer.port, PRODUCER_SET_PLAY_RATE,
+		&request, sizeof(request), &reply, sizeof(reply));
 }
 
 
@@ -1767,6 +1774,8 @@ BMediaRoster::GetFreeInputsFor(const media_node& node,
 	status_t rv;
 
 	*out_total_count = 0;
+	if (buf_num_inputs <= 0)
+		return B_OK;
 
 	rv = MediaRosterEx(this)->GetAllInputs(node, &list);
 	if (B_OK != rv)
@@ -1820,6 +1829,8 @@ BMediaRoster::GetConnectedInputsFor(const media_node& node,
 	status_t rv;
 
 	*out_total_count = 0;
+	if (buf_num_inputs <= 0)
+		return B_OK;
 
 	rv = MediaRosterEx(this)->GetAllInputs(node, &list);
 	if (B_OK != rv)
@@ -1863,6 +1874,8 @@ BMediaRoster::GetAllInputsFor(const media_node& node, media_input* out_inputs,
 	status_t rv;
 
 	*out_total_count = 0;
+	if (buf_num_inputs <= 0)
+		return B_OK;
 
 	rv = MediaRosterEx(this)->GetAllInputs(node, &list);
 	if (B_OK != rv)
@@ -1904,6 +1917,8 @@ BMediaRoster::GetFreeOutputsFor(const media_node& node,
 	status_t rv;
 
 	*out_total_count = 0;
+	if (buf_num_outputs <= 0)
+		return B_OK;
 
 	rv = MediaRosterEx(this)->GetAllOutputs(node, &list);
 	if (B_OK != rv)
@@ -1957,6 +1972,8 @@ BMediaRoster::GetConnectedOutputsFor(const media_node& node,
 	status_t rv;
 
 	*out_total_count = 0;
+	if (buf_num_outputs <= 0)
+		return B_OK;
 
 	rv = MediaRosterEx(this)->GetAllOutputs(node, &list);
 	if (B_OK != rv)
@@ -2002,6 +2019,8 @@ BMediaRoster::GetAllOutputsFor(const media_node& node,
 	status_t rv;
 
 	*out_total_count = 0;
+	if (buf_num_outputs <= 0)
+		return B_OK;
 
 	rv = MediaRosterEx(this)->GetAllOutputs(node, &list);
 	if (B_OK != rv)
@@ -3331,26 +3350,28 @@ BMediaRoster::GetNodeAttributesFor(const media_node& node,
 
 	area_id dataArea = create_area("attributes area", (void**)&addr,
 		B_ANY_ADDRESS, size, B_NO_LOCK,
-		B_READ_AREA | B_WRITE_AREA);
-	// No need to memset the padding
-	memset(addr, 0, totalSize);
-
+		B_READ_AREA | B_WRITE_AREA | B_CLONEABLE_AREA);
 	if (dataArea < 0)
 		return B_NO_MEMORY;
+
+	// No need to memset the padding
+	memset(addr, 0, totalSize);
 
 	request.count = maxCount;
 	request.area = dataArea;
 
 	status = QueryPort(node.Team(), node.port, NODE_GET_ATTRIBUTES_FOR, &request,
 		sizeof(request), &reply, sizeof(reply));
-	if (status != B_OK)
+	if (status != B_OK) {
+		delete_area(dataArea);
 		return status;
+	}
 
-	memcpy(_array, addr, reply.filled_count
-		* sizeof(media_node_attribute));
+	size_t count = min_c(reply.filled_count, maxCount);
+	memcpy(_array, addr, count * sizeof(media_node_attribute));
 
 	delete_area(dataArea);
-	return reply.filled_count;
+	return count;
 }
 
 

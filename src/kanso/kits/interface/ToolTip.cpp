@@ -42,7 +42,7 @@ BToolTip::Archive(BMessage* archive, bool deep) const
 {
 	status_t status = BArchivable::Archive(archive, deep);
 
-	if (fIsSticky)
+	if (status == B_OK && fIsSticky)
 		status = archive->AddBool("sticky", fIsSticky);
 
 	// TODO!
@@ -158,8 +158,10 @@ BTextToolTip::BTextToolTip(const char* text)
 
 
 BTextToolTip::BTextToolTip(BMessage* archive)
+	:
+	BToolTip(archive)
 {
-	// TODO!
+	_InitData(archive->GetString("text", ""));
 }
 
 
@@ -183,7 +185,8 @@ status_t
 BTextToolTip::Archive(BMessage* archive, bool deep) const
 {
 	status_t status = BToolTip::Archive(archive, deep);
-	// TODO!
+	if (status == B_OK)
+		status = archive->AddString("text", Text());
 
 	return status;
 }

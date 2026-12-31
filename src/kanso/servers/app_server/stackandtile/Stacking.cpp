@@ -109,6 +109,9 @@ StackingEventHandler::HandleMessage(SATWindow* sender,
 				return false;
 			if (!group->RemoveWindow(candidate, false))
 				return false;
+
+			reply.StartMessage(B_OK);
+			reply.Flush();
 			break;
 		}
 		case kRemoveWindowFromStackAt:

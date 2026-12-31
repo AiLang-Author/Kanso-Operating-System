@@ -11,6 +11,7 @@
 #include <Locker.h>
 #include <Messenger.h>
 
+#include <algorithm>
 #include <atomic>
 #include <errno.h>
 #include <map>
@@ -889,6 +890,11 @@ BMidiEndpoint::Release()
 		return B_ERROR;
 	int32 old = atomic_add(&fRefCount, -1);
 	bool die = old == 1 && (IsLocal() || !fIsAlive) && !endpoint_reaping(this);
+	if (die) {
+		// Nobody may find it and acquire it again before it is deleted.
+		gEndpoints.erase(std::remove(gEndpoints.begin(), gEndpoints.end(),
+			this), gEndpoints.end());
+	}
 	roster_lock().Unlock();
 	if (die)
 		delete this;

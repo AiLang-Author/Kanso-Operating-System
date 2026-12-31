@@ -667,12 +667,15 @@ BBufferProducer::ChangeFormat(const media_source& source,
 		return B_MEDIA_BAD_SOURCE;
 	if (IS_INVALID_DESTINATION(destination))
 		return B_MEDIA_BAD_DESTINATION;
+	if (format == NULL)
+		return B_BAD_VALUE;
 
 	consumer_format_changed_request request;
 	consumer_format_changed_reply reply;
 
 	request.producer = source;
 	request.consumer = destination;
+	request.change_tag = NewChangeTag();
 	request.format = *format;
 
 	// we use a request/reply to make this synchronous
@@ -728,7 +731,8 @@ BBufferProducer::FindSeekTag(const media_destination& destination,
 
 	*_tag = reply.seek_tag;
 	*_tagged_time = reply.tagged_time;
-	*_flags = reply.flags;
+	if (_flags != NULL)
+		*_flags = reply.flags;
 	return B_OK;
 }
 

@@ -51,7 +51,9 @@ static const UCalendarDateFields kTimeUnitToICUDateField[] = {
 
 
 BRelativeDateTimeFormat::BRelativeDateTimeFormat()
-	: Inherited()
+	: Inherited(),
+	fFormatter(NULL),
+	fCalendar(NULL)
 {
 	Locale icuLocale(fLanguage.Code());
 	UErrorCode icuStatus = U_ZERO_ERROR;
@@ -75,7 +77,9 @@ BRelativeDateTimeFormat::BRelativeDateTimeFormat()
 
 BRelativeDateTimeFormat::BRelativeDateTimeFormat(const BLanguage& language,
 	const BFormattingConventions& conventions)
-	: Inherited(language, conventions)
+	: Inherited(language, conventions),
+	fFormatter(NULL),
+	fCalendar(NULL)
 {
 	Locale icuLocale(fLanguage.Code());
 	UErrorCode icuStatus = U_ZERO_ERROR;
@@ -121,7 +125,9 @@ status_t
 BRelativeDateTimeFormat::Format(BString& string,
 	const time_t timeValue) const
 {
-	if (fFormatter == NULL)
+	if (fInitStatus != B_OK)
+		return fInitStatus;
+	if (fFormatter == NULL || fCalendar == NULL)
 		return B_NO_INIT;
 
 	time_t currentTime = time(NULL);

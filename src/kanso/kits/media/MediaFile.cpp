@@ -396,6 +396,7 @@ BMediaFile::SetTo(const BUrl& url)
 	CALLED();
 
 	_UnInit();
+	fDeleteSource = true;
 	_InitReader(NULL, &url);
 
 	return fErr;
@@ -448,7 +449,7 @@ BMediaFile::GetMetaData(BMessage* _data) const
 const char*
 BMediaFile::Copyright() const
 {
-	return fExtractor->Copyright();
+	return fExtractor != NULL ? fExtractor->Copyright() : NULL;
 }
 
 

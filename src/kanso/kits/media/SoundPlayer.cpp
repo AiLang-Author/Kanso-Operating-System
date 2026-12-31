@@ -329,6 +329,14 @@ BSoundPlayer::~BSoundPlayer()
 		delete fPwState;
 	}
 #endif
+
+	while (playing_sound* item = fPlayingSounds) {
+		fPlayingSounds = item->next;
+		if (item->wait_sem >= 0)
+			delete_sem(item->wait_sem);
+		item->sound->ReleaseRef();
+		free(item);
+	}
 }
 
 
@@ -543,6 +551,7 @@ BSoundPlayer::StartPlaying(BSound* sound, bigtime_t atTime, float withVolume)
 	item->id = atomic_add(&sCurrentPlayID, 1);
 	item->delta = 0;
 	item->rate = 0;
+	item->wait_sem = -1;
 	item->volume = withVolume;
 
 	if (!fLocker.Lock()) {
@@ -587,7 +596,7 @@ BSoundPlayer::IsPlaying(play_id id)
 {
 	CALLED();
 	if (!fLocker.Lock())
-		return B_ERROR;
+		return false;
 
 	playing_sound *item = fPlayingSounds;
 	while (item) {

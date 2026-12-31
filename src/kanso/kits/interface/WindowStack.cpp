@@ -89,10 +89,11 @@ BWindowStack::RemoveWindow(const BMessenger& window)
 	_StartMessage(kRemoveWindowFromStack);
 	_AttachMessenger(window);
 
-	if (fLink->Flush() != B_OK)
+	int32 code = B_ERROR;
+	if (fLink->FlushWithReply(code) != B_OK)
 		return B_ERROR;
 
-	return B_OK;
+	return code;
 }
 
 

@@ -189,6 +189,8 @@ status_t
 MediaExtractor::GetMetaData(BMessage* _data) const
 {
 	CALLED();
+	if (fReader == NULL)
+		return B_NO_INIT;
 	return fReader->GetMetaData(_data);
 }
 
@@ -204,7 +206,7 @@ MediaExtractor::StreamCount()
 const char*
 MediaExtractor::Copyright()
 {
-	return fReader->Copyright();
+	return fReader != NULL ? fReader->Copyright() : NULL;
 }
 
 

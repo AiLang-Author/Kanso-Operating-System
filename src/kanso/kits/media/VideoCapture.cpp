@@ -24,6 +24,8 @@
 
 #include <OS.h>
 
+#include <new>
+
 #include "RingFormat.h"
 #include "ServiceFd.h"
 
@@ -278,8 +280,14 @@ BVideoCapture::Open(const char* deviceId, uint32 width, uint32 height,
 	fFormat.pixelFormat = B_RGB32;
 
 	delete fCurrentFrame;
-	fCurrentFrame = new BBitmap(BRect(0, 0, rw - 1, rh - 1),
+	fCurrentFrame = new(std::nothrow) BBitmap(BRect(0, 0, rw - 1, rh - 1),
 		B_RGB32, false, false);
+	if (fCurrentFrame == NULL || fCurrentFrame->InitCheck() != B_OK
+		|| fCurrentFrame->Bits() == NULL) {
+		Close();
+		fInitErr = B_NO_MEMORY;
+		return fInitErr;
+	}
 
 	_FindAudioSource(deviceId, fAudioSource, sizeof(fAudioSource));
 
@@ -392,6 +400,10 @@ BVideoCapture::CurrentFrame(BBitmap* into, bigtime_t* timestamp)
 
 	if (fCurrentTimestamp == 0)
 		return B_WOULD_BLOCK;
+	if (into->Bits() == NULL
+		|| into->BitsLength() < fCurrentFrame->BitsLength()) {
+		return B_BAD_VALUE;
+	}
 
 	memcpy(into->Bits(), fCurrentFrame->Bits(), fCurrentFrame->BitsLength());
 	if (timestamp != NULL)
