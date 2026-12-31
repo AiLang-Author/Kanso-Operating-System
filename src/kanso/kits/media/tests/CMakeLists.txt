@@ -34,11 +34,13 @@ endif()
 gtest_discover_tests(media_ring_tests DISCOVERY_MODE PRE_TEST)
 
 add_executable(media_node_tests MediaNodeTest.cpp MediaValueTest.cpp
-	MediaIOTest.cpp MediaConnectTest.cpp MediaLooperTest.cpp MediaThemeTest.cpp SoundPlayerTest.cpp)
+	MediaIOTest.cpp MediaConnectTest.cpp MediaLooperTest.cpp MediaThemeTest.cpp VideoCaptureTest.cpp SoundPlayerTest.cpp)
 target_include_directories(media_node_tests PRIVATE
 	${KANSO_SOURCE_DIR}/libs/include/flat
 	${KANSO_SOURCE_DIR}/libs/include/kanso/support
 	${KANSO_SOURCE_DIR}/libs/include/kanso/media
+	${CMAKE_CURRENT_SOURCE_DIR}/..
+	${KANSO_SOURCE_DIR}/servers/media/camera
 )
 target_link_libraries(media_node_tests PRIVATE
 	kanso_media_so kanso_be kanso GTest::gtest_main)
