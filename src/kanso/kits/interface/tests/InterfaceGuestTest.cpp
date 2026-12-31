@@ -103,3 +103,20 @@ TEST_F(InterfaceGuestTest, SwapRowsOfTwoParents)
 	EXPECT_EQ(list.RowAt(1, second), b[0]);
 	list.Clear();
 }
+
+
+TEST_F(InterfaceGuestTest, ArchivedToolTipKeepsTheText)
+{
+	BTextToolTip* tip = new BTextToolTip("some text");
+	tip->SetSticky(true);
+	BMessage archive;
+	EXPECT_EQ(tip->Archive(&archive), B_OK);
+	tip->ReleaseReference();
+
+	BTextToolTip* copy = BTextToolTip::Instantiate(&archive);
+	ASSERT_NE(copy, nullptr);
+	ASSERT_NE(copy->View(), nullptr);
+	EXPECT_STREQ(copy->Text(), "some text");
+	EXPECT_TRUE(copy->IsSticky());
+	copy->ReleaseReference();
+}
