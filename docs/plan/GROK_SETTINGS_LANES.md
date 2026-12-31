@@ -72,12 +72,12 @@ Files that several lanes need. One lane at a time, in this order:
 
 ## L0. Land `net-once`
 
-Nothing new to write. The branch is uncommitted in `~/kanso-wt/net-once`, and
+Nothing new to write. The branch is `net-once` in `~/kanso-wt/net-once`, and
 it touches none of the files that `settings-ui` changed.
 
 Reviewed, fixed and booted in a VM on 2026-12-31 (R5 disk with these files,
-nothing standing in for missing parts). No known blocker is left. The code is
-still uncommitted in that worktree: do not redo it, and do not change
+nothing standing in for missing parts). No known blocker is left. It is
+committed on the local branch `net-once`: do not redo it, and do not change
 `RaiseWired`.
 
 `NetServer::RaiseWired` sets a wired card up when the network is allowed: at
@@ -103,9 +103,9 @@ up, and a disabled card stays down.
 Not tested: Wi-Fi on real hardware, a jailed caller, and whether commands
 started over SSH are gone after sign-out.
 
-Open: on the login screen PID 1 does not listen on `@kanso/init/control`, so
-`REBOOT` over SSH is refused in the one-time window. A remote update needs
-another way to restart, or that socket.
+`reboot` and `poweroff` work over SSH on the login screen, for root only, so a
+remote update can restart the PC. Lock, sleep, switch and sign-out are refused
+there.
 
 ## L1. Tables and helper (brief, step 1)
 
