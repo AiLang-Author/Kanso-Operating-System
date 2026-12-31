@@ -564,6 +564,34 @@ Function.Util_ReadSmall {
     }
 }
 
+// 1 when the text of /proc/<pid>/cgroup names a jail's cgroup. kanso-jaild
+// makes them as .../session-<uid>/jail-<package>-<pid>.
+Function.Util_HasJail {
+    Input: text: Address
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(text, 0) ThenBlock: { ReturnValue(0) }
+        n = StringLength(text)
+        IfCondition LessThan(n, 6) ThenBlock: { ReturnValue(0) }
+        needle = "/jail-"
+        limit = Subtract(n, 5)
+        i = 0
+        WhileLoop LessThan(i, limit) {
+            j = 0
+            same = 1
+            WhileLoop LessThan(j, 6) {
+                a = RDMEM_8(text, Add(i, j))
+                b = RDMEM_8(needle, j)
+                IfCondition NotEqual(a, b) ThenBlock: { same = 0 }
+                j = Add(j, 1)
+            }
+            IfCondition EqualTo(same, 1) ThenBlock: { ReturnValue(1) }
+            i = Add(i, 1)
+        }
+        ReturnValue(0)
+    }
+}
+
 // Overwrite the first 256 bytes of path with zeros, then unlink it.
 Function.Util_Shred {
     Input: path: Address
