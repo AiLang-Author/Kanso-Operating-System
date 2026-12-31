@@ -448,7 +448,7 @@ BMediaFile::GetMetaData(BMessage* _data) const
 const char*
 BMediaFile::Copyright() const
 {
-	return fExtractor->Copyright();
+	return fExtractor != NULL ? fExtractor->Copyright() : NULL;
 }
 
 
