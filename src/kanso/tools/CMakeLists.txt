@@ -107,6 +107,10 @@ add_executable(kanso-lan kanso-lan.cpp)
 target_compile_features(kanso-lan PRIVATE cxx_std_17)
 target_compile_options(kanso-lan PRIVATE -Wall -Wextra)
 
+add_executable(kanso-net-once kanso-net-once.cpp)
+target_compile_features(kanso-net-once PRIVATE cxx_std_17)
+target_compile_options(kanso-net-once PRIVATE -Wall -Wextra)
+
 if(KANSO_BUILD_TESTS AND TARGET GTest::gtest_main)
 	add_executable(kanso_jail_fence_tests
 		tests/JailFenceTest.cpp jail_fence.cpp)

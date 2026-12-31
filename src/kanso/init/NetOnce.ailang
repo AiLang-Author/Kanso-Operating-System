@@ -1,0 +1,608 @@
+// NetOnce.ailang
+// One restart with the network and SSH on, and nobody signed in.
+// An administrator arms it with their name and password (Accounts.ailang,
+// from any session or over SSH). The record holds the unix time it stops
+// being valid. It is the system node net_once/expiry when settings_nodes
+// exists, and the old settings row system/net_once otherwise. PID 1
+// deletes that record, and checks that it is gone, before it brings the
+// network up. A crash or a power cut cannot give a second start.
+// The arm lasts 1 hour of wall-clock time, and only when that expiry is
+// still ahead and not more than an hour ahead. A clock that is behind
+// cannot keep an old arm alive. After the start, the network goes off
+// again if no administrator connects within 30 minutes on
+// CLOCK_MONOTONIC, so setting the clock does not stretch or skip it.
+// A connection is a process that is not dropbear and whose parent chain
+// reaches dropbear. A file copy and a single remote command count.
+// Dropbear itself does not: the listener and a connection that has not
+// logged in are still dropbear. The warning is written only to a terminal.
+// The window file /run/kanso/net-once is runtime state. net_server treats
+// it as permission to configure while /run/kanso/active-uid is empty.
+// Signing in ends the window: the signed-in account's rules apply.
+// Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
+
+LibraryImport.Arena
+LibraryImport.Hash
+LibraryImport.Arrays
+LibraryImport.PostgreSQL_Complete
+
+Import.Syscalls
+Import.Util
+
+// 0 closed, 1 waiting for an administrator, 2 an administrator connected.
+// deadline is milliseconds on CLOCK_MONOTONIC while state is 1. State 2
+// has latched and does not expire on the clock.
+// net_tries counts starts of the window's own net_server. ssh_pid is only
+// the dropbear this window started. A development image's boot dropbear
+// is not ours, and sign-out does not kill it.
+FixedPool.NetOnce {
+    "state": Initialize=0, CanChange=True
+    "deadline": Initialize=0, CanChange=True
+    "net_pid": Initialize=0, CanChange=True
+    "ssh_pid": Initialize=0, CanChange=True
+    "net_tries": Initialize=0, CanChange=True
+    "last_probe": Initialize=0, CanChange=True
+}
+
+Function.NetOnce_Exists {
+    Input: path: Address
+    Output: Integer
+    Body: {
+        fd = SystemCall(RkSys.SYS_OPEN, path, RkConst.O_RDONLY, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        ReturnValue(1)
+    }
+}
+
+Function.NetOnce_Log {
+    Input: text: Address
+    Body: {
+        PrintMessage(text)
+    }
+}
+
+// Fork path. a1, a2, and a3 may be 0. env_extra may be 0. Returns the
+// pid, or a negative value when fork fails. The caller reaps.
+Function.NetOnce_Spawn {
+    Input: path: Address
+    Input: a1: Address
+    Input: a2: Address
+    Input: a3: Address
+    Input: env_extra: Address
+    Output: Integer
+    Body: {
+        argv = Allocate(40)
+        MemorySet(argv, 0, 40)
+        WRMEM_64(argv, 0, path)
+        IfCondition NotEqual(a1, 0) ThenBlock: { WRMEM_64(argv, 8, a1) }
+        IfCondition NotEqual(a2, 0) ThenBlock: { WRMEM_64(argv, 16, a2) }
+        IfCondition NotEqual(a3, 0) ThenBlock: { WRMEM_64(argv, 24, a3) }
+        envp = Allocate(32)
+        MemorySet(envp, 0, 32)
+        WRMEM_64(envp, 0, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        WRMEM_64(envp, 8, "HOME=/root")
+        IfCondition NotEqual(env_extra, 0) ThenBlock: { WRMEM_64(envp, 16, env_extra) }
+        pid = SystemCall(RkSys.SYS_FORK, 0, 0, 0)
+        IfCondition EqualTo(pid, 0) ThenBlock: {
+            SystemCall(RkSys.SYS_SETSID, 0, 0, 0)
+            SystemCall(RkSys.SYS_EXECVE, path, argv, envp)
+            SystemCall(RkSys.SYS_EXIT, 127, 0, 0)
+        }
+        Deallocate(argv, 40)
+        Deallocate(envp, 32)
+        ReturnValue(pid)
+    }
+}
+
+// Run kanso-ssh-note.sh and return its exit code. 1 when it is missing.
+// arg2 may be 0. reap passes the pid text there.
+Function.NetOnce_Run {
+    Input: arg: Address
+    Input: arg2: Address
+    Output: Integer
+    Body: {
+        path = "/usr/lib/kanso/kanso-ssh-note.sh"
+        have = NetOnce_Exists(path)
+        IfCondition EqualTo(have, 0) ThenBlock: { ReturnValue(1) }
+        pid = NetOnce_Spawn(path, arg, arg2, 0, 0)
+        IfCondition LessEqual(pid, 0) ThenBlock: { ReturnValue(1) }
+        ws = Allocate(8)
+        MemorySet(ws, 0, 8)
+        SystemCall(RkSys.SYS_WAIT4, pid, ws, 0, 0)
+        st = RDMEM_32(ws, 0)
+        Deallocate(ws, 8)
+        code = Rk_ExitCode(st)
+        ReturnValue(code)
+    }
+}
+
+// SIGTERM, then SIGKILL if it is still here after five seconds.
+// net_server handles SIGTERM and its destructor stops wpa_supplicant,
+// which is given two seconds of its own. Three seconds was not enough.
+// This reaps the pid we stored. It does not walk that process's children.
+Function.NetOnce_Stop {
+    Input: pid: Integer
+    Body: {
+        IfCondition LessEqual(pid, 0) ThenBlock: { ReturnValue(0) }
+        SystemCall(RkSys.SYS_KILL, pid, RkConst.SIGTERM, 0)
+        w = 0
+        done = 0
+        WhileLoop LessThan(w, 50) {
+            ws = Allocate(8)
+            MemorySet(ws, 0, 8)
+            rc = SystemCall(RkSys.SYS_WAIT4, pid, ws, RkConst.WNOHANG, 0)
+            Deallocate(ws, 8)
+            IfCondition EqualTo(rc, pid) ThenBlock: {
+                done = 1
+                w = 50
+            }
+            IfCondition EqualTo(done, 0) ThenBlock: {
+                Rk_SleepMs(100)
+                w = Add(w, 1)
+            }
+        }
+        IfCondition EqualTo(done, 0) ThenBlock: {
+            SystemCall(RkSys.SYS_KILL, pid, RkConst.SIGKILL, 0)
+            ws = Allocate(8)
+            MemorySet(ws, 0, 8)
+            SystemCall(RkSys.SYS_WAIT4, pid, ws, 0, 0)
+            Deallocate(ws, 8)
+        }
+    }
+}
+
+// Stop dropbear and the shells it forked. The pid we stored is the
+// listener. A signal to that listener alone leaves its sessions running,
+// reparented to pid 1, and a root shell would still be there at the next
+// sign-in. reap lists the descendants while the listener is alive, signals
+// them first, then the listener. This wait collects the listener.
+Function.NetOnce_StopSsh {
+    Input: pid: Integer
+    Body: {
+        IfCondition LessEqual(pid, 1) ThenBlock: { ReturnValue(0) }
+        text = NumberToString(pid)
+        NetOnce_Run("reap", text)
+        NetOnce_Stop(pid)
+    }
+}
+
+// The window's net_server. Not the machine daemon: that would also start
+// the rest of the machine services, and no desktop is started either way.
+Function.NetOnce_StartNet {
+    Body: {
+        IfCondition GreaterThan(NetOnce.net_pid, 0) ThenBlock: { ReturnValue(0) }
+        NetOnce.net_tries = Add(NetOnce.net_tries, 1)
+        path = "/usr/bin/net_server"
+        have = NetOnce_Exists(path)
+        IfCondition EqualTo(have, 0) ThenBlock: {
+            NetOnce_Log("[INIT] net once: no net_server\n")
+            ReturnValue(0)
+        }
+        pid = NetOnce_Spawn(path, 0, 0, 0, "KANSO_NET_SERVER_CONFIGURE=1")
+        IfCondition LessEqual(pid, 0) ThenBlock: {
+            NetOnce_Log("[INIT] net once: net_server did not start\n")
+            ReturnValue(0)
+        }
+        NetOnce.net_pid = pid
+        NetOnce_Log("[INIT] net once: net_server started\n")
+    }
+}
+
+// The first dropbear binary that exists, or 0.
+Function.NetOnce_Dropbear {
+    Output: Address
+    Body: {
+        path = "/usr/sbin/dropbear"
+        have = NetOnce_Exists(path)
+        IfCondition EqualTo(have, 0) ThenBlock: {
+            path = "/sbin/dropbear"
+            have = NetOnce_Exists(path)
+        }
+        IfCondition EqualTo(have, 0) ThenBlock: {
+            path = "/bin/dropbear"
+            have = NetOnce_Exists(path)
+        }
+        IfCondition EqualTo(have, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(path)
+    }
+}
+
+// Keys only, and in the foreground. Without -F, dropbear forks into
+// the background and the pid we stored has already exited, so a later
+// stop signals nothing. A dropbear the development image already started
+// is left alone, so the test loop keeps the server it has.
+Function.NetOnce_StartSsh {
+    Body: {
+        IfCondition GreaterThan(NetOnce.ssh_pid, 0) ThenBlock: { ReturnValue(0) }
+        running = NetOnce_Run("running", 0)
+        IfCondition EqualTo(running, 0) ThenBlock: {
+            NetOnce_Log("[INIT] net once: SSH is already running\n")
+            ReturnValue(0)
+        }
+        keys = Util_ReadSmall("/root/.ssh/authorized_keys", 8)
+        IfCondition EqualTo(keys, 0) ThenBlock: {
+            NetOnce_Log("[INIT] net once: no SSH key; SSH stays off\n")
+            ReturnValue(0)
+        }
+        Deallocate(keys, 8)
+        path = NetOnce_Dropbear()
+        IfCondition EqualTo(path, 0) ThenBlock: {
+            NetOnce_Log("[INIT] net once: no dropbear\n")
+            ReturnValue(0)
+        }
+        Rk_Mkdir("/etc/dropbear")
+        Rk_Mkdir("/var/run")
+        pid = NetOnce_Spawn(path, "-F", "-R", "-s", 0)
+        IfCondition LessEqual(pid, 0) ThenBlock: {
+            NetOnce_Log("[INIT] net once: SSH did not start\n")
+            ReturnValue(0)
+        }
+        NetOnce.ssh_pid = pid
+        NetOnce_Log("[INIT] net once: SSH started, keys only\n")
+    }
+}
+
+// Erase the window. why is the log line. Links go down before the
+// processes are killed, so a dead net_server cannot leave them up.
+Function.NetOnce_Close {
+    Input: why: Address
+    Body: {
+        IfCondition EqualTo(NetOnce.state, 0) ThenBlock: { ReturnValue(0) }
+        NetOnce.state = 0
+        SystemCall(RkSys.SYS_UNLINK, "/run/kanso/net-once", 0, 0)
+        NetOnce_Run("down", 0)
+        IfCondition GreaterThan(NetOnce.ssh_pid, 0) ThenBlock: {
+            NetOnce_StopSsh(NetOnce.ssh_pid)
+            NetOnce.ssh_pid = 0
+        }
+        IfCondition GreaterThan(NetOnce.net_pid, 0) ThenBlock: {
+            NetOnce_Stop(NetOnce.net_pid)
+            NetOnce.net_pid = 0
+        }
+        NetOnce_Log(why)
+    }
+}
+
+// The row is gone and it was still inside the hour. Write the runtime
+// file first, then start the network, so net_server sees the permission.
+// The 30 minutes are monotonic milliseconds. The file only has to be
+// non-empty; nothing reads a deadline out of it.
+Function.NetOnce_Open {
+    Body: {
+        NetOnce.deadline = Add(Rk_NowMs(), 1800000)
+        Rk_Mkdir("/run/kanso")
+        wrote = Util_WriteSecret("/run/kanso/net-once", "open\n")
+        IfCondition EqualTo(wrote, 0) ThenBlock: {
+            NetOnce_Log("[INIT] net once: could not record the window, network stays off\n")
+            ReturnValue(0)
+        }
+        NetOnce.state = 1
+        NetOnce.net_tries = 0
+        NetOnce_StartNet()
+        NetOnce_StartSsh()
+        NetOnce_Log("[INIT] net once: network on, 30 minutes for an administrator to connect\n")
+    }
+}
+
+// 1 when the query's regclass column is a real name, 0 when it is null,
+// -1 when the database cannot be read. sql selects that name AS v.
+Function.NetOnce_Regclass {
+    Input: conn: Integer
+    Input: sql: Address
+    Output: Integer
+    Body: {
+        r = PG_Query(conn, sql)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        n = Array.Size(r)
+        hit = 0
+        IfCondition GreaterThan(n, 0) ThenBlock: {
+            row = Array.Get(r, 0)
+            v = Hash.Get(row, "v")
+            IfCondition NotEqual(v, 0) ThenBlock: { hit = 1 }
+        }
+        PG_DestroyResult(r)
+        ReturnValue(hit)
+    }
+}
+
+// The node value as a number. 0 is no row or an empty value. -1 is a
+// database error. The caller falls back to the old row on 0.
+Function.NetOnce_NodeExpiry {
+    Input: conn: Integer
+    Output: Integer
+    Body: {
+        q = "SELECT convert_from(f.value, 'UTF8') AS v FROM settings_nodes n JOIN settings_fields f ON f.node_id = n.id AND f.field = '' AND f.idx = 0 WHERE n.owner_role = 'system' AND n.app = 'net_once' AND n.name = 'expiry'"
+        r = PG_Query(conn, q)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        n = Array.Size(r)
+        exp = 0
+        IfCondition GreaterThan(n, 0) ThenBlock: {
+            row = Array.Get(r, 0)
+            v = Hash.Get(row, "v")
+            IfCondition NotEqual(v, 0) ThenBlock: {
+                ln = StringLength(v)
+                IfCondition GreaterThan(ln, 0) ThenBlock: { exp = StringToNumber(v) }
+            }
+        }
+        PG_DestroyResult(r)
+        ReturnValue(exp)
+    }
+}
+
+Function.NetOnce_OldExpiry {
+    Input: conn: Integer
+    Output: Integer
+    Body: {
+        r = PG_Query(conn, "SELECT value AS v FROM settings WHERE app_id='system' AND key='net_once'")
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        n = Array.Size(r)
+        exp = 0
+        IfCondition GreaterThan(n, 0) ThenBlock: {
+            row = Array.Get(r, 0)
+            v = Hash.Get(row, "v")
+            IfCondition NotEqual(v, 0) ThenBlock: {
+                ln = StringLength(v)
+                IfCondition GreaterThan(ln, 0) ThenBlock: { exp = StringToNumber(v) }
+            }
+        }
+        PG_DestroyResult(r)
+        ReturnValue(exp)
+    }
+}
+
+// Delete, then read again. 1 only when the second read shows no row.
+Function.NetOnce_DeleteVisible {
+    Input: conn: Integer
+    Input: del: Address
+    Input: again: Address
+    Output: Integer
+    Body: {
+        d = PG_Query(conn, del)
+        IfCondition EqualTo(d, 0) ThenBlock: {
+            NetOnce_Log("[INIT] net once: delete failed, network stays off\n")
+            ReturnValue(0)
+        }
+        PG_DestroyResult(d)
+        r = PG_Query(conn, again)
+        IfCondition EqualTo(r, 0) ThenBlock: {
+            NetOnce_Log("[INIT] net once: delete unread, network stays off\n")
+            ReturnValue(0)
+        }
+        left = Array.Size(r)
+        PG_DestroyResult(r)
+        IfCondition GreaterThan(left, 0) ThenBlock: {
+            NetOnce_Log("[INIT] net once: record still present after delete, network stays off\n")
+            ReturnValue(0)
+        }
+        ReturnValue(1)
+    }
+}
+
+// The record is already gone. Open only when the expiry is still inside
+// the hour. A clock that is behind cannot revive an old one.
+Function.NetOnce_OpenIfFresh {
+    Input: exp: Integer
+    Body: {
+        now = Rk_NowSec()
+        limit = Add(now, 3600)
+        fresh = 0
+        IfCondition GreaterThan(exp, now) ThenBlock: {
+            IfCondition LessEqual(exp, limit) ThenBlock: { fresh = 1 }
+        }
+        IfCondition EqualTo(fresh, 0) ThenBlock: {
+            ahead = 0
+            IfCondition GreaterThan(exp, limit) ThenBlock: { ahead = 1 }
+            IfCondition EqualTo(ahead, 1) ThenBlock: {
+                NetOnce_Log("[INIT] net once: expiry is more than an hour ahead, network stays off\n")
+                ReturnValue(0)
+            }
+            NetOnce_Log("[INIT] net once: expired before restart\n")
+            ReturnValue(0)
+        }
+        NetOnce_Log("[INIT] net once: record consumed\n")
+        NetOnce_Open()
+    }
+}
+
+// Read the one-time record, delete it, and open the window only when the
+// delete is visible. The system node wins when it holds an expiry. The
+// old settings row is the record only when that node is absent or empty,
+// and it is removed as well so a later boot cannot arm a second time.
+// conn is PID 1's schema connection.
+Function.NetOnce_Consume {
+    Input: conn: Integer
+    Body: {
+        IfCondition EqualTo(conn, 0) ThenBlock: { ReturnValue(0) }
+        has = NetOnce_Regclass(conn, "SELECT to_regclass('public.settings_nodes')::text AS v")
+        IfCondition LessThan(has, 0) ThenBlock: {
+            NetOnce_Log("[INIT] net once: record unreadable, network stays off\n")
+            ReturnValue(0)
+        }
+        exp = 0
+        from_node = 0
+        IfCondition EqualTo(has, 1) ThenBlock: {
+            exp = NetOnce_NodeExpiry(conn)
+            IfCondition LessThan(exp, 0) ThenBlock: {
+                NetOnce_Log("[INIT] net once: record unreadable, network stays off\n")
+                ReturnValue(0)
+            }
+            IfCondition GreaterThan(exp, 0) ThenBlock: { from_node = 1 }
+        }
+        IfCondition EqualTo(from_node, 0) ThenBlock: {
+            old = NetOnce_Regclass(conn, "SELECT to_regclass('public.settings')::text AS v")
+            IfCondition LessThan(old, 0) ThenBlock: {
+                NetOnce_Log("[INIT] net once: record unreadable, network stays off\n")
+                ReturnValue(0)
+            }
+            IfCondition EqualTo(old, 0) ThenBlock: { ReturnValue(0) }
+            exp = NetOnce_OldExpiry(conn)
+            IfCondition LessThan(exp, 0) ThenBlock: {
+                NetOnce_Log("[INIT] net once: record unreadable, network stays off\n")
+                ReturnValue(0)
+            }
+            IfCondition EqualTo(exp, 0) ThenBlock: { ReturnValue(0) }
+            gone = NetOnce_DeleteVisible(conn, "DELETE FROM settings WHERE app_id='system' AND key='net_once'", "SELECT value AS v FROM settings WHERE app_id='system' AND key='net_once'")
+            IfCondition EqualTo(gone, 0) ThenBlock: { ReturnValue(0) }
+        }
+        IfCondition EqualTo(from_node, 1) ThenBlock: {
+            old = NetOnce_Regclass(conn, "SELECT to_regclass('public.settings')::text AS v")
+            IfCondition LessThan(old, 0) ThenBlock: {
+                NetOnce_Log("[INIT] net once: record unreadable, network stays off\n")
+                ReturnValue(0)
+            }
+            IfCondition EqualTo(old, 1) ThenBlock: {
+                gone = NetOnce_DeleteVisible(conn, "DELETE FROM settings WHERE app_id='system' AND key='net_once'", "SELECT value AS v FROM settings WHERE app_id='system' AND key='net_once'")
+                IfCondition EqualTo(gone, 0) ThenBlock: { ReturnValue(0) }
+            }
+            gone = NetOnce_DeleteVisible(conn, "DELETE FROM settings_nodes WHERE owner_role='system' AND app='net_once' AND name='expiry'", "SELECT id AS v FROM settings_nodes WHERE owner_role='system' AND app='net_once' AND name='expiry'")
+            IfCondition EqualTo(gone, 0) ThenBlock: { ReturnValue(0) }
+        }
+        NetOnce_OpenIfFresh(exp)
+    }
+}
+
+// While the login screen is up. The button removes the file. The
+// monotonic clock removes the window. An authenticated session under
+// dropbear latches it, including a file copy or a single command. A
+// connection that has not logged in does not. That latch does not expire.
+Function.NetOnce_Tick {
+    Body: {
+        IfCondition EqualTo(NetOnce.state, 0) ThenBlock: { ReturnValue(0) }
+        there = NetOnce_Exists("/run/kanso/net-once")
+        IfCondition EqualTo(there, 0) ThenBlock: {
+            NetOnce_Close("[INIT] net once: turned off\n")
+            ReturnValue(0)
+        }
+        IfCondition EqualTo(NetOnce.state, 1) ThenBlock: {
+            now = Rk_NowMs()
+            IfCondition GreaterThan(now, NetOnce.deadline) ThenBlock: {
+                NetOnce_Close("[INIT] net once: expired, no administrator connected\n")
+                ReturnValue(0)
+            }
+            due = 0
+            IfCondition EqualTo(NetOnce.last_probe, 0) ThenBlock: { due = 1 }
+            gap = Subtract(Rk_NowMs(), NetOnce.last_probe)
+            IfCondition GreaterEqual(gap, 2000) ThenBlock: { due = 1 }
+            IfCondition EqualTo(due, 1) ThenBlock: {
+                NetOnce.last_probe = Rk_NowMs()
+                hit = NetOnce_Run("session", 0)
+                IfCondition EqualTo(hit, 0) ThenBlock: {
+                    NetOnce.state = 2
+                    Util_WriteSecret("/run/kanso/net-once", "latched\n")
+                    NetOnce_Log("[INIT] net once: administrator connected\n")
+                }
+            }
+        }
+        IfCondition EqualTo(NetOnce.net_pid, 0) ThenBlock: {
+            IfCondition LessThan(NetOnce.net_tries, 3) ThenBlock: {
+                NetOnce_StartNet()
+            }
+        }
+        IfCondition And(EqualTo(NetOnce.net_pid, 0), GreaterEqual(NetOnce.net_tries, 3)) ThenBlock: {
+            NetOnce_Close("[INIT] net once: net_server stopped, network off\n")
+        }
+    }
+}
+
+// The login screen is about to be replaced by a session. Warn SSH first.
+// active-uid is already the new account, so taking the window file away
+// does not take the network down. The machine daemon starts its own
+// net_server; this window's copy has to exit first or the socket is taken.
+// uid is the account that is about to own the glass.
+Function.NetOnce_HandOff {
+    Input: uid: Integer
+    Body: {
+        IfCondition EqualTo(NetOnce.state, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition LessEqual(uid, 0) ThenBlock: {
+            NetOnce_Close("[INIT] net once: sign-in did not start\n")
+            ReturnValue(0)
+        }
+        NetOnce_Run("warn", 0)
+        NetOnce.state = 0
+        SystemCall(RkSys.SYS_UNLINK, "/run/kanso/net-once", 0, 0)
+        IfCondition GreaterThan(NetOnce.net_pid, 0) ThenBlock: {
+            NetOnce_Stop(NetOnce.net_pid)
+            NetOnce.net_pid = 0
+        }
+        NetOnce_Log("[INIT] net once: signing in, SSH warned, normal rules apply\n")
+    }
+}
+
+// The account is on the glass. A release image starts keys-only SSH
+// here, because boot left it off. ssh-mode "off" stays off. The
+// development image has no ssh-mode file: boot already started dropbear
+// without -s, and that pid is not ours. Host tests are not pid 1.
+Function.NetOnce_SessionSsh {
+    Body: {
+        me = SystemCall(RkSys.SYS_GETPID, 0, 0, 0)
+        IfCondition NotEqual(me, 1) ThenBlock: { ReturnValue(0) }
+        testing = Rk_EnvSet("KANSO_INIT_TEST")
+        IfCondition EqualTo(testing, 1) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterThan(NetOnce.ssh_pid, 0) ThenBlock: { ReturnValue(0) }
+        running = NetOnce_Run("running", 0)
+        IfCondition EqualTo(running, 0) ThenBlock: { ReturnValue(0) }
+        mode = Util_ReadSmall("/etc/kanso/ssh-mode", 16)
+        IfCondition EqualTo(mode, 0) ThenBlock: {
+            path = NetOnce_Dropbear()
+            IfCondition EqualTo(path, 0) ThenBlock: {
+                NetOnce_Log("[INIT] no dropbear\n")
+                ReturnValue(0)
+            }
+            Rk_Mkdir("/etc/dropbear")
+            Rk_Mkdir("/var/run")
+            // -F so this pid stays the listener. Sign-out stops it, and
+            // stops the shells it forked.
+            pid = NetOnce_Spawn(path, "-F", "-R", 0, 0)
+            IfCondition LessEqual(pid, 0) ThenBlock: {
+                NetOnce_Log("[INIT] SSH did not start\n")
+                ReturnValue(0)
+            }
+            NetOnce.ssh_pid = pid
+            NetOnce_Log("[INIT] SSH started\n")
+            ReturnValue(0)
+        }
+        c0 = RDMEM_8(mode, 0)
+        c1 = RDMEM_8(mode, 1)
+        c2 = RDMEM_8(mode, 2)
+        Deallocate(mode, 16)
+        // "off" and "off\n". Anything else with a file is keys only.
+        off = 0
+        IfCondition And(EqualTo(c0, 111), And(EqualTo(c1, 102), EqualTo(c2, 102))) ThenBlock: {
+            off = 1
+        }
+        IfCondition EqualTo(off, 1) ThenBlock: { ReturnValue(0) }
+        NetOnce_StartSsh()
+    }
+}
+
+// Sign-out. The machine net_server sees an empty active-uid and takes
+// the links down. The dropbear this window started stops too, and so
+// do the shells it forked.
+Function.NetOnce_SignOut {
+    Body: {
+        IfCondition GreaterThan(NetOnce.ssh_pid, 0) ThenBlock: {
+            NetOnce_StopSsh(NetOnce.ssh_pid)
+            NetOnce.ssh_pid = 0
+            NetOnce_Log("[INIT] net once: SSH stopped at sign-out\n")
+        }
+        IfCondition NotEqual(NetOnce.state, 0) ThenBlock: {
+            NetOnce_Close("[INIT] net once: signed out\n")
+        }
+    }
+}
+
+// A reaped child. The login pump and the watchdog both call this.
+Function.NetOnce_Child {
+    Input: pid: Integer
+    Body: {
+        IfCondition EqualTo(pid, NetOnce.net_pid) ThenBlock: {
+            NetOnce.net_pid = 0
+            NetOnce_Log("[INIT] net once: net_server exited\n")
+        }
+        IfCondition EqualTo(pid, NetOnce.ssh_pid) ThenBlock: {
+            NetOnce.ssh_pid = 0
+            NetOnce_Log("[INIT] net once: SSH exited\n")
+        }
+    }
+}
+

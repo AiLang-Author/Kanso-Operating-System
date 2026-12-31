@@ -13,9 +13,14 @@
 //   lan \n on|off \n password
 //   clock \n seconds-since-1970
 //   zone \n tzdata-name
+//   netonce \n admin-name \n password
 //
 // status prints: ok, session name, 1 when that session is the chair, 1 when
 // setup is finished. list prints one "name 0" or "name 1" line per account.
+// netonce does not read the session file and does not ask who is chair.
+// It arms one restart when the name is the administrator and the password
+// matches. The record lasts one hour. A jailed caller is refused. Five
+// wrong passwords lock the command until the next boot.
 // dev switches DEV MODE for the session account (kanso-home-setup.sh):
 // the chair only, with its own password, every time.
 // lan lets the session account's jailed apps reach the home network
@@ -23,7 +28,8 @@
 // clock sets the system and hardware clocks, zone the system time zone
 // (ClockSet.ailang): the chair only.
 // own runs on the {session}_user connection. The other commands run on the
-// system role and require the session to be the chair before they start.
+// system role. netonce checks the named administrator. The rest require
+// the session to be the chair before they start.
 // Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
 
 LibraryImport.Arena
@@ -571,6 +577,280 @@ Function.Acct_Lan {
     }
 }
 
+// SO_PEERCRED on stdin. The account gate put the client's socket there.
+// The helper itself is a new root process, so its own cgroup is not the
+// caller's. pid is the first 32-bit field. -1 when the kernel will not say.
+Function.Acct_PeerPid {
+    Output: Integer
+    Body: {
+        buf = Allocate(16)
+        MemorySet(buf, 0, 16)
+        lenp = Allocate(8)
+        MemorySet(lenp, 0, 8)
+        WRMEM_32(lenp, 0, 12)
+        rc = SystemCall(RkSys.SYS_GETSOCKOPT, 0, RkConst.SOL_SOCKET, RkConst.SO_PEERCRED, buf, lenp)
+        pid = RDMEM_32(buf, 0)
+        Deallocate(buf, 16)
+        Deallocate(lenp, 8)
+        IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(-1) }
+        IfCondition LessEqual(pid, 0) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(pid)
+    }
+}
+
+// 1 when text contains "/jail-". That is the cgroup a store app runs in.
+Function.Acct_HasJail {
+    Input: text: Address
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(text, 0) ThenBlock: { ReturnValue(0) }
+        n = StringLength(text)
+        IfCondition LessThan(n, 6) ThenBlock: { ReturnValue(0) }
+        needle = "/jail-"
+        limit = Subtract(n, 5)
+        i = 0
+        WhileLoop LessThan(i, limit) {
+            j = 0
+            same = 1
+            WhileLoop LessThan(j, 6) {
+                a = RDMEM_8(text, Add(i, j))
+                b = RDMEM_8(needle, j)
+                IfCondition NotEqual(a, b) ThenBlock: { same = 0 }
+                j = Add(j, 1)
+            }
+            IfCondition EqualTo(same, 1) ThenBlock: { ReturnValue(1) }
+            i = Add(i, 1)
+        }
+        ReturnValue(0)
+    }
+}
+
+// 1 when the caller is jailed, 0 when it is not, -1 when the peer or its
+// cgroup cannot be read. A truncated cgroup file is unreadable: the jail
+// mark could be past the part we saw.
+Function.Acct_PeerJailed {
+    Output: Integer
+    Body: {
+        pid = Acct_PeerPid()
+        IfCondition LessEqual(pid, 0) ThenBlock: { ReturnValue(-1) }
+        ps = NumberToString(pid)
+        path = StringConcat("/proc/", ps)
+        path = StringConcat(path, "/cgroup")
+        buf = Util_ReadSmall(path, 4096)
+        IfCondition EqualTo(buf, 0) ThenBlock: { ReturnValue(-1) }
+        n = StringLength(buf)
+        IfCondition GreaterEqual(n, 4095) ThenBlock: {
+            Deallocate(buf, 4096)
+            ReturnValue(-1)
+        }
+        hit = Acct_HasJail(buf)
+        Deallocate(buf, 4096)
+        ReturnValue(hit)
+    }
+}
+
+// Wrong passwords, kept across helper processes until reboot. Root-only.
+Function.Acct_OnceTries {
+    Output: Integer
+    Body: {
+        buf = Util_ReadSmall("/run/kanso/net-once-tries", 16)
+        IfCondition EqualTo(buf, 0) ThenBlock: { ReturnValue(0) }
+        n = StringToNumber(buf)
+        Deallocate(buf, 16)
+        IfCondition LessThan(n, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(n)
+    }
+}
+
+Function.Acct_OnceFail {
+    Output: Integer
+    Body: {
+        n = Acct_OnceTries()
+        n = Add(n, 1)
+        text = NumberToString(n)
+        Rk_Mkdir("/run/kanso")
+        wrote = Util_WriteSecret("/run/kanso/net-once-tries", text)
+        IfCondition EqualTo(wrote, 0) ThenBlock: {
+            note = "[accounts] net once: could not record the failure\n"
+            SystemCall(RkSys.SYS_WRITE, 2, note, StringLength(note))
+        }
+        ReturnValue(n)
+    }
+}
+
+// 1 when the query's regclass column is a real name, 0 when it is null,
+// -1 when the database cannot be read. sql selects that name AS v.
+Function.Acct_Regclass {
+    Input: conn: Integer
+    Input: sql: Address
+    Output: Integer
+    Body: {
+        r = PG_Query(conn, sql)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        n = Array.Size(r)
+        hit = 0
+        IfCondition GreaterThan(n, 0) ThenBlock: {
+            row = Array.Get(r, 0)
+            v = Hash.Get(row, "v")
+            IfCondition NotEqual(v, 0) ThenBlock: { hit = 1 }
+        }
+        PG_DestroyResult(r)
+        ReturnValue(hit)
+    }
+}
+
+Function.Acct_OnceArmed {
+    Input: text: Address
+    Input: name: Address
+    Output: Integer
+    Body: {
+        PrintMessage("ok\n")
+        note = StringConcat("[accounts] net once: armed until ", text)
+        note = StringConcat(note, " by ")
+        note = StringConcat(note, name)
+        note = StringConcat(note, "\n")
+        SystemCall(RkSys.SYS_WRITE, 2, note, StringLength(note))
+        ReturnValue(1)
+    }
+}
+
+// Write the expiry. settings_nodes wins when it exists: the node is
+// written, read back, and only then is the old settings row removed.
+// Without that table the old row is still the record.
+Function.Acct_WriteNetOnce {
+    Input: conn: Integer
+    Input: text: Address
+    Output: Integer
+    Body: {
+        nodes = Acct_Regclass(conn, "SELECT to_regclass('public.settings_nodes')::text AS v")
+        IfCondition LessThan(nodes, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(nodes, 1) ThenBlock: {
+            sql = "WITH up AS (INSERT INTO settings_nodes (owner_role, app, name, kind, secret) VALUES ('system', 'net_once', 'expiry', 'raw', false) ON CONFLICT (owner_role, app, name) DO UPDATE SET kind = EXCLUDED.kind, secret = EXCLUDED.secret, updated_at = now() RETURNING id) INSERT INTO settings_fields (node_id, field, idx, type, value) SELECT up.id, '', 0, 0, convert_to($1, 'UTF8') FROM up ON CONFLICT (node_id, field, idx) DO UPDATE SET type = EXCLUDED.type, value = EXCLUDED.value"
+            wrote = Setup_Exec1(conn, sql, text)
+            IfCondition EqualTo(wrote, 0) ThenBlock: { ReturnValue(0) }
+            back = PG_Query(conn, "SELECT convert_from(f.value, 'UTF8') AS v FROM settings_nodes n JOIN settings_fields f ON f.node_id = n.id AND f.field = '' AND f.idx = 0 WHERE n.owner_role = 'system' AND n.app = 'net_once' AND n.name = 'expiry'")
+            IfCondition EqualTo(back, 0) ThenBlock: { ReturnValue(0) }
+            bn = Array.Size(back)
+            same = 0
+            IfCondition GreaterThan(bn, 0) ThenBlock: {
+                brow = Array.Get(back, 0)
+                bv = Hash.Get(brow, "v")
+                same = Rk_StrEq(bv, text)
+            }
+            PG_DestroyResult(back)
+            IfCondition EqualTo(same, 0) ThenBlock: { ReturnValue(0) }
+            old = Acct_Regclass(conn, "SELECT to_regclass('public.settings')::text AS v")
+            IfCondition LessThan(old, 0) ThenBlock: { ReturnValue(0) }
+            IfCondition EqualTo(old, 1) ThenBlock: {
+                del = PG_Query(conn, "DELETE FROM settings WHERE app_id='system' AND key='net_once'")
+                IfCondition EqualTo(del, 0) ThenBlock: { ReturnValue(0) }
+                PG_DestroyResult(del)
+                leftq = PG_Query(conn, "SELECT value AS v FROM settings WHERE app_id='system' AND key='net_once'")
+                IfCondition EqualTo(leftq, 0) ThenBlock: { ReturnValue(0) }
+                left = Array.Size(leftq)
+                PG_DestroyResult(leftq)
+                IfCondition GreaterThan(left, 0) ThenBlock: { ReturnValue(0) }
+            }
+            ReturnValue(1)
+        }
+        sql = "INSERT INTO settings (app_id, key, value) VALUES ('system', 'net_once', $1) ON CONFLICT (app_id, key) DO UPDATE SET value=EXCLUDED.value"
+        wrote = Setup_Exec1(conn, sql, text)
+        IfCondition EqualTo(wrote, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(1)
+    }
+}
+
+// Arm one restart. The name and password are the administrator's, not
+// the account on the screen. PID 1 erases the record before the network
+// comes up. 3600 seconds is the hour allowed for that restart.
+// A jailed caller is refused before any password check, and that refusal
+// does not spend a try. Five wrong passwords lock the command until reboot.
+Function.Acct_NetOnce {
+    Input: conn: Integer
+    Input: name: Address
+    Input: password: Address
+    Body: {
+        peer = Acct_PeerJailed()
+        IfCondition LessThan(peer, 0) ThenBlock: {
+            note = "[accounts] net once: peer unreadable\n"
+            SystemCall(RkSys.SYS_WRITE, 2, note, StringLength(note))
+            Acct_No()
+            ReturnValue(0)
+        }
+        IfCondition EqualTo(peer, 1) ThenBlock: {
+            note = "[accounts] net once: jailed\n"
+            SystemCall(RkSys.SYS_WRITE, 2, note, StringLength(note))
+            Acct_No()
+            ReturnValue(0)
+        }
+        tries = Acct_OnceTries()
+        IfCondition GreaterEqual(tries, 5) ThenBlock: {
+            note = "[accounts] net once: locked\n"
+            SystemCall(RkSys.SYS_WRITE, 2, note, StringLength(note))
+            Acct_No()
+            ReturnValue(0)
+        }
+        IfCondition EqualTo(name, 0) ThenBlock: {
+            note = "[accounts] net once: name refused\n"
+            SystemCall(RkSys.SYS_WRITE, 2, note, StringLength(note))
+            Acct_No()
+            ReturnValue(0)
+        }
+        nlen = StringLength(name)
+        IfCondition EqualTo(nlen, 0) ThenBlock: {
+            note = "[accounts] net once: name refused\n"
+            SystemCall(RkSys.SYS_WRITE, 2, note, StringLength(note))
+            Acct_No()
+            ReturnValue(0)
+        }
+        ident = VFS_Schema_IdentOk(name)
+        IfCondition EqualTo(ident, 0) ThenBlock: {
+            note = "[accounts] net once: name refused\n"
+            SystemCall(RkSys.SYS_WRITE, 2, note, StringLength(note))
+            Acct_No()
+            ReturnValue(0)
+        }
+        admin = Setup_AdminIs(conn, name)
+        IfCondition EqualTo(admin, 0) ThenBlock: {
+            note = StringConcat("[accounts] net once: not an administrator: ", name)
+            note = StringConcat(note, "\n")
+            SystemCall(RkSys.SYS_WRITE, 2, note, StringLength(note))
+            Acct_No()
+            ReturnValue(0)
+        }
+        good = 0
+        IfCondition NotEqual(password, 0) ThenBlock: {
+            plen = StringLength(password)
+            IfCondition GreaterThan(plen, 0) ThenBlock: {
+                good = Login_Validate(conn, name, password)
+            }
+        }
+        IfCondition EqualTo(good, 0) ThenBlock: {
+            nfail = Acct_OnceFail()
+            note = StringConcat("[accounts] net once: wrong password for ", name)
+            note = StringConcat(note, "\n")
+            SystemCall(RkSys.SYS_WRITE, 2, note, StringLength(note))
+            IfCondition GreaterEqual(nfail, 5) ThenBlock: {
+                locked = "[accounts] net once: locked\n"
+                SystemCall(RkSys.SYS_WRITE, 2, locked, StringLength(locked))
+            }
+            Acct_No()
+            ReturnValue(0)
+        }
+        SystemCall(RkSys.SYS_UNLINK, "/run/kanso/net-once-tries", 0, 0)
+        exp = Add(Rk_NowSec(), 3600)
+        text = NumberToString(exp)
+        wrote = Acct_WriteNetOnce(conn, text)
+        IfCondition EqualTo(wrote, 0) ThenBlock: {
+            note = "[accounts] net once: record was not written\n"
+            SystemCall(RkSys.SYS_WRITE, 2, note, StringLength(note))
+            Acct_No()
+            ReturnValue(0)
+        }
+        ReturnValue(Acct_OnceArmed(text, name))
+    }
+}
+
 Function.Acct_Run {
     Input: cmd: Address
     Input: a: Address
@@ -608,10 +888,13 @@ Function.Acct_Run {
         IfCondition EqualTo(is_clock, 1) ThenBlock: { Acct_Clock(conn, a) }
         is_zone = Rk_StrEq(cmd, "zone")
         IfCondition EqualTo(is_zone, 1) ThenBlock: { Acct_Zone(conn, a) }
+        is_netonce = Rk_StrEq(cmd, "netonce")
+        IfCondition EqualTo(is_netonce, 1) ThenBlock: { Acct_NetOnce(conn, a, b) }
         known = BitwiseOr(is_status, BitwiseOr(is_list, BitwiseOr(is_add, BitwiseOr(is_remove, BitwiseOr(is_lower, BitwiseOr(is_setup, BitwiseOr(is_dev, is_tools)))))))
         known = BitwiseOr(known, is_lan)
         known = BitwiseOr(known, is_clock)
         known = BitwiseOr(known, is_zone)
+        known = BitwiseOr(known, is_netonce)
         IfCondition EqualTo(known, 0) ThenBlock: { Acct_No() }
         PG_Disconnect(conn)
         ReturnValue(0)
@@ -623,11 +906,6 @@ SubRoutine.Main {
     Acct.host = Rk_PgHost()
     Acct.db = Rk_EnvOr("KANSO_PG_DB", "kanso")
     Acct.port = Rk_EnvInt("KANSO_PG_PORT", 5432)
-    got = Acct_Session()
-    IfCondition EqualTo(got, 0) ThenBlock: {
-        Acct_No()
-        SystemCall(RkSys.SYS_EXIT, 0, 0, 0)
-    }
     raw = Acct_Read()
     IfCondition EqualTo(raw, 0) ThenBlock: {
         Acct_No()
@@ -648,6 +926,16 @@ SubRoutine.Main {
     }
     MemorySet(raw, 0, 512)
     Deallocate(raw, 512)
+    // netonce is armed from anyone's session, and from SSH when nobody
+    // is signed in. The session file is not the check. The name is.
+    once = Rk_StrEq(cmd, "netonce")
+    IfCondition EqualTo(once, 0) ThenBlock: {
+        got = Acct_Session()
+        IfCondition EqualTo(got, 0) ThenBlock: {
+            Acct_No()
+            SystemCall(RkSys.SYS_EXIT, 0, 0, 0)
+        }
+    }
     Acct_Run(cmd, a, b)
     Acct_Clear(a)
     Acct_Clear(b)

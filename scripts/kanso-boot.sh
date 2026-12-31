@@ -59,51 +59,47 @@ fi
 # The package helper is the kpac_activate service. kanso-svc starts it
 # and restarts it. This script does not.
 
-# USB ethernet can show up after the root is mounted.
-nic=""
-i=0
-while [ "$i" -lt 15 ]; do
-	nic=$("$picker" 2>/dev/null || true)
-	[ -n "$nic" ] && break
-	i=$((i + 1))
-	sleep 1
-done
-if [ -n "$nic" ] && [ -n "$ip_bin" ]; then
-	"$ip_bin" link set "$nic" up || true
+# A release image has /etc/kanso/ssh-mode. The card and SSH stay down
+# until somebody signs in, so the kernel cannot give this PC an address
+# first. The development image has no such file: the test loop has to
+# reach this PC before anyone signs in.
+dev_net=0
+if [ ! -f /etc/kanso/ssh-mode ]; then
+	dev_net=1
+	echo "development image: network stays on at boot so the test loop can reach this PC" >/dev/console
 fi
 
-if [ ! -x /usr/bin/net_server ]; then
-	if [ -n "$nic" ] && have udhcpc; then
-		udhcpc -i "$nic" -b || echo "kanso-boot: udhcpc failed" >/dev/console
+if [ "$dev_net" -eq 1 ]; then
+	# USB ethernet can show up after the root is mounted.
+	nic=""
+	i=0
+	while [ "$i" -lt 15 ]; do
+		nic=$("$picker" 2>/dev/null || true)
+		[ -n "$nic" ] && break
+		i=$((i + 1))
+		sleep 1
+	done
+	if [ -n "$nic" ] && [ -n "$ip_bin" ]; then
+		"$ip_bin" link set "$nic" up || true
+	fi
+
+	if [ ! -x /usr/bin/net_server ]; then
+		if [ -n "$nic" ] && have udhcpc; then
+			udhcpc -i "$nic" -b || echo "kanso-boot: udhcpc failed" >/dev/console
+		fi
+	else
+		echo "kanso-boot: net_server present; skipping udhcpc" >/dev/console
+	fi
+
+	mkdir -p /etc/dropbear /var/run || true
+	# No ssh-mode file. Empty root password, dropbear refuses empty
+	# passwords, key login works. Do not pass -s.
+	if have dropbear; then
+		dropbear -R || echo "kanso-boot: dropbear failed" >/dev/console
 	fi
 else
-	echo "kanso-boot: net_server present; skipping udhcpc" >/dev/console
+	echo "kanso-boot: network stays down until sign-in" >/dev/console
 fi
-
-mkdir -p /etc/dropbear /var/run || true
-mode=""
-if [ -f /etc/kanso/ssh-mode ]; then
-	mode=$(cat /etc/kanso/ssh-mode 2>/dev/null || true)
-fi
-case $mode in
-	off)
-		echo "no SSH key was installed at build time; SSH is off" >/dev/console
-		;;
-	key-only)
-		if [ -s /root/.ssh/authorized_keys ] && have dropbear; then
-			dropbear -R -s || echo "kanso-boot: dropbear failed" >/dev/console
-		else
-			echo "no SSH key was installed at build time; SSH is off" >/dev/console
-		fi
-		;;
-	*)
-		# QEMU dev image: empty root password, dropbear refuses empty
-		# passwords, key login works. Do not pass -s.
-		if have dropbear; then
-			dropbear -R || echo "kanso-boot: dropbear failed" >/dev/console
-		fi
-		;;
-esac
 
 if have getty; then
 	# tty1 is the VESA console. kanso-bootsplash and kanso-login paint
@@ -120,7 +116,10 @@ hw=$here/kanso-hwreport.sh
 ipshow=$here/kanso-showip.sh
 [ -x "$ipshow" ] || ipshow=/usr/lib/kanso/kanso-showip.sh
 [ -x "$hw" ] && "$hw" >/dev/null 2>&1 &
-[ -x "$ipshow" ] && "$ipshow" >/dev/null 2>&1 &
+# showip needs a card that is already up. Release images leave cards down.
+if [ "$dev_net" -eq 1 ]; then
+	[ -x "$ipshow" ] && "$ipshow" >/dev/null 2>&1 &
+fi
 
 # The engine, only when this image actually carries one. Clients still
 # talk to the door, not to port 8080.

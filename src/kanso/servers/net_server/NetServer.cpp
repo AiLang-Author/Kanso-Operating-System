@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -24,6 +25,7 @@
 #include "Supplicant.h"
 #include "linux/Netlink.h"
 #include "linux/ServiceAddress.h"
+#include "linux/Wpa.h"
 
 
 using namespace BNetworkKit;
@@ -119,12 +121,49 @@ RemoveFamily(BNetworkInterface& interface, int family)
 }
 
 
-/* Tells whether the peer on a service connection may use this server: root
-   or a login account (uid 1000 and up), outside every jail. A store
-   package runs in a jail cgroup on the host network, so it reaches the
-   abstract socket; it gets nothing here, neither the saved Wi-Fi
-   passwords nor the interface settings. A peer that cannot be read is
-   refused. */
+/* The account on the glass. 0 when the file is missing, empty, or not
+   a desktop uid. The lock screen does not clear the file. */
+static uid_t
+ReadActiveUid()
+{
+	FILE* file = fopen("/run/kanso/active-uid", "r");
+	if (file == NULL)
+		return 0;
+	char buf[32];
+	if (fgets(buf, sizeof(buf), file) == NULL) {
+		fclose(file);
+		return 0;
+	}
+	fclose(file);
+	char* end = NULL;
+	errno = 0;
+	long value = strtol(buf, &end, 10);
+	if (end == buf || errno != 0)
+		return 0;
+	if (value < 1000 || value > 59999)
+		return 0;
+	return (uid_t)value;
+}
+
+
+/* The one-time maintenance window. A non-empty regular file is enough.
+   PID 1 deletes it before the network would otherwise come up again. */
+static bool
+OnceArmed()
+{
+	struct stat st;
+	if (stat("/run/kanso/net-once", &st) != 0)
+		return false;
+	return S_ISREG(st.st_mode) && st.st_size > 0;
+}
+
+
+/* Tells whether the peer on a service connection may use this server.
+   Root may. Otherwise only the account on the glass, and only outside
+   every jail. An empty active-uid means nobody is signed in, so only
+   root is accepted. A store package runs in a jail cgroup on the host
+   network, so it reaches the abstract socket; it gets nothing here. A
+   peer that cannot be read is refused. */
 static bool
 PeerAllowed(int client)
 {
@@ -134,8 +173,11 @@ PeerAllowed(int client)
 		|| cred.pid <= 0) {
 		return false;
 	}
-	if (cred.uid != 0 && cred.uid < 1000)
-		return false;
+	if (cred.uid != 0) {
+		uid_t active = ReadActiveUid();
+		if (active == 0 || cred.uid != active)
+			return false;
+	}
 
 	char path[64];
 	snprintf(path, sizeof(path), "/proc/%d/cgroup", (int)cred.pid);
@@ -171,7 +213,10 @@ NetServer::NetServer()
 	:
 	fListen(-1),
 	fStopAccept(false),
-	fMonitoring(false)
+	fMonitoring(false),
+	fPresenceKnown(false),
+	fSessionUp(false),
+	fSessionUid(0)
 {
 }
 
@@ -351,6 +396,9 @@ NetServer::Deliver(const BMessage& event)
 	if (opcode == B_NETWORK_INTERFACE_ADDED
 		|| opcode == B_NETWORK_INTERFACE_CHANGED
 		|| opcode == B_NETWORK_DEVICE_LINK_CHANGED) {
+		/* A card plugged in now arrives down. */
+		if (opcode == B_NETWORK_INTERFACE_ADDED)
+			RaiseWired(leaf);
 		Consider(leaf);
 	}
 }
@@ -451,6 +499,23 @@ NetServer::EnableAcceptRa(const char* device)
 	if (file == NULL)
 		return B_OK;
 	fputs("1\n", file);
+	fclose(file);
+	return B_OK;
+}
+
+
+status_t
+NetServer::DisableAcceptRa(const char* device)
+{
+	if (device == NULL || strchr(device, '/') != NULL)
+		return B_BAD_VALUE;
+	char path[160];
+	snprintf(path, sizeof(path), "/proc/sys/net/ipv6/conf/%s/accept_ra",
+		device);
+	FILE* file = fopen(path, "w");
+	if (file == NULL)
+		return B_OK;
+	fputs("0\n", file);
 	fclose(file);
 	return B_OK;
 }
@@ -735,8 +800,7 @@ NetServer::DropResolver(const char* device)
 	for (size_t i = 0; i < fResolvers.size(); i++) {
 		if (fResolvers[i].first == device) {
 			fResolvers.erase(fResolvers.begin() + i);
-			if (!fResolvers.empty())
-				WriteResolver();
+			WriteResolver();
 			return;
 		}
 	}
@@ -858,6 +922,174 @@ NetServer::AutoJoin(BMessage& message)
 }
 
 
+bool
+NetServer::SessionAllowsNetwork() const
+{
+	/* No /etc/kanso/ssh-mode means the development image. Boot leaves
+	   the network up so the test loop can reach this PC, and sign-out
+	   must not take it down. A release image has the file. */
+	struct stat mode;
+	if (stat("/etc/kanso/ssh-mode", &mode) != 0)
+		return true;
+	return ReadActiveUid() != 0 || OnceArmed();
+}
+
+
+void
+NetServer::ClearResolvers()
+{
+	std::lock_guard<std::recursive_mutex> guard(fLock);
+	if (fResolvers.empty())
+		return;
+	fResolvers.clear();
+	WriteResolver();
+}
+
+
+void
+NetServer::Quiesce(const char* name)
+{
+	if (name == NULL || name[0] == '\0' || strcmp(name, "lo") == 0)
+		return;
+	StopDhcp(name);
+	StopWirelessSupplicant(name);
+	DisableAcceptRa(name);
+	BNetworkInterface interface(name);
+	if (interface.Exists()) {
+		RemoveFamily(interface, AF_INET);
+		RemoveFamily(interface, AF_INET6);
+	}
+	BNetworkRoster::Default().RemoveInterface(name);
+	std::lock_guard<std::recursive_mutex> guard(fLock);
+	DropResolver(name);
+}
+
+
+void
+NetServer::QuiesceAll()
+{
+	std::vector<kanso::LinkSnapshot> links;
+	if (kanso::ListLinks(links) != B_OK)
+		return;
+	for (size_t i = 0; i < links.size(); i++) {
+		if (strcmp(links[i].name, "lo") == 0)
+			continue;
+		Quiesce(links[i].name);
+	}
+}
+
+
+/* The stored settings of one link. The caller holds fLock. */
+status_t
+NetServer::FindInterfaceSettings(const char* name, BMessage& settings)
+{
+	if (fSettings.GetInterface(name, settings) == B_OK)
+		return B_OK;
+	/* A Kanso path "/dev/net/<leaf>" is stored under that string. The
+	   link name is the leaf. */
+	uint32 cookie = 0;
+	BMessage candidate;
+	while (fSettings.GetNextInterface(cookie, candidate) == B_OK) {
+		const char* device = NULL;
+		if (candidate.FindString("device", &device) != B_OK)
+			continue;
+		char leaf[IF_NAMESIZE];
+		if (Leaf(device, leaf, sizeof(leaf)) != NULL
+			&& strcmp(leaf, name) == 0) {
+			settings = candidate;
+			return B_OK;
+		}
+	}
+	return B_NAME_NOT_FOUND;
+}
+
+
+/* Sets a wired card up. Boot leaves every card down and Quiesce() takes
+   them down again, and a card that is down never reports a link, so
+   Consider() alone would wait for one forever. Only real hardware: a
+   bridge, a tunnel or a jail's veth has no device entry. A card the user
+   disabled stays down. wpa_supplicant sets a wireless card up itself. */
+void
+NetServer::RaiseWired(const char* name)
+{
+	if (name == NULL || name[0] == '\0' || strchr(name, '/') != NULL
+		|| strcmp(name, "lo") == 0) {
+		return;
+	}
+	char path[96];
+	snprintf(path, sizeof(path), "/sys/class/net/%s/device", name);
+	if (access(path, F_OK) != 0 || kanso::SysfsWireless(name))
+		return;
+
+	std::lock_guard<std::recursive_mutex> guard(fLock);
+	if (!SessionAllowsNetwork())
+		return;
+	BMessage settings;
+	bool disabled = false;
+	if (FindInterfaceSettings(name, settings) == B_OK
+		&& settings.FindBool("disabled", &disabled) == B_OK && disabled) {
+		return;
+	}
+	status_t status = BNetworkRoster::Default().AddInterface(name);
+	if (status != B_OK) {
+		fprintf(stderr, "net_server: %s did not come up: %s\n", name,
+			strerror(status));
+	}
+}
+
+
+void
+NetServer::RaiseLinks()
+{
+	std::vector<kanso::LinkSnapshot> links;
+	if (kanso::ListLinks(links) != B_OK)
+		return;
+	for (size_t i = 0; i < links.size(); i++) {
+		if (strcmp(links[i].name, "lo") != 0)
+			EnableAcceptRa(links[i].name);
+		RaiseWired(links[i].name);
+		Consider(links[i].name);
+	}
+}
+
+
+void
+NetServer::FollowSession()
+{
+	uid_t uid = ReadActiveUid();
+	bool want = SessionAllowsNetwork();
+	/* A real account replacing another real account drops the first
+	   account's links and leases, then brings the network up for the
+	   new one. Signing out, and the development image's first sign-in
+	   from nobody, do not bounce a network that stays allowed. */
+	bool switching = fPresenceKnown && want && fSessionUid != 0 && uid != 0
+		&& uid != fSessionUid;
+	if (switching) {
+		fSessionUid = uid;
+		fPresenceKnown = true;
+		fSessionUp = true;
+		ClearResolvers();
+		QuiesceAll();
+		RaiseLinks();
+		return;
+	}
+	if (!fPresenceKnown || want != fSessionUp) {
+		fPresenceKnown = true;
+		fSessionUp = want;
+		fSessionUid = uid;
+		if (want) {
+			RaiseLinks();
+			return;
+		}
+		ClearResolvers();
+	} else {
+		fSessionUid = uid;
+	}
+	if (!fSessionUp)
+		QuiesceAll();
+}
+
+
 void
 NetServer::Consider(const char* name)
 {
@@ -868,6 +1100,10 @@ NetServer::Consider(const char* name)
 		EnsureLoopback();
 		return;
 	}
+	if (!SessionAllowsNetwork()) {
+		Quiesce(name);
+		return;
+	}
 
 	bool start = false;
 	std::string stop;
@@ -875,25 +1111,7 @@ NetServer::Consider(const char* name)
 	{
 		std::lock_guard<std::recursive_mutex> guard(fLock);
 		BMessage settings;
-		status_t found = fSettings.GetInterface(name, settings);
-		if (found != B_OK) {
-			/* A Kanso path "/dev/net/<leaf>" is stored under that
-			   string. The link name is the leaf. */
-			uint32 cookie = 0;
-			BMessage candidate;
-			while (fSettings.GetNextInterface(cookie, candidate) == B_OK) {
-				const char* device = NULL;
-				if (candidate.FindString("device", &device) != B_OK)
-					continue;
-				char leaf[IF_NAMESIZE];
-				if (Leaf(device, leaf, sizeof(leaf)) != NULL
-					&& strcmp(leaf, name) == 0) {
-					settings = candidate;
-					found = B_OK;
-					break;
-				}
-			}
-		}
+		status_t found = FindInterfaceSettings(name, settings);
 
 		BNetworkInterface interface(name);
 		if (!interface.Exists())
@@ -964,6 +1182,10 @@ NetServer::Handle(BMessage& message, BMessage* reply)
 		reply = &localReply;
 	if (reply->what == 0)
 		reply->what = B_REPLY;
+	if (!SessionAllowsNetwork()) {
+		reply->AddInt32("status", B_NOT_ALLOWED);
+		return B_NOT_ALLOWED;
+	}
 
 	status_t status = B_OK;
 	bool start = false;
@@ -1079,7 +1301,10 @@ NetServer::Handle(BMessage& message, BMessage* reply)
 				StartDhcp(leaf);
 		}
 	}
-	if (!changed.empty())
+	if (!changed.empty()) {
+		/* Settings that no longer disable the card bring it back. */
+		RaiseWired(changed.c_str());
 		Consider(changed.c_str());
+	}
 	return status;
 }

@@ -284,12 +284,20 @@ BSocketMessenger::_Init()
 status_t
 BSocketMessenger::_WaitForMessage(bigtime_t timeout)
 {
+	bigtime_t deadline = B_INFINITE_TIMEOUT;
+	if (timeout != B_INFINITE_TIMEOUT)
+		deadline = system_time() + timeout;
+
 	for (;;) {
 		status_t error = acquire_sem_etc(fPrivateData->fMessageWaiters, 1,
 			B_RELATIVE_TIMEOUT, timeout);
 		if (error == B_INTERRUPTED) {
-			if (timeout != B_INFINITE_TIMEOUT)
-				timeout -= system_time();
+			if (deadline != B_INFINITE_TIMEOUT) {
+				bigtime_t now = system_time();
+				if (now >= deadline)
+					return B_TIMED_OUT;
+				timeout = deadline - now;
+			}
 			continue;
 		}
 		if (error != B_OK)

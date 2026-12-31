@@ -187,9 +187,11 @@ BControllable::SetParameterWeb(BParameterWeb* web)
 
 	UnlockParameterWeb();
 
-	if (old != web && web != NULL)
-		BPrivate::media::notifications::WebChanged(Node());
-	delete old;
+	if (old != web) {
+		delete old;
+		if (web != NULL)
+			BPrivate::media::notifications::WebChanged(Node());
+	}
 	return B_OK;
 }
 
