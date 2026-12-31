@@ -45,3 +45,26 @@ target_link_libraries(media_node_tests PRIVATE
 target_compile_options(media_node_tests PRIVATE -Wno-multichar)
 target_compile_features(media_node_tests PRIVATE cxx_std_17)
 gtest_discover_tests(media_node_tests DISCOVERY_MODE PRE_TEST)
+
+add_library(media_test_plugin MODULE TestPlugin.cpp)
+target_include_directories(media_test_plugin PRIVATE
+	${KANSO_SOURCE_DIR}/libs/include/flat
+)
+target_link_libraries(media_test_plugin PRIVATE
+	kanso_media_so kanso_be kanso)
+target_compile_options(media_test_plugin PRIVATE -Wno-multichar)
+target_compile_features(media_test_plugin PRIVATE cxx_std_17)
+
+add_executable(media_plugin_tests MediaPluginTest.cpp)
+target_include_directories(media_plugin_tests PRIVATE
+	${KANSO_SOURCE_DIR}/libs/include/flat
+)
+target_link_libraries(media_plugin_tests PRIVATE
+	kanso_media_so kanso_be kanso GTest::gtest_main)
+target_compile_definitions(media_plugin_tests PRIVATE
+	"TEST_PLUGIN_PATH=\"$<TARGET_FILE:media_test_plugin>\"")
+target_compile_options(media_plugin_tests PRIVATE -Wno-multichar)
+target_compile_features(media_plugin_tests PRIVATE cxx_std_17)
+set_target_properties(media_plugin_tests PROPERTIES ENABLE_EXPORTS ON)
+add_dependencies(media_plugin_tests media_test_plugin)
+gtest_discover_tests(media_plugin_tests DISCOVERY_MODE PRE_TEST)

@@ -1,0 +1,95 @@
+// Classes that need a media plug-in. TestPlugin.cpp is the only one they find
+// besides the installed ones: the test puts it into a data folder of its own.
+#include <gtest/gtest.h>
+
+#include <malloc.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <filesystem>
+#include <string>
+
+#include <MediaDecoder.h>
+#include <MediaEncoder.h>
+#include <MediaFile.h>
+#include <MediaTrack.h>
+#include <Url.h>
+
+#include "TestPlugin.h"
+
+
+TestPluginState gTestPluginState;
+
+
+namespace {
+
+class MediaPluginTest : public testing::Test {
+protected:
+	static void SetUpTestSuite()
+	{
+		char path[] = "/tmp/kanso-plugin-test-XXXXXX";
+		ASSERT_NE(mkdtemp(path), nullptr);
+		sFolder = path;
+		std::string plugins = sFolder
+			+ "/kanso/non-packaged/add-ons/media/plugins";
+		std::filesystem::create_directories(plugins);
+		std::filesystem::copy_file(TEST_PLUGIN_PATH,
+			plugins + "/kanso_test_plugin.so");
+		setenv("XDG_DATA_HOME", path, 1);
+	}
+
+	static void TearDownTestSuite()
+	{
+		std::filesystem::remove_all(sFolder);
+	}
+
+	void SetUp() override
+	{
+		gTestPluginState.refuseSeek = false;
+		gTestPluginState.frameRate = 44100;
+		gTestPluginState.liveSources = 0;
+	}
+
+	static std::string sFolder;
+};
+
+std::string MediaPluginTest::sFolder;
+
+
+media_format
+EncodedFormat(int32 encoding)
+{
+	media_format format;
+	format.type = B_MEDIA_ENCODED_AUDIO;
+	format.u.encoded_audio = media_encoded_audio_format::wildcard;
+	format.u.encoded_audio.encoding
+		= (media_encoded_audio_format::audio_encoding)encoding;
+	return format;
+}
+
+}	// namespace
+
+
+TEST_F(MediaPluginTest, EncoderFromAFormatIsInitialized)
+{
+	media_format format = EncodedFormat(7);
+	BMediaBufferEncoder encoder;
+	ASSERT_EQ(encoder.SetTo(&format), B_OK);
+	EXPECT_EQ(encoder.InitCheck(), B_OK);
+}
+
+
+TEST_F(MediaPluginTest, EncoderReportsAnOutputFormatItCannotMake)
+{
+	media_format format = EncodedFormat(7);
+	BMediaBufferEncoder encoder;
+	ASSERT_EQ(encoder.SetTo(&format), B_OK);
+
+	media_format input;
+	input.type = B_MEDIA_RAW_AUDIO;
+	input.u.raw_audio = media_raw_audio_format::wildcard;
+	media_format unknown = EncodedFormat(99);
+	EXPECT_NE(encoder.SetFormat(&input, &unknown), B_OK);
+	EXPECT_NE(encoder.InitCheck(), B_OK);
+}

@@ -79,8 +79,10 @@ BMediaEncoder::SetTo(const media_format* outputFormat)
 	err = gPluginManager.CreateEncoder(&fEncoder, format);
 	if (fEncoder != NULL && err == B_OK) {
 		err = _AttachToEncoder();
-		if (err == B_OK)
-			return err;
+		if (err == B_OK) {
+			fInitStatus = B_OK;
+			return B_OK;
+		}
 	}
 	ReleaseEncoder();
 	fInitStatus = err;
@@ -120,8 +122,11 @@ BMediaEncoder::SetFormat(media_format* inputFormat,
 	if (!fEncoder)
 		return B_NO_INIT;
 
-	if (outputFormat != NULL)
-		SetTo(outputFormat);
+	if (outputFormat != NULL) {
+		status_t status = SetTo(outputFormat);
+		if (status != B_OK)
+			return status;
+	}
 
 	//TODO: How we support mfi?
 	return fEncoder->SetUp(inputFormat);
