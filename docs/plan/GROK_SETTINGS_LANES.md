@@ -75,39 +75,37 @@ Files that several lanes need. One lane at a time, in this order:
 Nothing new to write. The branch is uncommitted in `~/kanso-wt/net-once`, and
 it touches none of the files that `settings-ui` changed.
 
-Reviewed and booted in a VM on 2026-12-30 (R5 disk with these files). It does
-not land yet. Fix these first:
+Reviewed, fixed and booted in a VM on 2026-12-31 (R5 disk with these files,
+nothing standing in for missing parts). No known blocker is left. The code is
+still uncommitted in that worktree: do not redo it, and do not change
+`RaiseWired`.
 
-1. **A wired PC has no network after sign-in.** Nothing brings the card up
-   any more. `kanso-boot.sh` and `Init_Bringup` used to do it. In
-   `NetServer::Consider`, a card without saved settings gets DHCP only when
-   `HasLink()` is true, and a card that is down never has a link. Seen after
-   sign-in: `eth0 DOWN`, no packets. `ip link set eth0 up` by hand fixed it at
-   once. `net_server` has to set the card up itself when the network is
-   allowed: at sign-in, in the one-time window, and for a card plugged in
-   later. A card the user disabled stays down.
-2. **A remote update can be cut off.** Only a shell on a terminal counts as
-   "an administrator connected". A plain `ssh host command` or a file copy
-   does not: the state stayed `open`, so the 30 minutes ran on. Count any
-   authenticated session. A connection that has not logged in must not count.
-3. **The development image loses its network at sign-out.** (Read in the
-   code, not tested.) `SessionAllowsNetwork` has no exception for an image
-   without `/etc/kanso/ssh-mode`, and the test loop needs one.
+`NetServer::RaiseWired` sets a wired card up when the network is allowed: at
+sign-in, after an account switch, in the one-time window, when a card is
+plugged in, and when the settings stop disabling it. It leaves alone a card
+the user disabled, anything without a sysfs `device` entry (bridge, tunnel,
+veth), and wireless cards, which `wpa_supplicant` sets up.
 
-Worked in the VM. For everything after sign-in, a small loop in the VM brought
-the card up in place of fix 1:
+Worked in the VM:
 
-- Nobody signed in: no packet leaves the PC, and SSH does not answer.
-- Arming: a wrong password and an account that is not the administrator are
-  refused. The right one arms it.
-- Armed restart: network and SSH on, no desktop, the notice and the button on
-  the login screen. The button turns it off. The next restart is offline.
-- Sign-in during the window: the SSH terminal is warned and stays connected.
-- Sign-out: SSH stops, and no packet leaves the PC after it.
+- Nobody signed in: Kanso sends no packet and SSH does not answer.
+- Sign-in: address, name server, internet and SSH within 6 seconds.
+- Switch to a second account: links drop, then come back for the new one.
+- Sign-out: SSH stops and no packet leaves the PC after it.
+- Five wrong passwords: the right one is then refused until a restart.
+- One-time window: a plain `ssh host command` holds it open past the limit.
+  With nobody connecting it closes on time (limit cut to 45 s for the test).
 
-Not tested: the 30-minute limit, five wrong passwords, a jailed caller, a
-second account, Wi-Fi, and whether commands started over SSH are gone after
-sign-out. Test these with the fixes, without the loop.
+Worked in a network namespace with a DHCP server: the development image stays
+online across a switch and a sign-out, a card plugged in after sign-in comes
+up, and a disabled card stays down.
+
+Not tested: Wi-Fi on real hardware, a jailed caller, and whether commands
+started over SSH are gone after sign-out.
+
+Open: on the login screen PID 1 does not listen on `@kanso/init/control`, so
+`REBOOT` over SSH is refused in the one-time window. A remote update needs
+another way to restart, or that socket.
 
 ## L1. Tables and helper (brief, step 1)
 
