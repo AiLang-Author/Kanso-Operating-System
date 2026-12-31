@@ -122,6 +122,8 @@ void add_message_contents(BList *textlist, BMessage *msg, int32 level);
 char *get_datatype_string(int32 type);
 char *format_data(int32 type, char *ptr, long size);
 void print_message(BMessage *message);
+void print_json_reply(BMessage *message);
+void print_json_error(const char *text);
 char *id_to_string(long ID, char *here);
 bool is_valid_char(uint8 c);
 
@@ -141,18 +143,24 @@ const char VERSION[] = "v1.2.8";
 bool silent;
 // flag for stdout mode
 bool output;
+// one JSON object on stdout, for the SDK
+bool json_output;
 
 status_t
 parse(BMessenger& the_application, int argc, char *argv[], int32 argapp)
 {
 	if (!the_application.IsValid()) {
-		if (!silent)
+		if (json_output)
+			print_json_error("Cannot find the application");
+		else if (!silent)
 			fprintf(stderr, "Cannot find the application (%s)\n", argv[argapp]);
 		return B_ERROR;
 	}
 
 	if (argc < 3) {
-		if (!silent)
+		if (json_output)
+			print_json_error("Cannot find the verb");
+		else if (!silent)
 			fprintf(stderr, "Cannot find the verb!\n");
 		return B_ERROR;
 	}
@@ -163,11 +171,19 @@ parse(BMessenger& the_application, int argc, char *argv[], int32 argapp)
 	status_t err = Hey(&the_application, argv, &argx, argc, &the_reply);
 
 	if (err != B_OK) {
-		if (!silent) {
+		if (json_output)
+			print_json_error("Error when sending message");
+		else if (!silent) {
 			fprintf(stderr, "Error when sending message to %s!\n",
 				argv[argapp]);
 		}
 		return B_ERROR;
+	} else if (json_output) {
+		print_json_reply(&the_reply);
+		if (the_reply.what == (uint32)B_MESSAGE_NOT_UNDERSTOOD
+				|| the_reply.what == (uint32)B_ERROR)
+			return 1;
+		return B_OK;
 	} else {
 		if (the_reply.what == (uint32)B_MESSAGE_NOT_UNDERSTOOD
 			|| the_reply.what == (uint32)B_ERROR) {	// I do it myself
@@ -258,7 +274,8 @@ usage(int exitCode)
 		"                | int16(value) | int32(value) | float(value) | double(value)\n"
 		"                | BPoint(x,y) | BRect(l,t,r,b) | rgb_color(r,g,b,a) | file(path)\n"
 		"options: -s: silent\n"
-		"         -o: output result to stdout for easy parsing\n\n", VERSION);
+		"         -o: output result to stdout for easy parsing\n"
+		"         --json: one JSON object on stdout\n\n", VERSION);
 	exit(exitCode);
 }
 
@@ -291,6 +308,9 @@ main(int argc, char *argv[])
 		} else if (strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "-O") == 0) {
 			output = true;
 			argapp++;
+		} else if (strcmp(argv[i], "--json") == 0) {
+			json_output = true;
+			argapp++;
 		} else  if (strcmp(argv[1], "-h") == 0
 			|| strcmp(argv[1], "--help") == 0)
 			usage(0);
@@ -302,6 +322,11 @@ main(int argc, char *argv[])
 	team_id teamid;
 	app_info appinfo;
 
+	if (argapp >= argc) {
+		if (json_output)
+			print_json_error("Cannot find the application");
+		return 1;
+	}
 	teamid = atoi(argv[argapp]);
 	if (teamid > 0) {
 		if (be_roster->GetRunningAppInfo(teamid, &appinfo) != B_OK)
@@ -317,19 +342,22 @@ main(int argc, char *argv[])
 	for (int32 i = 0; i < team_list.CountItems(); i++) {
 		teamid = (team_id)(addr_t)team_list.ItemAt(i);
 		be_roster->GetRunningAppInfo(teamid, &appinfo);
-		if (strcmp(appinfo.signature, argv[argapp]) == 0) {
-			the_application=BMessenger(appinfo.signature);
+		if (strcmp(appinfo.signature, argv[argapp]) == 0
+				|| strcmp(appinfo.ref.name, argv[argapp]) == 0) {
+			if (strcmp(appinfo.signature, argv[argapp]) == 0)
+				the_application = BMessenger(appinfo.signature);
+			else
+				the_application = BMessenger(0, teamid);
 			if (!parse(the_application, argc, argv, argapp))
 				return 0;
-		} else {
-			if (strcmp(appinfo.ref.name, argv[argapp]) == 0) {
-				the_application = BMessenger(0, teamid);
-				if (!parse(the_application, argc, argv, argapp))
-					return 0;
-			}
+			// The reply is already one JSON object. Do not add another.
+			if (json_output)
+				return 1;
 		}
 	}
 
+	if (json_output)
+		print_json_error("Cannot find the application");
 	return 1;
 }
 
@@ -980,6 +1008,113 @@ add_data(BMessage *to_message, char *argv[], int32 *argx)
 	return B_OK;
 }
 
+
+
+static void
+json_escape(const char* text)
+{
+	fputc('"', stdout);
+	if (text != NULL) {
+		for (const unsigned char* p = (const unsigned char*)text; *p != 0; p++) {
+			if (*p == '"' || *p == '\\')
+				printf("\\%c", *p);
+			else if (*p == '\n')
+				fputs("\\n", stdout);
+			else if (*p < 0x20)
+				printf("\\u%04x", *p);
+			else
+				fputc(*p, stdout);
+		}
+	}
+	fputc('"', stdout);
+}
+
+
+static void
+json_fields(BMessage* msg)
+{
+	type_code typefound;
+	int32 count = msg->CountNames(B_ANY_TYPE);
+	char* namefound;
+	const void* voidptr;
+	ssize_t sizefound;
+	bool first = true;
+
+	fputc('[', stdout);
+	for (int32 i = 0; i < count; i++) {
+		msg->GetInfo(B_ANY_TYPE, i, &namefound, &typefound);
+		int32 j = 0;
+		while (msg->FindData(namefound, typefound, j, &voidptr, &sizefound) == B_OK) {
+			char* datatype = get_datatype_string(typefound);
+			char* content = format_data(typefound, (char*)voidptr, sizefound);
+			if (!first)
+				fputc(',', stdout);
+			first = false;
+			fputs("{\"name\":", stdout);
+			json_escape(namefound);
+			fputs(",\"type\":", stdout);
+			json_escape(datatype);
+			fputs(",\"value\":", stdout);
+			json_escape(content);
+			if (typefound == B_INT32_TYPE || typefound == B_INT64_TYPE
+					|| typefound == B_UINT32_TYPE) {
+				int32 number = 0;
+				if (typefound == B_INT32_TYPE)
+					number = *(const int32*)voidptr;
+				else if (typefound == B_UINT32_TYPE)
+					number = (int32)*(const uint32*)voidptr;
+				else
+					number = (int32)*(const int64*)voidptr;
+				printf(",\"number\":%" B_PRId32, number);
+			}
+			if (typefound == B_MESSAGE_TYPE) {
+				BMessage nested;
+				fputs(",\"fields\":", stdout);
+				if (msg->FindMessage(namefound, j, &nested) == B_OK)
+					json_fields(&nested);
+				else
+					fputs("[]", stdout);
+			}
+			fputc('}', stdout);
+			delete[] datatype;
+			delete[] content;
+			j++;
+		}
+	}
+	fputc(']', stdout);
+}
+
+
+void
+print_json_error(const char* text)
+{
+	fputs("{\"ok\":false,\"error\":", stdout);
+	json_escape(text);
+	fputs("}\n", stdout);
+}
+
+
+void
+print_json_reply(BMessage* message)
+{
+	char* what = get_datatype_string(message->what);
+	bool bad = message->what == (uint32)B_MESSAGE_NOT_UNDERSTOOD
+		|| message->what == (uint32)B_ERROR;
+	fputs("{\"ok\":", stdout);
+	fputs(bad ? "false" : "true", stdout);
+	fputs(",\"what\":", stdout);
+	json_escape(what);
+	delete[] what;
+	if (message->HasInt32("error"))
+		printf(",\"code\":%" B_PRId32, message->FindInt32("error"));
+	if (message->HasString("message")) {
+		fputs(",\"message\":", stdout);
+		json_escape(message->FindString("message"));
+	}
+	fputs(",\"fields\":", stdout);
+	json_fields(message);
+	fputs("}\n", stdout);
+}
 
 void
 print_message(BMessage *message)
