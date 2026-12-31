@@ -396,6 +396,7 @@ BMediaFile::SetTo(const BUrl& url)
 	CALLED();
 
 	_UnInit();
+	fDeleteSource = true;
 	_InitReader(NULL, &url);
 
 	return fErr;

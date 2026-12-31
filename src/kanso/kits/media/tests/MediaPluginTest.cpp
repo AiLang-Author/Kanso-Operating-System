@@ -164,3 +164,16 @@ TEST_F(MediaPluginTest, DecoderFromTheCodecInfoOfATrack)
 	BMediaBufferEncoder encoder(&info);
 	EXPECT_NE(encoder.InitCheck(), B_OK);
 }
+
+
+TEST_F(MediaPluginTest, FileSetToAUrlDeletesTheSource)
+{
+	{
+		BMediaFile file(BUrl("test:first", true));
+		ASSERT_EQ(file.InitCheck(), B_OK);
+		EXPECT_EQ(gTestPluginState.liveSources, 1);
+		ASSERT_EQ(file.SetTo(BUrl("test:second", true)), B_OK);
+		EXPECT_EQ(gTestPluginState.liveSources, 1);
+	}
+	EXPECT_EQ(gTestPluginState.liveSources, 0);
+}
