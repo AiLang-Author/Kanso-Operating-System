@@ -120,3 +120,41 @@ TEST_F(InterfaceGuestTest, ArchivedToolTipKeepsTheText)
 	EXPECT_TRUE(copy->IsSticky());
 	copy->ReleaseReference();
 }
+
+
+static bool
+WaitUntilShown(BToolTip* tip)
+{
+	for (int32 i = 0; i < 100; i++) {
+		bool shown = tip->View()->Window() != NULL;
+		if (shown)
+			return true;
+		snooze(20000);
+	}
+	return false;
+}
+
+
+TEST_F(InterfaceGuestTest, ToolTipWithoutAnOwnerIsShown)
+{
+	BReference<BToolTip> tip(new BTextToolTip("no owner"), true);
+	BToolTipManager* manager = BToolTipManager::Manager();
+	manager->ShowTip(tip, BPoint(100, 100), NULL);
+	EXPECT_TRUE(WaitUntilShown(tip));
+	manager->HideTip();
+	snooze(manager->HideDelay() + 300000);
+}
+
+
+TEST_F(InterfaceGuestTest, SecondToolTipOfAnOwnerReplacesTheFirst)
+{
+	BReference<BToolTip> first(new BTextToolTip("first"), true);
+	BReference<BToolTip> second(new BTextToolTip("second"), true);
+	BToolTipManager* manager = BToolTipManager::Manager();
+	manager->ShowTip(first, BPoint(100, 100), this);
+	EXPECT_TRUE(WaitUntilShown(first));
+	manager->ShowTip(second, BPoint(100, 100), this);
+	EXPECT_TRUE(WaitUntilShown(second));
+	manager->HideTip();
+	snooze(manager->HideDelay() + 300000);
+}
