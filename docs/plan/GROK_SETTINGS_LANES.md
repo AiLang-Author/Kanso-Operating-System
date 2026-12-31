@@ -10,8 +10,8 @@ brief" here). Read it first. Where the two differ, this file wins.
 
 ## Rules for every lane
 
-1. Start from `settings-ui`, and from `settings-ui` with `net-once` merged once
-   L0 has landed. Use one worktree per lane, never
+1. Start from `settings-ui`. It contains `net-once` and the R5.1 fixes since
+   2026-12-31. Use one worktree per lane, never
    `~/kanso-wt/main`. Do not commit or push. The owner reviews first.
 2. Never commit `src/haiku-upstream` or `src/linux-upstream`. In the
    `settings-ui` worktree they show as changed (type change). Leave them.
@@ -33,6 +33,41 @@ brief" here). Read it first. Where the two differ, this file wins.
 8. Panels never run as root. The service checks who is asking.
 9. Report what you tested and what you did not. "Compiles" is not "tested".
 
+## Where it stands (2026-12-31)
+
+| Lane | State |
+|---|---|
+| L0 | Done, and part of `settings-ui`. |
+| L1 | Started in `~/kanso-wt/lane-2-6`: tables, helper, class, and the move of `net_once`. Open: see below. |
+| L2 | Only the signal order is done, in `lane-2-6`. |
+| L3 | Not started. |
+| L4 | Only the new label is done, and the hardware clock control is hidden, in `lane-2-6`. |
+| L5, L6 | Written in `lane-2-6`. `lane26_test.sh` passes. Not run in a VM. |
+| L7, L8 | Not started. |
+
+`lane-2-6` is not committed and starts from an older `settings-ui`. Its changes
+apply to the current one without conflicts. L2, L3, L4, L7b and L8 need its
+tables and class, so they start after it has landed. L7a can start now.
+
+Finish these in `lane-2-6` first:
+
+1. Nothing builds or installs `kanso-settings`. Add it to `kanso.mk`,
+   `kanso-dev.sh` and `kanso-stage.sh`, next to `kanso-accounts`. Without it
+   the power profile and the Bluetooth pairings cannot be saved in an image.
+2. `BondStore` does not follow rule 7. When the database cannot be read,
+   `Load` falls back to the files, which the import has deleted. The pairings
+   are then missing until the next start, and `SetDefaults` can write standard
+   values over the saved ones. Refuse writes until a read works, as `gHold`
+   does in `kanso-power.cpp`, and try the read again.
+3. `SystemSettings::Run` writes to a pipe whose reader may already be gone,
+   for example when the helper is missing. `kanso-power` ignores `SIGPIPE`.
+   Make sure `bluetooth_server` cannot be ended by it, and open the pipes with
+   `O_CLOEXEC`.
+4. The old `settings` table: move `setup_complete` (`Setup.ailang`), and remove
+   the table and its seed rows from `VFS_Schema.ailang`.
+5. The comment in `TimePage.cpp` says the hardware clock waits for the
+   `net-once` branch. That has landed, so L4 can decide it.
+
 ## Release
 
 This is the core upgrade of V6. The owner decided on 2026-12-30 that the
@@ -52,10 +87,8 @@ L7a inventory (now) ──> L7b app settings ──> L7c sound settings
 ```
 
 - L7a only reads code. It can start now.
-- L1 can start now, except for its changes in `Accounts.ailang` and
-  `kanso-stage.sh`. `net-once` changes both files, so make those edits after
-  L0 has landed.
-- L2 needs L0 and L1. L4, L5, L6 and L7b need L1.
+- L0 has landed, so L1 can now change `Accounts.ailang` and `kanso-stage.sh`.
+- L2, L4, L5, L6 and L7b need L1.
 
 Files that several lanes need. One lane at a time, in this order:
 
@@ -70,15 +103,13 @@ Files that several lanes need. One lane at a time, in this order:
 | `preferences/settings/UsersPage.cpp` | L8 |
 | `preferences/settings/DevicesPage.cpp` | L4 (login layout), L6 (Bluetooth), L7b (touchpad, key map) |
 
-## L0. Land `net-once`
+## L0. `net-once` (landed)
 
-Nothing new to write. The branch is `net-once` in `~/kanso-wt/net-once`, and
-it touches none of the files that `settings-ui` changed.
+Nothing to do. It is merged into the local `main` and into `settings-ui`.
 
 Reviewed, fixed and booted in a VM on 2026-12-31 (R5 disk with these files,
-nothing standing in for missing parts). No known blocker is left. It is
-committed on the local branch `net-once`: do not redo it, and do not change
-`RaiseWired`.
+nothing standing in for missing parts). No known blocker is left. Do not redo
+it, and do not change `RaiseWired`.
 
 `NetServer::RaiseWired` sets a wired card up when the network is allowed: at
 sign-in, after an account switch, in the one-time window, when a card is
@@ -112,9 +143,8 @@ there.
 As in the brief: `settings_nodes`, `settings_fields`, the `secret` flag, row
 security, `/usr/lib/kanso/kanso-settings` and `kanso::SystemSettings`.
 
-`net-once` keeps its record in the old `settings` table (`system/net_once`, in
-`NetOnce.ailang` and `Accounts.ailang`). Move it to a `system` node before that
-table is dropped.
+`net-once` uses the `system` node `net_once/expiry` when `settings_nodes`
+exists, and the old `settings` table otherwise. `lane-2-6` moves an old record.
 
 Every other lane depends on the class, so publish its header first, even
 before the helper works.
