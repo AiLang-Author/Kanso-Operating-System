@@ -1,4 +1,4 @@
-add_executable(support_kit_tests JobTest.cpp)
+add_executable(support_kit_tests CompressionStreamTest.cpp JobTest.cpp)
 target_include_directories(support_kit_tests PRIVATE
 	${KANSO_SOURCE_DIR}/libs/include/flat
 )

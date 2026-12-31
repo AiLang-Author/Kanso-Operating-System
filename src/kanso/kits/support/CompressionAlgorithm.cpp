@@ -171,7 +171,8 @@ BCompressionAlgorithm::BAbstractInputStream::Read(void* buffer, size_t size)
 			fBufferSize -= bytesConsumed;
 			output += bytesProduced;
 			bytesRemaining -= bytesProduced;
-			continue;
+			if (bytesConsumed > 0 || bytesProduced > 0)
+				continue;
 		}
 
 		// We couldn't process anything, because we don't have any or not enough
@@ -266,7 +267,8 @@ BCompressionAlgorithm::BAbstractOutputStream::Write(const void* buffer,
 			input += bytesConsumed;
 			bytesRemaining -= bytesConsumed;
 			fBufferSize += bytesProduced;
-			continue;
+			if (bytesConsumed > 0 || bytesProduced > 0)
+				continue;
 		}
 
 		// We couldn't process anything, because we don't have any or not enough
