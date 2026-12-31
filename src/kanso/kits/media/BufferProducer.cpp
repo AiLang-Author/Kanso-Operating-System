@@ -728,7 +728,8 @@ BBufferProducer::FindSeekTag(const media_destination& destination,
 
 	*_tag = reply.seek_tag;
 	*_tagged_time = reply.tagged_time;
-	*_flags = reply.flags;
+	if (_flags != NULL)
+		*_flags = reply.flags;
 	return B_OK;
 }
 

@@ -4,6 +4,7 @@
 
 #include <thread>
 
+#include <BufferProducer.h>
 #include <Controllable.h>
 #include <MediaNode.h>
 #include <MediaRoster.h>
@@ -293,4 +294,114 @@ TEST(BMediaNode, UnusableAttributeAreaIsAnswered)
 		B_RELATIVE_TIMEOUT, 200000), 0);
 	EXPECT_NE(reply.result, B_OK);
 	delete node;
+}
+
+
+namespace {
+
+class TestProducer : public BBufferProducer {
+public:
+	TestProducer()
+		:
+		BMediaNode("test producer"),
+		BBufferProducer(B_MEDIA_RAW_AUDIO)
+	{
+	}
+
+	virtual ~TestProducer()
+	{
+	}
+
+	using BBufferProducer::FindSeekTag;
+
+	virtual BMediaAddOn* AddOn(int32*) const
+	{
+		return NULL;
+	}
+
+	virtual status_t FormatSuggestionRequested(media_type, int32,
+		media_format*)
+	{
+		return B_ERROR;
+	}
+
+	virtual status_t FormatProposal(const media_source&, media_format*)
+	{
+		return B_ERROR;
+	}
+
+	virtual status_t FormatChangeRequested(const media_source&,
+		const media_destination&, media_format*, int32*)
+	{
+		return B_ERROR;
+	}
+
+	virtual status_t GetNextOutput(int32*, media_output*)
+	{
+		return B_ERROR;
+	}
+
+	virtual status_t DisposeOutputCookie(int32)
+	{
+		return B_OK;
+	}
+
+	virtual status_t SetBufferGroup(const media_source&, BBufferGroup*)
+	{
+		return B_ERROR;
+	}
+
+	virtual status_t PrepareToConnect(const media_source&,
+		const media_destination&, media_format*, media_source*, char*)
+	{
+		return B_ERROR;
+	}
+
+	virtual void Connect(status_t, const media_source&,
+		const media_destination&, const media_format&, char*)
+	{
+	}
+
+	virtual void Disconnect(const media_source&, const media_destination&)
+	{
+	}
+
+	virtual void LateNoticeReceived(const media_source&, bigtime_t, bigtime_t)
+	{
+	}
+
+	virtual void EnableOutput(const media_source&, bool, int32*)
+	{
+	}
+};
+
+}	// namespace
+
+
+TEST(BBufferProducer, FindSeekTagWithoutFlags)
+{
+	port_id port = create_port(4, "seeking consumer");
+	std::thread answer([&] {
+		int32 code;
+		char data[B_MEDIA_MESSAGE_SIZE];
+		if (read_port_etc(port, &code, data, sizeof(data), B_RELATIVE_TIMEOUT,
+				2000000) < 0) {
+			return;
+		}
+		auto request = (consumer_seek_tag_requested_request*)data;
+		consumer_seek_tag_requested_reply reply;
+		reply.tagged_time = 1234;
+		reply.flags = 5;
+		request->SendReply(B_OK, &reply, sizeof(reply));
+	});
+
+	TestProducer* producer = new TestProducer;
+	media_destination destination(port, 1);
+	media_seek_tag tag;
+	bigtime_t time = 0;
+	EXPECT_EQ(producer->FindSeekTag(destination, 1000, &tag, &time), B_OK);
+	EXPECT_EQ(time, 1234);
+	answer.join();
+	delete producer;
+	delete_port(port);
 }
