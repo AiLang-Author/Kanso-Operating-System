@@ -53,6 +53,7 @@ Import.Login
 Import.Passwd
 Import.DeviceBroker
 Import.AccountGate
+Import.NetOnce
 Import.Sessions
 
 FixedPool.InitRun {
@@ -280,10 +281,128 @@ Function.Init_LoginScreen {
             hold = "KANSO_LOGIN_HOLD=0"
         }
         WRMEM_64(envp, 16, hold)
-        code = Init_Exec(path, argv, envp, -1, 0, -1)
+        pid = Init_Exec(path, argv, envp, -1, 0, 0)
+        code = Init_LoginPump(pid)
         PrintMessage("[INIT] login child ")
         PrintNumber(code)
         PrintMessage("\n")
+        ReturnValue(code)
+    }
+}
+
+// One exited child that is not the login picture.
+Function.Init_NoteChild {
+    Input: rc: Integer
+    Body: {
+        IfCondition EqualTo(rc, InitRun.pg_pid) ThenBlock: {
+            InitRun.pg_pid = 0
+            IfCondition LessThan(InitRun.pg_restarts, 10) ThenBlock: {
+                InitRun.pg_restarts = Add(InitRun.pg_restarts, 1)
+                InitRun.pg_pid = Init_StartPostgres()
+            }
+        }
+        IfCondition EqualTo(rc, InitRun.acct_pid) ThenBlock: {
+            InitRun.acct_pid = 0
+            Init_AccountsRefresh()
+        }
+        NetOnce_Child(rc)
+        Sess_DaemonExited(rc)
+        FtK_Reaped(rc)
+    }
+}
+
+// The login screen opens this socket and the session keeps it: a second
+// bind of the same abstract name fails.
+Function.Init_ControlListen {
+    Body: {
+        IfCondition GreaterThan(InitRun.ctrl_fd, 0) ThenBlock: { ReturnValue(0) }
+        fd = Ctrl_Listen("@kanso/init/control")
+        InitRun.ctrl_fd = fd
+        IfCondition LessThan(fd, 0) ThenBlock: {
+            PrintMessage("[INIT] control socket listen failed\n")
+        }
+    }
+}
+
+// Accept one account-gate connection, waiting up to 200 ms. The login
+// picture is on the screen and the watchdog is not running, so this is
+// how an SSH session arms the next restart.
+Function.Init_LoginAccept {
+    Body: {
+        ready = 0
+        IfCondition GreaterThan(InitRun.acct_fd, 0) ThenBlock: {
+            IfCondition EqualTo(InitRun.acct_pid, 0) ThenBlock: { ready = 1 }
+        }
+        IfCondition EqualTo(ready, 1) ThenBlock: {
+            acct = Ctrl_Poll(InitRun.acct_fd, 200)
+            IfCondition EqualTo(acct, 1) ThenBlock: {
+                InitRun.acct_pid = Acg_Handle(InitRun.acct_fd, InitRun.session_uid)
+            }
+            ReturnValue(0)
+        }
+        Rk_SleepMs(200)
+    }
+}
+
+// Restart or power off when root asks for it over SSH. The registrar and
+// a session's account are not accepted: nobody is signed in. A shutdown
+// does not return.
+Function.Init_LoginControl {
+    Body: {
+        IfCondition LessEqual(InitRun.ctrl_fd, 0) ThenBlock: { ReturnValue(0) }
+        hit = Ctrl_Poll(InitRun.ctrl_fd, 0)
+        IfCondition EqualTo(hit, 0) ThenBlock: { ReturnValue(0) }
+        act = Ctrl_Handle(InitRun.ctrl_fd, 0, 0, 1)
+        IfCondition GreaterThan(act, 0) ThenBlock: {
+            PrintMessage("[INIT] shutdown asked for at the login screen\n")
+            Init_Shutdown(act)
+        }
+    }
+}
+
+// Wait for the login picture. Service the account gate, the control
+// socket and the one-time network window while it is up. Returns the picture's exit code.
+Function.Init_LoginPump {
+    Input: pid: Integer
+    Output: Integer
+    Body: {
+        IfCondition LessEqual(pid, 0) ThenBlock: { ReturnValue(2) }
+        IfCondition EqualTo(InitRun.acct_fd, 0) ThenBlock: {
+            afd = Ctrl_Listen("@kanso/init/accounts")
+            IfCondition LessThan(afd, 0) ThenBlock: {
+                PrintMessage("[INIT] account socket listen failed\n")
+            }
+            IfCondition GreaterEqual(afd, 0) ThenBlock: {
+                InitRun.acct_fd = afd
+                PrintMessage("[INIT] account socket\n")
+            }
+        }
+        Init_ControlListen()
+        going = 1
+        code = 2
+        WhileLoop EqualTo(going, 1) {
+            got = 1
+            WhileLoop EqualTo(got, 1) {
+                ws = Allocate(8)
+                MemorySet(ws, 0, 8)
+                rc = SystemCall(RkSys.SYS_WAIT4, -1, ws, RkConst.WNOHANG, 0)
+                st = RDMEM_32(ws, 0)
+                Deallocate(ws, 8)
+                IfCondition GreaterThan(rc, 0) ThenBlock: {
+                    IfCondition EqualTo(rc, pid) ThenBlock: {
+                        code = Rk_ExitCode(st)
+                        going = 0
+                    }
+                    Init_NoteChild(rc)
+                }
+                IfCondition LessEqual(rc, 0) ThenBlock: { got = 0 }
+            }
+            IfCondition EqualTo(going, 1) ThenBlock: {
+                Init_LoginAccept()
+                Init_LoginControl()
+                NetOnce_Tick()
+            }
+        }
         ReturnValue(code)
     }
 }
@@ -352,31 +471,43 @@ Function.Init_Bringup {
         }
         IfCondition NotEqual(ip, 0) ThenBlock: {
             Init_Spawn(ip, "link", "set", "lo", "up", 0)
-            Init_Spawn(ip, "link", "set", "eth0", "up", 0)
         }
-        // net_server runs its own DHCP client. A second udhcpc on eth0
-        // fights it, so skip udhcpc once that binary is installed.
-        ns = Rk_Access("/usr/bin/net_server")
-        IfCondition EqualTo(ns, 1) ThenBlock: {
-            PrintMessage("[INIT] net_server present; skipping udhcpc\n")
-        }
-        IfCondition NotEqual(ns, 1) ThenBlock: {
-            ud = Init_FirstBin("/sbin/udhcpc", "/bin/udhcpc", "/usr/sbin/udhcpc")
-            IfCondition EqualTo(ud, 0) ThenBlock: {
-                PrintMessage("[INIT] missing udhcpc\n")
+        // No ssh-mode file means the development image. It keeps eth0 and
+        // SSH at boot. A release image has the file, and stays down until
+        // somebody signs in: an up link gets an IPv6 address on its own.
+        release = NetOnce_Exists("/etc/kanso/ssh-mode")
+        IfCondition EqualTo(release, 0) ThenBlock: {
+            PrintMessage("[INIT] development image: network stays on at boot so the test loop can reach this PC\n")
+            IfCondition NotEqual(ip, 0) ThenBlock: {
+                Init_Spawn(ip, "link", "set", "eth0", "up", 0)
             }
-            IfCondition NotEqual(ud, 0) ThenBlock: {
-                Init_Spawn(ud, "-i", "eth0", "-b", 0, 0)
+            // net_server runs its own DHCP client. A second udhcpc on eth0
+            // fights it, so skip udhcpc once that binary is installed.
+            ns = Rk_Access("/usr/bin/net_server")
+            IfCondition EqualTo(ns, 1) ThenBlock: {
+                PrintMessage("[INIT] net_server present; skipping udhcpc\n")
+            }
+            IfCondition NotEqual(ns, 1) ThenBlock: {
+                ud = Init_FirstBin("/sbin/udhcpc", "/bin/udhcpc", "/usr/sbin/udhcpc")
+                IfCondition EqualTo(ud, 0) ThenBlock: {
+                    PrintMessage("[INIT] missing udhcpc\n")
+                }
+                IfCondition NotEqual(ud, 0) ThenBlock: {
+                    Init_Spawn(ud, "-i", "eth0", "-b", 0, 0)
+                }
+            }
+            Rk_Mkdir("/etc/dropbear")
+            Rk_Mkdir("/var/run")
+            db = Init_FirstBin("/usr/sbin/dropbear", "/sbin/dropbear", "/bin/dropbear")
+            IfCondition EqualTo(db, 0) ThenBlock: {
+                PrintMessage("[INIT] missing dropbear\n")
+            }
+            IfCondition NotEqual(db, 0) ThenBlock: {
+                Init_Spawn(db, "-R", 0, 0, 0, 0)
             }
         }
-        Rk_Mkdir("/etc/dropbear")
-        Rk_Mkdir("/var/run")
-        db = Init_FirstBin("/usr/sbin/dropbear", "/sbin/dropbear", "/bin/dropbear")
-        IfCondition EqualTo(db, 0) ThenBlock: {
-            PrintMessage("[INIT] missing dropbear\n")
-        }
-        IfCondition NotEqual(db, 0) ThenBlock: {
-            Init_Spawn(db, "-R", 0, 0, 0, 0)
+        IfCondition EqualTo(release, 1) ThenBlock: {
+            PrintMessage("[INIT] network stays down until sign-in\n")
         }
         gt = Init_FirstBin("/sbin/getty", "/bin/getty", "/usr/sbin/getty")
         IfCondition EqualTo(gt, 0) ThenBlock: {
@@ -1003,7 +1134,9 @@ Function.Init_SessionFiles {
     Body: {
         us = NumberToString(uid)
         Rk_Mkdir("/run/kanso")
-        wrote = Rk_WriteFile("/run/kanso/active-uid", us)
+        // Rename into place. Truncating the live file first would make
+        // net_server see nobody for one of its one-second reads.
+        wrote = Rk_ReplaceFile("/run/kanso/active-uid", us)
         IfCondition EqualTo(wrote, 0) ThenBlock: {
             PrintMessage("[INIT] active-uid write failed\n")
         }
@@ -1019,6 +1152,9 @@ Function.Init_SessionFiles {
         SystemCall(RkSys.SYS_CHOWN, adir, uid, uid)
         SystemCall(RkSys.SYS_CHMOD, adir, 448, 0)
         Dev_GiveSession(uid)
+        // SSH follows the account on the glass. The one-time window may
+        // already have started it; this does not start a second one.
+        NetOnce_SessionSsh()
     }
 }
 
@@ -1041,12 +1177,16 @@ Function.Init_SessionSetup {
             dfd = 0
         }
         InitRun.dev_fd = dfd
-        afd = Ctrl_Listen("@kanso/init/accounts")
-        IfCondition LessThan(afd, 0) ThenBlock: {
-            PrintMessage("[INIT] account socket listen failed\n")
-            afd = 0
+        // The login pump listens while the picture is up. A second bind
+        // of the same abstract name fails, so keep the fd it already has.
+        IfCondition EqualTo(InitRun.acct_fd, 0) ThenBlock: {
+            afd = Ctrl_Listen("@kanso/init/accounts")
+            IfCondition LessThan(afd, 0) ThenBlock: {
+                PrintMessage("[INIT] account socket listen failed\n")
+                afd = 0
+            }
+            InitRun.acct_fd = afd
         }
-        InitRun.acct_fd = afd
         PrintMessage("[INIT] session uid ")
         PrintNumber(uid)
         PrintMessage(" console ")
@@ -1282,19 +1422,7 @@ Function.Init_Reap {
             rc = SystemCall(RkSys.SYS_WAIT4, -1, ws, RkConst.WNOHANG, 0)
             Deallocate(ws, 8)
             IfCondition GreaterThan(rc, 0) ThenBlock: {
-                IfCondition EqualTo(rc, InitRun.pg_pid) ThenBlock: {
-                    InitRun.pg_pid = 0
-                    IfCondition LessThan(InitRun.pg_restarts, 10) ThenBlock: {
-                        InitRun.pg_restarts = Add(InitRun.pg_restarts, 1)
-                        InitRun.pg_pid = Init_StartPostgres()
-                    }
-                }
-                IfCondition EqualTo(rc, InitRun.acct_pid) ThenBlock: {
-                    InitRun.acct_pid = 0
-                    Init_AccountsRefresh()
-                }
-                Sess_DaemonExited(rc)
-                FtK_Reaped(rc)
+                Init_NoteChild(rc)
             }
         }
     }
@@ -1811,7 +1939,10 @@ Function.Init_EndActiveSession {
             PG_Disconnect(conn)
         }
         Sess_Drop(i)
-        Rk_WriteFile("/run/kanso/active-uid", "")
+        wrote = Rk_ReplaceFile("/run/kanso/active-uid", "")
+        IfCondition EqualTo(wrote, 0) ThenBlock: {
+            PrintMessage("[INIT] active-uid clear failed\n")
+        }
         Dev_GiveSession(0)
         Dev_ReleaseCard()
         InitRun.session = 0
@@ -1819,6 +1950,9 @@ Function.Init_EndActiveSession {
         PrintMessage("[INIT] signed out ")
         PrintNumber(uid)
         PrintMessage("\n")
+        // active-uid is already empty. The machine net_server takes the
+        // links down. The dropbear this boot started for the account stops.
+        NetOnce_SignOut()
         ReturnValue(1)
     }
 }
@@ -1913,7 +2047,7 @@ Function.Init_Watchdog {
                 ctrl = BitwiseAnd(bits, 1)
                 file = BitwiseAnd(bits, 2)
                 IfCondition EqualTo(ctrl, 1) ThenBlock: {
-                    act = Ctrl_Handle(InitRun.ctrl_fd, InitRun.registrar, InitRun.session_uid)
+                    act = Ctrl_Handle(InitRun.ctrl_fd, InitRun.registrar, InitRun.session_uid, 0)
                 }
                 IfCondition EqualTo(act, 0) ThenBlock: {
                     IfCondition EqualTo(file, 2) ThenBlock: {
@@ -2249,6 +2383,9 @@ Function.Init_Boot {
             name = Init_SessionUser()
             want = Init_LoginWanted()
             IfCondition EqualTo(want, 1) ThenBlock: {
+                // Erase the arm, and check that it is gone, before the
+                // picture. The network comes up only after that delete.
+                NetOnce_Consume(conn)
                 name = Init_LoginGate(conn)
             }
             InitRun.session = name
@@ -2265,11 +2402,7 @@ Function.Init_Boot {
             PrintMessage("[INIT] bootstrap only\n")
             SystemCall(RkSys.SYS_EXIT, 0, 0, 0)
         }
-        fd = Ctrl_Listen("@kanso/init/control")
-        InitRun.ctrl_fd = fd
-        IfCondition LessThan(fd, 0) ThenBlock: {
-            PrintMessage("[INIT] control socket listen failed\n")
-        }
+        Init_ControlListen()
         IfCondition NotEqual(InitRun.sys_conn, 0) ThenBlock: {
             ffd = Ctrl_Listen("@kanso/filetree")
             IfCondition LessThan(ffd, 0) ThenBlock: {
@@ -2284,6 +2417,9 @@ Function.Init_Boot {
         }
         Init_KernelView()
         Init_SessionSetup()
+        // active-uid is already the account that signed in. Warn SSH,
+        // then let the machine daemon bind the net_server socket.
+        NetOnce_HandOff(InitRun.session_uid)
         skip = Rk_EnvSet("KANSO_SKIP_DAEMON")
         IfCondition EqualTo(skip, 0) ThenBlock: {
             row = Sess_Begin(InitRun.session, InitRun.session_uid, InitRun.session_vt)

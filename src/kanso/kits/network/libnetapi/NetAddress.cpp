@@ -460,7 +460,7 @@ BNetAddress::SetTo(const char* hostname, const char* protocol,
 	if (serviceEntry == NULL)
 		return B_ERROR;
 
-	return SetTo(hostname, serviceEntry->s_port);
+	return SetTo(hostname, ntohs(serviceEntry->s_port));
 }
 
 

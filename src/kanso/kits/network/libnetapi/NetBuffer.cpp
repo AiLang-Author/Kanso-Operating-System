@@ -220,12 +220,12 @@ BNetBuffer::AppendMessage(const BMessage& data)
 			return B_NO_MEMORY;
 
 		if (data.Flatten(flattenedData, dataSize) == B_OK)
-			result = AppendData((const void*)&flattenedData, dataSize);
+			result = AppendData((const void*)flattenedData, dataSize);
 
 		delete[] flattenedData;
 	} else {
 		if (data.Flatten(stackFlattenedData, dataSize) == B_OK)
-			result = AppendData((const void*)&stackFlattenedData, dataSize);
+			result = AppendData((const void*)stackFlattenedData, dataSize);
 	}
 
 	return result;

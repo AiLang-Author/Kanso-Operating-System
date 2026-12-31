@@ -159,10 +159,13 @@ Function.Ctrl_Listen {
 // 5 SWITCH (the lock screen, asking for another account),
 // 6 SIGNOUT (end the session on the glass).
 // OK is written before the return so the client sees it before shutdown.
+// login is 1 while the login screen is up. Nobody is signed in then, so
+// only POWEROFF and REBOOT mean something; the rest are refused.
 Function.Ctrl_Handle {
     Input: listen_fd: Integer
     Input: registrar: Integer
     Input: session: Integer
+    Input: login: Integer
     Output: Integer
     Body: {
         client = SystemCall(RkSys.SYS_ACCEPT, listen_fd, 0, 0)
@@ -216,6 +219,12 @@ Function.Ctrl_Handle {
         }
         IfCondition EqualTo(act, 0) ThenBlock: {
             Ctrl_Write(client, "ERR unknown command\n")
+            Deallocate(line, 64)
+            SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
+            ReturnValue(0)
+        }
+        IfCondition And(EqualTo(login, 1), GreaterThan(act, 2)) ThenBlock: {
+            Ctrl_Write(client, "ERR nobody is signed in\n")
             Deallocate(line, 64)
             SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
             ReturnValue(0)

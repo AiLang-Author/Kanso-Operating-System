@@ -11,8 +11,11 @@
 # Boot is not configured by hand. UEFI loads the kernel EFI stub
 # (EFI/BOOT/BOOTX64.EFI is bzImage). There is no GRUB on that path.
 # The EFI boot entry carries the new root, so the built-in USB command
-# line is not the one that wins. BIOS uses one silent GRUB core in the
-# BIOS boot partition: no menu, no timeout, no terminal, no grub.cfg.
+# line is not the one that wins. The same line is in EFI/BOOT/cmdline.txt
+# on the disk. The kernel stub reads it when the firmware passes no root=:
+# after a firmware reset, or in another computer. BIOS uses one silent
+# GRUB core in the BIOS boot partition: no menu, no timeout, no terminal,
+# no grub.cfg.
 #
 # Exit codes:
 #   0  check passed, or apply finished
@@ -114,7 +117,9 @@ install_need() {
 		echo 0
 		return
 	fi
-	used=$(du -sb "$src" | awk '{print $1}')
+	# -x: this disk only. /proc/kcore alone claims 128 TB, and every
+	# install from the USB image was refused as too small.
+	used=$(du -sbx "$src" 2>/dev/null | awk '{print $1}')
 	[ -n "$used" ] || used=0
 	# Root starts at sector 266240. 64 MiB covers ext4 metadata.
 	echo $((266240 * 512 + used + 64 * 1024 * 1024))
@@ -559,6 +564,13 @@ fi
 
 cmdline="root=PARTUUID=$root_uuid rw rootwait console=tty0 console=ttyS0,115200 amdgpu.cik_support=1 radeon.cik_support=0"
 
+# The firmware's boot entry can be lost. The disk keeps its own copy.
+printf '%s\n' "$cmdline" >"$work/esp/EFI/BOOT/cmdline.txt"
+if [ "$(cat "$work/esp/EFI/BOOT/cmdline.txt")" != "$cmdline" ]; then
+	echo "kanso-install: could not write the boot command line to the disk" >&2
+	exit 1
+fi
+
 # BIOS only. The modules in the image are already patched so boot.img
 # does not print "GRUB " and diskboot does not print "loading".
 initrd=no
@@ -597,8 +609,6 @@ fi
 dd if="$work/core.img" of="$dev" bs=512 seek=2048 conv=notrunc status=none
 
 if [ -d /sys/firmware/efi ]; then
-	# The built-in command line still names the USB root. This entry's
-	# command line is appended, and the last root= is the new disk.
 	if [ ! -d /sys/firmware/efi/efivars ]; then
 		mkdir -p /sys/firmware/efi/efivars
 	fi
@@ -608,8 +618,8 @@ if [ -d /sys/firmware/efi ]; then
 	# appended, and the last root= is the new disk. There is no GRUB here.
 	efibootmgr --create --disk "$dev" --part 2 --label Kanso \
 		--loader '\EFI\BOOT\BOOTX64.EFI' --unicode "$cmdline" || {
-		echo "kanso-install: efibootmgr failed; the installed disk would still boot the USB root" >&2
-		exit 1
+		# cmdline.txt on the disk still names the right root.
+		echo "kanso-install: no EFI boot entry; choose this disk in the computer's boot menu" >&2
 	}
 fi
 

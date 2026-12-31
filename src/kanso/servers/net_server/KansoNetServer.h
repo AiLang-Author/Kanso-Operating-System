@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include <sys/types.h>
+
 #include <Message.h>
 #include <NetworkSettings.h>
 #include <SupportDefs.h>
@@ -33,6 +35,7 @@ public:
 			void				StopService();
 			status_t			Run();
 			status_t			Handle(BMessage& message, BMessage* reply);
+			void				FollowSession();
 
 	virtual	void				Deliver(const BMessage& event);
 
@@ -59,6 +62,15 @@ private:
 			status_t			AutoJoin(BMessage& message);
 			status_t			AddLinkLocal(const char* device);
 			status_t			EnableAcceptRa(const char* device);
+			status_t			DisableAcceptRa(const char* device);
+			bool				SessionAllowsNetwork() const;
+			status_t			FindInterfaceSettings(const char* name,
+									BMessage& settings);
+			void				RaiseWired(const char* name);
+			void				RaiseLinks();
+			void				Quiesce(const char* name);
+			void				QuiesceAll();
+			void				ClearResolvers();
 
 			BNetworkKit::BNetworkSettings
 								fSettings;
@@ -76,6 +88,12 @@ private:
 			int					fListen;
 			bool				fStopAccept;
 			bool				fMonitoring;
+			// Set once FollowSession has applied a presence reading.
+			bool				fPresenceKnown;
+			// The last reading: somebody signed in, or the one-time window.
+			bool				fSessionUp;
+			// The account that reading belonged to. 0 is nobody.
+			uid_t				fSessionUid;
 };
 
 #endif

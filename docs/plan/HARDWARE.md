@@ -38,7 +38,10 @@ kernel EFI stub, the same file as `/bzImage`. There is no GRUB and no
 `grub.cfg` on the ESP. The removable path uses the built-in command line
 below. `CONFIG_CMDLINE_OVERRIDE` is off, so a later command line is appended
 and the last `root=` wins. QEMU `-append` still overrides the USB root, and
-an installed disk can pass its own `root=` from an EFI boot entry.
+an installed disk passes its own `root=` from an EFI boot entry. The entry
+lives in the computer, so the installer also writes the same line to
+`EFI/BOOT/cmdline.txt` on the ESP. The stub reads that file when the firmware
+passes no `root=` (firmware reset, disk moved to another computer).
 
 Legacy BIOS (the first machine, a Gigabyte GA-880GA-UD3H with a 2011 Award
 BIOS) uses a GRUB i386-pc `core.img` in the BIOS boot partition. The

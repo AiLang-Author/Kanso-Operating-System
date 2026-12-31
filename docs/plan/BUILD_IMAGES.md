@@ -106,8 +106,11 @@ Six config fragments, applied in order:
 | `linux-sandbox.fragment` | Namespaces, cgroups, seccomp, overlayfs — for JAIL-001 |
 | `linux-camera.fragment` | USB Video Class (UVC) webcam |
 
-One kernel patch: `0001-efi-stub-load-live-initrd.patch` — the EFI stub
-falls back to `/EFI/BOOT/initrd` for the live ISO.
+Two kernel patches, both in the EFI stub:
+- `0001-efi-stub-load-live-initrd.patch` falls back to `/EFI/BOOT/initrd` for
+  the live ISO.
+- `0002-efi-stub-read-cmdline-from-disk.patch` reads `/EFI/BOOT/cmdline.txt`
+  when the firmware passes no `root=`. Only an installed disk has that file.
 
 ### Firmware (67 entries)
 
