@@ -274,6 +274,7 @@ if(KANSO_BUILD_TESTS AND TARGET kanso AND TARGET GTest::gtest_main)
         add_subdirectory(src/kanso/kits/support/tests)
         add_subdirectory(src/kanso/kits/storage/tests/shared)
         add_subdirectory(src/kanso/kits/locale/tests)
+        add_subdirectory(src/kanso/kits/midi/tests)
     endif()
 endif()
 
