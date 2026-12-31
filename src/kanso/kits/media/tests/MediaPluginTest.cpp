@@ -125,3 +125,24 @@ TEST_F(MediaPluginTest, PositionAfterTheDecoderRefusedASeek)
 	EXPECT_EQ(track->CurrentTime(), 1000000);
 	EXPECT_EQ(track->CurrentFrame(), 44100);
 }
+
+
+TEST_F(MediaPluginTest, ReadFramesBeforeDecodedFormat)
+{
+	// Fill new memory, so that a field nobody sets is not 0 by chance.
+	mallopt(M_PERTURB, 0x5a);
+	for (float rate : { 44100.0f, 0.0f }) {
+		gTestPluginState.frameRate = rate;
+		BMediaFile file(BUrl("test:", true));
+		ASSERT_EQ(file.InitCheck(), B_OK);
+		BMediaTrack* track = file.TrackAt(0);
+		ASSERT_NE(track, nullptr);
+
+		char buffer[4096];
+		int64 frames = 0;
+		ASSERT_EQ(track->ReadFrames(buffer, &frames), B_OK);
+		EXPECT_EQ(frames, 441);
+		EXPECT_EQ(track->CurrentTime(), rate == 0 ? 1000000 : 1010000);
+	}
+	mallopt(M_PERTURB, 0);
+}

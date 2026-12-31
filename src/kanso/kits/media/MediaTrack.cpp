@@ -387,8 +387,9 @@ BMediaTrack::ReadFrames(void* buffer, int64* _frameCount,
 
 	if (result == B_OK) {
 		fCurrentFrame += *_frameCount;
-		bigtime_t framesDuration = (bigtime_t)(*_frameCount * 1000000
-			/ _FrameRate());
+		double frameRate = _FrameRate();
+		bigtime_t framesDuration = frameRate > 0
+			? (bigtime_t)(*_frameCount * 1000000 / frameRate) : 0;
 		fCurrentTime = _header->start_time + framesDuration;
 #if 0
 	// This debug output shows drift between calculated fCurrentFrame and
@@ -857,6 +858,9 @@ BMediaTrack::BMediaTrack(BPrivate::media::MediaExtractor* extractor,
 		// We do not set fInitStatus here, because ReadChunk should still work.
 		fDecoder = NULL;
 	}
+
+	// Until DecodedFormat() is called.
+	fFormat = *fExtractor->EncodedFormat(fStream);
 
 	fCurrentFrame = 0;
 	fCurrentTime = 0;
