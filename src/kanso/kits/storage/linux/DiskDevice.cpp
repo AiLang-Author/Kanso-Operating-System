@@ -248,22 +248,32 @@ NotifyWatchers()
 	}
 }
 
-void*
-WatchThread(void*)
+// Returns the inotify descriptor, or a negative error.
+int
+OpenWatch()
 {
 	int fd = inotify_init1(IN_CLOEXEC);
 	if (fd < 0) {
-		fprintf(stderr, "disk: inotify init failed: %s\n", strerror(errno));
-		return NULL;
+		int error = errno;
+		fprintf(stderr, "disk: inotify init failed: %s\n", strerror(error));
+		return B_FROM_POSIX_ERROR(error);
 	}
 	int block = inotify_add_watch(fd, "/sys/class/block",
 		IN_CREATE | IN_DELETE | IN_ATTRIB | IN_MOVE);
 	int dev = inotify_add_watch(fd, "/dev", IN_CREATE | IN_DELETE | IN_ATTRIB);
 	if (block < 0 && dev < 0) {
-		fprintf(stderr, "disk: inotify watch failed: %s\n", strerror(errno));
+		int error = errno;
+		fprintf(stderr, "disk: inotify watch failed: %s\n", strerror(error));
 		close(fd);
-		return NULL;
+		return B_FROM_POSIX_ERROR(error);
 	}
+	return fd;
+}
+
+void*
+WatchThread(void* data)
+{
+	int fd = static_cast<int>(reinterpret_cast<intptr_t>(data));
 	char buf[4096];
 	bool pending = false;
 	while (true) {
@@ -297,6 +307,11 @@ WatchThread(void*)
 				pending = true;
 			at += sizeof(inotify_event) + event->len;
 		}
+	}
+	{
+		// The next StartWatching() starts a new thread.
+		std::lock_guard<std::mutex> guard(Watch().mu);
+		Watch().started = false;
 	}
 	close(fd);
 	return NULL;
@@ -2300,6 +2315,10 @@ bool
 BDiskDeviceRoster::VisitEachPartition(BDiskDeviceVisitor* visitor,
 	BDiskDevice* device, BPartition** partition)
 {
+	// The partition belongs to the device, so there is none to return when the
+	// caller passes no device.
+	if (partition != NULL)
+		*partition = NULL;
 	if (visitor == NULL)
 		return false;
 	int32 saved = fDeviceCookie;
@@ -2451,7 +2470,13 @@ BDiskDeviceRoster::GetDeviceWithID(partition_id id, BDiskDevice* device) const
 {
 	if (device == NULL)
 		return B_BAD_VALUE;
-	return device->SetTo(id);
+	status_t status = device->SetTo(id);
+	if (status == B_OK && device->ID() != id) {
+		// SetTo() takes the id of a partition for its disk.
+		device->Unset();
+		return B_ENTRY_NOT_FOUND;
+	}
+	return status;
 }
 
 
@@ -2534,16 +2559,21 @@ BDiskDeviceRoster::StartWatching(BMessenger target, uint32)
 		if (existing == target)
 			return B_OK;
 	}
-	state.targets.push_back(target);
 	if (!state.started) {
-		int err = pthread_create(&state.thread, NULL, WatchThread, NULL);
+		int fd = OpenWatch();
+		if (fd < 0)
+			return fd;
+		int err = pthread_create(&state.thread, NULL, WatchThread,
+			reinterpret_cast<void*>(static_cast<intptr_t>(fd)));
 		if (err != 0) {
 			fprintf(stderr, "disk: watcher thread failed: %s\n", strerror(err));
-			return B_OK;
+			close(fd);
+			return B_FROM_POSIX_ERROR(err);
 		}
 		pthread_detach(state.thread);
 		state.started = true;
 	}
+	state.targets.push_back(target);
 	return B_OK;
 }
 
