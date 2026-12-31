@@ -113,3 +113,17 @@ TEST(BAdapterIO, FlushBeforeReportsAndFreesOnFailure)
 		EXPECT_EQ(adapter.FlushBefore(1), B_OK);
 	EXPECT_LT(HeapInUse(), before + 100000);
 }
+
+
+TEST(BAdapterIO, RefusedSeekLeavesNoSemaphore)
+{
+	StreamAdapter adapter;
+	ASSERT_EQ(adapter.BuildInputAdapter()->Write("0123456789", 10), 10);
+	ASSERT_EQ(adapter.Seek(4, SEEK_SET), 4);
+	ASSERT_EQ(adapter.FlushBefore(4), B_OK);
+
+	int32 before = SemaphoresInUse();
+	for (int32 i = 0; i < 10; i++)
+		EXPECT_EQ(adapter.Seek(0, SEEK_SET), (off_t)B_NOT_SUPPORTED);
+	EXPECT_EQ(SemaphoresInUse(), before);
+}

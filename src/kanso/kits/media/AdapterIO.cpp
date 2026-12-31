@@ -318,8 +318,11 @@ BAdapterIO::Seek(off_t position, uint32 seekMode)
 
 		fSeekSem = create_sem(0, "BAdapterIO seek sem");
 
-		if (SeekRequested(absolutePosition) != B_OK)
+		if (SeekRequested(absolutePosition) != B_OK) {
+			delete_sem(fSeekSem);
+			fSeekSem = -1;
 			return B_NOT_SUPPORTED;
+		}
 
 		TRACE("BAdapterIO::Seek: Locking on backend seek\n");
 		acquire_sem(fSeekSem);
