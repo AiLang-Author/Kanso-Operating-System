@@ -31,3 +31,38 @@ TEST(BFormattingConventions, EqualityComparesDateTimeFormats)
 		"yyyy/MM/dd HH-mm");
 	EXPECT_FALSE(first == second);
 }
+
+
+TEST(BFormattingConventions, Use24HourClockGivesTheSameAnswerTwice)
+{
+	BFormattingConventions german("de_DE");
+	EXPECT_TRUE(german.Use24HourClock());
+	EXPECT_TRUE(german.Use24HourClock());
+
+	BFormattingConventions american("en_US");
+	EXPECT_FALSE(american.Use24HourClock());
+	EXPECT_FALSE(american.Use24HourClock());
+}
+
+
+TEST(BFormattingConventions, ClockChangeReachesDateTimeFormats)
+{
+	BFormattingConventions conventions("en_US");
+	BString before;
+	ASSERT_EQ(conventions.GetDateTimeFormat(B_SHORT_DATE_FORMAT,
+		B_SHORT_TIME_FORMAT, before), B_OK);
+
+	conventions.SetExplicitUse24HourClock(true);
+	EXPECT_TRUE(conventions.Use24HourClock());
+	BString during;
+	ASSERT_EQ(conventions.GetDateTimeFormat(B_SHORT_DATE_FORMAT,
+		B_SHORT_TIME_FORMAT, during), B_OK);
+	EXPECT_STRNE(before.String(), during.String());
+
+	conventions.UnsetExplicitUse24HourClock();
+	EXPECT_FALSE(conventions.Use24HourClock());
+	BString after;
+	ASSERT_EQ(conventions.GetDateTimeFormat(B_SHORT_DATE_FORMAT,
+		B_SHORT_TIME_FORMAT, after), B_OK);
+	EXPECT_STREQ(before.String(), after.String());
+}
