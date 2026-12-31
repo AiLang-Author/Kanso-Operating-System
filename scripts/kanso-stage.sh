@@ -100,6 +100,7 @@ put "$BUILD/src/kanso/tools/kanso-jailrun" /usr/bin/kanso-jailrun
 put "$BUILD/src/kanso/tools/kanso-dev" /usr/bin/kanso-dev
 put "$BUILD/src/kanso/tools/kanso-tools" /usr/bin/kanso-tools
 put "$BUILD/src/kanso/tools/kanso-lan" /usr/bin/kanso-lan
+put "$BUILD/src/kanso/tools/kanso-net-once" /usr/bin/kanso-net-once
 put "$BUILD/src/kanso/tools/kpac-cli" /usr/bin/kpac-cli
 put "$BUILD/src/kanso/tools/kpac/kpac" /usr/bin/kpac
 put "$BUILD/src/kanso/tools/kpac-activate/kpac-activate" /usr/bin/kpac-activate
@@ -348,7 +349,7 @@ fi
 
 # USB bring-up and the hand installer. These are scripts, not build products.
 STAGE_BIN=$(cd "$(dirname "$0")" && pwd)
-for s in kanso-boot.sh kanso-first-nic.sh kanso-showip.sh kanso-growroot.sh kanso-hwreport.sh kanso-grub-embed.sh; do
+for s in kanso-boot.sh kanso-first-nic.sh kanso-showip.sh kanso-growroot.sh kanso-hwreport.sh kanso-grub-embed.sh kanso-ssh-note.sh; do
 	install -D -m 0755 "$STAGE_BIN/$s" "$DEST/usr/lib/kanso/$s"
 done
 install -D -m 0755 "$STAGE_BIN/kanso-install.sh" "$DEST/usr/sbin/kanso-install"

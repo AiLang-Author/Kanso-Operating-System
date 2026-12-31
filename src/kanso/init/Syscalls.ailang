@@ -39,6 +39,7 @@ FixedPool.RkSys {
     "SYS_STATFS":      Initialize=137
     "SYS_FCNTL":       Initialize=72
     "SYS_FTRUNCATE":   Initialize=77
+    "SYS_RENAME":      Initialize=82
     "SYS_MKDIR":       Initialize=83
     "SYS_RMDIR":       Initialize=84
     "SYS_SYMLINK":     Initialize=88
@@ -95,6 +96,7 @@ FixedPool.RkSys {
 // 63 uname
 // 137 statfs
 // 72 fcntl
+// 82 rename
 // 83 mkdir
 // 84 rmdir
 // 88 symlink
