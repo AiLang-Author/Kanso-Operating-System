@@ -31,6 +31,11 @@ public:
 
 	using BControllable::SetParameterWeb;
 
+	status_t HandleNodeMessage(int32 code, const void* data, size_t size)
+	{
+		return BMediaNode::HandleMessage(code, data, size);
+	}
+
 	virtual BMediaAddOn* AddOn(int32*) const
 	{
 		return NULL;
@@ -224,4 +229,68 @@ TEST(BMediaRoster, ZeroCapacityWritesNothing)
 
 	roster->Lock();
 	roster->Quit();
+}
+
+
+TEST(BMediaRoster, NodeAttributesOfAnUnhelpfulNode)
+{
+	status_t rosterStatus;
+	BMediaRoster* roster = new BPrivate::media::BMediaRosterEx(&rosterStatus);
+	port_id port = create_port(4, "attribute node");
+	media_node node;
+	node.node = port + 1000;
+	node.port = port;
+	node.kind = B_BUFFER_PRODUCER;
+
+	// first an error, then more attributes than there is room for
+	for (int32 round = 0; round < 2; round++) {
+		area_id area = -1;
+		std::thread answer([&] {
+			int32 code;
+			char data[B_MEDIA_MESSAGE_SIZE];
+			if (read_port_etc(port, &code, data, sizeof(data),
+					B_RELATIVE_TIMEOUT, 2000000) < 0) {
+				return;
+			}
+			auto request = (node_get_attributes_for_request*)data;
+			area = request->area;
+			node_get_attributes_for_reply reply;
+			reply.filled_count = 1000;
+			request->SendReply(round == 0 ? B_NOT_ALLOWED : B_OK, &reply,
+				sizeof(reply));
+		});
+
+		media_node_attribute attributes[3];
+		attributes[2].what = 0x55;
+		ssize_t count = roster->GetNodeAttributesFor(node, attributes, 2);
+		answer.join();
+
+		EXPECT_EQ(count, round == 0 ? (ssize_t)B_NOT_ALLOWED : 2);
+		EXPECT_EQ(attributes[2].what, 0x55);
+		area_info info;
+		EXPECT_GE(area, 0);
+		EXPECT_NE(get_area_info(area, &info), B_OK);
+	}
+
+	roster->Lock();
+	roster->Quit();
+	delete_port(port);
+}
+
+
+TEST(BMediaNode, UnusableAttributeAreaIsAnswered)
+{
+	TestControllable* node = new TestControllable;
+	node_get_attributes_for_request request;
+	request.count = 1;
+	request.area = -1;
+	EXPECT_EQ(node->HandleNodeMessage(NODE_GET_ATTRIBUTES_FOR, &request,
+		sizeof(request)), B_OK);
+
+	int32 code;
+	node_get_attributes_for_reply reply;
+	EXPECT_GE(read_port_etc(request.reply_port, &code, &reply, sizeof(reply),
+		B_RELATIVE_TIMEOUT, 200000), 0);
+	EXPECT_NE(reply.result, B_OK);
+	delete node;
 }

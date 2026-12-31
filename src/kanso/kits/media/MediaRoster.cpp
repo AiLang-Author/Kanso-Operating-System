@@ -3336,26 +3336,28 @@ BMediaRoster::GetNodeAttributesFor(const media_node& node,
 
 	area_id dataArea = create_area("attributes area", (void**)&addr,
 		B_ANY_ADDRESS, size, B_NO_LOCK,
-		B_READ_AREA | B_WRITE_AREA);
-	// No need to memset the padding
-	memset(addr, 0, totalSize);
-
+		B_READ_AREA | B_WRITE_AREA | B_CLONEABLE_AREA);
 	if (dataArea < 0)
 		return B_NO_MEMORY;
+
+	// No need to memset the padding
+	memset(addr, 0, totalSize);
 
 	request.count = maxCount;
 	request.area = dataArea;
 
 	status = QueryPort(node.Team(), node.port, NODE_GET_ATTRIBUTES_FOR, &request,
 		sizeof(request), &reply, sizeof(reply));
-	if (status != B_OK)
+	if (status != B_OK) {
+		delete_area(dataArea);
 		return status;
+	}
 
-	memcpy(_array, addr, reply.filled_count
-		* sizeof(media_node_attribute));
+	size_t count = min_c(reply.filled_count, maxCount);
+	memcpy(_array, addr, count * sizeof(media_node_attribute));
 
 	delete_area(dataArea);
-	return reply.filled_count;
+	return count;
 }
 
 
