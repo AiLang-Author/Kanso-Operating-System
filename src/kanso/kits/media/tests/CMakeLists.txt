@@ -77,6 +77,6 @@ target_include_directories(media_guest_tests PRIVATE
 	${KANSO_SOURCE_DIR}/libs/include/flat
 )
 target_link_libraries(media_guest_tests PRIVATE
-	kanso_media_so kanso_be kanso GTest::gtest_main)
+	kanso_media_so kanso_be kanso GTest::gtest)
 target_compile_options(media_guest_tests PRIVATE -Wno-multichar)
 target_compile_features(media_guest_tests PRIVATE cxx_std_17)
