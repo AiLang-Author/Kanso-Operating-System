@@ -32,6 +32,20 @@ Function.Rk_SleepMs {
     }
 }
 
+// Seconds on CLOCK_REALTIME (0). Wall time, for a deadline that has to
+// agree with the clock an administrator reads.
+Function.Rk_NowSec {
+    Output: Integer
+    Body: {
+        ts = Allocate(16)
+        MemorySet(ts, 0, 16)
+        SystemCall(RkSys.SYS_CLOCK_GETTIME, 0, ts, 0)
+        sec = RDMEM_64(ts, 0)
+        Deallocate(ts, 16)
+        ReturnValue(sec)
+    }
+}
+
 // Milliseconds on CLOCK_MONOTONIC (1). Not wall time: it does not jump when
 // the clock is set, so restart delays measured with it stay right.
 Function.Rk_NowMs {
@@ -417,6 +431,39 @@ Function.Rk_WriteFile {
         n = StringLength(text)
         SystemCall(RkSys.SYS_WRITE, fd, text, n)
         SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        ReturnValue(1)
+    }
+}
+
+// Write text beside path, then rename it into place. Readers see the
+// previous file or the new one. Rk_WriteFile truncates the live file
+// first, so a reader can observe it empty.
+Function.Rk_ReplaceFile {
+    Input: path: Address
+    Input: text: Address
+    Output: Integer
+    Body: {
+        tmp = StringConcat(path, ".tmp")
+        flags = Add(RkConst.O_WRONLY, RkConst.O_CREAT)
+        flags = Add(flags, RkConst.O_TRUNC)
+        fd = SystemCall(RkSys.SYS_OPEN, tmp, flags, RkConst.MODE_FILE)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        n = 0
+        IfCondition NotEqual(text, 0) ThenBlock: { n = StringLength(text) }
+        IfCondition GreaterThan(n, 0) ThenBlock: {
+            wr = SystemCall(RkSys.SYS_WRITE, fd, text, n)
+            IfCondition LessThan(wr, n) ThenBlock: {
+                SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+                SystemCall(RkSys.SYS_UNLINK, tmp, 0, 0)
+                ReturnValue(0)
+            }
+        }
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        rc = SystemCall(RkSys.SYS_RENAME, tmp, path, 0)
+        IfCondition LessThan(rc, 0) ThenBlock: {
+            SystemCall(RkSys.SYS_UNLINK, tmp, 0, 0)
+            ReturnValue(0)
+        }
         ReturnValue(1)
     }
 }

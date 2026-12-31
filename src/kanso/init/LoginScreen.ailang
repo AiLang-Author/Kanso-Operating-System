@@ -154,6 +154,11 @@ FixedPool.Login {
     "pulse_d": Initialize=1, CanChange=True
     "pulse_n": Initialize=0, CanChange=True
     "km_live": Initialize=1, CanChange=True
+    "net": Initialize=0, CanChange=True
+    "off_x": Initialize=0, CanChange=True
+    "off_y": Initialize=0, CanChange=True
+    "off_w": Initialize=0, CanChange=True
+    "off_h": Initialize=0, CanChange=True
 }
 
 Function.Login_Quiet {
@@ -552,6 +557,24 @@ Function.Login_Layout {
             Login.km_w = Subtract(Subtract(Login.sw, 8), Login.km_x)
         }
         IfCondition LessThan(Login.km_w, 32) ThenBlock: { Login.km_w = 32 }
+        // Turn network off sits in the bar, left of the power button,
+        // and stays clear of the hostname.
+        gapb = UIScale_Val(16)
+        IfCondition LessThan(gapb, 8) ThenBlock: { gapb = 8 }
+        Login.off_h = UIScale_Val(40)
+        IfCondition LessThan(Login.off_h, 32) ThenBlock: { Login.off_h = 32 }
+        Login.off_w = UIScale_Val(196)
+        IfCondition LessThan(Login.off_w, 140) ThenBlock: { Login.off_w = 140 }
+        Login.off_x = Subtract(Subtract(Login.pow_x, gapb), Login.off_w)
+        Login.off_y = Add(Login.bar_y, Divide(Subtract(Login.bar_h, Login.off_h), 2))
+        host_end = Add(padx, Add(Login.icon, Login.igap))
+        host_end = Add(host_end, UIScale_Val(180))
+        IfCondition LessThan(Login.off_x, Add(host_end, gapb)) ThenBlock: {
+            Login.off_x = Add(host_end, gapb)
+        }
+        room = Subtract(Subtract(Login.pow_x, gapb), Login.off_x)
+        IfCondition LessThan(room, Login.off_w) ThenBlock: { Login.off_w = room }
+        IfCondition LessThan(Login.off_w, 100) ThenBlock: { Login.off_w = 0 }
     }
 }
 
@@ -919,37 +942,6 @@ Function.Login_Static {
         Draw_Pix_FillRect(Login.glass, 0, 0, Login.sw, Login.sh, Login.c_bg)
         Login_Blit(Login.word, Login.wm_x, Login.wm_y)
         Login_Blit(Login.avatar, Login.av_x, Login.av_y)
-        IfCondition EqualTo(Login.live, 1) ThenBlock: {
-            live_msg = "Live session: changes are lost at shutdown. Use the Installer to install Kanso."
-            tw = 0
-            IfCondition EqualTo(Login.font_on, 1) ThenBlock: {
-                tw = VInst_MeasureWidth(Login.inst, live_msg, 79)
-            }
-            gx2 = Divide(Subtract(Login.sw, tw), 2)
-            IfCondition LessThan(gx2, 8) ThenBlock: { gx2 = 8 }
-            IfCondition EqualTo(Login.font_on, 1) ThenBlock: {
-                ty = Add(Login.st_y, Divide(Subtract(Login.st_h, Login.font_px), 2))
-                FontState.draw_color = Login.c_text
-                VInst_DrawString(Login.inst, Login.glass, live_msg, 79, gx2, ty)
-            }
-        }
-        IfCondition EqualTo(Login.live, 0) ThenBlock: {
-            dot = UIScale_Val(8)
-            gapd = UIScale_Val(8)
-            tw = 0
-            IfCondition EqualTo(Login.font_on, 1) ThenBlock: {
-                tw = VInst_MeasureWidth(Login.inst, "Ready", 5)
-            }
-            gw = Add(dot, Add(gapd, tw))
-            gx2 = Divide(Subtract(Login.sw, gw), 2)
-            dy = Add(Login.st_y, Divide(Subtract(Login.st_h, dot), 2))
-            Draw_Pix_FillRect(Login.glass, gx2, dy, dot, dot, Login.c_accent)
-            IfCondition EqualTo(Login.font_on, 1) ThenBlock: {
-                ty = Add(Login.st_y, Divide(Subtract(Login.st_h, Login.font_px), 2))
-                FontState.draw_color = Login.c_text
-                VInst_DrawString(Login.inst, Login.glass, "Ready", 5, Add(gx2, Add(dot, gapd)), ty)
-            }
-        }
         iy = Add(Login.bar_y, Divide(Subtract(Login.bar_h, Login.icon), 2))
         padx = UIScale_Val(40)
         Login_Blit(Login.ic_mon, padx, iy)
@@ -1007,6 +999,10 @@ Function.Login_Restore {
             Login_KeyGeom()
             Login_CopyRect(Login.km_x, Login.kbox_y, Login.km_w, Login.kbox_h)
             Login_CopyRect(Login.menu_x, Login.menu_y, Login.menu_w, Login.menu_h)
+            // The status line and the turn-off button change while the
+            // picture is up. The plate is the empty bar behind them.
+            Login_CopyRect(0, Login.st_y, Login.sw, Login.st_h)
+            Login_CopyRect(Login.off_x, Login.off_y, Login.off_w, Login.off_h)
             ReturnValue(0)
         }
         Login_Static()
@@ -1105,6 +1101,7 @@ Function.Login_Pace {
 Function.Login_Draw {
     Body: {
         Login_UnderRestore()
+        Login_NetRead()
         Login_Restore()
         ub = Login.c_border
         pb = Login.c_border
@@ -1168,9 +1165,18 @@ Function.Login_Draw {
         Draw_Pix_FillRect(Login.glass, sx, Login.b_y, Login.b_w, Login.b_h, sfill)
         word = Login_ButtonWord()
         Login_Label(word, sx, Login.b_y, Login.b_w, Login.b_h, Login.c_on)
+        Login_Status()
+        IfCondition And(EqualTo(Login.net, 1), GreaterThan(Login.off_w, 0)) ThenBlock: {
+            ofill = Login.c_silver
+            IfCondition EqualTo(hit, 10) ThenBlock: { ofill = Login.c_accent }
+            Draw_Pix_FillRect(Login.glass, Login.off_x, Login.off_y, Login.off_w, Login.off_h, ofill)
+            Login_Label("Turn network off", Login.off_x, Login.off_y, Login.off_w, Login.off_h, Login.c_on)
+        }
         Login_Menu()
         Login_Keymap()
         Login_Dirty(Login.f_x, Login.u_y, Login.f_w, Subtract(Add(Login.b_y, Login.b_h), Login.u_y))
+        Login_Dirty(0, Login.st_y, Login.sw, Login.st_h)
+        Login_Dirty(Login.off_x, Login.off_y, Login.off_w, Login.off_h)
         Login_Dirty(Login.km_x, Login.km_y, Login.km_w, Login.km_h)
         IfCondition Or(EqualTo(Login.km_open, 1), EqualTo(Login.was_km, 1)) ThenBlock: {
             Login_Dirty(Login.km_x, Login.kbox_y, Login.km_w, Login.kbox_h)
@@ -1215,11 +1221,82 @@ Function.Login_In {
     }
 }
 
+// 1 when /run/kanso/net-once is a non-empty regular file. st_mode is
+// at byte 24 and st_size at byte 48 on x86_64. 61440 is S_IFMT and
+// 32768 is S_IFREG.
+Function.Login_NetRead {
+    Output: Integer
+    Body: {
+        Login.net = 0
+        fd = SystemCall(2, "/run/kanso/net-once", 0, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        st = Allocate(256)
+        MemorySet(st, 0, 256)
+        rc = SystemCall(5, fd, st, 0)
+        mode = RDMEM_32(st, 24)
+        sz = RDMEM_64(st, 48)
+        Deallocate(st, 256)
+        SystemCall(3, fd, 0, 0)
+        IfCondition LessThan(rc, 0) ThenBlock: { ReturnValue(0) }
+        kind = BitwiseAnd(mode, 61440)
+        IfCondition NotEqual(kind, 32768) ThenBlock: { ReturnValue(0) }
+        IfCondition LessEqual(sz, 0) ThenBlock: { ReturnValue(0) }
+        Login.net = 1
+        ReturnValue(1)
+    }
+}
+
+// The line under the form. The network sentence replaces Ready while
+// the one-time window is open, including on a live image.
+Function.Login_Status {
+    Body: {
+        IfCondition EqualTo(Login.net, 1) ThenBlock: {
+            IfCondition EqualTo(Login.font_on, 0) ThenBlock: { ReturnValue(0) }
+            msg = "Network is on for the administrator"
+            tw = VInst_MeasureWidth(Login.inst, msg, 35)
+            gx2 = Divide(Subtract(Login.sw, tw), 2)
+            IfCondition LessThan(gx2, 8) ThenBlock: { gx2 = 8 }
+            ty = Add(Login.st_y, Divide(Subtract(Login.st_h, Login.font_px), 2))
+            FontState.draw_color = Login.c_text
+            VInst_DrawString(Login.inst, Login.glass, msg, 35, gx2, ty)
+            ReturnValue(0)
+        }
+        IfCondition EqualTo(Login.live, 1) ThenBlock: {
+            IfCondition EqualTo(Login.font_on, 0) ThenBlock: { ReturnValue(0) }
+            live_msg = "Live session: changes are lost at shutdown. Use the Installer to install Kanso."
+            tw = VInst_MeasureWidth(Login.inst, live_msg, 79)
+            gx2 = Divide(Subtract(Login.sw, tw), 2)
+            IfCondition LessThan(gx2, 8) ThenBlock: { gx2 = 8 }
+            ty = Add(Login.st_y, Divide(Subtract(Login.st_h, Login.font_px), 2))
+            FontState.draw_color = Login.c_text
+            VInst_DrawString(Login.inst, Login.glass, live_msg, 79, gx2, ty)
+            ReturnValue(0)
+        }
+        dot = UIScale_Val(8)
+        gapd = UIScale_Val(8)
+        tw = 0
+        IfCondition EqualTo(Login.font_on, 1) ThenBlock: {
+            tw = VInst_MeasureWidth(Login.inst, "Ready", 5)
+        }
+        gw = Add(dot, Add(gapd, tw))
+        gx2 = Divide(Subtract(Login.sw, gw), 2)
+        dy = Add(Login.st_y, Divide(Subtract(Login.st_h, dot), 2))
+        Draw_Pix_FillRect(Login.glass, gx2, dy, dot, dot, Login.c_accent)
+        IfCondition EqualTo(Login.font_on, 1) ThenBlock: {
+            ty = Add(Login.st_y, Divide(Subtract(Login.st_h, Login.font_px), 2))
+            FontState.draw_color = Login.c_text
+            VInst_DrawString(Login.inst, Login.glass, "Ready", 5, Add(gx2, Add(dot, gapd)), ty)
+        }
+        ReturnValue(0)
+    }
+}
+
 Function.Login_Hit {
     Input: x: Integer
     Input: y: Integer
     Output: Integer
     Body: {
+        Login_NetRead()
         kh = Login_KeyHit(x, y)
         IfCondition GreaterThan(kh, 0) ThenBlock: { ReturnValue(kh) }
         IfCondition EqualTo(Login.menu, 1) ThenBlock: {
@@ -1248,6 +1325,13 @@ Function.Login_Hit {
         }
         IfCondition EqualTo(Login_In(x, y, Login.pow_x, Login.pow_y, Login.pow_s, Login.pow_s), 1) ThenBlock: {
             ReturnValue(6)
+        }
+        IfCondition EqualTo(Login.net, 1) ThenBlock: {
+            IfCondition GreaterThan(Login.off_w, 0) ThenBlock: {
+                IfCondition EqualTo(Login_In(x, y, Login.off_x, Login.off_y, Login.off_w, Login.off_h), 1) ThenBlock: {
+                    ReturnValue(10)
+                }
+            }
         }
         ReturnValue(0)
     }
@@ -1345,6 +1429,12 @@ Function.Login_Fire {
         }
         IfCondition EqualTo(hit, 7) ThenBlock: { Login_Power(1) }
         IfCondition EqualTo(hit, 8) ThenBlock: { Login_Power(2) }
+        IfCondition EqualTo(hit, 10) ThenBlock: {
+            // PID 1 sees the file go and takes the network down. This
+            // picture stays up. 87 is unlink.
+            SystemCall(87, "/run/kanso/net-once", 0, 0)
+            Login.net = 0
+        }
         IfCondition EqualTo(hit, 37) ThenBlock: {
             Login.menu = 0
             Login.km_open = Subtract(1, Login.km_open)
