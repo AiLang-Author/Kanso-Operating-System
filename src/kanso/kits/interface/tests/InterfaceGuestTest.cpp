@@ -201,3 +201,57 @@ TEST_F(InterfaceGuestTest, MenusSurviveADebuggerCall)
 	bar.StartMenuBar(0, true, true, NULL);
 	disable_debugger(0);
 }
+
+
+namespace {
+
+class CountingWindow : public BWindow {
+public:
+	CountingWindow()
+		:
+		BWindow(BRect(50, 50, 250, 150), "menus", B_TITLED_WINDOW, 0)
+	{
+	}
+
+	virtual void MenusBeginning()
+	{
+		fBegun++;
+	}
+
+	virtual void MenusEnded()
+	{
+		fEnded++;
+	}
+
+	int32	fBegun = 0;
+	int32	fEnded = 0;
+};
+
+}	// namespace
+
+
+TEST_F(InterfaceGuestTest, MenusEndWhenTrackingCannotStart)
+{
+	if (geteuid() == 0)
+		GTEST_SKIP() << "the limit does not hold for root";
+
+	CountingWindow* window = new CountingWindow;
+	OpenMenuBar* bar = new OpenMenuBar;
+	window->AddChild(bar);
+	window->Show();
+	window->Sync();
+
+	struct rlimit old;
+	getrlimit(RLIMIT_NPROC, &old);
+	struct rlimit limit = old;
+	limit.rlim_cur = 0;
+	setrlimit(RLIMIT_NPROC, &limit);
+	window->Lock();
+	for (int32 i = 1; i <= 2; i++) {
+		bar->StartMenuBar(0, true, true, NULL);
+		EXPECT_EQ(window->fBegun, i);
+		EXPECT_EQ(window->fEnded, i);
+	}
+	setrlimit(RLIMIT_NPROC, &old);
+	window->Quit();
+}
