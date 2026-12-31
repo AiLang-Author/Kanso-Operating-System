@@ -16,6 +16,7 @@ add_library(kanso_network_tests SHARED
 	HostTest.cpp
 	AddressTest.cpp
 	NetAddressTest.cpp
+	NetBufferTest.cpp
 	WpaTest.cpp
 	TlsTest.cpp
 	StatsTest.cpp
