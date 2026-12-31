@@ -109,6 +109,8 @@ BMediaTrack::GetCodecInfo(media_codec_info* _codecInfo) const
 
 	if (fDecoder == NULL)
 		return B_NO_INIT;
+	if (_codecInfo == NULL)
+		return B_BAD_VALUE;
 
 	*_codecInfo = fCodecInfo;
 	strlcpy(_codecInfo->pretty_name, fCodecInfo.pretty_name,

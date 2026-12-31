@@ -93,3 +93,13 @@ TEST_F(MediaPluginTest, EncoderReportsAnOutputFormatItCannotMake)
 	EXPECT_NE(encoder.SetFormat(&input, &unknown), B_OK);
 	EXPECT_NE(encoder.InitCheck(), B_OK);
 }
+
+
+TEST_F(MediaPluginTest, CodecInfoWithoutABuffer)
+{
+	BMediaFile file(BUrl("test:", true));
+	ASSERT_EQ(file.InitCheck(), B_OK);
+	BMediaTrack* track = file.TrackAt(0);
+	ASSERT_NE(track, nullptr);
+	EXPECT_EQ(track->GetCodecInfo(NULL), B_BAD_VALUE);
+}
