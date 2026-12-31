@@ -41,3 +41,20 @@ TEST(BJob, ResultIsNoInitUntilRun)
 	EXPECT_EQ(job->Result(), B_OK);
 	job->~TestJob();
 }
+
+
+TEST(BJob, DependencyOnNothingIsBadValue)
+{
+	TestJob job;
+	EXPECT_EQ(job.AddDependency(NULL), B_BAD_VALUE);
+	EXPECT_EQ(job.RemoveDependency(NULL), B_BAD_VALUE);
+	EXPECT_TRUE(job.IsRunnable());
+
+	TestJob other;
+	EXPECT_EQ(job.AddDependency(&other), B_OK);
+	EXPECT_FALSE(job.IsRunnable());
+	EXPECT_EQ(other.DependantJobAt(0), &job);
+	EXPECT_EQ(job.RemoveDependency(&other), B_OK);
+	EXPECT_TRUE(job.IsRunnable());
+	EXPECT_EQ(other.DependantJobAt(0), nullptr);
+}

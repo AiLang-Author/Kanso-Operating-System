@@ -183,19 +183,28 @@ BJob::RemoveStateListener(BJobStateListener* listener)
 status_t
 BJob::AddDependency(BJob* job)
 {
+	if (job == NULL)
+		return B_BAD_VALUE;
 	if (fDependencies.HasItem(job))
 		return B_ERROR;
 
-	if (fDependencies.AddItem(job) && job->fDependantJobs.AddItem(this))
-		return B_OK;
+	if (!fDependencies.AddItem(job))
+		return B_ERROR;
+	if (!job->fDependantJobs.AddItem(this)) {
+		// both lists or none
+		fDependencies.RemoveItem(job);
+		return B_ERROR;
+	}
 
-	return B_ERROR;
+	return B_OK;
 }
 
 
 status_t
 BJob::RemoveDependency(BJob* job)
 {
+	if (job == NULL)
+		return B_BAD_VALUE;
 	if (!fDependencies.HasItem(job))
 		return B_ERROR;
 
