@@ -26,6 +26,15 @@ TEST(BWindowStack, ServerErrorsReachTheCaller)
 	EXPECT_EQ(stack.CountWindows(), 2);
 	EXPECT_EQ(stack.AddWindow(second), B_MISMATCHED_VALUES);
 	EXPECT_NE(stack.RemoveWindowAt(99), B_OK);
+
+	// The application's port belongs to no window. The error must reach this
+	// caller, and must not be left for the next call to read.
+	EXPECT_NE(stack.RemoveWindow(BMessenger(be_app)), B_OK);
+	EXPECT_EQ(stack.CountWindows(), 2);
+	EXPECT_EQ(stack.RemoveWindow(second), B_OK);
+	EXPECT_EQ(stack.CountWindows(), 1);
+
+	EXPECT_EQ(stack.AddWindow(second), B_OK);
 	EXPECT_EQ(stack.RemoveWindowAt(1), B_OK);
 	first->Unlock();
 
