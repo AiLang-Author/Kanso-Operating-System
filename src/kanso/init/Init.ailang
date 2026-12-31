@@ -311,6 +311,19 @@ Function.Init_NoteChild {
     }
 }
 
+// The login screen opens this socket and the session keeps it: a second
+// bind of the same abstract name fails.
+Function.Init_ControlListen {
+    Body: {
+        IfCondition GreaterThan(InitRun.ctrl_fd, 0) ThenBlock: { ReturnValue(0) }
+        fd = Ctrl_Listen("@kanso/init/control")
+        InitRun.ctrl_fd = fd
+        IfCondition LessThan(fd, 0) ThenBlock: {
+            PrintMessage("[INIT] control socket listen failed\n")
+        }
+    }
+}
+
 // Accept one account-gate connection, waiting up to 200 ms. The login
 // picture is on the screen and the watchdog is not running, so this is
 // how an SSH session arms the next restart.
@@ -331,8 +344,24 @@ Function.Init_LoginAccept {
     }
 }
 
-// Wait for the login picture. Service the account gate and the one-time
-// network window while it is up. Returns the picture's exit code.
+// Restart or power off when root asks for it over SSH. The registrar and
+// a session's account are not accepted: nobody is signed in. A shutdown
+// does not return.
+Function.Init_LoginControl {
+    Body: {
+        IfCondition LessEqual(InitRun.ctrl_fd, 0) ThenBlock: { ReturnValue(0) }
+        hit = Ctrl_Poll(InitRun.ctrl_fd, 0)
+        IfCondition EqualTo(hit, 0) ThenBlock: { ReturnValue(0) }
+        act = Ctrl_Handle(InitRun.ctrl_fd, 0, 0, 1)
+        IfCondition GreaterThan(act, 0) ThenBlock: {
+            PrintMessage("[INIT] shutdown asked for at the login screen\n")
+            Init_Shutdown(act)
+        }
+    }
+}
+
+// Wait for the login picture. Service the account gate, the control
+// socket and the one-time network window while it is up. Returns the picture's exit code.
 Function.Init_LoginPump {
     Input: pid: Integer
     Output: Integer
@@ -348,6 +377,7 @@ Function.Init_LoginPump {
                 PrintMessage("[INIT] account socket\n")
             }
         }
+        Init_ControlListen()
         going = 1
         code = 2
         WhileLoop EqualTo(going, 1) {
@@ -369,6 +399,7 @@ Function.Init_LoginPump {
             }
             IfCondition EqualTo(going, 1) ThenBlock: {
                 Init_LoginAccept()
+                Init_LoginControl()
                 NetOnce_Tick()
             }
         }
@@ -2016,7 +2047,7 @@ Function.Init_Watchdog {
                 ctrl = BitwiseAnd(bits, 1)
                 file = BitwiseAnd(bits, 2)
                 IfCondition EqualTo(ctrl, 1) ThenBlock: {
-                    act = Ctrl_Handle(InitRun.ctrl_fd, InitRun.registrar, InitRun.session_uid)
+                    act = Ctrl_Handle(InitRun.ctrl_fd, InitRun.registrar, InitRun.session_uid, 0)
                 }
                 IfCondition EqualTo(act, 0) ThenBlock: {
                     IfCondition EqualTo(file, 2) ThenBlock: {
@@ -2371,11 +2402,7 @@ Function.Init_Boot {
             PrintMessage("[INIT] bootstrap only\n")
             SystemCall(RkSys.SYS_EXIT, 0, 0, 0)
         }
-        fd = Ctrl_Listen("@kanso/init/control")
-        InitRun.ctrl_fd = fd
-        IfCondition LessThan(fd, 0) ThenBlock: {
-            PrintMessage("[INIT] control socket listen failed\n")
-        }
+        Init_ControlListen()
         IfCondition NotEqual(InitRun.sys_conn, 0) ThenBlock: {
             ffd = Ctrl_Listen("@kanso/filetree")
             IfCondition LessThan(ffd, 0) ThenBlock: {
