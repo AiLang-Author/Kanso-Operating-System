@@ -4,6 +4,7 @@
 
 #include <thread>
 
+#include <BufferConsumer.h>
 #include <BufferProducer.h>
 #include <Controllable.h>
 #include <MediaNode.h>
@@ -404,4 +405,192 @@ TEST(BBufferProducer, FindSeekTagWithoutFlags)
 	answer.join();
 	delete producer;
 	delete_port(port);
+}
+
+
+namespace {
+
+class TestConsumer : public BBufferConsumer {
+public:
+	TestConsumer()
+		:
+		BMediaNode("test consumer"),
+		BBufferConsumer(B_MEDIA_RAW_VIDEO)
+	{
+	}
+
+	virtual ~TestConsumer()
+	{
+	}
+
+	using BBufferConsumer::HandleMessage;
+	using BBufferConsumer::RequestAdditionalBuffer;
+
+	status_t SetClipping(const media_source& source,
+		const media_destination& destination, const int16* shorts, int32 count)
+	{
+		media_video_display_info display = {};
+		return SetVideoClippingFor(source, destination, shorts, count, display,
+			NULL, NULL);
+	}
+
+	virtual BMediaAddOn* AddOn(int32*) const
+	{
+		return NULL;
+	}
+
+	virtual status_t AcceptFormat(const media_destination&, media_format*)
+	{
+		return B_ERROR;
+	}
+
+	virtual status_t GetNextInput(int32*, media_input*)
+	{
+		return B_ERROR;
+	}
+
+	virtual void DisposeInputCookie(int32)
+	{
+	}
+
+	virtual void BufferReceived(BBuffer*)
+	{
+	}
+
+	virtual void ProducerDataStatus(const media_destination&, int32, bigtime_t)
+	{
+	}
+
+	virtual status_t GetLatencyFor(const media_destination&, bigtime_t*,
+		media_node_id*)
+	{
+		return B_ERROR;
+	}
+
+	virtual status_t Connected(const media_source&, const media_destination&,
+		const media_format&, media_input*)
+	{
+		return B_ERROR;
+	}
+
+	virtual void Disconnected(const media_source&, const media_destination&)
+	{
+	}
+
+	virtual status_t FormatChanged(const media_source&,
+		const media_destination&, int32, const media_format&)
+	{
+		return B_OK;
+	}
+};
+
+
+class ChangingProducer : public TestProducer {
+public:
+	ChangingProducer()
+		:
+		BMediaNode("changing producer")
+	{
+	}
+
+	virtual ~ChangingProducer()
+	{
+	}
+
+	using BBufferProducer::ChangeFormat;
+};
+
+}	// namespace
+
+
+TEST(BBufferConsumer, RequestAdditionalBufferWithoutABuffer)
+{
+	TestConsumer* node = new TestConsumer;
+	media_source source;
+	source.port = create_port(4, "test source");
+	EXPECT_EQ(node->RequestAdditionalBuffer(source, (BBuffer*)NULL),
+		B_BAD_VALUE);
+	EXPECT_EQ(port_count(source.port), 0);
+	delete_port(source.port);
+	delete node;
+}
+
+
+TEST(BBufferConsumer, OversizedClippingIsNotSent)
+{
+	// debugger() returns, as it does for a program that turned it off.
+	disable_debugger(1);
+	TestConsumer* node = new TestConsumer;
+	media_source source;
+	source.port = create_port(4, "test source");
+	media_destination destination;
+	destination.port = source.port;
+	static const int16 kShorts[B_MEDIA_MESSAGE_SIZE] = {};
+	EXPECT_EQ(node->SetClipping(source, destination, kShorts,
+		B_MEDIA_MESSAGE_SIZE), B_BAD_VALUE);
+	EXPECT_EQ(node->SetClipping(source, destination, kShorts, -1), B_BAD_VALUE);
+	EXPECT_EQ(port_count(source.port), 0);
+	delete_port(source.port);
+	delete node;
+	disable_debugger(0);
+}
+
+
+TEST(BBufferConsumer, FormatChangeCompletionGoesToTheProducer)
+{
+	TestConsumer* node = new TestConsumer;
+	consumer_format_changed_request request;
+	request.producer.port = create_port(4, "test source");
+	request.consumer.port = create_port(4, "test destination");
+	request.change_tag = 1234;
+	EXPECT_EQ(node->HandleMessage(CONSUMER_FORMAT_CHANGED, &request,
+		sizeof(request)), B_OK);
+
+	EXPECT_EQ(port_count(request.consumer.port), 0);
+	int32 code = 0;
+	node_request_completed_command command;
+	ASSERT_GE(read_port_etc(request.producer.port, &code, &command,
+		sizeof(command), B_RELATIVE_TIMEOUT, 0), 0);
+	EXPECT_EQ(code, (int32)NODE_REQUEST_COMPLETED);
+	EXPECT_EQ(command.info.change_tag, 1234);
+	EXPECT_EQ(command.info.status, B_OK);
+
+	delete_port(request.producer.port);
+	delete_port(request.consumer.port);
+	delete node;
+}
+
+
+TEST(BBufferProducer, EachFormatChangeHasItsTag)
+{
+	ChangingProducer* node = new ChangingProducer;
+	media_source source;
+	source.port = create_port(4, "test source");
+	media_destination destination;
+	destination.port = create_port(4, "test destination");
+	EXPECT_EQ(node->ChangeFormat(source, destination, NULL), B_BAD_VALUE);
+
+	int32 tags[2] = {};
+	for (int32& tag : tags) {
+		std::thread consumer([&] {
+			char data[B_MEDIA_MESSAGE_SIZE];
+			int32 code;
+			if (read_port_etc(destination.port, &code, data, sizeof(data),
+					B_RELATIVE_TIMEOUT, 2000000) < 0) {
+				return;
+			}
+			auto request = (consumer_format_changed_request*)data;
+			tag = request->change_tag;
+			consumer_format_changed_reply reply;
+			request->SendReply(B_OK, &reply, sizeof(reply));
+		});
+		media_format format;
+		EXPECT_EQ(node->ChangeFormat(source, destination, &format), B_OK);
+		consumer.join();
+	}
+	EXPECT_EQ(tags[1], tags[0] + 1);
+
+	delete_port(source.port);
+	delete_port(destination.port);
+	delete node;
 }
