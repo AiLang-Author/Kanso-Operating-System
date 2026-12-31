@@ -1,4 +1,7 @@
 add_executable(media_ring_tests
+	SoundGetDataAtTest.cpp
+	SoundTestStubs.cpp
+	../Sound.cpp
 	ConnectionRingTest.cpp
 	MixPeriodTest.cpp
 	DeviceClockTest.cpp
@@ -16,7 +19,7 @@ target_include_directories(media_ring_tests PRIVATE
 	${KANSO_SOURCE_DIR}/libs/include/flat
 	${KANSO_SOURCE_DIR}/libs/libkanso
 )
-target_link_libraries(media_ring_tests PRIVATE kanso GTest::gtest_main)
+target_link_libraries(media_ring_tests PRIVATE kanso kanso_be GTest::gtest_main)
 target_compile_options(media_ring_tests PRIVATE -Wno-multichar)
 set_target_properties(media_ring_tests PROPERTIES
 	CXX_STANDARD 17

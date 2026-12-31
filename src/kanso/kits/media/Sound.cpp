@@ -182,7 +182,9 @@ BSound::GetDataAt(off_t offset, void* intoBuffer, size_t bufferSize,
 		return false;
 
 	if (fData != NULL) {
-		size_t copySize = MIN(bufferSize, fDataSize - offset);
+		if (offset < 0 || (size_t)offset >= fDataSize)
+			return false;
+		size_t copySize = MIN(bufferSize, fDataSize - (size_t)offset);
 		memcpy(intoBuffer, (uint8*)fData + offset, copySize);
 		if (outUsed != NULL)
 			*outUsed = copySize;
@@ -191,6 +193,8 @@ BSound::GetDataAt(off_t offset, void* intoBuffer, size_t bufferSize,
 
 	if (fTrackReader != NULL) {
 		int32 frameSize = fTrackReader->FrameSize();
+		if (frameSize <= 0)
+			return false;
 		int64 frameCount = fTrackReader->CountFrames();
 		int64 startFrame = offset / frameSize;
 		if (startFrame > frameCount)
