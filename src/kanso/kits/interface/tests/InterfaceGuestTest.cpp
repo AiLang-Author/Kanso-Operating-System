@@ -158,3 +158,46 @@ TEST_F(InterfaceGuestTest, SecondToolTipOfAnOwnerReplacesTheFirst)
 	manager->HideTip();
 	snooze(manager->HideDelay() + 300000);
 }
+
+
+namespace {
+
+class OpenMenu : public BMenu {
+public:
+	OpenMenu()
+		:
+		BMenu("menu")
+	{
+	}
+
+	using BMenu::ScreenLocation;
+};
+
+
+class OpenMenuBar : public BMenuBar {
+public:
+	OpenMenuBar()
+		:
+		BMenuBar("bar")
+	{
+		BMenu* menu = new BMenu("menu");
+		menu->AddItem(new BMenuItem("item", NULL));
+		AddItem(menu);
+	}
+
+	using BMenuBar::StartMenuBar;
+};
+
+}	// namespace
+
+
+TEST_F(InterfaceGuestTest, MenusSurviveADebuggerCall)
+{
+	// debugger() returns, as it does for a program that turned it off.
+	disable_debugger(1);
+	OpenMenu menu;
+	EXPECT_EQ(menu.ScreenLocation(), B_ORIGIN);
+	OpenMenuBar bar;
+	bar.StartMenuBar(0, true, true, NULL);
+	disable_debugger(0);
+}

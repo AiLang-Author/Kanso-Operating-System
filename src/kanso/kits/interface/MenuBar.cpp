@@ -477,8 +477,10 @@ BMenuBar::StartMenuBar(int32 menuIndex, bool sticky, bool showMenu,
 		return;
 
 	BWindow* window = Window();
-	if (window == NULL)
+	if (window == NULL) {
 		debugger("MenuBar must be added to a window before it can be used.");
+		return;
+	}
 
 	BAutolock lock(window);
 	if (!lock.IsLocked())
