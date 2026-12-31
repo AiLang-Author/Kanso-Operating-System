@@ -55,9 +55,17 @@ public:
 private:
 			status_t			Write(const std::string& file,
 									const std::string& text);
+			status_t			WriteNode(const std::string& name, bool secret,
+									const std::string& text);
+			void				LoadFiles();
+			bool				LoadNodes();
+			bool				ImportFile(const std::string& name, bool secret);
+			void				Remember(const std::string& name,
+									const std::string& text);
 
 			std::mutex			fLock;
 			std::string			fDirectory;
+			bool				fNodes;
 			std::vector<Bond>	fBonds;
 			AdapterDefaults		fDefaults;
 };

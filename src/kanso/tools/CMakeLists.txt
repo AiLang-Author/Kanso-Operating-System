@@ -16,7 +16,8 @@ add_executable(kanso-disk kanso-disk.c)
 target_compile_options(kanso-disk PRIVATE -Wall -Wextra)
 
 # Power profiles: the root service and its command-line client.
-add_executable(kanso-power kanso-power.cpp)
+add_executable(kanso-power kanso-power.cpp SystemSettings.cpp)
+target_include_directories(kanso-power PRIVATE ${KANSO_SOURCE_DIR}/libs/include)
 target_compile_features(kanso-power PRIVATE cxx_std_17)
 target_compile_options(kanso-power PRIVATE -Wall -Wextra)
 if(KANSO_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)

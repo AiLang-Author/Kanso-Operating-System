@@ -276,7 +276,7 @@ make_time_page()
 		};
 
 		Setting& boot = tab.Add(kCheck,
-			B_TRANSLATE("Synchronize at boot"),
+			B_TRANSLATE("Synchronize when the network connects"),
 			kAdmin);
 		std::shared_ptr<Settings> stored = std::make_shared<Settings>();
 		boot.get = [stored]() {
@@ -307,17 +307,9 @@ make_time_page()
 			return B_OK;
 		};
 
-		Setting& hardware = tab.Add(kPick,
-			B_TRANSLATE("Hardware clock set to"), kAdvanced | kAdmin);
-		hardware.standard = "gmt";
-		hardware.choices = []() {
-			return choices_of({"gmt", B_TRANSLATE("GMT (UNIX compatible)"),
-				"local", B_TRANSLATE("Local time (Windows compatible)")});
-		};
-		hardware.get = []() { return BString("gmt"); };
-		hardware.blocked = []() {
-			return BString(B_TRANSLATE("Not available yet"));
-		};
+		// Local time in the hardware clock needs PID 1 to correct the
+		// system clock once at boot. That file is still on the net-once
+		// branch, so the control stays out of the window rather than grey.
 	}
 
 	{

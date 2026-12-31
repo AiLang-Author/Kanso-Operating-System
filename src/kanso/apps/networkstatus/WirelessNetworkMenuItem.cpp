@@ -94,7 +94,9 @@ WirelessNetworkMenuItem::DrawRadioIcon()
 	bounds.right -= 4;
 	bounds.bottom -= 2;
 
-	RadioView::Draw(Menu(), bounds, fNetwork.signal_strength,
+	// The magnitude grows as the signal gets weaker. The bows do the opposite.
+	RadioView::Draw(Menu(), bounds,
+		kanso_signal_percent(fNetwork.signal_strength),
 		RadioView::DefaultMax());
 }
 
@@ -112,5 +114,6 @@ WirelessNetworkMenuItem::CompareSignalStrength(const BMenuItem* a,
 	if (aNetwork.signal_strength == bNetwork.signal_strength)
 		return strncasecmp(aNetwork.name, bNetwork.name, 32);
 
-	return bNetwork.signal_strength - aNetwork.signal_strength;
+	return kanso_signal_order(aNetwork.signal_strength,
+		bNetwork.signal_strength);
 }

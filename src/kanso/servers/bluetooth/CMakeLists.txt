@@ -11,12 +11,14 @@ add_library(kanso_bluetooth_server STATIC
 	${KANSO_SOURCE_DIR}/kits/bluetooth/BluetoothSocket.cpp
 	${KANSO_SOURCE_DIR}/kits/bluetooth/SdpRecord.cpp
 	${KANSO_SOURCE_DIR}/kits/media/ServiceFd.cpp
+	${KANSO_SOURCE_DIR}/tools/SystemSettings.cpp
 )
 target_include_directories(kanso_bluetooth_server PUBLIC
 	${CMAKE_CURRENT_SOURCE_DIR}
 	${CMAKE_CURRENT_SOURCE_DIR}/../bluetooth_audio
 	${KANSO_SOURCE_DIR}/kits/media
 	${KANSO_SOURCE_DIR}/libs/include/flat
+	${KANSO_SOURCE_DIR}/libs/include
 	${KANSO_SOURCE_DIR}/kits/bluetooth
 )
 kanso_configure_kit(kanso_bluetooth_server)

@@ -1,0 +1,448 @@
+// KansoSettings.ailang
+// Root-only settings helper. Services exec it and talk on stdin, so a
+// value never appears in the arguments. One request, then exit.
+//
+//   get \n owner \n app \n name \n
+//   put \n owner \n app \n name \n 0|1 \n raw \n <length> \n <bytes>
+//   del \n owner \n app \n name \n
+//   list \n owner \n app \n
+//
+// stdout is one of: value, none, names, error. value and names carry a
+// length. none and error are different: a caller must not treat a database
+// failure as a missing row. The value is at most 16 KB. Exit 0 for value,
+// none and names. Exit 1 for error, and for any uid other than 0.
+// Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
+
+LibraryImport.Arena
+LibraryImport.Env
+LibraryImport.Socket
+LibraryImport.Hash
+LibraryImport.Arrays
+LibraryImport.StringUtils
+LibraryImport.PostgreSQL_Complete
+
+Import.Syscalls
+Import.Util
+Import.SettingsSchema
+
+FixedPool.SetRun {
+    "outn": Initialize=0, CanChange=True
+}
+
+Function.Set_Write {
+    Input: fd: Integer
+    Input: data: Address
+    Input: n: Integer
+    Output: Integer
+    Body: {
+        off = 0
+        WhileLoop LessThan(off, n) {
+            left = Subtract(n, off)
+            chunk = SystemCall(RkSys.SYS_WRITE, fd, Add(data, off), left)
+            IfCondition LessEqual(chunk, 0) ThenBlock: { ReturnValue(0) }
+            off = Add(off, chunk)
+        }
+        ReturnValue(1)
+    }
+}
+
+Function.Set_Fail {
+    Input: why: Address
+    Body: {
+        Set_Write(1, "error\n", 6)
+        Set_Write(1, why, StringLength(why))
+        Set_Write(1, "\n", 1)
+        SystemCall(RkSys.SYS_EXIT, 1, 0, 0)
+    }
+}
+
+Function.Set_Line {
+    Output: Address
+    Body: {
+        cap = 256
+        buf = Allocate(cap)
+        MemorySet(buf, 0, cap)
+        i = 0
+        WhileLoop LessThan(i, 240) {
+            n = SystemCall(RkSys.SYS_READ, 0, Add(buf, i), 1)
+            IfCondition LessEqual(n, 0) ThenBlock: {
+                IfCondition EqualTo(i, 0) ThenBlock: {
+                    Deallocate(buf, cap)
+                    ReturnValue(0)
+                }
+                WRMEM_8(buf, i, 0)
+                ReturnValue(buf)
+            }
+            c = RDMEM_8(buf, i)
+            IfCondition EqualTo(c, 10) ThenBlock: {
+                WRMEM_8(buf, i, 0)
+                ReturnValue(buf)
+            }
+            i = Add(i, 1)
+        }
+        Deallocate(buf, cap)
+        ReturnValue(0)
+    }
+}
+
+Function.Set_ReadN {
+    Input: n: Integer
+    Output: Address
+    Body: {
+        room = Add(n, 1)
+        buf = Allocate(room)
+        MemorySet(buf, 0, room)
+        got = 0
+        WhileLoop LessThan(got, n) {
+            want = Subtract(n, got)
+            chunk = SystemCall(RkSys.SYS_READ, 0, Add(buf, got), want)
+            IfCondition LessEqual(chunk, 0) ThenBlock: {
+                Deallocate(buf, room)
+                ReturnValue(0)
+            }
+            got = Add(got, chunk)
+        }
+        ReturnValue(buf)
+    }
+}
+
+Function.Set_Token {
+    Input: s: Address
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(s, 0) ThenBlock: { ReturnValue(0) }
+        n = StringLength(s)
+        IfCondition LessThan(n, 1) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterThan(n, 200) ThenBlock: { ReturnValue(0) }
+        i = 0
+        WhileLoop LessThan(i, n) {
+            c = RDMEM_8(s, i)
+            IfCondition LessThan(c, 33) ThenBlock: { ReturnValue(0) }
+            IfCondition GreaterThan(c, 126) ThenBlock: { ReturnValue(0) }
+            i = Add(i, 1)
+        }
+        ReturnValue(1)
+    }
+}
+
+Function.Set_Number {
+    Input: s: Address
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(s, 0) ThenBlock: { ReturnValue(-1) }
+        n = StringLength(s)
+        IfCondition LessThan(n, 1) ThenBlock: { ReturnValue(-1) }
+        IfCondition GreaterThan(n, 5) ThenBlock: { ReturnValue(-1) }
+        i = 0
+        WhileLoop LessThan(i, n) {
+            c = RDMEM_8(s, i)
+            IfCondition LessThan(c, 48) ThenBlock: { ReturnValue(-1) }
+            IfCondition GreaterThan(c, 57) ThenBlock: { ReturnValue(-1) }
+            i = Add(i, 1)
+        }
+        ReturnValue(StringToNumber(s))
+    }
+}
+
+Function.Set_Nibble {
+    Input: c: Integer
+    Output: Integer
+    Body: {
+        digit = And(GreaterEqual(c, 48), LessEqual(c, 57))
+        IfCondition EqualTo(digit, 1) ThenBlock: { ReturnValue(Subtract(c, 48)) }
+        lower = And(GreaterEqual(c, 97), LessEqual(c, 102))
+        IfCondition EqualTo(lower, 1) ThenBlock: { ReturnValue(Subtract(c, 87)) }
+        ReturnValue(-1)
+    }
+}
+
+Function.Set_HexDigit {
+    Input: n: Integer
+    Output: Integer
+    Body: {
+        IfCondition LessThan(n, 10) ThenBlock: { ReturnValue(Add(48, n)) }
+        ReturnValue(Add(87, n))
+    }
+}
+
+Function.Set_ToHex {
+    Input: data: Address
+    Input: n: Integer
+    Output: Address
+    Body: {
+        room = Add(Multiply(n, 2), 1)
+        buf = Allocate(room)
+        MemorySet(buf, 0, room)
+        i = 0
+        WhileLoop LessThan(i, n) {
+            b = RDMEM_8(data, i)
+            hi = RightShift(b, 4)
+            lo = BitwiseAnd(b, 15)
+            at = Multiply(i, 2)
+            hd = Set_HexDigit(hi)
+            ld = Set_HexDigit(lo)
+            WRMEM_8(buf, at, hd)
+            WRMEM_8(buf, Add(at, 1), ld)
+            i = Add(i, 1)
+        }
+        ReturnValue(buf)
+    }
+}
+
+Function.Set_Unhex {
+    Input: hex: Address
+    Output: Address
+    Body: {
+        SetRun.outn = 0
+        IfCondition EqualTo(hex, 0) ThenBlock: { ReturnValue(0) }
+        n = StringLength(hex)
+        odd = Modulo(n, 2)
+        IfCondition NotEqual(odd, 0) ThenBlock: { ReturnValue(0) }
+        bytes = Divide(n, 2)
+        room = Add(bytes, 1)
+        buf = Allocate(room)
+        MemorySet(buf, 0, room)
+        i = 0
+        WhileLoop LessThan(i, bytes) {
+            at = Multiply(i, 2)
+            hv = Set_Nibble(RDMEM_8(hex, at))
+            lv = Set_Nibble(RDMEM_8(hex, Add(at, 1)))
+            bad = 0
+            IfCondition LessThan(hv, 0) ThenBlock: { bad = 1 }
+            IfCondition LessThan(lv, 0) ThenBlock: { bad = 1 }
+            IfCondition EqualTo(bad, 1) ThenBlock: {
+                Deallocate(buf, room)
+                ReturnValue(0)
+            }
+            both = Add(Multiply(hv, 16), lv)
+            WRMEM_8(buf, i, both)
+            i = Add(i, 1)
+        }
+        SetRun.outn = bytes
+        ReturnValue(buf)
+    }
+}
+
+Function.Set_Connect {
+    Output: Integer
+    Body: {
+        host = Rk_PgHost()
+        db = Rk_EnvOr("KANSO_PG_DB", "kanso")
+        port = Rk_EnvInt("KANSO_PG_PORT", 5432)
+        c = PG_Connect(host, port, db, "display_server", "")
+        IfCondition EqualTo(c, 0) ThenBlock: { ReturnValue(0) }
+        r = PG_Query(c, "SET ROLE ailang_system_role")
+        IfCondition EqualTo(r, 0) ThenBlock: {
+            PG_Disconnect(c)
+            ReturnValue(0)
+        }
+        PG_DestroyResult(r)
+        made = SettingsSchema_Ensure(c)
+        IfCondition EqualTo(made, 0) ThenBlock: {
+            PG_Disconnect(c)
+            ReturnValue(0)
+        }
+        ReturnValue(c)
+    }
+}
+
+Function.Set_Ask {
+    Input: conn: Integer
+    Input: sql: Address
+    Input: vals: Address
+    Input: n: Integer
+    Output: Address
+    Body: {
+        r = PG_QueryParams(conn, sql, n, vals, 0, 0)
+        Array.Destroy(vals)
+        ReturnValue(r)
+    }
+}
+
+Function.Set_Three {
+    Input: a: Address
+    Input: b: Address
+    Input: c: Address
+    Output: Address
+    Body: {
+        vals = Array.Create(3)
+        Array.Push(vals, a)
+        Array.Push(vals, b)
+        Array.Push(vals, c)
+        ReturnValue(vals)
+    }
+}
+
+Function.Set_Names {
+    Input: conn: Integer
+    Input: owner: Address
+    Input: app: Address
+    Body: {
+        sql = "SELECT name FROM settings_nodes WHERE owner_role = $1 AND app = $2 ORDER BY name"
+        vals = Array.Create(2)
+        Array.Push(vals, owner)
+        Array.Push(vals, app)
+        r = Set_Ask(conn, sql, vals, 2)
+        IfCondition EqualTo(r, 0) ThenBlock: { Set_Fail("database error") }
+        n = Array.Size(r)
+        Set_Write(1, "names\n", 6)
+        num = NumberToString(n)
+        Set_Write(1, num, StringLength(num))
+        Set_Write(1, "\n", 1)
+        i = 0
+        WhileLoop LessThan(i, n) {
+            row = Array.Get(r, i)
+            name = Hash.Get(row, "name")
+            Set_Write(1, name, StringLength(name))
+            Set_Write(1, "\n", 1)
+            i = Add(i, 1)
+        }
+        PG_DestroyResult(r)
+        PG_Disconnect(conn)
+        SystemCall(RkSys.SYS_EXIT, 0, 0, 0)
+    }
+}
+
+Function.Set_Get {
+    Input: conn: Integer
+    Input: owner: Address
+    Input: app: Address
+    Input: name: Address
+    Body: {
+        sql = "SELECT COALESCE(encode(f.value, 'hex'), '') AS value FROM settings_nodes n JOIN settings_fields f ON f.node_id = n.id AND f.field = '' AND f.idx = 0 WHERE n.owner_role = $1 AND n.app = $2 AND n.name = $3"
+        r = Set_Ask(conn, sql, Set_Three(owner, app, name), 3)
+        IfCondition EqualTo(r, 0) ThenBlock: { Set_Fail("database error") }
+        n = Array.Size(r)
+        IfCondition EqualTo(n, 0) ThenBlock: {
+            PG_DestroyResult(r)
+            PG_Disconnect(conn)
+            Set_Write(1, "none\n", 5)
+            SystemCall(RkSys.SYS_EXIT, 0, 0, 0)
+        }
+        row = Array.Get(r, 0)
+        hex = Hash.Get(row, "value")
+        raw = Set_Unhex(hex)
+        IfCondition EqualTo(raw, 0) ThenBlock: {
+            PG_DestroyResult(r)
+            Set_Fail("database error")
+        }
+        count = SetRun.outn
+        PG_DestroyResult(r)
+        PG_Disconnect(conn)
+        Set_Write(1, "value\n", 6)
+        num = NumberToString(count)
+        Set_Write(1, num, StringLength(num))
+        Set_Write(1, "\n", 1)
+        IfCondition GreaterThan(count, 0) ThenBlock: {
+            Set_Write(1, raw, count)
+        }
+        SystemCall(RkSys.SYS_EXIT, 0, 0, 0)
+    }
+}
+
+Function.Set_Del {
+    Input: conn: Integer
+    Input: owner: Address
+    Input: app: Address
+    Input: name: Address
+    Body: {
+        sql = "DELETE FROM settings_nodes WHERE owner_role = $1 AND app = $2 AND name = $3 RETURNING id"
+        r = Set_Ask(conn, sql, Set_Three(owner, app, name), 3)
+        IfCondition EqualTo(r, 0) ThenBlock: { Set_Fail("database error") }
+        n = Array.Size(r)
+        PG_DestroyResult(r)
+        PG_Disconnect(conn)
+        IfCondition EqualTo(n, 0) ThenBlock: {
+            Set_Write(1, "none\n", 5)
+            SystemCall(RkSys.SYS_EXIT, 0, 0, 0)
+        }
+        Set_Write(1, "ok\n", 3)
+        SystemCall(RkSys.SYS_EXIT, 0, 0, 0)
+    }
+}
+
+Function.Set_Put {
+    Input: conn: Integer
+    Input: owner: Address
+    Input: app: Address
+    Input: name: Address
+    Input: secret: Address
+    Input: hex: Address
+    Body: {
+        sql = "WITH up AS (INSERT INTO settings_nodes (owner_role, app, name, kind, secret) VALUES ($1, $2, $3, 'raw', $4::boolean) ON CONFLICT (owner_role, app, name) DO UPDATE SET kind = EXCLUDED.kind, secret = EXCLUDED.secret, updated_at = now() RETURNING id) INSERT INTO settings_fields (node_id, field, idx, type, value) SELECT up.id, '', 0, 0, decode($5, 'hex') FROM up ON CONFLICT (node_id, field, idx) DO UPDATE SET type = EXCLUDED.type, value = EXCLUDED.value RETURNING node_id"
+        vals = Array.Create(5)
+        Array.Push(vals, owner)
+        Array.Push(vals, app)
+        Array.Push(vals, name)
+        Array.Push(vals, secret)
+        Array.Push(vals, hex)
+        r = Set_Ask(conn, sql, vals, 5)
+        IfCondition EqualTo(r, 0) ThenBlock: { Set_Fail("database error") }
+        n = Array.Size(r)
+        PG_DestroyResult(r)
+        PG_Disconnect(conn)
+        IfCondition LessThan(n, 1) ThenBlock: { Set_Fail("database error") }
+        Set_Write(1, "ok\n", 3)
+        SystemCall(RkSys.SYS_EXIT, 0, 0, 0)
+    }
+}
+
+SubRoutine.Main {
+    Arena_Init()
+    uid = SystemCall(RkSys.SYS_GETUID, 0, 0, 0)
+    IfCondition NotEqual(uid, 0) ThenBlock: { Set_Fail("not root") }
+    verb = Set_Line()
+    IfCondition EqualTo(verb, 0) ThenBlock: { Set_Fail("bad request") }
+    owner = Set_Line()
+    app = Set_Line()
+    IfCondition EqualTo(Set_Token(owner), 0) ThenBlock: { Set_Fail("bad request") }
+    IfCondition EqualTo(Set_Token(app), 0) ThenBlock: { Set_Fail("bad request") }
+    is_list = Rk_StrEq(verb, "list")
+    IfCondition EqualTo(is_list, 1) ThenBlock: {
+        conn = Set_Connect()
+        IfCondition EqualTo(conn, 0) ThenBlock: { Set_Fail("database error") }
+        Set_Names(conn, owner, app)
+    }
+    name = Set_Line()
+    IfCondition EqualTo(Set_Token(name), 0) ThenBlock: { Set_Fail("bad request") }
+    is_get = Rk_StrEq(verb, "get")
+    IfCondition EqualTo(is_get, 1) ThenBlock: {
+        conn = Set_Connect()
+        IfCondition EqualTo(conn, 0) ThenBlock: { Set_Fail("database error") }
+        Set_Get(conn, owner, app, name)
+    }
+    is_del = Rk_StrEq(verb, "del")
+    IfCondition EqualTo(is_del, 1) ThenBlock: {
+        conn = Set_Connect()
+        IfCondition EqualTo(conn, 0) ThenBlock: { Set_Fail("database error") }
+        Set_Del(conn, owner, app, name)
+    }
+    is_put = Rk_StrEq(verb, "put")
+    IfCondition EqualTo(is_put, 0) ThenBlock: { Set_Fail("bad request") }
+    secret = Set_Line()
+    kind = Set_Line()
+    len_text = Set_Line()
+    sec_ok = BitwiseOr(Rk_StrEq(secret, "0"), Rk_StrEq(secret, "1"))
+    IfCondition EqualTo(sec_ok, 0) ThenBlock: { Set_Fail("bad request") }
+    IfCondition EqualTo(Rk_StrEq(kind, "raw"), 0) ThenBlock: { Set_Fail("bad request") }
+    n = Set_Number(len_text)
+    IfCondition LessThan(n, 0) ThenBlock: { Set_Fail("bad request") }
+    IfCondition GreaterThan(n, 16384) ThenBlock: { Set_Fail("too large") }
+    raw = 0
+    IfCondition GreaterThan(n, 0) ThenBlock: {
+        raw = Set_ReadN(n)
+        IfCondition EqualTo(raw, 0) ThenBlock: { Set_Fail("bad request") }
+    }
+    IfCondition EqualTo(n, 0) ThenBlock: {
+        raw = Allocate(1)
+        WRMEM_8(raw, 0, 0)
+    }
+    conn = Set_Connect()
+    IfCondition EqualTo(conn, 0) ThenBlock: { Set_Fail("database error") }
+    flag = "false"
+    IfCondition EqualTo(Rk_StrEq(secret, "1"), 1) ThenBlock: { flag = "true" }
+    hex = Set_ToHex(raw, n)
+    Set_Put(conn, owner, app, name, flag, hex)
+}
+
+RunTask(Main)
