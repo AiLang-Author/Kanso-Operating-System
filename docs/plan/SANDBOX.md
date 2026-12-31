@@ -662,8 +662,19 @@ process names a host socket.
 
 Iceweasel does not run in J1 (above). These probe items are expected
 `REACHED` in J1, and are listed so: host abstract sockets (app_server, registrar, Tracker, the file
-service, Init's control socket), host loopback services including
-postgres, the LAN, and memory exhaustion.
+service), host loopback services including postgres, the LAN, and memory
+exhaustion.
+
+PID 1's own sockets can be connected to as well, but PID 1 and `kanso-svc`
+refuse a jailed caller (`Ctrl_PeerHost` in `Control.ailang`): control,
+accounts, `svcctl`, and devices. The devices socket makes one exception: a
+jailed game may open a game controller, read-only. `Ctrl_PeerHost` looks at
+the mount namespace and at the cgroup, because a no-internet jail keeps the
+host's mount namespace. The probe fails if one of these requests is
+answered.
+
+Not covered: a jailed Kanso program may still ask the registrar for a
+restart, and the registrar asks PID 1. That needs the gate (J3).
 
 ## Shared code pages
 

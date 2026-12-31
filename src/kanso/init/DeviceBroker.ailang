@@ -8,6 +8,8 @@
 //
 // Paths: /dev/dri/cardN, /dev/input/eventN, and /dev/tty0, which names
 // the session's own console. The caller must be root or the session uid.
+// A jailed program has that uid too. It gets game controllers, for reading,
+// and nothing else: an open keyboard would show it every password.
 //
 // PID 1 keeps the display file it handed out. On Linux 6.6 only the
 // opener or root may set or drop DRM master, so PID 1 drops master before
@@ -253,6 +255,56 @@ Function.Dev_SendFd {
     }
 }
 
+// 1 when the key list of an input device (sysfs capabilities/key) is a
+// game controller's. The list is hex words of 64 bits, the lowest last.
+// Joystick and gamepad buttons are bits 0x120 to 0x13f: the upper half of
+// the fifth word from the end, so that word has more than 8 digits. The
+// last word holds the keys of a keyboard and has to be 0.
+Function.Dev_PadKeys {
+    Input: text: Address
+    Output: Integer
+    Body: {
+        i = Subtract(StringLength(text), 1)
+        word = 0
+        digits = 0
+        WhileLoop GreaterEqual(i, 0) {
+            ch = RDMEM_8(text, i)
+            IfCondition EqualTo(ch, 32) ThenBlock: {
+                IfCondition EqualTo(word, 4) ThenBlock: { ReturnValue(GreaterThan(digits, 8)) }
+                word = Add(word, 1)
+                digits = 0
+            }
+            IfCondition GreaterThan(ch, 32) ThenBlock: {
+                IfCondition And(EqualTo(word, 0), NotEqual(ch, 48)) ThenBlock: { ReturnValue(0) }
+                digits = Add(digits, 1)
+            }
+            i = Subtract(i, 1)
+        }
+        IfCondition NotEqual(word, 4) ThenBlock: { ReturnValue(0) }
+        ReturnValue(GreaterThan(digits, 8))
+    }
+}
+
+// 1 when node is /dev/input/eventN of a game controller.
+Function.Dev_IsPad {
+    Input: node: Address
+    Output: Integer
+    Body: {
+        input = Dev_Numbered(node, "/dev/input/event")
+        IfCondition EqualTo(input, 0) ThenBlock: { ReturnValue(0) }
+        // "/dev/input/" is 11 bytes; eventN follows.
+        head = StringConcat("/sys/class/input/", Add(node, 11))
+        path = StringConcat(head, "/device/capabilities/key")
+        text = Util_ReadSmall(path, 1024)
+        Deallocate(head, Add(StringLength(head), 1))
+        Deallocate(path, Add(StringLength(path), 1))
+        IfCondition EqualTo(text, 0) ThenBlock: { ReturnValue(0) }
+        pad = Dev_PadKeys(text)
+        Deallocate(text, 1024)
+        ReturnValue(pad)
+    }
+}
+
 // Serve one request. uid is the session's uid, vt its console.
 Function.Dev_Handle {
     Input: listen_fd: Integer
@@ -303,6 +355,20 @@ Function.Dev_Handle {
             Deallocate(line, 64)
             SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
             ReturnValue(0)
+        }
+        host = Ctrl_PeerHost(client)
+        IfCondition EqualTo(host, 0) ThenBlock: {
+            pad = 0
+            IfCondition EqualTo(flags, 0) ThenBlock: { pad = Dev_IsPad(node) }
+            IfCondition EqualTo(pad, 0) ThenBlock: {
+                PrintMessage("[INIT] device request refused, caller jailed or gone: ")
+                PrintString(node)
+                PrintMessage("\n")
+                Dev_Refuse(client, 1)
+                Deallocate(line, 64)
+                SystemCall(RkSys.SYS_CLOSE, client, 0, 0)
+                ReturnValue(0)
+            }
         }
         card = Dev_Numbered(node, "/dev/dri/card")
         IfCondition And(EqualTo(card, 1), GreaterEqual(DevRun.card, 0)) ThenBlock: {
