@@ -40,7 +40,6 @@
 #include "QuitMenu.h"
 #include "TeamBarMenu.h"
 #include "TeamBarMenuItem.h"
-#include "TeamWindow.h"
 #include "ThreadBarMenu.h"
 #include "Utilities.h"
 
@@ -58,6 +57,8 @@ const char* kActiveColorPref = "deskbar_active_color";
 
 static const char* const kDebuggerSignature
 	= "application/x-vnd.Kanso-Debugger";
+static const char* const kTaskManagerSignature
+	= "application/x-vnd.Kanso-KansoTask";
 
 const rgb_color kKernelBlue = {20, 20, 231,	255};
 const rgb_color kIdleGreen = {110, 190,110,	255};
@@ -250,9 +251,6 @@ ProcessController::~ProcessController()
 			wait_for_thread(opener, &return_value);
 		}
 	}
-
-	// The process window's code lives in this add-on.
-	TeamWindow::Close();
 
 	_SaveSettings();
 
@@ -635,13 +633,26 @@ ProcessController::AttachedToWindow()
 
 
 
+/*!	Opens KansoTask, or brings it to the front when it is already running.
+	Launching waits for the registrar, so it is not done in MouseDown, which
+	holds the Deskbar window.
+*/
 static status_t
-open_processes(void*)
+open_task_manager(void*)
 {
-	// MouseDown still holds the deskbar window. Give that lock back before
-	// creating a window, or app_server can call into the bar and stall.
-	snooze(20000);
-	TeamWindow::ShowOrActivate();
+	status_t status = be_roster->Launch(kTaskManagerSignature);
+	if (status == B_ALREADY_RUNNING) {
+		app_info info;
+		status = be_roster->GetAppInfo(kTaskManagerSignature, &info);
+		if (status == B_OK)
+			status = be_roster->ActivateApp(info.team);
+	}
+	if (status != B_OK && launch(kTaskManagerSignature, "/usr/bin/KansoTask"))
+		status = B_OK;
+	if (status != B_OK) {
+		fprintf(stderr, "ProcessController: KansoTask did not open: %s\n",
+			strerror(status));
+	}
 	gPopupThreadID = 0;
 	atomic_add(&gPopupFlag, -1);
 	return B_OK;
@@ -657,9 +668,7 @@ ProcessController::MouseDown(BPoint where)
 		return;
 	}
 
-	// Popups are placed by BMenu against the full screen, so a bottom
-	// deskbar covers the thread rows. The window uses this window's frame.
-	gPopupThreadID = spawn_thread(open_processes, "Process window",
+	gPopupThreadID = spawn_thread(open_task_manager, "Open KansoTask",
 		B_NORMAL_PRIORITY, NULL);
 	if (gPopupThreadID < 0) {
 		gPopupThreadID = 0;
