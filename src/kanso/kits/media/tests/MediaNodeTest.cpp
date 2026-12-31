@@ -2,12 +2,49 @@
 
 #include <thread>
 
+#include <Controllable.h>
 #include <MediaNode.h>
 #include <MediaRoster.h>
 #include <OS.h>
+#include <ParameterWeb.h>
 
 #include <MediaRosterEx.h>
 #include <ServerInterface.h>
+
+
+namespace {
+
+class TestControllable : public BControllable {
+public:
+	TestControllable()
+		:
+		BMediaNode("test controllable"),
+		BControllable()
+	{
+	}
+
+	virtual ~TestControllable()
+	{
+	}
+
+	using BControllable::SetParameterWeb;
+
+	virtual BMediaAddOn* AddOn(int32*) const
+	{
+		return NULL;
+	}
+
+	virtual status_t GetParameterValue(int32, bigtime_t*, void*, size_t*)
+	{
+		return B_ERROR;
+	}
+
+	virtual void SetParameterValue(int32, bigtime_t, const void*, size_t)
+	{
+	}
+};
+
+}	// namespace
 
 
 TEST(BMediaRoster, SetProducerRateReachesControlPort)
@@ -50,4 +87,20 @@ TEST(BMediaRoster, SetProducerRateReachesControlPort)
 	roster->Lock();
 	roster->Quit();
 	delete_port(port);
+}
+
+
+// A web freed by the second call is freed again by the destructor, and
+// glibc aborts.
+TEST(BControllable, SettingTheSameWebKeepsIt)
+{
+	EXPECT_EXIT({
+		TestControllable* node = new TestControllable;
+		BParameterWeb* web = new BParameterWeb;
+		node->SetParameterWeb(web);
+		node->SetParameterWeb(web);
+		bool kept = node->Web() == web && web->CountGroups() == 0;
+		delete node;
+		_exit(kept ? 0 : 1);
+	}, testing::ExitedWithCode(0), "");
 }
