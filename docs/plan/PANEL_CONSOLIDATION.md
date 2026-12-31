@@ -1,8 +1,8 @@
 # Fewer panels, fewer apps: proposal
 
 Status: the owner agreed on 2026-12-30 to one Settings window with an
-advanced option, and to move the demos to the App Store. The rest of the
-apps table is still for the owner to decide. Nothing is built. Made from the
+advanced option, to move the demos to the App Store, and to one About this
+PC. The rest of the apps table is still for the owner to decide. Nothing is built. Made from the
 menu list (`src/kanso/data/deskbar/categories`) and the source tree, not from
 using each program.
 
@@ -13,7 +13,7 @@ headings. This maps one to the other: one Settings window, eight pages.
 |---|---|
 | Personalization | Appearance, Backgrounds, Deskbar, File Manager, Notifications, NightAndDay |
 | Display | Screen |
-| Devices & Input | Input, Keymap, Shortcuts, KeyCursor, Joystick Setup, Bluetooth, Printers |
+| Devices & Input | Devices, Input, Keymap, Shortcuts, KeyCursor, Joystick Setup, Bluetooth, Printers |
 | Sound & Video | Media, Sounds |
 | Network | Network |
 | Power | the power page now in KansoTask, PowerStatus settings |
@@ -36,7 +36,10 @@ headings. This maps one to the other: one Settings window, eight pages.
 - Large editors stay windows of their own, opened by a button: keyboard
   layout, shortcuts, file types, data translations. Folding those in would
   make the window too much.
-- Changes apply at once. Revert undoes the changes on the open tab.
+- Changes apply at once. The Revert button says how many changes the open
+  tab has ("Revert 2 changes…") and is greyed out when there are none. It
+  lists each one with its value now and the value it goes back to. A person
+  can revert one, all of them, or keep them.
 - Controls for the administrator are visible to other accounts, greyed out
   and marked "Administrator only".
 
@@ -62,12 +65,48 @@ First list, to adjust when each page is built:
 |---|---|
 | Personalization | decorator, antialiasing, single colors, background per workspace, icon label outline, number of recent items, notification position, file types, data translations |
 | Display | resolution per workspace |
-| Devices & Input | mouse type, acceleration, focus mode, accept first click, tapping sensitivity, layout editor, shortcuts, joystick |
+| Devices & Input | mouse type, acceleration, focus mode, accept first click, tapping sensitivity, layout editor, shortcuts, joystick, all devices |
 | Sound & Video | restart media services |
 | Network | third DNS server, search domain |
 | Power | deep idle |
 | Users & Security | allow command-line tools |
 | Language & Time | hardware clock in GMT or local time |
+
+## Network page
+
+- **Wi-Fi list.** Each network shows signal bars and a closed or open
+  padlock, and the same in words ("Fair signal, WPA2"), so nothing depends on
+  the icon or its color alone. `wireless_network` already carries
+  `signal_strength` and `authentication_mode`.
+- **Address and DNS.** Choose the adapter first: Ethernet (wired) or Wi-Fi.
+  IP address is Automatic (DHCP), Manual or Disabled. DNS is Automatic or
+  Manual, on its own, so the address can come from DHCP while DNS is fixed.
+  Fields for manual values appear only when chosen. With DHCP the tab shows
+  the address in use.
+
+## About this PC
+
+A window of its own, not a page in Settings. It replaces AboutSystem and
+SystemInfo.
+
+- The picture stays at the top, as it is now: `kanso_logo.png`, and
+  `kanso_logo_dark.png` with dark colors. The owner wants it kept.
+- **Overview:** version, kernel, processor, graphics, memory and time
+  running, then live bars for processor, memory and boot disk. Those bars are
+  what SystemInfo shows.
+- **Credits and licenses:** today's text, complete. Licenses require it.
+- "All devices…" opens the device list in Settings. "Open KansoTask" is for
+  more detail on load.
+- Keep the signature `application/x-vnd.Kanso-About`: `urlwrapper` and
+  `InterfaceDefs.cpp` start About by it.
+- SystemInfo is a store package by other authors (MIT). Write the bars new,
+  or keep its notice if code is taken from it. Its menu entry goes when About
+  is done.
+
+**The device list is in Settings,** under Devices & Input > All devices, not
+in About (owner, 2026-12-30). It is an advanced tab with a filter, the list,
+and the details of the chosen device. It only shows devices: today's Devices
+program cannot disable a driver, and this does not add it.
 
 ## Apps
 
@@ -75,7 +114,8 @@ First list, to adjust when each page is built:
 |---|---|
 | Replaced by KansoTask (owner's plan) | ActivityMonitor, Pulse, DiskUsage, ProcessController's pop-up |
 | Check against KansoTask, probably the same job | TaskManager, ServicesWatcher |
-| One "About this PC" | AboutSystem, SystemInfo, Devices |
+| One "About this PC" (owner agreed) | AboutSystem, SystemInfo |
+| A tab in Settings (owner agreed) | Devices |
 | Out of the image, into the App Store | Chart, FontDemo, GLTeapot, Gradients, Kanso3d, Mandelbrot, OverlayImage, Playground |
 | Only with "Allow command-line tools" | the Development category |
 
