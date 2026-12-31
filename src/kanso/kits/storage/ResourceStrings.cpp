@@ -184,7 +184,7 @@ BResourceStrings::SetStringFile(const entry_ref *ref)
 				if (data) {
 					_string_id_hash *entry = NULL;
 					if (length == 0)
-						entry = _AddString(NULL, id, false);
+						entry = _AddString(const_cast<char*>(""), id, false);
 					else
 						entry = _AddString((char*)data, id, false);
 					if (!entry)

@@ -30,8 +30,13 @@ protected:
 		ASSERT_EQ(resources.AddResource(B_STRING_TYPE, -5, "minus", 6), B_OK);
 		ASSERT_EQ(resources.AddResource(B_STRING_TYPE, 100, "hundred", 8),
 			B_OK);
+		AddMoreResources(resources);
 		ASSERT_EQ(resources.Sync(), B_OK);
 		ASSERT_EQ(get_ref_for_path(fPath, &fRef), B_OK);
+	}
+
+	virtual void AddMoreResources(BResources& resources)
+	{
 	}
 
 	virtual void TearDown()
@@ -73,4 +78,32 @@ TEST_F(BResourceStringsTest, FileIsKnownForTheApplicationToo)
 	if (application.InitCheck() != B_OK)
 		GTEST_SKIP() << "this program has no resources to read";
 	EXPECT_EQ(application.GetStringFile(&ref), B_OK);
+}
+
+
+namespace {
+
+class BResourceStringsEmptyTest : public BResourceStringsTest {
+protected:
+	virtual void AddMoreResources(BResources& resources)
+	{
+		ASSERT_EQ(resources.AddResource(B_STRING_TYPE, 8, "", 0), B_OK);
+	}
+};
+
+}	// namespace
+
+
+TEST_F(BResourceStringsEmptyTest, EmptyResourceIsAnEmptyString)
+{
+	BResourceStrings strings(fRef);
+	ASSERT_EQ(strings.InitCheck(), B_OK);
+	EXPECT_STREQ(strings.FindString(8), "");
+	EXPECT_EQ(strings.FindString(9), nullptr);
+	EXPECT_STREQ(strings.FindString(7), "seven");
+
+	BString* copy = strings.NewString(8);
+	ASSERT_NE(copy, nullptr);
+	EXPECT_EQ(copy->Length(), 0);
+	delete copy;
 }
