@@ -269,6 +269,9 @@ endif()
 
 if(KANSO_BUILD_TESTS AND TARGET kanso AND TARGET GTest::gtest_main)
     add_subdirectory(src/kanso/kits/media/tests)
+    if(KANSO_BUILD_KITS)
+        add_subdirectory(src/kanso/kits/interface/tests)
+    endif()
 endif()
 
 # Display and input. Links and runs without the kits.
