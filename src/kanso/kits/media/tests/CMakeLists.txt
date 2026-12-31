@@ -33,7 +33,8 @@ if(TARGET media_codec)
 endif()
 gtest_discover_tests(media_ring_tests DISCOVERY_MODE PRE_TEST)
 
-add_executable(media_node_tests MediaNodeTest.cpp MediaValueTest.cpp)
+add_executable(media_node_tests MediaNodeTest.cpp MediaValueTest.cpp
+	MediaIOTest.cpp)
 target_include_directories(media_node_tests PRIVATE
 	${KANSO_SOURCE_DIR}/libs/include/flat
 	${KANSO_SOURCE_DIR}/libs/include/kanso/support

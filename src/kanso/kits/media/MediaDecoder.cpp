@@ -60,7 +60,8 @@ BMediaDecoder::SetTo(const media_format *in_format,
 	gPluginManager.DestroyDecoder(fDecoder);
 	fDecoder = NULL;
 
-	status_t err = gPluginManager.CreateDecoder(&fDecoder, *in_format);
+	status_t err = in_format != NULL
+		? gPluginManager.CreateDecoder(&fDecoder, *in_format) : B_BAD_VALUE;
 	if (err < B_OK)
 		goto fail;
 
@@ -89,7 +90,8 @@ BMediaDecoder::SetTo(const media_codec_info *mci)
 	gPluginManager.DestroyDecoder(fDecoder);
 	fDecoder = NULL;
 
-	status_t err = gPluginManager.CreateDecoder(&fDecoder, *mci);
+	status_t err = mci != NULL
+		? gPluginManager.CreateDecoder(&fDecoder, *mci) : B_BAD_VALUE;
 	if (err < B_OK)
 		goto fail;
 
@@ -123,6 +125,8 @@ BMediaDecoder::SetInputFormat(const media_format *in_format,
 {
 	if (!fDecoder)
 		return B_NO_INIT;
+	if (in_format == NULL)
+		return B_BAD_VALUE;
 
 	media_format format = *in_format;
 	return fDecoder->Setup(&format, in_info, in_size);
