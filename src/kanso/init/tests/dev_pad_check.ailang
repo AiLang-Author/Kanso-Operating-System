@@ -1,0 +1,40 @@
+// Dev_PadKeys against key lists from real devices. Exit status 0 when all
+// answers are right, else the number of the first wrong one.
+LibraryImport.Arena
+Import.DeviceBroker
+
+Function.Pad_Want {
+    Input: n: Integer
+    Input: text: Address
+    Input: want: Integer
+    Body: {
+        got = Dev_PadKeys(text)
+        IfCondition NotEqual(got, want) ThenBlock: {
+            PrintMessage("dev_pad_check: wrong answer in case ")
+            PrintNumber(n)
+            PrintMessage("\n")
+            SystemCall(60, n, 0, 0)
+        }
+    }
+}
+
+SubRoutine.Main {
+    Arena_Init()
+    // Xbox 360 pad, then an old two-button joystick
+    Pad_Want(1, "7cdb000000000000 0 0 0 0\n", 1)
+    Pad_Want(2, "300000000 0 0 0 0\n", 1)
+    // PS4 pad with bits above the pad range
+    Pad_Want(3, "1 0 7fdb000000000000 0 0 0 0\n", 1)
+    // PC keyboard, mouse, power button, touchpad, nothing
+    Pad_Want(4, "402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe\n", 0)
+    Pad_Want(5, "1f0000 0 0 0 0\n", 0)
+    Pad_Want(6, "10000000000000 0\n", 0)
+    Pad_Want(7, "e520 10000 0 0 0 0\n", 0)
+    Pad_Want(8, "0\n", 0)
+    // a pad that is a keyboard as well
+    Pad_Want(9, "7cdb000000000000 0 0 0 fffffffffffffffe\n", 0)
+    PrintMessage("dev_pad_check: ok\n")
+    SystemCall(60, 0, 0, 0)
+}
+
+RunTask(Main)

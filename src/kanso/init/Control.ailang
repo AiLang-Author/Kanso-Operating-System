@@ -4,8 +4,9 @@
 // Public socket \0kanso/init/control (INIT-007). One line, then one reply:
 //   POWEROFF\n  or  REBOOT\n  ->  OK\n   (caller then stops services)
 //   anything else             ->  ERR <text>\n
-// Only uid 0 or the registrar uid may send, checked with SO_PEERCRED
-// before the command is parsed. Lane SRV speaks exactly this protocol.
+// Only uid 0, the registrar uid or the session uid may send, checked with
+// SO_PEERCRED before the command is parsed, and never from inside a jail
+// (Ctrl_PeerHost). Lane SRV speaks exactly this protocol.
 //
 // Private socket \0kanso/init/svcctl is not part of that protocol. Init
 // sends STOP\n so the service daemon can stop children in reverse order
@@ -16,6 +17,7 @@ LibraryImport.Socket
 
 Import.Syscalls
 Import.Util
+Import.FileTreeGate
 
 Function.Ctrl_Write {
     Input: fd: Integer
@@ -111,6 +113,72 @@ Function.Ctrl_PeerUid {
     }
 }
 
+// 1 when the peer may use the sockets that act for the person at the
+// screen: root, or a process outside every jail. A jailed program has the
+// uid of the account, so the uid alone does not tell them apart.
+//
+// Two tests, because neither covers every jail. The mount namespace is
+// FtGate_Who's test. A jail with the no-internet profile keeps the host's
+// mount namespace, and only its cgroup shows it. An account cannot leave
+// either one.
+//
+// The peer's pidfd is taken first and checked last, so the pid read in
+// between is still the process that connected. Anything unreadable, or a
+// peer that has exited, is 0.
+Function.Ctrl_PeerHost {
+    Input: fd: Integer
+    Output: Integer
+    Body: {
+        uid = Ctrl_PeerUid(fd)
+        IfCondition EqualTo(uid, 0) ThenBlock: { ReturnValue(1) }
+        IfCondition LessThan(uid, 0) ThenBlock: { ReturnValue(0) }
+        buf = Allocate(16)
+        MemorySet(buf, 0, 16)
+        lenp = Allocate(8)
+        MemorySet(lenp, 0, 8)
+        WRMEM_32(lenp, 0, 4)
+        rc = SystemCall(RkSys.SYS_GETSOCKOPT, fd, RkConst.SOL_SOCKET, RkConst.SO_PEERPIDFD, buf, lenp)
+        pidfd = RDMEM_32(buf, 0)
+        IfCondition LessThan(rc, 0) ThenBlock: {
+            Deallocate(buf, 16)
+            Deallocate(lenp, 8)
+            ReturnValue(0)
+        }
+        MemorySet(buf, 0, 16)
+        WRMEM_32(lenp, 0, 12)
+        rc = SystemCall(RkSys.SYS_GETSOCKOPT, fd, RkConst.SOL_SOCKET, RkConst.SO_PEERCRED, buf, lenp)
+        pid = RDMEM_32(buf, 0)
+        Deallocate(buf, 16)
+        Deallocate(lenp, 8)
+        host = 0
+        IfCondition EqualTo(rc, 0) ThenBlock: {
+            who = FtGate_Who(uid, pid, uid)
+            IfCondition EqualTo(who, FtGate.HOST) ThenBlock: { host = 1 }
+        }
+        IfCondition EqualTo(host, 1) ThenBlock: {
+            ps = NumberToString(pid)
+            head = StringConcat("/proc/", ps)
+            path = StringConcat(head, "/cgroup")
+            text = Util_ReadSmall(path, 4096)
+            Deallocate(ps, Add(StringLength(ps), 1))
+            Deallocate(head, Add(StringLength(head), 1))
+            Deallocate(path, Add(StringLength(path), 1))
+            IfCondition EqualTo(text, 0) ThenBlock: { host = 0 }
+            IfCondition NotEqual(text, 0) ThenBlock: {
+                jailed = Util_HasJail(text)
+                n = StringLength(text)
+                // A full buffer may have cut the line short.
+                IfCondition Or(EqualTo(jailed, 1), GreaterEqual(n, 4095)) ThenBlock: { host = 0 }
+                Deallocate(text, 4096)
+            }
+        }
+        alive = SystemCall(RkSys.SYS_PIDFD_SEND_SIGNAL, pidfd, 0, 0, 0)
+        IfCondition NotEqual(alive, 0) ThenBlock: { host = 0 }
+        SystemCall(RkSys.SYS_CLOSE, pidfd, 0, 0)
+        ReturnValue(host)
+    }
+}
+
 // root, the registrar's uid, or the session on the glass.
 Function.Ctrl_Allowed {
     Input: peer: Integer
@@ -179,6 +247,9 @@ Function.Ctrl_Handle {
         line = Ctrl_ReadLine(client)
         peer = Ctrl_PeerUid(client)
         allowed = Ctrl_Allowed(peer, registrar, session)
+        IfCondition EqualTo(allowed, 1) ThenBlock: {
+            allowed = Ctrl_PeerHost(client)
+        }
         IfCondition EqualTo(allowed, 0) ThenBlock: {
             Ctrl_Write(client, "ERR permission\n")
             IfCondition NotEqual(line, 0) ThenBlock: {
@@ -373,6 +444,9 @@ Function.Svc_HandleCtl {
         me = SystemCall(RkSys.SYS_GETUID, 0, 0, 0)
         session = Rk_EnvInt("KANSO_SESSION_UID", 0)
         allowed = Ctrl_Allowed(peer, me, session)
+        IfCondition EqualTo(allowed, 1) ThenBlock: {
+            allowed = Ctrl_PeerHost(client)
+        }
         IfCondition EqualTo(allowed, 0) ThenBlock: {
             Ctrl_Write(client, "ERR permission\n")
             SystemCall(RkSys.SYS_CLOSE, client, 0, 0)

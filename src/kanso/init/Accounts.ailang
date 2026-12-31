@@ -598,33 +598,6 @@ Function.Acct_PeerPid {
     }
 }
 
-// 1 when text contains "/jail-". That is the cgroup a store app runs in.
-Function.Acct_HasJail {
-    Input: text: Address
-    Output: Integer
-    Body: {
-        IfCondition EqualTo(text, 0) ThenBlock: { ReturnValue(0) }
-        n = StringLength(text)
-        IfCondition LessThan(n, 6) ThenBlock: { ReturnValue(0) }
-        needle = "/jail-"
-        limit = Subtract(n, 5)
-        i = 0
-        WhileLoop LessThan(i, limit) {
-            j = 0
-            same = 1
-            WhileLoop LessThan(j, 6) {
-                a = RDMEM_8(text, Add(i, j))
-                b = RDMEM_8(needle, j)
-                IfCondition NotEqual(a, b) ThenBlock: { same = 0 }
-                j = Add(j, 1)
-            }
-            IfCondition EqualTo(same, 1) ThenBlock: { ReturnValue(1) }
-            i = Add(i, 1)
-        }
-        ReturnValue(0)
-    }
-}
-
 // 1 when the caller is jailed, 0 when it is not, -1 when the peer or its
 // cgroup cannot be read. A truncated cgroup file is unreadable: the jail
 // mark could be past the part we saw.
@@ -643,7 +616,7 @@ Function.Acct_PeerJailed {
             Deallocate(buf, 4096)
             ReturnValue(-1)
         }
-        hit = Acct_HasJail(buf)
+        hit = Util_HasJail(buf)
         Deallocate(buf, 4096)
         ReturnValue(hit)
     }

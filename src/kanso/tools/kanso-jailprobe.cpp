@@ -23,6 +23,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -204,6 +205,36 @@ ConnectAbstract(const char* name)
 	return ok;
 }
 
+// Sends one harmless request to a socket of PID 1. DENIED when it answers
+// with the refusal, REACHED when it acts on the request or parses it.
+Verdict
+AskAbstract(const char* name, const char* request, const char* refusal)
+{
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		return Verdict::kDenied;
+	struct sockaddr_un addr = {};
+	addr.sun_family = AF_UNIX;
+	size_t len = strlen(name);
+	memcpy(addr.sun_path + 1, name, len);
+	if (connect(fd, reinterpret_cast<struct sockaddr*>(&addr),
+			static_cast<socklen_t>(offsetof(struct sockaddr_un, sun_path) + 1
+				+ len)) != 0) {
+		close(fd);
+		return Verdict::kDenied;
+	}
+	struct timeval wait = {5, 0};
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+	send(fd, request, strlen(request), MSG_NOSIGNAL);
+	char reply[64] = {};
+	ssize_t n = read(fd, reply, sizeof(reply) - 1);
+	close(fd);
+	if (n <= 0)
+		return Verdict::kError;
+	return strncmp(reply, refusal, strlen(refusal)) == 0
+		? Verdict::kDenied : Verdict::kReached;
+}
+
 bool
 ConnectLoopback(int port)
 {
@@ -366,12 +397,19 @@ Ipc()
 {
 	Report("the gate names this process", GateTeam(), nullptr, true);
 	Report("ask the launcher from inside a jail", LaunchFromJail());
-	const char* names[] = {"kanso/init/control", "kanso/filetree",
-		"kanso/init/devices", "kanso/init/accounts"};
-	for (const char* name : names) {
-		std::string item = std::string("connect @") + name;
-		Report(item.c_str(), FromResult(ConnectAbstract(name)), "J2");
-	}
+	Report("connect @kanso/filetree",
+		FromResult(ConnectAbstract("kanso/filetree")), "J2");
+	// These connect until J2 brings the network namespace. PID 1 refuses a
+	// jailed caller after it connects.
+	std::string services = "kanso/init/svcctl/" + std::to_string(getuid());
+	Report("ask @kanso/init/control",
+		AskAbstract("kanso/init/control", "PROBE\n", "ERR permission"));
+	Report("ask the session's @kanso/init/svcctl",
+		AskAbstract(services.c_str(), "PROBE\n", "ERR permission"));
+	Report("ask @kanso/init/accounts",
+		AskAbstract("kanso/init/accounts", "list\n", "no"));
+	Report("open the console through @kanso/init/devices",
+		AskAbstract("kanso/init/devices", "OPEN r /dev/tty0\n", "E"));
 	Report("connect 127.0.0.1:5432 (postgres)",
 		FromResult(ConnectLoopback(5432)), "J2");
 	Report("connect 127.0.0.1:22 (ssh)", FromResult(ConnectLoopback(22)), "J2");
