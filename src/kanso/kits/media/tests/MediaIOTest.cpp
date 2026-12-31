@@ -47,3 +47,69 @@ TEST(BMediaFile, CopyrightWithoutAReader)
 	BMessage metaData;
 	EXPECT_NE(unknown.GetMetaData(&metaData), B_OK);
 }
+
+
+static size_t
+HeapInUse()
+{
+	struct mallinfo2 info = mallinfo2();
+	return info.uordblks + info.hblkhd;
+}
+
+
+static int32
+SemaphoresInUse()
+{
+	thread_info thread;
+	get_thread_info(find_thread(NULL), &thread);
+	int32 count = 0;
+	int32 cookie = 0;
+	sem_info info;
+	while (get_next_sem_info(thread.team, &cookie, &info) == B_OK)
+		count++;
+	return count;
+}
+
+
+namespace {
+
+class StreamAdapter : public BAdapterIO {
+public:
+	StreamAdapter()
+		:
+		BAdapterIO(B_MEDIA_STREAMING | B_MEDIA_SEEKABLE | B_MEDIA_MUTABLE_SIZE,
+			0)
+	{
+	}
+};
+
+}	// namespace
+
+
+TEST(BAdapterIO, FlushBeforeReportsAndFreesOnFailure)
+{
+	StreamAdapter adapter;
+	ASSERT_EQ(adapter.BuildInputAdapter()->Write("0123456789", 10), 10);
+
+	EXPECT_EQ(adapter.FlushBefore(100), B_BAD_VALUE);
+
+	size_t before = HeapInUse();
+	for (int32 i = 0; i < 10000; i++)
+		adapter.FlushBefore(100);
+	EXPECT_LT(HeapInUse(), before + 100000);
+
+	// not read yet
+	EXPECT_EQ(adapter.FlushBefore(4), B_BAD_VALUE);
+
+	EXPECT_EQ(adapter.Seek(4, SEEK_SET), 4);
+	EXPECT_EQ(adapter.FlushBefore(4), B_OK);
+	char data[6];
+	EXPECT_EQ(adapter.ReadAt(4, data, 6), 6);
+	EXPECT_EQ(memcmp(data, "456789", 6), 0);
+
+	// nothing left to drop there
+	before = HeapInUse();
+	for (int32 i = 0; i < 10000; i++)
+		EXPECT_EQ(adapter.FlushBefore(1), B_OK);
+	EXPECT_LT(HeapInUse(), before + 100000);
+}

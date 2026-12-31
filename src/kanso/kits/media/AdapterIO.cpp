@@ -53,7 +53,7 @@ public:
 		off_t relative = _PositionToRelative(position);
 		if (relative < 0)
 			return B_OK;
-		if (relative > (off_t)oldLength)
+		if (relative > (off_t)oldLength || relative > fBuffer->Position())
 			return B_BAD_VALUE;
 		status_t status = buffer->WriteAt(0, (void*)((addr_t)oldBuffer + relative),
 			oldLength - relative);
@@ -414,8 +414,13 @@ BAdapterIO::FlushBefore(off_t position)
 {
 	BMallocIO* buffer = new BMallocIO();
 	BMallocIO* oldBuffer = (BMallocIO*)fBuffer->Buffer();
-	fBuffer->FlushBefore(position, buffer, oldBuffer->Buffer(), oldBuffer->BufferLength());
-	return B_OK;
+	status_t status = fBuffer->FlushBefore(position, buffer,
+		oldBuffer->Buffer(), oldBuffer->BufferLength());
+	if (fBuffer->Buffer() != buffer) {
+		// it failed, or there was nothing to flush
+		delete buffer;
+	}
+	return status;
 }
 
 
