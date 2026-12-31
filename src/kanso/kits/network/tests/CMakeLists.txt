@@ -73,3 +73,15 @@ gtest_discover_tests(kanso_network_test_runner
 add_test(NAME NET_netns
 	COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run-netns.sh
 		$<TARGET_FILE:kanso_network_netns_runner>)
+
+# Needs the threads that LoadStubs.cpp leaves out, so it links the shared
+# libraries.
+add_executable(socket_messenger_tests SocketMessengerTest.cpp)
+target_include_directories(socket_messenger_tests PRIVATE
+	${KANSO_SOURCE_DIR}/libs/include/flat
+)
+target_link_libraries(socket_messenger_tests PRIVATE
+	kanso_bnetapi kanso_be kanso GTest::gtest_main)
+target_compile_options(socket_messenger_tests PRIVATE -Wno-multichar)
+target_compile_features(socket_messenger_tests PRIVATE cxx_std_17)
+gtest_discover_tests(socket_messenger_tests DISCOVERY_MODE PRE_TEST)

@@ -107,17 +107,14 @@ BSocketMessenger::BSocketMessenger(const BSocket& socket)
 	if (fPrivateData == NULL)
 		return;
 
-	fInitStatus = socket.InitCheck();
+	fInitStatus = fSocket.InitCheck();
 	if (fInitStatus != B_OK)
 		return;
 
 	fPrivateData->fReplyReader = spawn_thread(&_MessageReader,
 		"Message Reader", B_NORMAL_PRIORITY, this);
-	if (fPrivateData->fReplyReader < 0)
+	if (fPrivateData->fReplyReader < 0) {
 		fInitStatus = fPrivateData->fReplyReader;
-	if (fInitStatus != B_OK) {
-		exit_thread(fPrivateData->fReplyReader);
-		fPrivateData->fReplyReader = -1;
 		return;
 	}
 
