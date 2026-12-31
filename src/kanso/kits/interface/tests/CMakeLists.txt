@@ -8,3 +8,13 @@ target_link_libraries(window_stack_test PRIVATE
 	kanso_be kanso GTest::gtest_main)
 target_compile_options(window_stack_test PRIVATE -Wno-multichar)
 target_compile_features(window_stack_test PRIVATE cxx_std_17)
+
+add_executable(interface_value_tests InterfaceValueTest.cpp)
+target_include_directories(interface_value_tests PRIVATE
+	${KANSO_SOURCE_DIR}/libs/include/flat
+)
+target_link_libraries(interface_value_tests PRIVATE
+	kanso_be kanso GTest::gtest_main)
+target_compile_options(interface_value_tests PRIVATE -Wno-multichar)
+target_compile_features(interface_value_tests PRIVATE cxx_std_17)
+gtest_discover_tests(interface_value_tests DISCOVERY_MODE PRE_TEST)
