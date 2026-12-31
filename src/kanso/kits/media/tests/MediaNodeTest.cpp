@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <string.h>
+
 #include <thread>
 
 #include <Controllable.h>
@@ -103,4 +105,123 @@ TEST(BControllable, SettingTheSameWebKeepsIt)
 		delete node;
 		_exit(kept ? 0 : 1);
 	}, testing::ExitedWithCode(0), "");
+}
+
+
+namespace {
+
+// Answers the port of a node that has one connected input and one connected
+// output, or one free one of each.
+class FakeNode {
+public:
+	FakeNode(bool connected)
+		:
+		fConnected(connected),
+		fPort(create_port(4, "fake node")),
+		fThread([this] { _Run(); })
+	{
+	}
+
+	~FakeNode()
+	{
+		write_port(fPort, 0, NULL, 0);
+		fThread.join();
+		delete_port(fPort);
+	}
+
+	media_node Node() const
+	{
+		media_node node;
+		node.node = fPort + 1000;
+		node.port = fPort;
+		node.kind = B_BUFFER_PRODUCER | B_BUFFER_CONSUMER;
+		return node;
+	}
+
+private:
+	void _Run()
+	{
+		char data[B_MEDIA_MESSAGE_SIZE];
+		int32 code;
+		while (read_port(fPort, &code, data, sizeof(data)) >= 0 && code != 0) {
+			if (code == CONSUMER_GET_NEXT_INPUT) {
+				auto request = (consumer_get_next_input_request*)data;
+				consumer_get_next_input_reply reply;
+				reply.cookie = request->cookie + 1;
+				if (fConnected)
+					reply.input.source.port = fPort;
+				request->SendReply(request->cookie == 0 ? B_OK : B_ERROR,
+					&reply, sizeof(reply));
+			} else if (code == PRODUCER_GET_NEXT_OUTPUT) {
+				auto request = (producer_get_next_output_request*)data;
+				producer_get_next_output_reply reply;
+				reply.cookie = request->cookie + 1;
+				if (fConnected)
+					reply.output.destination.port = fPort;
+				request->SendReply(request->cookie == 0 ? B_OK : B_ERROR,
+					&reply, sizeof(reply));
+			} else if (code == CONSUMER_DISPOSE_INPUT_COOKIE) {
+				auto request = (consumer_dispose_input_cookie_request*)data;
+				consumer_dispose_input_cookie_reply reply;
+				request->SendReply(B_OK, &reply, sizeof(reply));
+			} else if (code == PRODUCER_DISPOSE_OUTPUT_COOKIE) {
+				auto request = (producer_dispose_output_cookie_request*)data;
+				producer_dispose_output_cookie_reply reply;
+				request->SendReply(B_OK, &reply, sizeof(reply));
+			}
+		}
+	}
+
+	bool		fConnected;
+	port_id		fPort;
+	std::thread	fThread;
+};
+
+}	// namespace
+
+
+TEST(BMediaRoster, ZeroCapacityWritesNothing)
+{
+	status_t rosterStatus;
+	BMediaRoster* roster = new BPrivate::media::BMediaRosterEx(&rosterStatus);
+	FakeNode freeNode(false);
+	FakeNode connectedNode(true);
+
+	for (int32 capacity = 0; capacity <= 1; capacity++) {
+		media_input inputs[3];
+		media_output outputs[3];
+		for (int32 i = 0; i < 3; i++) {
+			strcpy(inputs[i].name, "untouched");
+			strcpy(outputs[i].name, "untouched");
+		}
+
+		int32 count = -1;
+		EXPECT_EQ(roster->GetFreeInputsFor(freeNode.Node(), &inputs[0],
+			capacity, &count), B_OK);
+		EXPECT_EQ(count, capacity);
+		EXPECT_EQ(roster->GetConnectedInputsFor(connectedNode.Node(),
+			&inputs[1], capacity, &count), B_OK);
+		EXPECT_EQ(count, capacity);
+		EXPECT_EQ(roster->GetAllInputsFor(freeNode.Node(), &inputs[2],
+			capacity, &count), B_OK);
+		EXPECT_EQ(count, capacity);
+
+		EXPECT_EQ(roster->GetFreeOutputsFor(freeNode.Node(), &outputs[0],
+			capacity, &count), B_OK);
+		EXPECT_EQ(count, capacity);
+		EXPECT_EQ(roster->GetConnectedOutputsFor(connectedNode.Node(),
+			&outputs[1], capacity, &count), B_OK);
+		EXPECT_EQ(count, capacity);
+		EXPECT_EQ(roster->GetAllOutputsFor(freeNode.Node(), &outputs[2],
+			capacity, &count), B_OK);
+		EXPECT_EQ(count, capacity);
+
+		for (int32 i = 0; i < 3; i++) {
+			EXPECT_EQ(strcmp(inputs[i].name, "untouched") == 0, capacity == 0);
+			EXPECT_EQ(strcmp(outputs[i].name, "untouched") == 0, capacity == 0);
+		}
+	}
+
+	roster->Lock();
+	roster->Quit();
 }

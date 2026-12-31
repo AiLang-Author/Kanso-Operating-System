@@ -1760,6 +1760,8 @@ BMediaRoster::GetFreeInputsFor(const media_node& node,
 	status_t rv;
 
 	*out_total_count = 0;
+	if (buf_num_inputs <= 0)
+		return B_OK;
 
 	rv = MediaRosterEx(this)->GetAllInputs(node, &list);
 	if (B_OK != rv)
@@ -1813,6 +1815,8 @@ BMediaRoster::GetConnectedInputsFor(const media_node& node,
 	status_t rv;
 
 	*out_total_count = 0;
+	if (buf_num_inputs <= 0)
+		return B_OK;
 
 	rv = MediaRosterEx(this)->GetAllInputs(node, &list);
 	if (B_OK != rv)
@@ -1856,6 +1860,8 @@ BMediaRoster::GetAllInputsFor(const media_node& node, media_input* out_inputs,
 	status_t rv;
 
 	*out_total_count = 0;
+	if (buf_num_inputs <= 0)
+		return B_OK;
 
 	rv = MediaRosterEx(this)->GetAllInputs(node, &list);
 	if (B_OK != rv)
@@ -1897,6 +1903,8 @@ BMediaRoster::GetFreeOutputsFor(const media_node& node,
 	status_t rv;
 
 	*out_total_count = 0;
+	if (buf_num_outputs <= 0)
+		return B_OK;
 
 	rv = MediaRosterEx(this)->GetAllOutputs(node, &list);
 	if (B_OK != rv)
@@ -1950,6 +1958,8 @@ BMediaRoster::GetConnectedOutputsFor(const media_node& node,
 	status_t rv;
 
 	*out_total_count = 0;
+	if (buf_num_outputs <= 0)
+		return B_OK;
 
 	rv = MediaRosterEx(this)->GetAllOutputs(node, &list);
 	if (B_OK != rv)
@@ -1995,6 +2005,8 @@ BMediaRoster::GetAllOutputsFor(const media_node& node,
 	status_t rv;
 
 	*out_total_count = 0;
+	if (buf_num_outputs <= 0)
+		return B_OK;
 
 	rv = MediaRosterEx(this)->GetAllOutputs(node, &list);
 	if (B_OK != rv)
