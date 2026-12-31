@@ -33,6 +33,13 @@ brief" here). Read it first. Where the two differ, this file wins.
 8. Panels never run as root. The service checks who is asking.
 9. Report what you tested and what you did not. "Compiles" is not "tested".
 
+## Release
+
+This is the core upgrade of V6. The owner decided on 2026-12-30 that the
+release waits for all lanes, L7 included, even if that means Tuesday
+2027-01-05. Do not skip an import or a test to make an earlier date. This
+replaces "Order and stopping point" in the brief.
+
 ## Order
 
 ```
@@ -110,8 +117,7 @@ Controls to connect, all in `NetworkPage.cpp`:
   network", ticked by default). The window has one checkbox for all of them.
   Build the mark per network in `net_server`. Put a checkbox for the selected
   network under the list, and let the existing checkbox set the default for
-  new networks. The owner has not seen this change yet: show it before you
-  build it. The part in `net_server` does not depend on the answer.
+  new networks. The owner approved this on 2026-12-30.
 - Joining from the Deskbar (`apps/networkstatus`) and from the old Network
   panel uses the same message.
 - Fix the Wi-Fi signal order. `NetworkDevice.cpp:76` stores the reading
@@ -150,8 +156,8 @@ that was already running.
    account (`networktime settings`). Make it a `system` node that the
    administrator changes. The network is off until sign-in, so it runs when
    the network first comes up, not at boot. The label "Synchronize at boot"
-   is then wrong. Proposed: "Synchronize when the network connects". The owner
-   decides.
+   is then wrong. It becomes "Synchronize when the network connects" (approved
+   by the owner on 2026-12-30).
 2. The hardware clock is always written in UTC (`Clk_SetRtc`). Save the choice
    in a `system` node. For "Local time", PID 1 corrects the system clock once
    at boot, before anything reads the time, and `Clk_SetRtc` writes local
@@ -231,8 +237,8 @@ when it has been still for a second, not at each step.
 Done when: `kanso-app-smoke.sh` passes for every app that saves settings, each
 one keeps them across sign-out, and a second account sees none of them.
 
-L7b sits under every app. It ships only when its own test run passes. If it is
-not ready for V6, the other lanes ship without it.
+L7b sits under every app, so it needs its own full test run. It is part of V6:
+the release waits for it.
 
 ## L8. Permissions and leftovers
 
