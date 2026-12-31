@@ -246,6 +246,41 @@ AddOnManager::GetEncoder(entry_ref* _encoderRef, int32 id)
 
 
 status_t
+AddOnManager::GetDecoder(entry_ref* _decoderRef, int32 id)
+{
+	BAutolock locker(fLock);
+	RegisterAddOns();
+
+	decoder_info* info;
+	for (fDecoderList.Rewind(); fDecoderList.GetNext(&info);) {
+		if (info->internalID == (uint32)id) {
+			*_decoderRef = info->ref;
+			return B_OK;
+		}
+	}
+
+	return B_ENTRY_NOT_FOUND;
+}
+
+
+status_t
+AddOnManager::GetDecoderID(const char* name, int32* _id)
+{
+	BAutolock locker(fLock);
+
+	decoder_info* info;
+	for (fDecoderList.Rewind(); fDecoderList.GetNext(&info);) {
+		if (strcmp(info->ref.name, name) == 0) {
+			*_id = info->internalID;
+			return B_OK;
+		}
+	}
+
+	return B_ENTRY_NOT_FOUND;
+}
+
+
+status_t
 AddOnManager::GetWriter(entry_ref* _ref, uint32 internalID)
 {
 	BAutolock locker(fLock);
@@ -478,6 +513,8 @@ AddOnManager::_RegisterDecoder(DecoderPlugin* plugin, const entry_ref& ref)
 
 	decoder_info info;
 	info.ref = ref;
+	info.internalID = fNextEncoderCodecInfoID++;
+		// shared with the encoders, both are a media_codec_info::id
 
 	media_format* formats = 0;
 	size_t count = 0;

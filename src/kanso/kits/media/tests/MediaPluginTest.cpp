@@ -146,3 +146,21 @@ TEST_F(MediaPluginTest, ReadFramesBeforeDecodedFormat)
 	}
 	mallopt(M_PERTURB, 0);
 }
+
+
+TEST_F(MediaPluginTest, DecoderFromTheCodecInfoOfATrack)
+{
+	BMediaFile file(BUrl("test:", true));
+	ASSERT_EQ(file.InitCheck(), B_OK);
+	BMediaTrack* track = file.TrackAt(0);
+	ASSERT_NE(track, nullptr);
+	media_codec_info info;
+	ASSERT_EQ(track->GetCodecInfo(&info), B_OK);
+
+	BMediaBufferDecoder decoder(&info);
+	EXPECT_EQ(decoder.InitCheck(), B_OK);
+
+	// An id belongs to an encoder or to a decoder, never to both.
+	BMediaBufferEncoder encoder(&info);
+	EXPECT_NE(encoder.InitCheck(), B_OK);
+}
