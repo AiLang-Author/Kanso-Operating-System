@@ -1408,8 +1408,10 @@ BApplication::_ConnectToServer()
 	int sharedFd = -1;
 
 	int32 code;
-	if (fServerLink->FlushWithReply(code) == B_OK
-		&& code == B_OK) {
+	status = fServerLink->FlushWithReply(code);
+	if (status == B_OK)
+		status = code;
+	if (status == B_OK) {
 		// We don't need to contact the main app_server anymore
 		// directly; we now talk to our server alter ego only.
 		fServerLink->Read<port_id>(&serverPort);
@@ -1419,8 +1421,9 @@ BApplication::_ConnectToServer()
 		fServerLink->Read<team_id>(&serverTeam);
 	} else {
 		fServerLink->SetSenderPort(-1);
-		debugger("BApplication: couldn't obtain new app_server comm port");
-		return B_ERROR;
+		fprintf(stderr, "BApplication: app_server refused the application: "
+			"%s\n", strerror(status));
+		return status;
 	}
 	fServerLink->SetTargetTeam(serverTeam);
 	fServerLink->SetSenderPort(serverPort);
