@@ -1013,11 +1013,45 @@ Function.Init_ReadOffer {
     }
 }
 
-// Show the picture until the password matches, or until the picture
-// cannot collect one. A missing offer keeps the env account, which is
-// the factory admin "admin" during the factory test. A wrong password shows the
-// picture again. Setup_Finish is not called, so the factory passwords
-// stay valid.
+// What a login or lock screen that failed leads to. 1: carry on without a
+// password. Only a development image does that, so its test loop works with
+// no display. 0: ask again. A release image has /etc/kanso/ssh-mode.
+Function.Init_ScreenOptional {
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(InitRun.test_mode, 1) ThenBlock: { ReturnValue(1) }
+        me = SystemCall(RkSys.SYS_GETPID, 0, 0, 0)
+        IfCondition NotEqual(me, 1) ThenBlock: { ReturnValue(1) }
+        release = NetOnce_Exists("/etc/kanso/ssh-mode")
+        IfCondition EqualTo(release, 1) ThenBlock: { ReturnValue(0) }
+        ReturnValue(1)
+    }
+}
+
+// Two seconds between two tries of the login screen. The pump runs, so a
+// restart, a power off and the one-time network window still work.
+Function.Init_LoginPause {
+    Body: {
+        pid = SystemCall(RkSys.SYS_FORK, 0, 0, 0)
+        IfCondition EqualTo(pid, 0) ThenBlock: {
+            Rk_SleepMs(2000)
+            SystemCall(RkSys.SYS_EXIT, 0, 0, 0)
+        }
+        IfCondition LessThan(pid, 0) ThenBlock: {
+            Rk_SleepMs(2000)
+            ReturnValue(0)
+        }
+        Init_LoginPump(pid)
+        ReturnValue(0)
+    }
+}
+
+// Show the picture until the password matches. A wrong password shows it
+// again. Nobody gets a session without a password: a picture that fails, or
+// ends without an offer, is started again for as long as it takes. A
+// development image carries on as the account in KANSO_SESSION_USER, or
+// admin (Init_ScreenOptional). Setup_Finish is not called, so the factory
+// passwords stay valid.
 Function.Init_LoginGate {
     Input: conn: Integer
     Output: Address
@@ -1038,7 +1072,16 @@ Function.Init_LoginGate {
                     again = 0
                 }
             }
-            IfCondition EqualTo(again, 1) ThenBlock: {
+            failed = 0
+            IfCondition EqualTo(again, 0) ThenBlock: {
+                optional = Init_ScreenOptional()
+                IfCondition EqualTo(optional, 0) ThenBlock: {
+                    failed = 1
+                    again = 1
+                    Init_LoginPause()
+                }
+            }
+            IfCondition And(EqualTo(again, 1), EqualTo(failed, 0)) ThenBlock: {
                 user = InitRun.offer_user
                 pass = InitRun.offer_pass
                 InitRun.login_ok = 0
@@ -1053,7 +1096,7 @@ Function.Init_LoginGate {
                     again = 0
                 }
             }
-            IfCondition EqualTo(again, 1) ThenBlock: {
+            IfCondition And(EqualTo(again, 1), EqualTo(failed, 0)) ThenBlock: {
                 PrintMessage("[INIT] login rejected\n")
             }
         }
@@ -1544,8 +1587,8 @@ Function.Init_ConsoleHome {
 
 // Lock the screen on resume. Opens a fresh PG connection for
 // validation, runs kanso-login in lock mode, and loops until the
-// password matches or the login child fails. The file session is
-// not destroyed.
+// password matches. A lock picture that fails is started again. The
+// file session is not destroyed.
 // Milliseconds on CLOCK_BOOTTIME, which keeps counting while suspended.
 Function.Init_BootMs {
     Output: Integer
@@ -1835,7 +1878,17 @@ Function.Init_ResumeLock {
                     again = 0
                 }
             }
-            IfCondition EqualTo(again, 1) ThenBlock: {
+            // A lock picture that failed must not open the desktop.
+            failed = 0
+            IfCondition EqualTo(again, 0) ThenBlock: {
+                optional = Init_ScreenOptional()
+                IfCondition EqualTo(optional, 0) ThenBlock: {
+                    failed = 1
+                    again = 1
+                    Rk_SleepMs(2000)
+                }
+            }
+            IfCondition And(EqualTo(again, 1), EqualTo(failed, 0)) ThenBlock: {
                 ouser = InitRun.offer_user
                 opass = InitRun.offer_pass
                 valid = 0

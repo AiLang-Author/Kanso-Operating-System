@@ -10,12 +10,17 @@
  *   EXEC <count>
  *   <arg> ...
  *   IN <text or ->
+ *
+ * The caller has to be root or the account on the screen, outside every
+ * jail. The disk Kanso runs from is found by device number and is never
+ * changed. When it cannot be found, no disk is changed.
  */
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <errno.h>
 #include <stddef.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -24,9 +29,17 @@
 #include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/sysmacros.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+/* Linux 6.5. The SDK's glibc is older than that. */
+#ifndef SO_PEERPIDFD
+#define SO_PEERPIDFD 77
+#endif
 
 static const char kSock[] = "kanso/disk";
 
@@ -109,59 +122,94 @@ read_line(int fd, char* buf, size_t cap)
 	return (int)n;
 }
 
+/* The whole disk behind a /sys/dev/block or /sys/class/block link. A
+ * partition's folder sits inside its disk's folder. 0 on success. */
 static int
-whole_disk(const char* base, char* out, size_t cap)
+disk_behind(const char* link, char* out, size_t cap)
 {
-	size_t n = strlen(base);
-	size_t cut = n;
-	if (strncmp(base, "nvme", 4) == 0 || strncmp(base, "mmcblk", 6) == 0) {
-		char* p = strrchr(base, 'p');
-		if (p != NULL && p[1] >= '0' && p[1] <= '9')
-			cut = (size_t)(p - base);
-	} else {
-		while (cut > 0 && base[cut - 1] >= '0' && base[cut - 1] <= '9')
-			cut--;
-		if (cut == 0 || cut == n)
-			cut = n;
-		else if (base[cut - 1] == 'p' && cut >= 2)
-			cut--;
-	}
-	if (cut == 0 || cut >= cap)
+	char real[PATH_MAX];
+	char part[PATH_MAX + 16];
+	char* base;
+	size_t n;
+	if (realpath(link, real) == NULL)
 		return -1;
-	memcpy(out, base, cut);
-	out[cut] = '\0';
+	snprintf(part, sizeof(part), "%s/partition", real);
+	if (access(part, F_OK) == 0) {
+		char* cut = strrchr(real, '/');
+		if (cut == NULL)
+			return -1;
+		*cut = '\0';
+	}
+	base = strrchr(real, '/');
+	if (base == NULL)
+		return -1;
+	base++;
+	n = strlen(base);
+	if (n == 0 || n >= cap)
+		return -1;
+	memcpy(out, base, n + 1);
 	return 0;
 }
 
 static int
+whole_disk(const char* base, char* out, size_t cap)
+{
+	char link[128];
+	snprintf(link, sizeof(link), "/sys/class/block/%s", base);
+	return disk_behind(link, out, cap);
+}
+
+/* 1 when disk holds the running system or the live medium, 0 when it does
+ * not, -1 when no system disk could be found. /proc/mounts is no help: the
+ * kernel names the root it mounted itself "/dev/root". A live system's root
+ * is an overlay with no device, and its medium is the disk. */
+static int
 boot_disk(const char* disk)
 {
-	FILE* file;
-	char line[512];
-	file = fopen("/proc/mounts", "r");
-	if (file == NULL)
-		return 0;
-	while (fgets(line, sizeof(line), file) != NULL) {
-		char source[256];
-		char point[256];
-		char diskname[64];
-		const char* base;
-		if (sscanf(line, "%255s %255s", source, point) != 2)
+	static const char* points[] = {"/", "/run/live/medium", "/boot",
+		"/boot/efi", "/data", NULL};
+	int found = 0;
+	size_t i;
+	for (i = 0; points[i] != NULL; i++) {
+		struct stat st;
+		char link[64];
+		char name[64];
+		if (stat(points[i], &st) != 0 || major(st.st_dev) == 0)
 			continue;
-		if (strcmp(point, "/") != 0 && strcmp(point, "/run/live/medium") != 0)
+		snprintf(link, sizeof(link), "/sys/dev/block/%u:%u",
+			major(st.st_dev), minor(st.st_dev));
+		if (disk_behind(link, name, sizeof(name)) != 0)
 			continue;
-		if (strncmp(source, "/dev/", 5) != 0)
+		if (strncmp(name, "loop", 4) == 0)
 			continue;
-		base = source + 5;
-		if (whole_disk(base, diskname, sizeof(diskname)) != 0)
-			continue;
-		if (strcmp(diskname, disk) == 0) {
-			fclose(file);
+		found = 1;
+		if (strcmp(name, disk) == 0)
 			return 1;
-		}
 	}
-	fclose(file);
-	return 0;
+	return found ? 0 : -1;
+}
+
+/* 0 when device is on a disk that may be changed. Otherwise an error, with
+ * the sentence to show. boot says what does not happen to the boot disk. */
+static int
+refuse_boot(const char* device, const char* boot, char* message, size_t cap)
+{
+	char disk[64];
+	int is;
+	if (whole_disk(device + 5, disk, sizeof(disk)) != 0) {
+		snprintf(message, cap, "That disk is not there.");
+		return ENODEV;
+	}
+	is = boot_disk(disk);
+	if (is == 0)
+		return 0;
+	if (is < 0)
+		snprintf(message, cap, "Kanso could not tell which disk it was "
+			"started from, so no disk was changed.");
+	else
+		snprintf(message, cap,
+			"This is the disk Kanso was started from. It %s.", boot);
+	return EPERM;
 }
 
 static int
@@ -260,6 +308,8 @@ run_capture(char* const argv[], const char* input, char* err, size_t errcap)
 		dup2(errp[1], 2);
 		close(errp[0]);
 		close(errp[1]);
+		if (chdir("/sys") != 0)
+			_exit(126);
 		execv(argv[0], argv);
 		_exit(127);
 	}
@@ -327,6 +377,8 @@ run_split(char* const argv[], char* out, size_t outcap, char* err, size_t errcap
 		close(outp[1]);
 		close(errp[0]);
 		close(errp[1]);
+		if (chdir("/sys") != 0)
+			_exit(126);
 		execv(argv[0], argv);
 		_exit(127);
 	}
@@ -597,7 +649,11 @@ mount_volume(const char* device, uid_t uid, gid_t gid, char* message, size_t cap
 	char leaf[80];
 	char home[80];
 	char point[160];
-	char disk[64];
+	int homefd;
+	int pointfd;
+	char target[64];
+	struct stat before;
+	struct stat after;
 	char* tab;
 	char* tab2;
 	int status;
@@ -605,11 +661,9 @@ mount_volume(const char* device, uid_t uid, gid_t gid, char* message, size_t cap
 		snprintf(message, cap, "That device name is not allowed.");
 		return EINVAL;
 	}
-	if (whole_disk(device + 5, disk, sizeof(disk)) == 0 && boot_disk(disk)) {
-		snprintf(message, cap,
-			"This is the disk Kanso was started from. It cannot be changed.");
-		return EPERM;
-	}
+	status = refuse_boot(device, "cannot be changed", message, cap);
+	if (status != 0)
+		return status;
 	if (mount_where(device, point, sizeof(point))) {
 		snprintf(message, cap, "This partition is already mounted at %s.", point);
 		return 0;
@@ -660,23 +714,46 @@ mount_volume(const char* device, uid_t uid, gid_t gid, char* message, size_t cap
 	}
 	leaf_name(label, device, leaf, sizeof(leaf));
 	snprintf(point, sizeof(point), "%s/%s", home, leaf);
-	if (mkdir(point, 0755) != 0 && errno != EEXIST) {
+	/* The account owns home and could put a symlink where the folder goes.
+	 * So the folder is opened without following one, and every step after
+	 * that uses the open folder instead of its path. */
+	homefd = open(home, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (homefd < 0) {
+		snprintf(message, cap, "The place for volumes could not be prepared.");
+		return EIO;
+	}
+	pointfd = -1;
+	if (mkdirat(homefd, leaf, 0755) == 0 || errno == EEXIST)
+		pointfd = openat(homefd, leaf,
+			O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (pointfd < 0 || fstat(pointfd, &before) != 0
+			|| fchown(pointfd, uid, gid) != 0) {
+		if (pointfd >= 0)
+			close(pointfd);
+		unlinkat(homefd, leaf, AT_REMOVEDIR);
+		close(homefd);
 		snprintf(message, cap, "The folder for this partition could not be created.");
 		return EIO;
 	}
-	if (chown(point, uid, gid) != 0) {
-		rmdir(point);
-		snprintf(message, cap, "The folder for this partition could not be created.");
-		return EIO;
-	}
-	if (mount(device, point, type, MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) != 0) {
+	snprintf(target, sizeof(target), "/proc/self/fd/%d", pointfd);
+	if (mount(device, target, type, MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) != 0) {
 		int err = errno;
-		rmdir(point);
+		close(pointfd);
+		unlinkat(homefd, leaf, AT_REMOVEDIR);
+		close(homefd);
 		snprintf(message, cap, "Could not mount this partition. %s", strerror(err));
 		return err == 0 ? EIO : err;
 	}
+	close(pointfd);
 	/* The ext4 root is owned by root. The person who mounted it can use it. */
-	(void)chown(point, uid, gid);
+	pointfd = openat(homefd, leaf,
+		O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (pointfd >= 0) {
+		if (fstat(pointfd, &after) == 0 && after.st_dev != before.st_dev)
+			(void)fchown(pointfd, uid, gid);
+		close(pointfd);
+	}
+	close(homefd);
 	snprintf(message, cap, "This partition is mounted at %s.", point);
 	return 0;
 }
@@ -685,16 +762,14 @@ static int
 unmount_volume(const char* device, char* message, size_t cap)
 {
 	char point[256];
-	char disk[64];
+	int status;
 	if (!safe_dev(device, 0)) {
 		snprintf(message, cap, "That device name is not allowed.");
 		return EINVAL;
 	}
-	if (whole_disk(device + 5, disk, sizeof(disk)) == 0 && boot_disk(disk)) {
-		snprintf(message, cap,
-			"This is the disk Kanso was started from. It stays mounted.");
-		return EPERM;
-	}
+	status = refuse_boot(device, "stays mounted", message, cap);
+	if (status != 0)
+		return status;
 	if (!mount_where(device, point, sizeof(point))) {
 		snprintf(message, cap, "This partition is not mounted.");
 		return 0;
@@ -746,13 +821,59 @@ allowed_tool(const char* base)
 	return 0;
 }
 
+/* 1 when every argument but the tool and the device is in the list. */
 static int
-is_write_arg(const char* arg)
+only_args(char* const* args, int count, const char* const* names)
 {
-	return strcmp(arg, "mklabel") == 0 || strcmp(arg, "mkpart") == 0
-		|| strcmp(arg, "rm") == 0 || strcmp(arg, "name") == 0
-		|| strcmp(arg, "resizepart") == 0 || strcmp(arg, "set") == 0
-		|| strncmp(arg, "mkfs", 4) == 0;
+	int i;
+	for (i = 1; i < count; i++) {
+		size_t k;
+		if (strncmp(args[i], "/dev/", 5) == 0)
+			continue;
+		for (k = 0; names[k] != NULL && strcmp(args[i], names[k]) != 0; k++)
+			;
+		if (names[k] == NULL)
+			return 0;
+	}
+	return 1;
+}
+
+/* The forms of the tools that only read. Anything else is a write, so a
+ * form nobody thought of cannot reach the boot disk. */
+static int
+only_reads(const char* tool, char* const* args, int count)
+{
+	static const char* const parted[] = {"-s", "-m", "unit", "B", "print", NULL};
+	static const char* const resize[] = {"-f", "-P", NULL};
+	static const char* const ntfs[] = {"-f", "-P", "--info", NULL};
+	static const char* const tune[] = {"-l", NULL};
+	static const char* const none[] = {NULL};
+	int i;
+	int asks = 0;
+	if (strcmp(tool, "blkid") == 0)
+		return 1;
+	if (strcmp(tool, "partprobe") == 0)
+		return only_args(args, count, none);
+	for (i = 1; i < count; i++) {
+		if (strcmp(args[i], "print") == 0 || strcmp(args[i], "-P") == 0
+				|| strcmp(args[i], "-l") == 0)
+			asks = 1;
+	}
+	if (!asks)
+		return 0;
+	if (strcmp(tool, "parted") == 0)
+		return only_args(args, count, parted);
+	if (strcmp(tool, "resize2fs") == 0)
+		return only_args(args, count, resize);
+	if (strcmp(tool, "ntfsresize") == 0) {
+		/* -P is progress here. Only --info makes it a question. */
+		for (i = 1; i < count && strcmp(args[i], "--info") != 0; i++)
+			;
+		return i < count && only_args(args, count, ntfs);
+	}
+	if (strcmp(tool, "tune2fs") == 0)
+		return only_args(args, count, tune);
+	return 0;
 }
 
 static void
@@ -768,23 +889,24 @@ partition_node(const char* diskpath, char* out, size_t cap)
 static int
 setup_disk(const char* device, const char* label, char* message, size_t cap)
 {
-	char disk[64];
 	char clean[32];
 	char part[80];
 	char err[400];
 	char parted[128];
 	char mkfs[128];
 	char probe[128];
+	char disk[64];
+	int status;
 	int i;
-	if (!safe_dev(device, 1)) {
+	if (!safe_dev(device, 1)
+			|| (whole_disk(device + 5, disk, sizeof(disk)) == 0
+				&& strcmp(disk, device + 5) != 0)) {
 		snprintf(message, cap, "That is not a whole disk, so it was not changed.");
 		return EINVAL;
 	}
-	if (whole_disk(device + 5, disk, sizeof(disk)) != 0 || boot_disk(disk)) {
-		snprintf(message, cap,
-			"This is the disk Kanso was started from. It cannot be changed.");
-		return EPERM;
-	}
+	status = refuse_boot(device, "cannot be changed", message, cap);
+	if (status != 0)
+		return status;
 	clean_label(label, clean, sizeof(clean));
 	if (tool_path("parted", parted, sizeof(parted)) != 0
 			|| tool_path("mkfs.ext4", mkfs, sizeof(mkfs)) != 0) {
@@ -850,8 +972,8 @@ exec_request(int fd, int count, char* message, size_t cap)
 	int i;
 	char* args[20];
 	const char* path;
-	char disk[64];
-	int write_cmd = 0;
+	const char* device = NULL;
+	int read_only;
 	char err[400];
 	char input[512];
 	int status;
@@ -860,18 +982,15 @@ exec_request(int fd, int count, char* message, size_t cap)
 		return EINVAL;
 	}
 	for (i = 0; i < count; i++) {
-		const char* name;
-		if (read_line(fd, line, sizeof(line)) < 0)
+		args[i] = NULL;
+		if (read_line(fd, line, sizeof(line)) >= 0)
+			args[i] = strdup(line);
+		if (args[i] == NULL) {
+			while (i-- > 0)
+				free(args[i]);
+			snprintf(message, cap, "The disk request was not understood.");
 			return EIO;
-		args[i] = strdup(line);
-		if (args[i] == NULL)
-			return ENOMEM;
-		name = strrchr(args[i], '/');
-		name = name != NULL ? name + 1 : args[i];
-		if (is_write_arg(name) || strncmp(name, "mkfs", 4) == 0
-				|| strcmp(name, "mke2fs") == 0 || strcmp(name, "resize2fs") == 0
-				|| strcmp(name, "ntfsresize") == 0)
-			write_cmd = 1;
+		}
 	}
 	args[count] = NULL;
 	input[0] = '\0';
@@ -893,21 +1012,33 @@ exec_request(int fd, int count, char* message, size_t cap)
 		args[0] = strdup(resolved);
 		path = args[0];
 	}
+	/* These tools take a file as readily as a disk, and parted can move to
+	 * another disk half way. So exactly one argument may be a path, and it
+	 * has to be a disk. A name without a slash is looked up in /sys, where
+	 * nothing can be created (run_capture). */
 	for (i = 1; i < count; i++) {
-		if (strncmp(args[i], "/dev/", 5) != 0)
+		if (strchr(args[i], '/') == NULL)
 			continue;
-		if (!safe_dev(args[i], 0)) {
-			snprintf(message, cap, "That device name is not allowed.");
+		if (device != NULL || !safe_dev(args[i], 0)) {
+			if (strncmp(args[i], "/dev/", 5) == 0)
+				snprintf(message, cap, "That device name is not allowed.");
+			else
+				snprintf(message, cap, "A disk name cannot contain \"/\".");
 			status = EINVAL;
 			goto done;
 		}
-		if (whole_disk(args[i] + 5, disk, sizeof(disk)) == 0 && boot_disk(disk)
-				&& write_cmd) {
-			snprintf(message, cap,
-				"This is the disk Kanso was started from. It cannot be changed.");
-			status = EPERM;
+		device = args[i];
+	}
+	if (device == NULL) {
+		snprintf(message, cap, "The disk request was not understood.");
+		status = EINVAL;
+		goto done;
+	}
+	read_only = only_reads(strrchr(path, '/') + 1, args, count);
+	if (!read_only) {
+		status = refuse_boot(device, "cannot be changed", message, cap);
+		if (status != 0)
 			goto done;
-		}
 	}
 	status = run_capture(args, input[0] ? input : NULL, err, sizeof(err));
 	if (status == 0)
@@ -935,12 +1066,84 @@ reply(int fd, int status, const char* message)
 		(void)write(fd, buf, (size_t)n);
 }
 
+/* The first line of a small file, or -1. */
+static int
+read_file(const char* path, char* buf, size_t cap)
+{
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	ssize_t n;
+	if (fd < 0)
+		return -1;
+	n = read(fd, buf, cap - 1);
+	close(fd);
+	if (n <= 0 || (size_t)n >= cap - 1)
+		return -1;
+	buf[n] = '\0';
+	return (int)n;
+}
+
+/* 1 when the peer is root, or a process of the account on the screen that
+ * is outside every jail. The same tests as Ctrl_PeerHost in PID 1: a jailed
+ * program has the account's uid, a jail has its own mount namespace, and a
+ * no-internet jail shows only in the cgroup. The pidfd is taken first and
+ * checked last, so the pid in between is still the peer. */
+static int
+caller_allowed(int conn, struct ucred* cred)
+{
+	socklen_t len = sizeof(*cred);
+	char path[64];
+	char text[4096];
+	char want[32];
+	struct stat mine;
+	struct stat theirs;
+	int pidfd = -1;
+	int ok;
+	if (getsockopt(conn, SOL_SOCKET, SO_PEERCRED, cred, &len) != 0
+			|| len != sizeof(*cred))
+		return 0;
+	if (cred->uid == 0)
+		return 1;
+	if (read_file("/run/kanso/active-uid", text, sizeof(text)) < 0)
+		return 0;
+	trim(text);
+	snprintf(want, sizeof(want), "%u", (unsigned)cred->uid);
+	if (strcmp(text, want) != 0)
+		return 0;
+	len = sizeof(pidfd);
+	if (getsockopt(conn, SOL_SOCKET, SO_PEERPIDFD, &pidfd, &len) != 0
+			|| pidfd < 0)
+		return 0;
+	snprintf(path, sizeof(path), "/proc/%d/ns/mnt", (int)cred->pid);
+	ok = cred->pid > 0 && stat("/proc/self/ns/mnt", &mine) == 0
+		&& stat(path, &theirs) == 0 && mine.st_ino == theirs.st_ino
+		&& mine.st_dev == theirs.st_dev;
+	snprintf(path, sizeof(path), "/proc/%d/cgroup", (int)cred->pid);
+	if (ok)
+		ok = read_file(path, text, sizeof(text)) > 0
+			&& strstr(text, "/jail-") == NULL;
+	if (syscall(SYS_pidfd_send_signal, pidfd, 0, NULL, 0) != 0)
+		ok = 0;
+	close(pidfd);
+	return ok;
+}
+
 static void
 serve(int conn)
 {
 	char line[512];
 	char message[500];
 	int status;
+	struct ucred cred;
+	struct timeval wait = {5, 0};
+	/* One caller at a time: a silent one must not hold up the next. */
+	(void)setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+	memset(&cred, 0, sizeof(cred));
+	if (!caller_allowed(conn, &cred)) {
+		(void)read_line(conn, line, sizeof(line));
+		reply(conn, EPERM, "Only the person signed in can change disks.");
+		close(conn);
+		return;
+	}
 	if (read_line(conn, line, sizeof(line)) < 0) {
 		close(conn);
 		return;
@@ -955,16 +1158,8 @@ serve(int conn)
 	} else if (strncmp(line, "PROBE\t", 6) == 0) {
 		status = probe_disk(line + 6, message, sizeof(message));
 	} else if (strncmp(line, "MOUNT\t", 6) == 0) {
-		struct ucred cred;
-		socklen_t credlen = sizeof(cred);
-		uid_t uid = 0;
-		gid_t gid = 0;
-		memset(&cred, 0, sizeof(cred));
-		if (getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &cred, &credlen) == 0) {
-			uid = cred.uid;
-			gid = cred.gid;
-		}
-		status = mount_volume(line + 6, uid, gid, message, sizeof(message));
+		status = mount_volume(line + 6, cred.uid, cred.gid, message,
+			sizeof(message));
 	} else if (strncmp(line, "UMOUNT\t", 7) == 0) {
 		status = unmount_volume(line + 7, message, sizeof(message));
 	} else if (strncmp(line, "EXEC ", 5) == 0) {
