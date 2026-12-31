@@ -46,13 +46,23 @@ BNetBuffer::BNetBuffer(const BNetBuffer& buffer) :
 
 BNetBuffer::BNetBuffer(BMessage* archive) :
 	BArchivable(),
-	fInit(B_NO_INIT)
+	fInit(B_NO_INIT),
+	fImpl(NULL)
 {
-	const unsigned char* bufferPtr;
-	ssize_t bufferSize;
+	if (archive == NULL)
+		return;
 
-	if (archive->FindData("buffer", B_RAW_TYPE, (const void**)&bufferPtr,
-		&bufferSize) == B_OK) {
+	const unsigned char* bufferPtr = NULL;
+	ssize_t bufferSize = 0;
+
+	status_t status = archive->FindData("buffer", B_RAW_TYPE,
+		(const void**)&bufferPtr, &bufferSize);
+	if (status == B_NAME_NOT_FOUND) {
+		// an empty queue, see Archive()
+		fImpl = new (std::nothrow) DynamicBuffer(0);
+		if (fImpl != NULL)
+			fInit = fImpl->InitCheck();
+	} else if (status == B_OK) {
 		fImpl = new (std::nothrow) DynamicBuffer(bufferSize);
 		if (fImpl != NULL) {
 			ssize_t result = fImpl->Write(bufferPtr, bufferSize);
@@ -84,10 +94,16 @@ BNetBuffer::Archive(BMessage* into, bool deep) const
 	if (fInit != B_OK)
 		return B_NO_INIT;
 
-	status_t result = into->AddData("buffer", B_RAW_TYPE, fImpl->Data(),
-		fImpl->BytesRemaining());
+	status_t result = BArchivable::Archive(into, deep);
+	if (result != B_OK)
+		return result;
 
-	return result;
+	if (fImpl->Size() == 0) {
+		// BMessage does not store empty data. No field means an empty queue.
+		return B_OK;
+	}
+
+	return into->AddData("buffer", B_RAW_TYPE, fImpl->Data(), fImpl->Size());
 }
 
 
