@@ -2,6 +2,7 @@
 
 #include <FormattingConventions.h>
 #include <Language.h>
+#include <RelativeDateTimeFormat.h>
 #include <String.h>
 #include <TimeZone.h>
 
@@ -80,4 +81,28 @@ TEST(BTimeZone, SetToReplacesTheID)
 
 	EXPECT_EQ(zone.SetTo("Asia/Tokyo"), B_OK);
 	EXPECT_STREQ(zone.ID().String(), "Asia/Tokyo");
+}
+
+
+// The fields in the table are named after a week, but ICU steps whole days and
+// weeks for them.
+TEST(BRelativeDateTimeFormat, CountsWholeDaysAndWeeks)
+{
+	BRelativeDateTimeFormat format(BLanguage("en"),
+		BFormattingConventions("en_US"));
+	const time_t kDay = 24 * 60 * 60;
+	const struct {
+		time_t		offset;
+		const char*	text;
+	} kTests[] = {
+		{ -3 * kDay - 60, "3 days ago" },
+		{ -6 * kDay - 60, "6 days ago" },
+		{ -15 * kDay - 60, "2 weeks ago" },
+		{ 3 * kDay + 60, "in 3 days" },
+	};
+	for (const auto& test : kTests) {
+		BString text;
+		ASSERT_EQ(format.Format(text, time(NULL) + test.offset), B_OK);
+		EXPECT_STREQ(text.String(), test.text);
+	}
 }
