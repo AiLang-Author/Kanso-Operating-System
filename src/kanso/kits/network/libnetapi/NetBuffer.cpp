@@ -8,13 +8,13 @@
  */
 
 #include <ByteOrder.h>
+#include <DataIO.h>
 #include <Message.h>
-#include <StackOrHeapArray.h>
-#include <TypeConstants.h>
 
 #include "DynamicBuffer.h"
 #include "NetBuffer.h"
 
+#include <algorithm>
 #include <new>
 #include <string.h>
 
@@ -376,23 +376,24 @@ BNetBuffer::RemoveMessage(BMessage& data)
 	if (fInit != B_OK)
 		return B_NO_INIT;
 
-	unsigned char* bufferPtr = fImpl->Data();
+	// Read from the queue in place, and take the message off it only when it
+	// was complete. The stream's position is then the size of the message.
+	BMemoryIO stream((const void*)fImpl->Data(), fImpl->Size());
+	status_t result = data.Unflatten(&stream);
+	if (result != B_OK)
+		return result;
 
-	if (*(int32*)bufferPtr != B_MESSAGE_TYPE)
-		return B_ERROR;
+	size_t left = stream.Position();
+	while (left > 0) {
+		char discarded[512];
+		ssize_t bytesRead = fImpl->Read(discarded,
+			std::min(left, sizeof(discarded)));
+		if (bytesRead <= 0)
+			return B_ERROR;
+		left -= bytesRead;
+	}
 
-	bufferPtr += sizeof(int32);
-	int32 dataSize = *(int32*)bufferPtr;
-
-	BStackOrHeapArray<char, 512> flattenedData(dataSize);
-	if (!flattenedData.IsValid())
-		return B_NO_MEMORY;
-
-	status_t result = RemoveData(flattenedData, dataSize);
-	if (result == B_OK)
-		result = data.Unflatten(flattenedData, dataSize);
-
-	return result;
+	return B_OK;
 }
 
 

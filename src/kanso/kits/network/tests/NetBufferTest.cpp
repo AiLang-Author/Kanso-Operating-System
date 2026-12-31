@@ -75,3 +75,53 @@ TEST(NET_NetBuffer, EmptyQueueCanBeArchived)
 	EXPECT_EQ(dynamic_cast<BNetBuffer*>(object)->Size(), (size_t)0);
 	delete object;
 }
+
+
+TEST(NET_NetBuffer, RemoveMessageReturnsWhatWasAppended)
+{
+	BMessage first('frst');
+	first.AddInt32("n", 7);
+	BMessage second('scnd');
+	second.AddString("text", std::string(3000, 'a').c_str());
+
+	BNetBuffer buffer(64);
+	ASSERT_EQ(buffer.AppendMessage(first), B_OK);
+	ASSERT_EQ(buffer.AppendMessage(second), B_OK);
+	ASSERT_EQ(buffer.AppendInt32(42), B_OK);
+
+	BMessage message;
+	ASSERT_EQ(buffer.RemoveMessage(message), B_OK);
+	EXPECT_EQ(message.what, (uint32)'frst');
+	EXPECT_EQ(message.GetInt32("n", 0), 7);
+
+	ASSERT_EQ(buffer.RemoveMessage(message), B_OK);
+	EXPECT_EQ(message.what, (uint32)'scnd');
+	EXPECT_EQ(strlen(message.GetString("text", "")), (size_t)3000);
+
+	int32 number = 0;
+	ASSERT_EQ(buffer.RemoveInt32(number), B_OK);
+	EXPECT_EQ(number, 42);
+	EXPECT_EQ(buffer.Size(), (size_t)0);
+}
+
+
+TEST(NET_NetBuffer, RemoveMessageLeavesOtherDataAlone)
+{
+	BMessage message;
+	BNetBuffer buffer(64);
+	EXPECT_NE(buffer.RemoveMessage(message), B_OK);
+
+	ASSERT_EQ(buffer.AppendData("ab", 2), B_OK);
+	EXPECT_NE(buffer.RemoveMessage(message), B_OK);
+	EXPECT_EQ(buffer.Size(), (size_t)2);
+
+	// a message whose end has not arrived yet
+	BMessage whole('whol');
+	whole.AddInt32("n", 7);
+	std::vector<char> flat(whole.FlattenedSize());
+	ASSERT_EQ(whole.Flatten(flat.data(), flat.size()), B_OK);
+	BNetBuffer partial(64);
+	ASSERT_EQ(partial.AppendData(flat.data(), flat.size() - 1), B_OK);
+	EXPECT_NE(partial.RemoveMessage(message), B_OK);
+	EXPECT_EQ(partial.Size(), flat.size() - 1);
+}
