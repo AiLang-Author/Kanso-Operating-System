@@ -1,0 +1,49 @@
+# The one Settings window. Its pages use the parts of the older panels that
+# do the work, so there is one copy of each.
+if(NOT TARGET kanso_print)
+	message(STATUS "Settings needs the Print Kit; not built.")
+	return()
+endif()
+
+kanso_port_program(Settings
+	LIBS kanso_bnetapi kanso_print kanso_media_so kanso_notification
+		kanso_translation_so kanso_tracker_so z
+	RDEFS Settings.rdef
+)
+
+foreach(_target kanso_port_Settings Settings)
+	if(TARGET ${_target})
+		target_include_directories(${_target} PRIVATE
+			${KANSO_SOURCE_DIR}/apps/devices
+			${KANSO_SOURCE_DIR}/apps/kansotask
+			${KANSO_SOURCE_DIR}/apps/networkstatus
+			${KANSO_SOURCE_DIR}/bin/desklink
+			${KANSO_SOURCE_DIR}/kits/bluetooth
+			${KANSO_SOURCE_DIR}/kits/print
+			${KANSO_SOURCE_DIR}/preferences/input
+			${KANSO_SOURCE_DIR}/preferences/keymap
+			${KANSO_SOURCE_DIR}/preferences/media
+			${KANSO_SOURCE_DIR}/preferences/time
+			${KANSO_SOURCE_DIR}/preferences/users
+			${KANSO_SOURCE_DIR}/servers/input_server/include
+			${HAIKU_SOURCE_DIR}/headers/private/input
+			${HAIKU_SOURCE_DIR}/headers/os/add-ons/input_server)
+		target_sources(${_target} PRIVATE
+			${KANSO_SOURCE_DIR}/apps/devices/Device.cpp
+			${KANSO_SOURCE_DIR}/apps/devices/DevicesView.cpp
+			${KANSO_SOURCE_DIR}/apps/devices/PropertyList.cpp
+			${KANSO_SOURCE_DIR}/apps/devices/SysfsDevices.cpp
+			${KANSO_SOURCE_DIR}/apps/kansotask/PowerProfiles.cpp
+			${KANSO_SOURCE_DIR}/apps/networkstatus/WifiJoin.cpp
+			${KANSO_SOURCE_DIR}/bin/desklink/MixerControl.cpp
+			${KANSO_SOURCE_DIR}/preferences/input/InputTouchpadPref.cpp
+			${KANSO_SOURCE_DIR}/preferences/keymap/Keymap.cpp
+			${KANSO_SOURCE_DIR}/preferences/media/PwDeviceList.cpp
+			${KANSO_SOURCE_DIR}/preferences/time/ClockGate.cpp
+			${KANSO_SOURCE_DIR}/preferences/time/NetworkTimeView.cpp
+			${KANSO_SOURCE_DIR}/preferences/time/ntp.cpp
+			${KANSO_SOURCE_DIR}/preferences/users/AccountDialogs.cpp
+			${KANSO_SOURCE_DIR}/preferences/users/Accounts.cpp)
+	endif()
+endforeach()
+unset(_target)

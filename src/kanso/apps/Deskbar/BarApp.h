@@ -170,6 +170,8 @@ private:
 
 			void					InitSettings();
 			void					SaveSettings();
+			void					SetShellSettings(BMessage* message);
+			void					ReplyShellSettings(BMessage* message);
 
 			void					ShowPreferencesWindow();
 			void					QuitPreferencesWindow();

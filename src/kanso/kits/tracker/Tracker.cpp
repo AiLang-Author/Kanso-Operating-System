@@ -89,6 +89,7 @@ All rights reserved.
 #include "NodePreloader.h"
 #include "OpenWithWindow.h"
 #include "PoseView.h"
+#include "ShellSettings.h"
 #include "QueryContainerWindow.h"
 #include "StatusWindow.h"
 #include "TaskLoop.h"
@@ -442,6 +443,79 @@ TTracker::QuitRequested()
 }
 
 
+/*!	Sets what the Settings window asks for, and tells the open windows the
+	same way the File Manager's own settings window does.
+*/
+void
+TTracker::SetShellSettings(BMessage* message)
+{
+	TrackerSettings settings;
+	bool on;
+	if (message->FindBool(kShellDisksOnDesktop, &on) == B_OK) {
+		// The other choice is one Disks icon that opens a list.
+		settings.SetShowDisksIcon(!on);
+		settings.SetMountVolumesOntoDesktop(on);
+		BMessage notice;
+		notice.AddBool("ShowDisksIcon", !on);
+		notice.AddBool("MountVolumesOntoDesktop", on);
+		notice.AddBool("MountSharedVolumesOntoDesktop",
+			settings.MountSharedVolumesOntoDesktop());
+		SendNotices(kVolumesOnDesktopChanged, &notice);
+	}
+	if (message->FindBool(kShellSingleWindow, &on) == B_OK) {
+		settings.SetSingleWindowBrowse(on);
+		// The navigator only works in a single window.
+		if (!on)
+			settings.SetShowNavigator(false);
+		SendNotices(kShowNavigatorChanged);
+		SendNotices(kSingleWindowBrowseChanged);
+	}
+	if (message->FindBool(kShellNavigator, &on) == B_OK) {
+		settings.SetShowNavigator(on && settings.SingleWindowBrowse());
+		SendNotices(kShowNavigatorChanged);
+	}
+	if (message->FindBool(kShellFullPath, &on) == B_OK) {
+		settings.SetShowFullPathInTitleBar(on);
+		SendNotices(kWindowsShowFullPathChanged);
+	}
+	if (message->FindBool(kShellFoldersFirst, &on) == B_OK) {
+		settings.SetSortFolderNamesFirst(on);
+		BMessage notice;
+		notice.AddBool("SortFolderNamesFirst", on);
+		SendNotices(kSortFolderNamesFirstChanged, &notice);
+	}
+	if (message->FindBool(kShellHideDotFiles, &on) == B_OK) {
+		settings.SetHideDotFiles(on);
+		BMessage notice;
+		notice.AddBool("HideDotFiles", on);
+		SendNotices(kHideDotFilesChanged, &notice);
+	}
+	if (message->FindBool(kShellThumbnails, &on) == B_OK) {
+		settings.SetGenerateImageThumbnails(on);
+		BMessage notice;
+		notice.AddBool("GenerateImageThumbnails", on);
+		SendNotices(kGenerateImageThumbnailsChanged, &notice);
+	}
+	settings.SaveSettings(false);
+}
+
+
+void
+TTracker::ReplyShellSettings(BMessage* message)
+{
+	TrackerSettings settings;
+	BMessage reply(kMsgShellSettings);
+	reply.AddBool(kShellDisksOnDesktop, settings.MountVolumesOntoDesktop());
+	reply.AddBool(kShellSingleWindow, settings.SingleWindowBrowse());
+	reply.AddBool(kShellNavigator, settings.ShowNavigator());
+	reply.AddBool(kShellFullPath, settings.ShowFullPathInTitleBar());
+	reply.AddBool(kShellFoldersFirst, settings.SortFolderNamesFirst());
+	reply.AddBool(kShellHideDotFiles, settings.HideDotFiles());
+	reply.AddBool(kShellThumbnails, settings.GenerateImageThumbnails());
+	message->SendReply(&reply);
+}
+
+
 void
 TTracker::Quit()
 {
@@ -651,6 +725,15 @@ TTracker::MessageReceived(BMessage* message)
 				break;
 			ShowVolumeAlert(B_TRANSLATE(
 				"Mounting a device from this menu is not available."));
+			break;
+
+		case kMsgSetShellSettings:
+			SetShellSettings(message);
+			ReplyShellSettings(message);
+			break;
+
+		case kMsgGetShellSettings:
+			ReplyShellSettings(message);
 			break;
 
 		case B_RESTORE_BACKGROUND_IMAGE:

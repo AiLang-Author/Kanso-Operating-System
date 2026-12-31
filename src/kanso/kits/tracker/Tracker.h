@@ -86,6 +86,8 @@ public:
 	virtual bool QuitRequested();
 	virtual void ReadyToRun();
 	virtual void MessageReceived(BMessage* message);
+	void SetShellSettings(BMessage* message);
+	void ReplyShellSettings(BMessage* message);
 	virtual void Pulse();
 	virtual void RefsReceived(BMessage* message);
 	virtual void ArgvReceived(int32 argc, char** argv);

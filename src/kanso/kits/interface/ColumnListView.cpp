@@ -321,8 +321,7 @@ public:
 #endif
 
 private:
-			bool				SortList(BRowContainer* list, bool isVisible);
-	static	int32				DeepSortThreadEntry(void* outlineView);
+			void				SortList(BRowContainer* list, bool isVisible);
 			void				DeepSort();
 			void				SelectRange(BRow* start, BRow* end);
 			int32				CompareRows(BRow* row1, BRow* row2);
@@ -353,9 +352,6 @@ private:
 			BRow*				fLastSelectedItem;
 			BRow*				fFirstSelectedItem;
 
-			thread_id			fSortThread;
-			int32				fNumSorted;
-			bool				fSortCancelled;
 
 			enum CurrentState {
 				INACTIVE,
@@ -3247,7 +3243,6 @@ OutlineView::OutlineView(BRect rect, BList* visibleColumns, BList* sortColumns,
 	fRollOverRow(0),
 	fLastSelectedItem(0),
 	fFirstSelectedItem(0),
-	fSortThread(B_BAD_THREAD_ID),
 	fCurrentState(INACTIVE),
 	fMasterView(listView),
 	fSelectionMode(B_MULTIPLE_SELECTION_LIST),
@@ -5138,7 +5133,7 @@ OutlineView::SetFocusRow(BRow* row, bool Select)
 }
 
 
-bool
+void
 OutlineView::SortList(BRowContainer* list, bool isVisible)
 {
 	if (list) {
@@ -5169,24 +5164,8 @@ OutlineView::SortList(BRowContainer* list, bool isVisible)
 			Invalidate();
 
 			InvalidateCachedPositions();
-			int lockCount = Window()->CountLocks();
-			for (int i = 0; i < lockCount; i++)
-				Window()->Unlock();
-
-			while (lockCount--)
-				if (!Window()->Lock())
-					return false;	// Window is gone...
 		}
 	}
-	return true;
-}
-
-
-int32
-OutlineView::DeepSortThreadEntry(void* _outlineView)
-{
-	((OutlineView*) _outlineView)->DeepSort();
-	return 0;
 }
 
 
@@ -5203,22 +5182,16 @@ OutlineView::DeepSort()
 	stack[stackTop].list = &fRows;
 	stack[stackTop].isVisible = true;
 	stack[stackTop].listIndex = 0;
-	fNumSorted = 0;
-
-	if (Window()->Lock() == false)
-		return;
 
 	bool doneSorting = false;
-	while (!doneSorting && !fSortCancelled) {
+	while (!doneSorting) {
 
 		stack_entry* currentEntry = &stack[stackTop];
 
 		// xxx Can make the invalidate area smaller by finding the rect for the
 		// parent item and using that as the top of the invalid rect.
 
-		bool haveLock = SortList(currentEntry->list, currentEntry->isVisible);
-		if (!haveLock)
-			return ;	// window is gone.
+		SortList(currentEntry->list, currentEntry->isVisible);
 
 		// Fix focus rect.
 		InvalidateCachedPositions();
@@ -5227,7 +5200,7 @@ OutlineView::DeepSort()
 
 		// next list.
 		bool foundNextList = false;
-		while (!foundNextList && !fSortCancelled) {
+		while (!foundNextList) {
 			for (int32 index = currentEntry->listIndex; index < currentEntry->list->CountItems();
 				index++) {
 				BRow* parentRow = currentEntry->list->ItemAt(index);
@@ -5255,41 +5228,19 @@ OutlineView::DeepSort()
 			}
 		}
 	}
-
-	Window()->Unlock();
 }
 
 
+/*!	Sorts in the caller, which holds the window's lock. A thread used to do
+	this. It held the same lock while it sorted, so nothing else could run
+	anyway, and it went on with a view that was removed in the meantime.
+*/
 void
 OutlineView::StartSorting()
 {
-	// If this view is not yet attached to a window, don't start a sort thread!
 	if (Window() == NULL)
 		return;
-
-	if (fSortThread != B_BAD_THREAD_ID) {
-		thread_info tinfo;
-		if (get_thread_info(fSortThread, &tinfo) == B_OK) {
-			// Unlock window so this won't deadlock (sort thread is probably
-			// waiting to lock window).
-
-			int lockCount = Window()->CountLocks();
-			for (int i = 0; i < lockCount; i++)
-				Window()->Unlock();
-
-			fSortCancelled = true;
-			int32 status;
-			wait_for_thread(fSortThread, &status);
-
-			while (lockCount--)
-				if (!Window()->Lock())
-					return ;	// Window is gone...
-		}
-	}
-
-	fSortCancelled = false;
-	fSortThread = spawn_thread(DeepSortThreadEntry, "sort_thread", B_NORMAL_PRIORITY, this);
-	resume_thread(fSortThread);
+	DeepSort();
 }
 
 

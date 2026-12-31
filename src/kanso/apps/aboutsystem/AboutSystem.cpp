@@ -14,7 +14,6 @@
 #include <ctype.h>
 #include <fcntl.h>
 #include <stdio.h>
-#include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -24,33 +23,24 @@
 
 #include <AboutWindow.h>
 #include <AppDefs.h>
-#include <AppFileInfo.h>
 #include <Application.h>
 #include <Bitmap.h>
-#include <ColorConversion.h>
 #include <ControlLook.h>
-#include <DateTimeFormat.h>
-#include <Dragger.h>
-#include <DurationFormat.h>
 #include <File.h>
 #include <FindDirectory.h>
 #include <Font.h>
 #include <fs_attr.h>
 #include <LayoutBuilder.h>
-#include <MessageRunner.h>
 #include <Messenger.h>
-#include <NumberFormat.h>
 #include <ObjectList.h>
 #include <OS.h>
 #include <Path.h>
 #include <PathFinder.h>
-#include <PopUpMenu.h>
 #include <Resources.h>
 #include <ScrollView.h>
 #include <String.h>
-#include <StringFormat.h>
 #include <StringList.h>
-#include <StringView.h>
+#include <TabView.h>
 #include <TextView.h>
 #include <TranslationUtils.h>
 #include <TranslatorFormats.h>
@@ -64,8 +54,6 @@
 #include <AppMisc.h>
 #include <AutoDeleter.h>
 #include <AutoDeleterPosix.h>
-#include <cpu_type.h>
-#include <parsedate.h>
 
 #include <Catalog.h>
 #include <Language.h>
@@ -74,6 +62,7 @@
 
 #include "HyperTextActions.h"
 #include "HyperTextView.h"
+#include "OverviewView.h"
 #include "Utilities.h"
 
 #include "Credits.h"
@@ -89,21 +78,6 @@
 
 
 static const char* kSignature = "application/x-vnd.Kanso-About";
-
-static const float kWindowWidth = 500.0f;
-static const float kWindowHeight = 300.0f;
-
-static const float kSysInfoMinWidth = 163.0f;
-static const float kSysInfoMinHeight = 193.0f;
-
-static const float kDraggerMargin = 6.0f;
-
-static const int32 kMsgScrollCreditsView = 'mviv';
-
-static int ignored_pages(system_info*);
-static int max_pages(system_info*);
-static int max_and_ignored_pages(system_info*);
-static int used_pages(system_info*);
 
 static const rgb_color kIdealKansoGreen = { 42, 131, 36, 255 };
 static const rgb_color kIdealKansoOrange = { 255, 69, 0, 255 };
@@ -173,15 +147,12 @@ public:
 };
 
 
-class AboutView;
-
 class AboutWindow : public BWindow {
 public:
 							AboutWindow();
 
 	virtual	bool			QuitRequested();
 
-			AboutView*		fAboutView;
 };
 
 
@@ -220,98 +191,12 @@ private:
 };
 
 
-class SysInfoDragger : public BDragger {
-public:
-							SysInfoDragger(BView* target);
-
-	virtual	void			MessageReceived(BMessage* message);
-
-private:
-			BView*			fTarget;
-};
-
-
-class SysInfoView : public BView {
-public:
-							SysInfoView();
-	virtual					~SysInfoView();
-
-	virtual	status_t		Archive(BMessage* archive, bool deep = true) const;
-	static	BArchivable*	Instantiate(BMessage* archive);
-
-	virtual	void			AllAttached();
-	virtual	void			AttachedToWindow();
-	virtual	void			Draw(BRect);
-	virtual void			MessageReceived(BMessage* message);
-	virtual void			Pulse();
-
-			void			CacheInitialSize();
-
-			float			MinWidth() const { return fCachedMinWidth; };
-			float			MinHeight() const { return fCachedMinHeight; };
-
-private:
-			void			_UpdateColors();
-			bool			_IsReplicant() const;
-			bool			_OnDesktop() const;
-			void			_ResizeBy(float, float);
-			void			_ResizeTo(float, float);
-
-			BStringView*	_CreateLabel(const char*, const char*);
-			void			_UpdateLabel(BStringView*);
-			BStringView*	_CreateSubtext(const char*, const char*);
-			void			_UpdateSubtext(BStringView*);
-			void			_UpdateText(BTextView*);
-			void			_CreateDragger();
-
-			float			_BaseWidth();
-			float			_BaseHeight();
-
-			BString			_GetOSVersion();
-			BString			_GetABIVersion();
-			BString			_GetCPUCount(system_info*);
-			BString			_GetCPUInfo();
-			BString			_GetCPUFrequency();
-			BString			_GetRamSize(system_info*);
-			BString			_GetRamUsage(system_info*);
-			BString			_GetKernelDateTime(system_info*);
-			BString			_GetUptime();
-
-			float			_UptimeHeight();
-
-private:
-			BStringView*	fVersionLabelView;
-			BStringView*	fVersionInfoView;
-			BStringView*	fCPULabelView;
-			BStringView*	fCPUInfoView;
-			BStringView*	fMemSizeView;
-			BStringView*	fMemUsageView;
-			BStringView*	fKernelDateTimeView;
-			BTextView*		fUptimeView;
-
-			BDragger*		fDragger;
-
-			BNumberFormat	fNumberFormat;
-
-			float			fCachedBaseWidth;
-			float			fCachedMinWidth;
-			float			fCachedBaseHeight;
-			float			fCachedMinHeight;
-
-	static const uint8		kLabelCount = 5;
-	static const uint8		kSubtextCount = 5;
-};
-
-
 class AboutView : public BView {
 public:
 							AboutView();
 							~AboutView();
 
-	virtual void			AttachedToWindow();
-	virtual void			Pulse();
 	virtual void			MessageReceived(BMessage* message);
-	virtual void			MouseDown(BPoint where);
 
 			void			AddCopyrightEntry(const char* name,
 								const char* text,
@@ -320,14 +205,10 @@ public:
 								const char* url);
 			void			AddCopyrightEntry(const char* name,
 								const char* text, const char* url = NULL);
-			void			PickRandomKanso();
 
 private:
 	typedef std::map<std::string, PackageCredit*> PackageCreditMap;
 
-			void			_CreateScrollRunner();
-			LogoView*		_CreateLogoView();
-			SysInfoView*	_CreateSysInfoView();
 			CropView*		_CreateCreditsView();
 			status_t		_GetLicensePath(const char* license,
 								BPath& path);
@@ -337,15 +218,7 @@ private:
 
 
 private:
-			LogoView*		fLogoView;
-			SysInfoView*	fSysInfoView;
 			HyperTextView*	fCreditsView;
-
-			bigtime_t		fLastActionTime;
-			BMessageRunner*	fScrollRunner;
-
-			float			fCachedMinWidth;
-			float			fCachedMinHeight;
 
 			PackageCreditMap fPackageCredits;
 
@@ -393,22 +266,21 @@ AboutApp::MessageReceived(BMessage* message)
 
 AboutWindow::AboutWindow()
 	:
-	BWindow(BRect(0, 0, kWindowWidth, kWindowHeight),
-		B_TRANSLATE("About this system"), B_TITLED_WINDOW,
-		B_AUTO_UPDATE_SIZE_LIMITS | B_NOT_ZOOMABLE)
+	BWindow(BRect(0, 0, 100, 100), B_TRANSLATE("About this PC"),
+		B_TITLED_WINDOW, B_AUTO_UPDATE_SIZE_LIMITS | B_NOT_ZOOMABLE)
 {
-	SetLayout(new BGroupLayout(B_VERTICAL, 0));
+	BTabView* tabs = new BTabView("tabs", B_WIDTH_FROM_LABEL);
+	tabs->SetBorder(B_NO_BORDER);
+	tabs->AddTab(new OverviewView());
+	tabs->AddTab(new AboutView());
 
-	fAboutView = new AboutView();
-	AddChild(fAboutView);
+	BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
+		.Add(new LogoView())
+		.AddStrut(B_USE_SMALL_SPACING)
+		.Add(tabs);
 
-	UpdateSizeLimits();
-
-	// Resize according to golden rule
-	float width = Bounds().IntegerWidth();
-	if (width * 0.618 > Bounds().Height())
-		ResizeTo(width, width * 0.618);
-
+	// The live bars.
+	SetPulseRate(1000000);
 	CenterOnScreen();
 }
 
@@ -555,645 +427,13 @@ CropView::DoLayout()
 }
 
 
-//	#pragma mark - SysInfoDragger
-
-
-SysInfoDragger::SysInfoDragger(BView* target)
-	:
-	BDragger(BRect(0, 0, 7, 7), target, B_FOLLOW_RIGHT | B_FOLLOW_BOTTOM),
-	fTarget(target)
-{
-}
-
-
-void
-SysInfoDragger::MessageReceived(BMessage* message)
-{
-	switch (message->what) {
-		case _SHOW_DRAG_HANDLES_:
-			if (fTarget != NULL)
-				fTarget->Invalidate();
-		default:
-			BDragger::MessageReceived(message);
-			break;
-	}
-}
-
-
-//	#pragma mark - SysInfoView
-
-
-SysInfoView::SysInfoView()
-	:
-	BView("AboutSystem", B_WILL_DRAW | B_PULSE_NEEDED),
-	fVersionLabelView(NULL),
-	fVersionInfoView(NULL),
-	fCPULabelView(NULL),
-	fCPUInfoView(NULL),
-	fMemSizeView(NULL),
-	fMemUsageView(NULL),
-	fKernelDateTimeView(NULL),
-	fUptimeView(NULL),
-	fDragger(NULL),
-	fCachedBaseWidth(kSysInfoMinWidth),
-	fCachedMinWidth(kSysInfoMinWidth),
-	fCachedBaseHeight(kSysInfoMinHeight),
-	fCachedMinHeight(kSysInfoMinHeight)
-{
-	// Begin construction of system information controls.
-	system_info sysInfo;
-	get_system_info(&sysInfo);
-
-	// Create all the various labels for system infomation.
-
-	// OS Version / ABI
-	fVersionLabelView = _CreateLabel("oslabel", _GetOSVersion());
-	fVersionInfoView = _CreateSubtext("ostext", _GetABIVersion());
-
-	// CPU count, type and clock speed
-	fCPULabelView = _CreateLabel("cpulabel", _GetCPUCount(&sysInfo));
-	fCPUInfoView = _CreateSubtext("cputext", _GetCPUInfo());
-
-	// Memory size and usage
-	fMemSizeView = _CreateLabel("memlabel", _GetRamSize(&sysInfo));
-	fMemUsageView = _CreateSubtext("ramusagetext", _GetRamUsage(&sysInfo));
-
-	// Kernel build time/date
-	BStringView* kernelLabel = _CreateLabel("kernellabel", B_TRANSLATE("Kernel:"));
-	fKernelDateTimeView = _CreateSubtext("kerneltext", _GetKernelDateTime(&sysInfo));
-
-	// Uptime
-	BStringView* uptimeLabel = _CreateLabel("uptimelabel", B_TRANSLATE("Time running:"));
-	fUptimeView = new BTextView("uptimetext");
-	fUptimeView->SetText(_GetUptime());
-	_UpdateText(fUptimeView);
-
-	// Now comes the layout
-
-	const float offset = be_control_look->DefaultLabelSpacing();
-	const float inset = offset;
-
-	SetLayout(new BGroupLayout(B_VERTICAL, 0));
-	BLayoutBuilder::Group<>((BGroupLayout*)GetLayout())
-		// Version:
-		.Add(fVersionLabelView)
-		.Add(fVersionInfoView)
-		.AddStrut(offset)
-		// Processors:
-		.Add(fCPULabelView)
-		.Add(fCPUInfoView)
-		.AddStrut(offset)
-		// Memory:
-		.Add(fMemSizeView)
-		.Add(fMemUsageView)
-		.AddStrut(offset)
-		// Kernel:
-		.Add(kernelLabel)
-		.Add(fKernelDateTimeView)
-		.AddStrut(offset)
-		// Time running:
-		.Add(uptimeLabel)
-		.Add(fUptimeView)
-		.AddGlue()
-		.SetInsets(inset)
-		.End();
-
-	_CreateDragger();
-}
-
-
-SysInfoView::~SysInfoView()
-{
-}
-
-
-status_t
-SysInfoView::Archive(BMessage* archive, bool deep) const
-{
-	// DO NOT record inherited class members
-	status_t result = B_OK;
-
-	// record app signature for replicant add-on loading
-	if (result == B_OK)
-		result = archive->AddString("add_on", kSignature);
-
-	// record class last
-	if (result == B_OK)
-		result = archive->AddString("class", "SysInfoView");
-
-	return result;
-}
-
-
-BArchivable*
-SysInfoView::Instantiate(BMessage* archive)
-{
-	if (!validate_instantiation(archive, "SysInfoView"))
-		return NULL;
-
-	return new SysInfoView();
-}
-
-
-void
-SysInfoView::AllAttached()
-{
-	BView::AllAttached();
-
-	_UpdateColors();
-}
-
-
-void
-SysInfoView::AttachedToWindow()
-{
-	BView::AttachedToWindow();
-
-	Window()->SetPulseRate(500000);
-	DoLayout();
-
-	if (_IsReplicant()) {
-		// if we are a replicant the parent view doesn't do this for us
-		CacheInitialSize();
-		// add extra height for dragger: fixed, and insets: font-dependent
-		float draggerHeight = fDragger->Bounds().Height() + kDraggerMargin * 2;
-		float insets = be_control_look->DefaultLabelSpacing() * 2;
-		ResizeTo(fCachedMinWidth, fCachedMinHeight + draggerHeight + insets);
-	}
-}
-
-
-void
-SysInfoView::CacheInitialSize()
-{
-	fCachedBaseWidth = _BaseWidth();
-	float insets = be_control_look->DefaultLabelSpacing() * 2;
-
-	// increase min width based on some potentially wide string views
-	fCachedMinWidth = ceilf(std::max(fCachedBaseWidth,
-		fVersionLabelView->StringWidth(fVersionLabelView->Text()) + insets));
-	fCachedMinWidth = ceilf(std::max(fCachedMinWidth,
-		fCPUInfoView->StringWidth(fCPUInfoView->Text()) + insets));
-	fCachedMinWidth = ceilf(std::max(fCachedMinWidth,
-		fMemSizeView->StringWidth(fMemSizeView->Text()) + insets));
-
-	// width is fixed, height can grow in Pulse()
-	fCachedBaseHeight = _BaseHeight();
-
-	// determine initial line count using current font
-	float lineCount = ceilf(be_plain_font->StringWidth(fUptimeView->Text())
-		/ (fCachedMinWidth - insets));
-	float uptimeHeight = fUptimeView->LineHeight(0) * lineCount;
-	fCachedMinHeight = fCachedBaseHeight + uptimeHeight;
-
-	// set view limits
-	SetExplicitMinSize(BSize(fCachedMinWidth, B_SIZE_UNSET));
-	SetExplicitMaxSize(BSize(fCachedMinWidth, fCachedMinHeight));
-	fUptimeView->SetExplicitMaxSize(BSize(fCachedMinWidth - insets, uptimeHeight));
-}
-
-
-void
-SysInfoView::Draw(BRect updateRect)
-{
-	BView::Draw(updateRect);
-
-	// stroke a line around the view
-	if (_IsReplicant() && fDragger != NULL && fDragger->AreDraggersDrawn())
-		StrokeRect(Bounds());
-}
-
-
-void
-SysInfoView::MessageReceived(BMessage* message)
-{
-	switch (message->what) {
-		case B_COLORS_UPDATED:
-			if (_OnDesktop())
-				break;
-
-			if (message->HasColor(ui_color_name(B_PANEL_BACKGROUND_COLOR))
-				|| message->HasColor(ui_color_name(B_PANEL_TEXT_COLOR))) {
-				_UpdateColors();
-				Invalidate();
-			}
-			break;
-
-		case B_WORKSPACE_ACTIVATED:
-			if (_OnDesktop()) {
-				_UpdateColors();
-				Invalidate();
-			}
-			break;
-
-		default:
-			BView::MessageReceived(message);
-			break;
-	}
-}
-
-
-void
-SysInfoView::Pulse()
-{
-	system_info sysInfo;
-	get_system_info(&sysInfo);
-
-	fMemUsageView->SetText(_GetRamUsage(&sysInfo));
-	fUptimeView->SetText(_GetUptime());
-
-	float newHeight = fCachedBaseHeight + _UptimeHeight();
-	_ResizeBy(0, newHeight - fCachedMinHeight);
-	fCachedMinHeight = newHeight;
-
-	SetExplicitMinSize(BSize(fCachedMinWidth, B_SIZE_UNSET));
-	SetExplicitMaxSize(BSize(fCachedMinWidth, fCachedMinHeight));
-}
-
-
-void
-SysInfoView::_UpdateColors()
-{
-	if (_OnDesktop()) {
-		rgb_color textColor = (Parent()->ViewColor().Brightness()
-			<= ui_color(B_DESKTOP_COLOR).Brightness() ? kWhite : kBlack);
-
-		SetDrawingMode(B_OP_ALPHA);
-		SetFlags(Flags() | B_TRANSPARENT_BACKGROUND);
-		SetViewColor(B_TRANSPARENT_COLOR);
-		SetLowColor(blend_color(B_TRANSPARENT_COLOR, textColor, 192));
-		SetHighColor(textColor);
-
-		BLayout* layout = GetLayout();
-		int32 itemCount = layout->CountItems() - 2;
-			// leave out dragger and uptime
-		for (int32 index = 0; index < itemCount; index++) {
-			BView* view = layout->ItemAt(index)->View();
-			if (view == NULL)
-				continue;
-
-			view->SetDrawingMode(B_OP_ALPHA);
-			view->SetFlags(view->Flags() | B_TRANSPARENT_BACKGROUND);
-			view->SetViewColor(B_TRANSPARENT_COLOR);
-			view->SetLowColor(blend_color(B_TRANSPARENT_COLOR, textColor, 192));
-			view->SetHighColor(textColor);
-		}
-
-		fUptimeView->SetDrawingMode(B_OP_ALPHA);
-		fUptimeView->SetFlags(fUptimeView->Flags() | B_TRANSPARENT_BACKGROUND);
-		fUptimeView->SetViewColor(B_TRANSPARENT_COLOR);
-		fUptimeView->SetLowColor(blend_color(B_TRANSPARENT_COLOR, textColor, 192));
-		fUptimeView->SetFontAndColor(NULL, 0, &textColor);
-	} else {
-		fUptimeView->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
-		fUptimeView->SetLowUIColor(B_PANEL_BACKGROUND_COLOR);
-		rgb_color textColor = ui_color(B_PANEL_TEXT_COLOR);
-		fUptimeView->SetFontAndColor(NULL, 0, &textColor);
-	}
-}
-
-
-bool
-SysInfoView::_IsReplicant() const
-{
-	return dynamic_cast<AboutWindow*>(Window()) == NULL;
-}
-
-
-bool
-SysInfoView::_OnDesktop() const
-{
-	return Window() != NULL
-		&& Window()->Look() == kDesktopWindowLook
-		&& Window()->Feel() == kDesktopWindowFeel;
-}
-
-
-void
-SysInfoView::_ResizeBy(float widthChange, float heightChange)
-{
-	if (!_IsReplicant() || (widthChange == 0 && heightChange == 0))
-		return;
-
-	ResizeBy(widthChange, heightChange);
-	MoveBy(-widthChange, -heightChange);
-}
-
-
-void
-SysInfoView::_ResizeTo(float width, float height)
-{
-	_ResizeBy(width - Bounds().Width(), height - Bounds().Height());
-}
-
-
-BStringView*
-SysInfoView::_CreateLabel(const char* name, const char* text)
-{
-	BStringView* label = new BStringView(name, text);
-	_UpdateLabel(label);
-
-	return label;
-}
-
-
-void
-SysInfoView::_UpdateLabel(BStringView* label)
-{
-	label->SetExplicitAlignment(BAlignment(B_ALIGN_LEFT,
-		B_ALIGN_VERTICAL_UNSET));
-	label->SetFont(be_bold_font, B_FONT_FAMILY_AND_STYLE);
-}
-
-
-BStringView*
-SysInfoView::_CreateSubtext(const char* name, const char* text)
-{
-	BStringView* subtext = new BStringView(name, text);
-	_UpdateSubtext(subtext);
-
-	return subtext;
-}
-
-
-void
-SysInfoView::_UpdateSubtext(BStringView* subtext)
-{
-	subtext->SetExplicitAlignment(BAlignment(B_ALIGN_LEFT,
-		B_ALIGN_VERTICAL_UNSET));
-	subtext->SetFont(be_plain_font, B_FONT_FAMILY_AND_STYLE);
-}
-
-
-void
-SysInfoView::_UpdateText(BTextView* textView)
-{
-	textView->SetExplicitAlignment(BAlignment(B_ALIGN_LEFT, B_ALIGN_TOP));
-	textView->SetFontAndColor(be_plain_font, B_FONT_FAMILY_AND_STYLE);
-	textView->SetColorSpace(B_RGBA32);
-	textView->MakeResizable(false);
-	textView->MakeEditable(false);
-	textView->MakeSelectable(false);
-	textView->SetWordWrap(true);
-	textView->SetDoesUndo(false);
-	textView->SetInsets(0, 0, 0, 0);
-}
-
-
-void
-SysInfoView::_CreateDragger()
-{
-	// create replicant dragger and add it as the new child 0
-	fDragger = new SysInfoDragger(this);
-	BPopUpMenu* popUp = new BPopUpMenu("Shelf", false, false, B_ITEMS_IN_COLUMN);
-	popUp->AddItem(new BMenuItem(B_TRANSLATE("Remove replicant"),
-		new BMessage(kDeleteReplicant)));
-	fDragger->SetPopUp(popUp);
-	AddChild(fDragger, ChildAt(0));
-}
-
-
-float
-SysInfoView::_BaseWidth()
-{
-	// based on font size
-	return be_plain_font->StringWidth("M") * 24;
-}
-
-
-float
-SysInfoView::_BaseHeight()
-{
-	// based on line heights
-	font_height plainFH;
-	be_plain_font->GetHeight(&plainFH);
-	font_height boldFH;
-	be_bold_font->GetHeight(&boldFH);
-
-	return ceilf(((boldFH.ascent + boldFH.descent) * kLabelCount
-		+ (plainFH.ascent + plainFH.descent) * kSubtextCount
-		+ be_control_look->DefaultLabelSpacing() * kLabelCount));
-}
-
-
-BString
-SysInfoView::_GetOSVersion()
-{
-	BString revision;
-	// Kanso runs an unmodified Linux kernel. uname is the version we can
-	// report. Kanso's hrev lives in a libroot section this image does not have.
-	struct utsname info;
-	if (uname(&info) == 0) {
-		revision.SetToFormat(B_TRANSLATE_COMMENT("Version: %s",
-			"Version: R1 or hrev99999"), info.release);
-	} else
-		revision = B_TRANSLATE("Version:");
-
-	return revision;
-}
-
-
-BString
-SysInfoView::_GetABIVersion()
-{
-	BString abiVersion;
-
-	// the version is stored in the BEOS:APP_VERSION attribute of libbe.so,
-	// the loaded image of that name
-	BPath path;
-	image_info image;
-	int32 cookie = 0;
-	while (get_next_image_info(B_CURRENT_TEAM, &cookie, &image) == B_OK) {
-		BString name(image.name);
-		if (name.EndsWith("/libbe.so")) {
-			path.SetTo(image.name);
-			break;
-		}
-	}
-	if (path.InitCheck() == B_OK) {
-		BAppFileInfo appFileInfo;
-		version_info versionInfo;
-		BFile file;
-		if (file.SetTo(path.Path(), B_READ_ONLY) == B_OK
-			&& appFileInfo.SetTo(&file) == B_OK
-			&& appFileInfo.GetVersionInfo(&versionInfo,
-				B_APP_VERSION_KIND) == B_OK
-			&& versionInfo.short_info[0] != '\0')
-			abiVersion = versionInfo.short_info;
-	}
-
-	if (abiVersion.IsEmpty())
-		abiVersion = B_TRANSLATE("Unknown");
-
-	abiVersion << " (" << B_KANSO_ABI_NAME << ")";
-
-	return abiVersion;
-}
-
-
-BString
-SysInfoView::_GetCPUCount(system_info* sysInfo)
-{
-	static BStringFormat format(B_TRANSLATE_COMMENT(
-		"{0, plural, one{Processor:} other{# Processors:}}",
-		"\"Processor:\" or \"2 Processors:\""));
-
-	BString processorLabel;
-	format.Format(processorLabel, sysInfo->cpu_count);
-	return processorLabel;
-}
-
-
-BString
-SysInfoView::_GetCPUInfo()
-{
-	uint32 topologyNodeCount = 0;
-	cpu_topology_node_info* topology = NULL;
-
-	get_cpu_topology_info(NULL, &topologyNodeCount);
-	if (topologyNodeCount != 0)
-		topology = new cpu_topology_node_info[topologyNodeCount];
-	get_cpu_topology_info(topology, &topologyNodeCount);
-
-	enum cpu_platform platform = B_CPU_UNKNOWN;
-	enum cpu_vendor cpuVendor = B_CPU_VENDOR_UNKNOWN;
-	uint32 cpuModel = 0;
-
-	for (uint32 i = 0; i < topologyNodeCount; i++) {
-		switch (topology[i].type) {
-			case B_TOPOLOGY_ROOT:
-				platform = topology[i].data.root.platform;
-				break;
-
-			case B_TOPOLOGY_PACKAGE:
-				cpuVendor = topology[i].data.package.vendor;
-				break;
-
-			case B_TOPOLOGY_CORE:
-				cpuModel = topology[i].data.core.model;
-				break;
-
-			default:
-				break;
-		}
-	}
-
-	delete[] topology;
-
-	BString cpuType;
-	cpuType << get_cpu_vendor_string(cpuVendor) << " "
-		<< get_cpu_model_string(platform, cpuVendor, cpuModel)
-		<< " @ " << _GetCPUFrequency();
-
-	return cpuType;
-}
-
-
-BString
-SysInfoView::_GetCPUFrequency()
-{
-	BString clockSpeed;
-
-	long int frequency = get_rounded_cpu_speed();
-	if (frequency < 1000) {
-		clockSpeed.SetToFormat(B_TRANSLATE_COMMENT("%ld MHz",
-			"750 Mhz (CPU clock speed)"), frequency);
-	}
-	else {
-		clockSpeed.SetToFormat(B_TRANSLATE_COMMENT("%.2f GHz",
-			"3.49 Ghz (CPU clock speed)"), frequency / 1000.0f);
-	}
-
-	return clockSpeed;
-}
-
-
-BString
-SysInfoView::_GetRamSize(system_info* sysInfo)
-{
-	BString ramSize;
-	ramSize.SetToFormat(B_TRANSLATE_COMMENT("%d MiB Memory:",
-		"2048 MiB Memory:"), max_and_ignored_pages(sysInfo));
-
-	return ramSize;
-}
-
-
-BString
-SysInfoView::_GetRamUsage(system_info* sysInfo)
-{
-	BString ramUsage;
-	BString data;
-	double usedMemoryPercent = double(sysInfo->used_pages) / sysInfo->max_pages;
-	status_t status = fNumberFormat.FormatPercent(data, usedMemoryPercent);
-
-	if (status == B_OK) {
-		ramUsage.SetToFormat(B_TRANSLATE_COMMENT("%d MiB used (%s)",
-			"326 MiB used (16%)"), used_pages(sysInfo), data.String());
-	} else {
-		ramUsage.SetToFormat(B_TRANSLATE_COMMENT("%d MiB used (%d%%)",
-			"326 MiB used (16%)"), used_pages(sysInfo), (int)(100 * usedMemoryPercent));
-	}
-
-	return ramUsage;
-}
-
-
-BString
-SysInfoView::_GetKernelDateTime(system_info* sysInfo)
-{
-	BString kernelDateTime;
-
-	BString buildDateTime;
-	buildDateTime << sysInfo->kernel_build_date << " " << sysInfo->kernel_build_time;
-
-	time_t buildDateTimeStamp = parsedate(buildDateTime, -1);
-
-	if (buildDateTimeStamp > 0) {
-		if (BDateTimeFormat().Format(kernelDateTime, buildDateTimeStamp,
-			B_LONG_DATE_FORMAT, B_MEDIUM_TIME_FORMAT) != B_OK)
-			kernelDateTime.SetTo(buildDateTime);
-	} else
-		kernelDateTime.SetTo(buildDateTime);
-
-	return kernelDateTime;
-}
-
-
-BString
-SysInfoView::_GetUptime()
-{
-	BDurationFormat formatter;
-	BString uptimeText;
-
-	bigtime_t uptime = system_time();
-	bigtime_t now = (bigtime_t)time(NULL) * 1000000;
-	formatter.Format(uptimeText, now - uptime, now);
-
-	return uptimeText;
-}
-
-
-float
-SysInfoView::_UptimeHeight()
-{
-	return fUptimeView->LineHeight(0) * fUptimeView->CountLines();
-}
-
-
 //	#pragma mark - AboutView
 
 
 AboutView::AboutView()
 	:
-	BView("aboutview", B_WILL_DRAW | B_PULSE_NEEDED),
-	fLogoView(NULL),
-	fSysInfoView(NULL),
-	fCreditsView(NULL),
-	fLastActionTime(system_time()),
-	fScrollRunner(NULL),
-	fCachedMinWidth(kSysInfoMinWidth),
-	fCachedMinHeight(kSysInfoMinHeight)
+	BView(B_TRANSLATE("Credits and licenses"), B_WILL_DRAW),
+	fCreditsView(NULL)
 {
 	SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
 
@@ -1206,15 +446,9 @@ AboutView::AboutView()
 	fBeOSRedColor = mix_color(fTextColor, kIdealBeOSRed, 191);
 	fBeOSBlueColor = mix_color(fTextColor, kIdealBeOSBlue, 191);
 
-	SetLayout(new BGroupLayout(B_HORIZONTAL, 0));
-	BLayoutBuilder::Group<>((BGroupLayout*)GetLayout())
-		.AddGroup(B_VERTICAL, 0)
-			.Add(_CreateLogoView())
-			.Add(_CreateSysInfoView())
-			.AddGlue()
-			.End()
-		.Add(_CreateCreditsView())
-		.End();
+	BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
+		.SetInsets(B_USE_SMALL_SPACING)
+		.Add(_CreateCreditsView());
 }
 
 
@@ -1225,71 +459,6 @@ AboutView::~AboutView()
 
 		delete it->second;
 	}
-
-	delete fScrollRunner;
-	delete fCreditsView;
-	delete fSysInfoView;
-	delete fLogoView;
-}
-
-
-void
-AboutView::AttachedToWindow()
-{
-	BView::AttachedToWindow();
-
-	fSysInfoView->CacheInitialSize();
-
-	float insets = be_control_look->DefaultLabelSpacing() * 2;
-	float infoWidth = fSysInfoView->MinWidth() + insets;
-	float creditsWidth = roundf(infoWidth * 1.25f);
-	fCachedMinWidth = std::max(infoWidth + creditsWidth,
-		fCachedMinWidth);
-		// set once
-	float logoViewHeight = fLogoView->Bounds().Height();
-	float sysInfoViewHeight = fSysInfoView->MinHeight() + insets;
-	fCachedMinHeight = std::max(logoViewHeight + sysInfoViewHeight,
-		fCachedMinHeight);
-		// updated when height changes in pulse
-	fCreditsView->SetExplicitMinSize(BSize(creditsWidth, fCachedMinHeight));
-		// set credits min height to logo height + sys-info height
-
-	SetEventMask(B_POINTER_EVENTS);
-	DoLayout();
-}
-
-
-void
-AboutView::MouseDown(BPoint where)
-{
-	BRect rect(92, 26, 105, 31);
-	if (rect.Contains(where))
-		BMessenger(this).SendMessage('eegg');
-
-	if (Bounds().Contains(where)) {
-		fLastActionTime = system_time();
-		delete fScrollRunner;
-		fScrollRunner = NULL;
-	}
-}
-
-
-void
-AboutView::Pulse()
-{
-	// sys-info handles height because it may be a replicant
-	float insets = be_control_look->DefaultLabelSpacing() * 2;
-	float logoViewHeight = fLogoView->Bounds().Height();
-	float sysInfoViewHeight = fSysInfoView->MinHeight() + insets;
-	float newHeight = logoViewHeight + sysInfoViewHeight;
-	if (newHeight != fCachedMinHeight) {
-		fCreditsView->SetExplicitMinSize(BSize(
-			fCachedMinWidth - (fSysInfoView->MinWidth() + insets), newHeight));
-		fCachedMinHeight = newHeight;
-	}
-
-	if (fScrollRunner == NULL && system_time() > fLastActionTime + 10000000)
-		_CreateScrollRunner();
 }
 
 
@@ -1337,27 +506,6 @@ AboutView::MessageReceived(BMessage* message)
 				fBeOSBlueColor = newBlueColor;
 			}
 			break;
-
-		case kMsgScrollCreditsView:
-		{
-			BScrollBar* scrollBar = fCreditsView->ScrollBar(B_VERTICAL);
-			if (scrollBar == NULL)
-				break;
-			float min;
-			float max;
-			scrollBar->GetRange(&min, &max);
-			if (scrollBar->Value() < max)
-				fCreditsView->ScrollBy(0, 1);
-
-			break;
-		}
-
-		case 'eegg':
-		{
-			printf("Easter egg\n");
-			PickRandomKanso();
-			break;
-		}
 
 		default:
 			BView::MessageReceived(message);
@@ -1451,88 +599,6 @@ AboutView::AddCopyrightEntry(const char* name, const char* text,
 		fCreditsView->Insert("\n");
 	}
 	fCreditsView->Insert("\n");
-}
-
-
-void
-AboutView::PickRandomKanso()
-{
-	BPath path;
-	if (find_directory(B_SYSTEM_DATA_DIRECTORY, &path) != B_OK)
-		path = "/system/data";
-	path.Append("fortunes");
-	path.Append("Kanso");
-
-	BFile fortunes(path.Path(), B_READ_ONLY);
-	struct stat st;
-	if (fortunes.InitCheck() < B_OK)
-		return;
-	if (fortunes.GetStat(&st) < B_OK)
-		return;
-
-	char* buff = (char*)malloc((size_t)st.st_size + 1);
-	if (buff == NULL)
-		return;
-
-	buff[(size_t)st.st_size] = '\0';
-	BList kansoList;
-	if (fortunes.Read(buff, (size_t)st.st_size) == (ssize_t)st.st_size) {
-		char* p = buff;
-		while (p && *p) {
-			char* e = strchr(p, '%');
-			BString* s = new BString(p, e ? (e - p) : -1);
-			kansoList.AddItem(s);
-			p = e;
-			if (p && (*p == '%'))
-				p++;
-			if (p && (*p == '\n'))
-				p++;
-		}
-	}
-	free(buff);
-
-	if (kansoList.CountItems() < 1)
-		return;
-
-	BString* s = (BString*)kansoList.ItemAt(rand() % kansoList.CountItems());
-	BFont font(be_bold_font);
-	font.SetSize(be_bold_font->Size());
-	font.SetFace(B_BOLD_FACE | B_ITALIC_FACE);
-	fCreditsView->SelectAll();
-	fCreditsView->Delete();
-	fCreditsView->SetFontAndColor(&font, B_FONT_ALL, &fTextColor);
-	fCreditsView->Insert(s->String());
-	fCreditsView->Insert("\n");
-	while ((s = (BString*)kansoList.RemoveItem((int32)0)))
-		delete s;
-}
-
-
-void
-AboutView::_CreateScrollRunner()
-{
-#if 0
-	BMessage scroll(kMsgScrollCreditsView);
-	fScrollRunner = new(std::nothrow) BMessageRunner(this, &scroll, 25000, -1);
-#endif
-}
-
-
-LogoView*
-AboutView::_CreateLogoView()
-{
-	fLogoView = new(std::nothrow) LogoView();
-
-	return fLogoView;
-}
-
-
-SysInfoView*
-AboutView::_CreateSysInfoView()
-{
-	fSysInfoView = new(std::nothrow) SysInfoView();
-
-	return fSysInfoView;
 }
 
 
@@ -2241,34 +1307,6 @@ AboutView::_AddPackageCredit(const PackageCredit& package)
 
 
 //	#pragma mark - static functions
-
-
-static int
-ignored_pages(system_info* sysInfo)
-{
-	return (int)round(sysInfo->ignored_pages * B_PAGE_SIZE / 1048576.0);
-}
-
-
-static int
-max_pages(system_info* sysInfo)
-{
-	return (int)round(sysInfo->max_pages * B_PAGE_SIZE / 1048576.0);
-}
-
-
-static int
-max_and_ignored_pages(system_info* sysInfo)
-{
-	return max_pages(sysInfo) + ignored_pages(sysInfo);
-}
-
-
-static int
-used_pages(system_info* sysInfo)
-{
-	return (int)round(sysInfo->used_pages * B_PAGE_SIZE / 1048576.0);
-}
 
 
 //	#pragma mark - main

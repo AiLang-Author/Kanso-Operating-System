@@ -1,7 +1,11 @@
 #include "SysfsDevices.h"
 
 #include <gtest/gtest.h>
+#include <zlib.h>
 
+#include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 namespace {
@@ -109,4 +113,27 @@ TEST(APPS2_Devices, MissingIdsStayHex)
 	EXPECT_EQ(host->manufacturer, "8086");
 	EXPECT_EQ(host->name.find("Intel"), std::string::npos);
 	EXPECT_NE(host->name.find("1234"), std::string::npos);
+}
+
+
+// The image has only pci.ids.gz.
+TEST(APPS2_Devices, NamesComeFromACompressedListToo)
+{
+	std::string root = std::string(APPS2_SYSFS_FIXTURE) + "/sys";
+	std::ifstream plain(std::string(APPS2_SYSFS_FIXTURE) + "/pci.ids");
+	std::string text((std::istreambuf_iterator<char>(plain)),
+		std::istreambuf_iterator<char>());
+	ASSERT_FALSE(text.empty());
+	std::string path = testing::TempDir() + "pci.ids.gz";
+	gzFile file = gzopen(path.c_str(), "wb");
+	ASSERT_NE(file, nullptr);
+	ASSERT_EQ(gzwrite(file, text.data(), text.size()), (int)text.size());
+	gzclose(file);
+
+	std::vector<SysfsDevice> devices = parse_sysfs_devices(root, path, "");
+	remove(path.c_str());
+	const SysfsDevice* host = find_key(devices, "0000:00:00.0");
+	ASSERT_NE(host, nullptr);
+	EXPECT_NE(host->name.find("Host Bridge"), std::string::npos);
+	EXPECT_NE(host->manufacturer.find("Intel"), std::string::npos);
 }

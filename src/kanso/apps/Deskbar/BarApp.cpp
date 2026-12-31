@@ -34,10 +34,12 @@ All rights reserved.
 */
 
 
+#include "ShellSettings.h"
 #include "BarApp.h"
 
 #include "Power.h"
 
+#include <algorithm>
 #include <locale.h>
 #include <stdio.h>
 #include <strings.h>
@@ -198,6 +200,82 @@ TBarApp::QuitRequested()
 	fBarWindow->SaveSettings();
 	BApplication::QuitRequested();
 	return true;
+}
+
+
+/*!	Sets what the Settings window asks for. Each switch goes through the
+	message Deskbar's own preferences window sends, which only toggles.
+*/
+void
+TBarApp::SetShellSettings(BMessage* message)
+{
+	const struct {
+		const char*	name;
+		uint32		what;
+		bool*		now;
+	} kSwitches[] = {
+		{kShellAlwaysOnTop, kAlwaysTop, &fSettings.alwaysOnTop},
+		{kShellAutoRaise, kAutoRaise, &fSettings.autoRaise},
+		{kShellAutoHide, kAutoHide, &fSettings.autoHide},
+		{kShellSortPrograms, kSortRunningApps, &fSettings.sortRunningApps},
+		{kShellHideLabels, kHideLabels, &fSettings.hideLabels}
+	};
+	for (size_t i = 0; i < B_COUNT_OF(kSwitches); i++) {
+		bool on;
+		if (message->FindBool(kSwitches[i].name, &on) == B_OK
+			&& on != *kSwitches[i].now) {
+			BMessage toggle(kSwitches[i].what);
+			MessageReceived(&toggle);
+		}
+	}
+
+	int32 value;
+	if (message->FindInt32(kShellIconSize, &value) == B_OK) {
+		BMessage resize(kResizeTeamIcons);
+		resize.AddInt32("be:value", value / kIconSizeInterval);
+		MessageReceived(&resize);
+	}
+
+	const struct {
+		const char*	name;
+		const char*	count;
+		const char*	enabled;
+	} kRecent[] = {
+		{kShellRecentDocuments, "documents", "documentsEnabled"},
+		{kShellRecentFolders, "folders", "foldersEnabled"},
+		{kShellRecentPrograms, "applications", "applicationsEnabled"}
+	};
+	for (size_t i = 0; i < B_COUNT_OF(kRecent); i++) {
+		if (message->FindInt32(kRecent[i].name, &value) != B_OK)
+			continue;
+		value = std::min(std::max(value, (int32)0), (int32)50);
+		BMessage counts(kUpdateRecentCounts);
+		if (value > 0)
+			counts.AddInt32(kRecent[i].count, value);
+		counts.AddBool(kRecent[i].enabled, value > 0);
+		MessageReceived(&counts);
+	}
+	SaveSettings();
+}
+
+
+void
+TBarApp::ReplyShellSettings(BMessage* message)
+{
+	BMessage reply(kMsgShellSettings);
+	reply.AddBool(kShellAlwaysOnTop, fSettings.alwaysOnTop);
+	reply.AddBool(kShellAutoRaise, fSettings.autoRaise);
+	reply.AddBool(kShellAutoHide, fSettings.autoHide);
+	reply.AddBool(kShellSortPrograms, fSettings.sortRunningApps);
+	reply.AddBool(kShellHideLabels, fSettings.hideLabels);
+	reply.AddInt32(kShellIconSize, fSettings.iconSize);
+	reply.AddInt32(kShellRecentDocuments,
+		fSettings.recentDocsEnabled ? fSettings.recentDocsCount : 0);
+	reply.AddInt32(kShellRecentFolders,
+		fSettings.recentFoldersEnabled ? fSettings.recentFoldersCount : 0);
+	reply.AddInt32(kShellRecentPrograms,
+		fSettings.recentAppsEnabled ? fSettings.recentAppsCount : 0);
+	message->SendReply(&reply);
 }
 
 
@@ -471,6 +549,15 @@ TBarApp::MessageReceived(BMessage* message)
 				fBarWindow->ShowTeamMenu();
 				fBarWindow->Unlock();
 			}
+			break;
+
+		case kMsgSetShellSettings:
+			SetShellSettings(message);
+			ReplyShellSettings(message);
+			break;
+
+		case kMsgGetShellSettings:
+			ReplyShellSettings(message);
 			break;
 
 		case kUpdateRecentCounts:

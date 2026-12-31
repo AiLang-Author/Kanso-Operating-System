@@ -1,5 +1,7 @@
 #include "SysfsDevices.h"
 
+#include <zlib.h>
+
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -99,18 +101,35 @@ split_id(const std::string& line, uint32_t& id, std::string& name)
 	return !name.empty();
 }
 
+bool
+read_line(gzFile file, std::string& line)
+{
+	line.clear();
+	char part[512];
+	while (gzgets(file, part, sizeof(part)) != NULL) {
+		line += part;
+		if (line.back() == '\n') {
+			line.pop_back();
+			return true;
+		}
+	}
+	return !line.empty();
+}
+
+
 void
 load_ids(const std::string& path, IdTable& table)
 {
 	if (path.empty())
 		return;
-	std::ifstream in(path);
-	if (!in)
+	// The image has pci.ids compressed. gzopen reads plain files too.
+	gzFile in = gzopen(path.c_str(), "re");
+	if (in == NULL)
 		return;
 	std::string line;
 	uint32_t vendor = 0;
 	bool haveVendor = false;
-	while (std::getline(in, line)) {
+	while (read_line(in, line)) {
 		if (!line.empty() && line.back() == '\r')
 			line.pop_back();
 		if (line.empty() || line[0] == '#')
@@ -131,6 +150,7 @@ load_ids(const std::string& path, IdTable& table)
 		haveVendor = true;
 		table.vendors[vendor] = name;
 	}
+	gzclose(in);
 }
 
 std::string
