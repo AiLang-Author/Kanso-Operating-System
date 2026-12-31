@@ -1630,16 +1630,9 @@ BMediaRoster::SetProducerRate(const media_node& producer, int32 numer,
 	producer_set_play_rate_request request;
 	request.numer = numer;
 	request.denom = denom;
-	status_t status = write_port(producer.port, PRODUCER_SET_PLAY_RATE,
-		&request, sizeof(request));
-	if (status != B_OK)
-		return status;
-
 	producer_set_play_rate_reply reply;
-	int32 code;
-	status = read_port(request.reply_port, &code, &reply, sizeof(reply));
-
-	return status < B_OK ? status : reply.result;
+	return QueryPort(producer.Team(), producer.port, PRODUCER_SET_PLAY_RATE,
+		&request, sizeof(request), &reply, sizeof(reply));
 }
 
 
