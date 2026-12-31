@@ -139,8 +139,9 @@ public:
 		AutoWriteLocker _(fLock);
 
 		if (seekMode == SEEK_SET)
-			return fBuffer->Seek(_PositionToRelative(position), seekMode);
-		return fBuffer->Seek(position, seekMode);
+			position = _PositionToRelative(position);
+		off_t result = fBuffer->Seek(position, seekMode);
+		return result < 0 ? result : _RelativeToPosition(result);
 	}
 
 	virtual off_t Position() const
@@ -299,7 +300,7 @@ BAdapterIO::Seek(off_t position, uint32 seekMode)
 {
 	CALLED();
 
-	off_t absolutePosition = 0;
+	off_t absolutePosition = position;
 	off_t size = 0;
 
 	if (seekMode == SEEK_CUR)
@@ -328,6 +329,7 @@ BAdapterIO::Seek(off_t position, uint32 seekMode)
 		acquire_sem(fSeekSem);
 		TRACE("BAdapterIO::Seek: Seek completed!\n");
 		fBuffer->ResetStartOffset(absolutePosition);
+		return fBuffer->Seek(absolutePosition, SEEK_SET);
 	} else if (ret != B_OK)
 		return B_NOT_SUPPORTED;
 

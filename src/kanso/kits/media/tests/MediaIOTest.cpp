@@ -127,3 +127,70 @@ TEST(BAdapterIO, RefusedSeekLeavesNoSemaphore)
 		EXPECT_EQ(adapter.Seek(0, SEEK_SET), (off_t)B_NOT_SUPPORTED);
 	EXPECT_EQ(SemaphoresInUse(), before);
 }
+
+
+namespace {
+
+// A backend that can continue the stream at any position.
+class SeekingAdapter : public StreamAdapter {
+public:
+	SeekingAdapter()
+		:
+		fRequested(-1)
+	{
+	}
+
+	off_t	fRequested;
+
+protected:
+	virtual status_t SeekRequested(off_t position)
+	{
+		fRequested = position;
+		SeekCompleted();
+		return B_OK;
+	}
+};
+
+}	// namespace
+
+
+TEST(BAdapterIO, SeekSetLooksAtTheTarget)
+{
+	StreamAdapter adapter;
+	ASSERT_EQ(adapter.BuildInputAdapter()->Write("0123456789", 10), 10);
+	ASSERT_EQ(adapter.Seek(4, SEEK_SET), 4);
+	ASSERT_EQ(adapter.FlushBefore(4), B_OK);
+
+	// still in the buffer, although position 0 is not
+	EXPECT_EQ(adapter.Seek(6, SEEK_SET), 6);
+	EXPECT_EQ(adapter.Position(), 6);
+	EXPECT_EQ(adapter.Seek(1, SEEK_CUR), 7);
+	EXPECT_EQ(adapter.Position(), 7);
+
+	// not received, and nothing more will come
+	EXPECT_EQ(adapter.Seek(100, SEEK_SET), (off_t)B_NOT_SUPPORTED);
+	EXPECT_EQ(adapter.Position(), 7);
+}
+
+
+TEST(BAdapterIO, SeekAsksTheBackendForTheTarget)
+{
+	SeekingAdapter adapter;
+	ASSERT_EQ(adapter.BuildInputAdapter()->Write("0123456789", 10), 10);
+	ASSERT_EQ(adapter.Seek(8, SEEK_SET), 8);
+	ASSERT_EQ(adapter.FlushBefore(8), B_OK);
+
+	EXPECT_EQ(adapter.Seek(5, SEEK_SET), 5);
+	EXPECT_EQ(adapter.fRequested, 5);
+	EXPECT_EQ(adapter.Position(), 5);
+
+	EXPECT_EQ(adapter.Seek(-2, SEEK_CUR), 3);
+	EXPECT_EQ(adapter.fRequested, 3);
+	EXPECT_EQ(adapter.Position(), 3);
+
+	// what the backend sends now starts there
+	ASSERT_EQ(adapter.BuildInputAdapter()->Write("3456", 4), 4);
+	char data[4];
+	EXPECT_EQ(adapter.ReadAt(3, data, 4), 4);
+	EXPECT_EQ(memcmp(data, "3456", 4), 0);
+}
