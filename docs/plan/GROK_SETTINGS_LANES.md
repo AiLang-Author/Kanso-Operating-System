@@ -75,16 +75,48 @@ Files that several lanes need. One lane at a time, in this order:
 Nothing new to write. The branch is uncommitted in `~/kanso-wt/net-once`, and
 it touches none of the files that `settings-ui` changed.
 
-- Before it lands: a review of the whole diff, and a boot in a VM. Nothing
-  has been booted yet.
-- It already does part of the brief's step 2: links down when nobody is
-  signed in, and changes accepted only from root or the account on the
-  screen. L2 builds on that and does not write it again.
+Reviewed and booted in a VM on 2026-12-30 (R5 disk with these files). It does
+not land yet. Fix these first:
+
+1. **A wired PC has no network after sign-in.** Nothing brings the card up
+   any more. `kanso-boot.sh` and `Init_Bringup` used to do it. In
+   `NetServer::Consider`, a card without saved settings gets DHCP only when
+   `HasLink()` is true, and a card that is down never has a link. Seen after
+   sign-in: `eth0 DOWN`, no packets. `ip link set eth0 up` by hand fixed it at
+   once. `net_server` has to set the card up itself when the network is
+   allowed: at sign-in, in the one-time window, and for a card plugged in
+   later. A card the user disabled stays down.
+2. **A remote update can be cut off.** Only a shell on a terminal counts as
+   "an administrator connected". A plain `ssh host command` or a file copy
+   does not: the state stayed `open`, so the 30 minutes ran on. Count any
+   authenticated session. A connection that has not logged in must not count.
+3. **The development image loses its network at sign-out.** (Read in the
+   code, not tested.) `SessionAllowsNetwork` has no exception for an image
+   without `/etc/kanso/ssh-mode`, and the test loop needs one.
+
+Worked in the VM. For everything after sign-in, a small loop in the VM brought
+the card up in place of fix 1:
+
+- Nobody signed in: no packet leaves the PC, and SSH does not answer.
+- Arming: a wrong password and an account that is not the administrator are
+  refused. The right one arms it.
+- Armed restart: network and SSH on, no desktop, the notice and the button on
+  the login screen. The button turns it off. The next restart is offline.
+- Sign-in during the window: the SSH terminal is warned and stays connected.
+- Sign-out: SSH stops, and no packet leaves the PC after it.
+
+Not tested: the 30-minute limit, five wrong passwords, a jailed caller, a
+second account, Wi-Fi, and whether commands started over SSH are gone after
+sign-out. Test these with the fixes, without the loop.
 
 ## L1. Tables and helper (brief, step 1)
 
 As in the brief: `settings_nodes`, `settings_fields`, the `secret` flag, row
 security, `/usr/lib/kanso/kanso-settings` and `kanso::SystemSettings`.
+
+`net-once` keeps its record in the old `settings` table (`system/net_once`, in
+`NetOnce.ailang` and `Accounts.ailang`). Move it to a `system` node before that
+table is dropped.
 
 Every other lane depends on the class, so publish its header first, even
 before the helper works.
