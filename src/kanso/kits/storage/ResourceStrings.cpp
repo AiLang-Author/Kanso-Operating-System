@@ -89,11 +89,12 @@ BResourceStrings::InitCheck()
 BString *
 BResourceStrings::NewString(int32 id)
 {
-//	_string_lock.Lock();
+	// FindString()'s result is only safe while no other file can be set
+	_string_lock.Lock();
 	BString *result = NULL;
 	if (const char *str = FindString(id))
 		result = new(nothrow) BString(str);
-//	_string_lock.Unlock();
+	_string_lock.Unlock();
 	return result;
 }
 
@@ -140,8 +141,11 @@ BResourceStrings::SetStringFile(const entry_ref *ref)
 	if (ref) {
 		fileRef = *ref;
 		fFileRef = *ref;
-	} else
+	} else {
 		error = BPrivate::get_app_ref(&fileRef);
+		if (error == B_OK)
+			fFileRef = fileRef;
+	}
 	// get the BResources
 	if (error == B_OK) {
 		BFile file(&fileRef, B_READ_ONLY);
@@ -283,7 +287,7 @@ BResourceStrings::_Rehash(int32 newSize)
 				for (int32 i = 0; i < fHashTableSize; i++) {
 					while (_string_id_hash *entry = fHashTable[i]) {
 						fHashTable[i] = entry->next;
-						int32 newPos = entry->id % newSize;
+						int32 newPos = (uint32)entry->id % (uint32)newSize;
 						entry->next = newHashTable[newPos];
 						newHashTable[newPos] = entry;
 					}
@@ -318,7 +322,7 @@ BResourceStrings::_AddString(char *str, int32 id, bool wasMalloced)
 		entry->assign_string(str, false);
 		entry->id = id;
 		entry->data_alloced = wasMalloced;
-		int32 pos = id % fHashTableSize;
+		int32 pos = (uint32)id % (uint32)fHashTableSize;
 		entry->next = fHashTable[pos];
 		fHashTable[pos] = entry;
 	}
@@ -335,7 +339,7 @@ BResourceStrings::_FindString(int32 id)
 {
 	_string_id_hash *entry = NULL;
 	if (fHashTable && fHashTableSize > 0) {
-		int32 pos = id % fHashTableSize;
+		int32 pos = (uint32)id % (uint32)fHashTableSize;
 		entry = fHashTable[pos];
 		while (entry != NULL && entry->id != id)
 			entry = entry->next;
