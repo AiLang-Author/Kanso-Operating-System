@@ -347,11 +347,18 @@ function(kanso_finish_ported_apps)
 			# it at the kit libraries the module was linked against.
 			"-Wl,-rpath-link,${KANSO_LIB_DIR}"
 			"-Wl,-rpath-link,${CMAKE_BINARY_DIR}/src/kanso/libs/libkanso")
+		# The stub is written into the build directory. Without this map
+		# the program records that directory, and the layout check treats
+		# a /home path in /usr/bin as a launcher path. Ninja compiles from
+		# the build directory, so the mapped directory is ".".
+		target_compile_options(${exe} PRIVATE
+			"-ffile-prefix-map=${CMAKE_BINARY_DIR}=.")
 		# /usr/bin/<Name> and build/kanso-bin/<Name> both find the module
-		# at ../lib/kanso/apps/<Name>.so. The absolute entry is the build
-		# tree; the guest skips it when that directory is absent.
+		# at $ORIGIN/../lib/kanso/apps/<Name>.so. The layout check allows
+		# $ORIGIN. It does not allow /usr/lib/kanso/apps.
 		set_property(TARGET ${exe} PROPERTY BUILD_RPATH
-			"${CMAKE_BINARY_DIR}/lib/kanso/apps;\$ORIGIN/../lib/kanso/apps")
-		set_property(TARGET ${exe} PROPERTY INSTALL_RPATH "/usr/lib/kanso/apps")
+			"\$ORIGIN/../lib/kanso/apps")
+		set_property(TARGET ${exe} PROPERTY INSTALL_RPATH
+			"\$ORIGIN/../lib/kanso/apps")
 	endforeach()
 endfunction()
