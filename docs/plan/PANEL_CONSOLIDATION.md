@@ -1,10 +1,10 @@
 # Fewer panels, fewer apps: proposal
 
-Status: the owner agreed on 2026-12-30 to move the demos to the App Store.
-The rest is for the owner to decide. The owner doubts that one window can
-hold this much and wants to see a mockup first. Nothing is built. Made from the menu list
-(`src/kanso/data/deskbar/categories`) and the source tree, not from using
-each program. 2026-12-30.
+Status: the owner agreed on 2026-12-30 to one Settings window with an
+advanced option, and to move the demos to the App Store. The rest of the
+apps table is still for the owner to decide. Nothing is built. Made from the
+menu list (`src/kanso/data/deskbar/categories`) and the source tree, not from
+using each program.
 
 The Preferences menu lists 24 programs. The owner's Settings plan has eight
 headings. This maps one to the other: one Settings window, eight pages.
@@ -26,6 +26,48 @@ headings. This maps one to the other: one Settings window, eight pages.
   Settings window replaces them.
 - The Deskbar and File Manager entries are 30-line programs that only open
   another program's window. They need real pages.
+
+## The window
+
+- Eight pages in a list on the left, tabs inside a page. A tab holds one
+  subject and fits without scrolling.
+- Search covers every setting on every page, by name. Choosing a result
+  opens its tab.
+- Large editors stay windows of their own, opened by a button: keyboard
+  layout, shortcuts, file types, data translations. Folding those in would
+  make the window too much.
+- Changes apply at once. Revert undoes the changes on the open tab.
+- Controls for the administrator are visible to other accounts, greyed out
+  and marked "Administrator only".
+
+## Advanced settings
+
+One checkbox at the bottom, "Show advanced settings". Same window, same
+pages: it adds options where they belong. There is no separate advanced page.
+
+- Off by default. Remembered per account.
+- A tab with only advanced settings appears when it is on.
+- An advanced setting that was changed from its default stays visible when
+  it is off. Nobody should have to hunt for what they changed.
+- Search always finds advanced settings, marks them, and turns the option on
+  when one is chosen.
+- It is not a permission. What only the administrator may change is checked
+  by the service, with the option on or off.
+- What a household needs stays out of it, even when it is rare: fixed IP and
+  DNS, and the lock on other accounts' networks.
+
+First list, to adjust when each page is built:
+
+| Page | Advanced |
+|---|---|
+| Personalization | decorator, antialiasing, single colors, background per workspace, icon label outline, number of recent items, notification position, file types, data translations |
+| Display | resolution per workspace |
+| Devices & Input | mouse type, acceleration, focus mode, accept first click, tapping sensitivity, layout editor, shortcuts, joystick |
+| Sound & Video | restart media services |
+| Network | third DNS server, search domain |
+| Power | deep idle |
+| Users & Security | allow command-line tools |
+| Language & Time | hardware clock in GMT or local time |
 
 ## Apps
 
