@@ -1,0 +1,94 @@
+The root partition of an installed disk was named only in the firmware's
+boot entry. When that entry is lost (firmware reset, disk moved to another
+computer) the built-in command line wins and names the USB image's root.
+When the load options have no root=, append the first line of
+\EFI\BOOT\cmdline.txt from the volume the kernel came from. The installer
+writes that file. The USB image and the live ISO do not have it.
+
+--- a/drivers/firmware/efi/libstub/efi-stub-helper.c
++++ b/drivers/firmware/efi/libstub/efi-stub-helper.c
+@@ -273,6 +273,74 @@
+ }
+ 
+ /*
++ * The command line an installed Kanso disk carries for itself. The firmware
++ * boot entry normally names the root partition, but that entry lives in the
++ * computer, not on the disk: a firmware reset or another computer loses it.
++ */
++static const efi_char16_t kanso_disk_cmdline[] =
++	L"cmdline=/EFI/BOOT/cmdline.txt";
++
++#define KANSO_CMDLINE_MAX	1024
++
++/*
++ * Append the first line of \EFI\BOOT\cmdline.txt when the firmware passed no
++ * root=. Returns the old string when there is no such file (USB image, live
++ * ISO) or it cannot be used.
++ */
++static char *kanso_add_disk_cmdline(efi_loaded_image_t *image, char *cmdline,
++				    int *cmd_line_len)
++{
++	unsigned long addr = 0, size = 0, len, old;
++	void *saved_options;
++	efi_status_t status;
++	const char *text;
++	u32 saved_size;
++	char *buf;
++
++	if (!strncmp(cmdline, "root=", 5) || strstr(cmdline, " root="))
++		return cmdline;
++
++	saved_options = image->load_options;
++	saved_size = image->load_options_size;
++	image->load_options = (void *)kanso_disk_cmdline;
++	image->load_options_size = sizeof(kanso_disk_cmdline);
++	status = handle_cmdline_files(image, L"cmdline=",
++				      sizeof(L"cmdline=") - 2,
++				      ULONG_MAX, ULONG_MAX, &addr, &size);
++	image->load_options = saved_options;
++	image->load_options_size = saved_size;
++	if (status != EFI_SUCCESS)
++		return cmdline;
++
++	text = (const char *)addr;
++	for (len = 0; len < size && len < KANSO_CMDLINE_MAX; len++)
++		if (text[len] < ' ' || text[len] > '~')
++			break;
++
++	old = strlen(cmdline);
++	if (!len || len == KANSO_CMDLINE_MAX ||
++	    old + 1 + len >= COMMAND_LINE_SIZE)
++		goto out;
++
++	status = efi_bs_call(allocate_pool, EFI_LOADER_DATA, old + len + 2,
++			     (void **)&buf);
++	if (status != EFI_SUCCESS)
++		goto out;
++
++	/* The last root= wins, so the disk's own line goes last. */
++	memcpy(buf, cmdline, old);
++	buf[old] = ' ';
++	memcpy(buf + old + 1, text, len);
++	buf[old + 1 + len] = '\0';
++	efi_bs_call(free_pool, cmdline);
++	cmdline = buf;
++	*cmd_line_len = old + len + 2;
++out:
++	efi_free(size, addr);
++	return cmdline;
++}
++
++/*
+  * Convert the unicode UEFI command line to ASCII to pass to kernel.
+  * Size of memory allocated return in *cmd_line_len.
+  * Returns NULL on error.
+@@ -356,7 +424,8 @@
+ 		 options_bytes - 1, options);
+ 
+ 	*cmd_line_len = options_bytes;
+-	return (char *)cmdline_addr;
++	return kanso_add_disk_cmdline(image, (char *)cmdline_addr,
++				      cmd_line_len);
+ }
+ 
+ /**
