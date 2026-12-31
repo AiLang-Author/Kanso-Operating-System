@@ -3,8 +3,12 @@
 
 #include <malloc.h>
 
+#include <GridLayout.h>
+#include <GroupLayout.h>
+#include <Message.h>
 #include <Region.h>
 #include <Shape.h>
+#include <SpaceLayoutItem.h>
 #include <TextView.h>
 
 
@@ -109,4 +113,52 @@ TEST(BTextView, CopyRunArrayKeepsTheRuns)
 
 	EXPECT_EQ(BTextView::CopyRunArray(runs, -3), nullptr);
 	BTextView::FreeRunArray(runs);
+}
+
+
+namespace {
+
+template<class Layout>
+class OpenLayout : public Layout {
+public:
+	using Layout::Layout;
+	using Layout::ItemArchived;
+	using Layout::ItemRemoved;
+	using Layout::ItemUnarchived;
+};
+
+
+// What a layout does with an item that never got its layout data.
+template<class Layout>
+void
+TestItemWithoutData(OpenLayout<Layout>* layout, BMessage& archive)
+{
+	BSpaceLayoutItem* item = BSpaceLayoutItem::CreateGlue();
+	ASSERT_EQ(item->LayoutData(), nullptr);
+	BMessage into;
+	EXPECT_NE(layout->ItemArchived(&into, item, 0), B_OK);
+	EXPECT_NE(layout->ItemUnarchived(&archive, item, 0), B_OK);
+	layout->ItemRemoved(item, 0);
+	delete item;
+	delete layout;
+}
+
+}	// namespace
+
+
+TEST(BGridLayout, ItemWithoutLayoutData)
+{
+	BMessage archive;
+	for (int32 value : { 0, 0, 1, 1 })
+		archive.AddInt32("BGridLayout:item:dimensions", value);
+	TestItemWithoutData(new OpenLayout<BGridLayout>(0.0f, 0.0f), archive);
+}
+
+
+TEST(BGroupLayout, ItemWithoutLayoutData)
+{
+	BMessage archive;
+	archive.AddFloat("BGroupLayout:item:weight", 1);
+	TestItemWithoutData(new OpenLayout<BGroupLayout>(B_VERTICAL, 0.0f),
+		archive);
 }
