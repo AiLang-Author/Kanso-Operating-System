@@ -78,3 +78,35 @@ TEST(BShape, MoveFromEmptiesTheOther)
 	EXPECT_EQ(target.Bounds(), bounds);
 	EXPECT_EQ(source, BShape());
 }
+
+
+TEST(BTextView, CopyRunArrayKeepsTheRuns)
+{
+	text_run_array* runs = BTextView::AllocRunArray(2);
+	ASSERT_NE(runs, nullptr);
+	runs->runs[0].offset = 0;
+	runs->runs[0].color = (rgb_color){ 10, 20, 30, 255 };
+	runs->runs[1].offset = 7;
+	runs->runs[1].color = (rgb_color){ 40, 50, 60, 255 };
+
+	text_run_array* copy = BTextView::CopyRunArray(runs);
+	ASSERT_NE(copy, nullptr);
+	ASSERT_EQ(copy->count, 2);
+	EXPECT_EQ(copy->runs[1].offset, 7);
+	EXPECT_EQ(copy->runs[1].color, runs->runs[1].color);
+	BTextView::FreeRunArray(copy);
+
+	copy = BTextView::CopyRunArray(runs, 1);
+	ASSERT_NE(copy, nullptr);
+	ASSERT_EQ(copy->count, 3);
+	EXPECT_EQ(copy->runs[1].offset, 7);
+	BTextView::FreeRunArray(copy);
+
+	copy = BTextView::CopyRunArray(runs, -1);
+	ASSERT_NE(copy, nullptr);
+	EXPECT_EQ(copy->count, 1);
+	BTextView::FreeRunArray(copy);
+
+	EXPECT_EQ(BTextView::CopyRunArray(runs, -3), nullptr);
+	BTextView::FreeRunArray(runs);
+}

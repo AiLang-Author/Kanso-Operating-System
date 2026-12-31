@@ -2923,9 +2923,14 @@ BTextView::AllocRunArray(int32 entryCount, int32* outSize)
 text_run_array*
 BTextView::CopyRunArray(const text_run_array* orig, int32 countDelta)
 {
-	text_run_array* copy = AllocRunArray(countDelta, NULL);
+	int32 count = orig->count + countDelta;
+	if (count < 0)
+		return NULL;
+
+	text_run_array* copy = AllocRunArray(count, NULL);
 	if (copy != NULL) {
-		for (int32 i = 0; i < countDelta; i++) {
+		int32 copyCount = min_c(orig->count, count);
+		for (int32 i = 0; i < copyCount; i++) {
 			copy->runs[i].offset = orig->runs[i].offset;
 			copy->runs[i].font = orig->runs[i].font;
 			copy->runs[i].color = orig->runs[i].color;
