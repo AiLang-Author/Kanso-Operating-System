@@ -52,3 +52,29 @@ TEST(BRegion, MoveFromItselfKeepsTheRegion)
 	one.MoveFrom(one);
 	EXPECT_EQ(one.CountRects(), 1);
 }
+
+
+TEST(BShape, MoveFromItselfKeepsTheShape)
+{
+	BShape shape;
+	shape.MoveTo(BPoint(1, 1));
+	shape.LineTo(BPoint(11, 21));
+	BRect bounds = shape.Bounds();
+
+	shape.MoveFrom(shape);
+	EXPECT_EQ(shape.Bounds(), bounds);
+}
+
+
+TEST(BShape, MoveFromEmptiesTheOther)
+{
+	BShape source;
+	source.MoveTo(BPoint(1, 1));
+	source.LineTo(BPoint(11, 21));
+	BRect bounds = source.Bounds();
+
+	BShape target;
+	target.MoveFrom(source);
+	EXPECT_EQ(target.Bounds(), bounds);
+	EXPECT_EQ(source, BShape());
+}

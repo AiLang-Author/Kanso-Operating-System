@@ -347,6 +347,9 @@ BShape::Clear()
 void
 BShape::MoveFrom(BShape& other)
 {
+	if (this == &other)
+		return;
+
 	fState = other.fState;
 	fBuildingOp = other.fBuildingOp;
 
