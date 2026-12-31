@@ -103,3 +103,25 @@ TEST_F(MediaPluginTest, CodecInfoWithoutABuffer)
 	ASSERT_NE(track, nullptr);
 	EXPECT_EQ(track->GetCodecInfo(NULL), B_BAD_VALUE);
 }
+
+
+// The reader has moved when the decoder refuses, so that is where the next
+// frames come from.
+TEST_F(MediaPluginTest, PositionAfterTheDecoderRefusedASeek)
+{
+	BMediaFile file(BUrl("test:", true));
+	ASSERT_EQ(file.InitCheck(), B_OK);
+	BMediaTrack* track = file.TrackAt(0);
+	ASSERT_NE(track, nullptr);
+
+	gTestPluginState.refuseSeek = true;
+	bigtime_t time = 2000000;
+	EXPECT_EQ(track->SeekToTime(&time), B_ERROR);
+	EXPECT_EQ(track->CurrentTime(), 2000000);
+	EXPECT_EQ(track->CurrentFrame(), 88200);
+
+	int64 frame = 44100;
+	EXPECT_EQ(track->SeekToFrame(&frame), B_ERROR);
+	EXPECT_EQ(track->CurrentTime(), 1000000);
+	EXPECT_EQ(track->CurrentFrame(), 44100);
+}

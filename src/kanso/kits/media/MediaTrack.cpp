@@ -456,6 +456,10 @@ BMediaTrack::SeekToTime(bigtime_t* _time, int32 flags)
 		return result;
 	}
 
+	// The next frames come from here, also if a decoder refuses below.
+	fCurrentFrame = frame;
+	fCurrentTime = *_time;
+
 	result = fDecoder->SeekedTo(frame, *_time);
 	if (result != B_OK) {
 		ERROR("BMediaTrack::SeekToTime: decoder seek failed\n");
@@ -469,9 +473,6 @@ BMediaTrack::SeekToTime(bigtime_t* _time, int32 flags)
 			return result;
 		}
 	}
-
-	fCurrentFrame = frame;
-	fCurrentTime = *_time;
 
 	PRINT(1, "BMediaTrack::SeekToTime finished, requested %.6f, result %.6f\n",
 		requestedTime / 1000000.0, *_time / 1000000.0);
@@ -505,6 +506,10 @@ BMediaTrack::SeekToFrame(int64* _frame, int32 flags)
 		return result;
 	}
 
+	// The next frames come from here, also if a decoder refuses below.
+	fCurrentFrame = *_frame;
+	fCurrentTime = time;
+
 	result = fDecoder->SeekedTo(*_frame, time);
 	if (result != B_OK) {
 		ERROR("BMediaTrack::SeekToFrame: decoder seek failed\n");
@@ -518,9 +523,6 @@ BMediaTrack::SeekToFrame(int64* _frame, int32 flags)
 			return result;
 		}
 	}
-
-	fCurrentFrame = *_frame;
-	fCurrentTime = time;
 
 	PRINT(1, "BMediaTrack::SeekToTime SeekToFrame, requested %lld, "
 		"result %lld\n", requestedFrame, *_frame);
