@@ -66,3 +66,18 @@ TEST(BFormattingConventions, ClockChangeReachesDateTimeFormats)
 		B_SHORT_TIME_FORMAT, after), B_OK);
 	EXPECT_STREQ(before.String(), after.String());
 }
+
+
+TEST(BTimeZone, SetToReplacesTheID)
+{
+	BTimeZone zone("Europe/Berlin");
+	ASSERT_EQ(zone.InitCheck(), B_OK);
+	EXPECT_STREQ(zone.ID().String(), "Europe/Berlin");
+
+	BLanguage language("de");
+	EXPECT_EQ(zone.SetLanguage(&language), B_OK);
+	EXPECT_STREQ(zone.ID().String(), "Europe/Berlin");
+
+	EXPECT_EQ(zone.SetTo("Asia/Tokyo"), B_OK);
+	EXPECT_STREQ(zone.ID().String(), "Asia/Tokyo");
+}
