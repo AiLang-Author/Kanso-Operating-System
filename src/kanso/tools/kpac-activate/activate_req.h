@@ -143,6 +143,11 @@ int kpac_log_line(char *dst, size_t cap, time_t when,
 	const char *user, const char *name, const char *version,
 	const char *trust, int committed);
 
+/* LIST: the installed rows and the status line, written to fd. The caller
+   plans from them, and a plan with a package named kanso_base is refused,
+   so that row stays out. 0 on success. */
+int kpac_helper_list(int fd, PGconn *conn);
+
 /* PLAN (dry_run nonzero) or APPLY. Fills reply and returns 0.
    Authentication stays with the caller. have_key 1 verifies every
    file with key before anything is staged. have_key 0 is accepted

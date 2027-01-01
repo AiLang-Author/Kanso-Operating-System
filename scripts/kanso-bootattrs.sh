@@ -111,6 +111,30 @@ carry_prefs() {
 	rm -f "$list"
 }
 
+# mimeset of 2026.4 opens a program for writing, and Linux refuses that while
+# it runs. The Installer's root helper starts with every boot, so the
+# Installer never got its icon. Do each running program through a copy.
+busy_programs() {
+	copies=$1.busy
+	rm -rf "$copies"
+	mkdir -p "$copies"
+	for exe in /proc/[0-9]*/exe; do
+		prog=$(readlink "$exe" 2>/dev/null) || continue
+		case $prog in
+			/usr/bin/*) ;;
+			*) continue ;;
+		esac
+		[ -f "$prog" ] && [ ! -e "$copies/${prog##*/}" ] || continue
+		cp "$prog" "$copies/" || continue
+	done
+	mimeset --mimedb "$1" --all -f "$copies" || true
+	for copy in "$copies"/*; do
+		[ -f "$copy" ] && [ -f "/usr/bin/${copy##*/}" ] || continue
+		copyattr "$copy" "/usr/bin/${copy##*/}" || true
+	done
+	rm -rf "$copies"
+}
+
 # A test sources the script to call the functions above.
 if [ "${KANSO_BOOTATTRS_LIB:-}" = 1 ]; then
 	return 0
@@ -149,6 +173,7 @@ if [ -d "$SRC" ]; then
 	done
 	if [ -d /usr/bin ]; then
 		mimeset --mimedb "$NEW" --all -f /usr/bin
+		busy_programs "$NEW"
 	fi
 	if [ -d "$DB" ]; then
 		carry_prefs "$DB" "$NEW"
