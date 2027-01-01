@@ -268,6 +268,8 @@ BTimeZone::SetTo(const char* zoneID, const BLanguage* language)
 
 	UnicodeString unicodeString;
 	fICUTimeZone->getID(unicodeString);
+	fZoneID.Truncate(0);
+		// the sink appends; zoneID may point into this string
 	BStringByteSink sink(&fZoneID);
 	unicodeString.toUTF8(sink);
 

@@ -109,6 +109,8 @@ BMediaTrack::GetCodecInfo(media_codec_info* _codecInfo) const
 
 	if (fDecoder == NULL)
 		return B_NO_INIT;
+	if (_codecInfo == NULL)
+		return B_BAD_VALUE;
 
 	*_codecInfo = fCodecInfo;
 	strlcpy(_codecInfo->pretty_name, fCodecInfo.pretty_name,
@@ -385,8 +387,9 @@ BMediaTrack::ReadFrames(void* buffer, int64* _frameCount,
 
 	if (result == B_OK) {
 		fCurrentFrame += *_frameCount;
-		bigtime_t framesDuration = (bigtime_t)(*_frameCount * 1000000
-			/ _FrameRate());
+		double frameRate = _FrameRate();
+		bigtime_t framesDuration = frameRate > 0
+			? (bigtime_t)(*_frameCount * 1000000 / frameRate) : 0;
 		fCurrentTime = _header->start_time + framesDuration;
 #if 0
 	// This debug output shows drift between calculated fCurrentFrame and
@@ -454,6 +457,10 @@ BMediaTrack::SeekToTime(bigtime_t* _time, int32 flags)
 		return result;
 	}
 
+	// The next frames come from here, also if a decoder refuses below.
+	fCurrentFrame = frame;
+	fCurrentTime = *_time;
+
 	result = fDecoder->SeekedTo(frame, *_time);
 	if (result != B_OK) {
 		ERROR("BMediaTrack::SeekToTime: decoder seek failed\n");
@@ -467,9 +474,6 @@ BMediaTrack::SeekToTime(bigtime_t* _time, int32 flags)
 			return result;
 		}
 	}
-
-	fCurrentFrame = frame;
-	fCurrentTime = *_time;
 
 	PRINT(1, "BMediaTrack::SeekToTime finished, requested %.6f, result %.6f\n",
 		requestedTime / 1000000.0, *_time / 1000000.0);
@@ -503,6 +507,10 @@ BMediaTrack::SeekToFrame(int64* _frame, int32 flags)
 		return result;
 	}
 
+	// The next frames come from here, also if a decoder refuses below.
+	fCurrentFrame = *_frame;
+	fCurrentTime = time;
+
 	result = fDecoder->SeekedTo(*_frame, time);
 	if (result != B_OK) {
 		ERROR("BMediaTrack::SeekToFrame: decoder seek failed\n");
@@ -516,9 +524,6 @@ BMediaTrack::SeekToFrame(int64* _frame, int32 flags)
 			return result;
 		}
 	}
-
-	fCurrentFrame = *_frame;
-	fCurrentTime = time;
 
 	PRINT(1, "BMediaTrack::SeekToTime SeekToFrame, requested %lld, "
 		"result %lld\n", requestedFrame, *_frame);
@@ -853,6 +858,9 @@ BMediaTrack::BMediaTrack(BPrivate::media::MediaExtractor* extractor,
 		// We do not set fInitStatus here, because ReadChunk should still work.
 		fDecoder = NULL;
 	}
+
+	// Until DecodedFormat() is called.
+	fFormat = *fExtractor->EncodedFormat(fStream);
 
 	fCurrentFrame = 0;
 	fCurrentTime = 0;

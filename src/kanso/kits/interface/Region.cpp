@@ -155,6 +155,9 @@ BRegion::Set(clipping_rect clipping)
 void
 BRegion::MoveFrom(BRegion& other)
 {
+	if (this == &other)
+		return;
+
 	if (other.CountRects() <= 0) {
 		MakeEmpty();
 		return;
@@ -166,6 +169,8 @@ BRegion::MoveFrom(BRegion& other)
 	}
 	fCount = other.fCount;
 	fDataSize = other.fDataSize;
+	if (fData != &fBounds)
+		free(fData);
 	fBounds = other.fBounds;
 	fData = other.fData;
 

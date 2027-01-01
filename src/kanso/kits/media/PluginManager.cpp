@@ -350,7 +350,7 @@ PluginManager::CreateDecoder(Decoder** decoder, const media_codec_info& mci)
 {
 	TRACE("PluginManager::CreateDecoder enter\n");
 	entry_ref ref;
-	status_t status = AddOnManager::GetInstance()->GetEncoder(&ref, mci.id);
+	status_t status = AddOnManager::GetInstance()->GetDecoder(&ref, mci.id);
 	if (status != B_OK)
 		return status;
 
@@ -386,15 +386,23 @@ PluginManager::CreateDecoder(Decoder** decoder, const media_codec_info& mci)
 
 
 status_t
-PluginManager::GetDecoderInfo(Decoder* decoder, media_codec_info* _info) const
+PluginManager::GetDecoderInfo(Decoder* decoder, media_codec_info* _info)
 {
 	if (decoder == NULL)
 		return B_BAD_VALUE;
 
 	decoder->GetCodecInfo(_info);
-	// TODO:
-	// out_info->id = 
-	// out_info->sub_id = 
+	_info->id = 0;
+	_info->sub_id = 0;
+
+	BAutolock _(fLocker);
+	plugin_info* info;
+	for (fPluginList.Rewind(); fPluginList.GetNext(&info);) {
+		if (info->plugin == decoder->fMediaPlugin) {
+			AddOnManager::GetInstance()->GetDecoderID(info->name, &_info->id);
+			break;
+		}
+	}
 	return B_OK;
 }
 

@@ -390,18 +390,15 @@ void
 BToolTipManager::ShowTip(BToolTip* tip, BPoint where, void* owner)
 {
 	BToolTip* current = NULL;
-	void* currentOwner = NULL;
 	BMessage reply;
-	if (fWindow.SendMessage(kMsgCurrentToolTip, &reply) == B_OK) {
+	if (fWindow.SendMessage(kMsgCurrentToolTip, &reply) == B_OK)
 		reply.FindPointer("current", (void**)&current);
-		reply.FindPointer("owner", &currentOwner);
-	}
 
 	// Release reference from the message
 	if (current != NULL)
 		current->ReleaseReference();
 
-	if (current == tip || currentOwner == owner) {
+	if (current != NULL && current == tip) {
 		BMessage message(kMsgShowToolTip);
 		message.AddPoint("where", where);
 		fWindow.SendMessage(&message);

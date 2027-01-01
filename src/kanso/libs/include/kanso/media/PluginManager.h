@@ -42,7 +42,7 @@ public:
 			status_t			CreateDecoder(Decoder** decoder,
 									const media_codec_info& mci);
 			status_t			GetDecoderInfo(Decoder* decoder,
-									media_codec_info* _info) const;
+									media_codec_info* _info);
 			void				DestroyDecoder(Decoder* decoder);
 
 	// Writers and Encoders	

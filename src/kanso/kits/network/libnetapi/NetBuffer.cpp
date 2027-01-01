@@ -8,13 +8,13 @@
  */
 
 #include <ByteOrder.h>
+#include <DataIO.h>
 #include <Message.h>
-#include <StackOrHeapArray.h>
-#include <TypeConstants.h>
 
 #include "DynamicBuffer.h"
 #include "NetBuffer.h"
 
+#include <algorithm>
 #include <new>
 #include <string.h>
 
@@ -46,13 +46,23 @@ BNetBuffer::BNetBuffer(const BNetBuffer& buffer) :
 
 BNetBuffer::BNetBuffer(BMessage* archive) :
 	BArchivable(),
-	fInit(B_NO_INIT)
+	fInit(B_NO_INIT),
+	fImpl(NULL)
 {
-	const unsigned char* bufferPtr;
-	ssize_t bufferSize;
+	if (archive == NULL)
+		return;
 
-	if (archive->FindData("buffer", B_RAW_TYPE, (const void**)&bufferPtr,
-		&bufferSize) == B_OK) {
+	const unsigned char* bufferPtr = NULL;
+	ssize_t bufferSize = 0;
+
+	status_t status = archive->FindData("buffer", B_RAW_TYPE,
+		(const void**)&bufferPtr, &bufferSize);
+	if (status == B_NAME_NOT_FOUND) {
+		// an empty queue, see Archive()
+		fImpl = new (std::nothrow) DynamicBuffer(0);
+		if (fImpl != NULL)
+			fInit = fImpl->InitCheck();
+	} else if (status == B_OK) {
 		fImpl = new (std::nothrow) DynamicBuffer(bufferSize);
 		if (fImpl != NULL) {
 			ssize_t result = fImpl->Write(bufferPtr, bufferSize);
@@ -84,10 +94,16 @@ BNetBuffer::Archive(BMessage* into, bool deep) const
 	if (fInit != B_OK)
 		return B_NO_INIT;
 
-	status_t result = into->AddData("buffer", B_RAW_TYPE, fImpl->Data(),
-		fImpl->BytesRemaining());
+	status_t result = BArchivable::Archive(into, deep);
+	if (result != B_OK)
+		return result;
 
-	return result;
+	if (fImpl->Size() == 0) {
+		// BMessage does not store empty data. No field means an empty queue.
+		return B_OK;
+	}
+
+	return into->AddData("buffer", B_RAW_TYPE, fImpl->Data(), fImpl->Size());
 }
 
 
@@ -360,23 +376,24 @@ BNetBuffer::RemoveMessage(BMessage& data)
 	if (fInit != B_OK)
 		return B_NO_INIT;
 
-	unsigned char* bufferPtr = fImpl->Data();
+	// Read from the queue in place, and take the message off it only when it
+	// was complete. The stream's position is then the size of the message.
+	BMemoryIO stream((const void*)fImpl->Data(), fImpl->Size());
+	status_t result = data.Unflatten(&stream);
+	if (result != B_OK)
+		return result;
 
-	if (*(int32*)bufferPtr != B_MESSAGE_TYPE)
-		return B_ERROR;
+	size_t left = stream.Position();
+	while (left > 0) {
+		char discarded[512];
+		ssize_t bytesRead = fImpl->Read(discarded,
+			std::min(left, sizeof(discarded)));
+		if (bytesRead <= 0)
+			return B_ERROR;
+		left -= bytesRead;
+	}
 
-	bufferPtr += sizeof(int32);
-	int32 dataSize = *(int32*)bufferPtr;
-
-	BStackOrHeapArray<char, 512> flattenedData(dataSize);
-	if (!flattenedData.IsValid())
-		return B_NO_MEMORY;
-
-	status_t result = RemoveData(flattenedData, dataSize);
-	if (result == B_OK)
-		result = data.Unflatten(flattenedData, dataSize);
-
-	return result;
+	return B_OK;
 }
 
 

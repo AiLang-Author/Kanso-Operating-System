@@ -214,8 +214,9 @@ BFormattingConventions::BFormattingConventions(
 		fExplicitDateFormats[s] = other.fExplicitDateFormats[s];
 
 		for (int t = 0; t < B_TIME_FORMAT_STYLE_COUNT; ++t) {
-			fCachedDateTimeFormats[s][t] = other.fCachedDateFormats[s][t];
-			fExplicitDateTimeFormats[s][t] = other.fExplicitDateFormats[s][t];
+			fCachedDateTimeFormats[s][t] = other.fCachedDateTimeFormats[s][t];
+			fExplicitDateTimeFormats[s][t]
+				= other.fExplicitDateTimeFormats[s][t];
 		}
 	}
 	for (int s = 0; s < B_TIME_FORMAT_STYLE_COUNT; ++s) {
@@ -312,6 +313,12 @@ BFormattingConventions::operator==(const BFormattingConventions& other) const
 	for (int s = 0; s < B_DATE_FORMAT_STYLE_COUNT; ++s) {
 		if (fExplicitDateFormats[s] != other.fExplicitDateFormats[s])
 			return false;
+		for (int t = 0; t < B_TIME_FORMAT_STYLE_COUNT; ++t) {
+			if (fExplicitDateTimeFormats[s][t]
+					!= other.fExplicitDateTimeFormats[s][t]) {
+				return false;
+			}
+		}
 	}
 	for (int s = 0; s < B_TIME_FORMAT_STYLE_COUNT; ++s) {
 		if (fExplicitTimeFormats[s] != other.fExplicitTimeFormats[s])
@@ -617,7 +624,7 @@ BFormattingConventions::Use24HourClock() const
 		return fCachedUse24HourClock == CLOCK_HOURS_24;
 	}
 
-	return fExplicitUse24HourClock == CLOCK_HOURS_24;
+	return use24HourClock == CLOCK_HOURS_24;
 }
 
 
@@ -630,8 +637,13 @@ BFormattingConventions::SetExplicitUse24HourClock(bool value)
 
 	fExplicitUse24HourClock = newUse24HourClock;
 
-	for (int s = 0; s < B_TIME_FORMAT_STYLE_COUNT; ++s)
+	fCachedUse24HourClock = CLOCK_HOURS_UNSET;
+
+	for (int s = 0; s < B_TIME_FORMAT_STYLE_COUNT; ++s) {
 		fCachedTimeFormats[s].Truncate(0);
+		for (int d = 0; d < B_DATE_FORMAT_STYLE_COUNT; ++d)
+			fCachedDateTimeFormats[d][s].Truncate(0);
+	}
 }
 
 
@@ -640,8 +652,13 @@ BFormattingConventions::UnsetExplicitUse24HourClock()
 {
 	fExplicitUse24HourClock = CLOCK_HOURS_UNSET;
 
-	for (int s = 0; s < B_TIME_FORMAT_STYLE_COUNT; ++s)
+	fCachedUse24HourClock = CLOCK_HOURS_UNSET;
+
+	for (int s = 0; s < B_TIME_FORMAT_STYLE_COUNT; ++s) {
 		fCachedTimeFormats[s].Truncate(0);
+		for (int d = 0; d < B_DATE_FORMAT_STYLE_COUNT; ++d)
+			fCachedDateTimeFormats[d][s].Truncate(0);
+	}
 }
 
 

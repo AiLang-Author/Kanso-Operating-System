@@ -78,7 +78,12 @@ BNetAddress::BNetAddress(const BNetAddress& other)
 
 
 BNetAddress::BNetAddress(BMessage* archive)
+	:
+	fInit(B_NO_INIT)
 {
+	if (archive == NULL)
+		return;
+
 	int16 int16value;
 	if (archive->FindInt16("bnaddr_family", &int16value) != B_OK)
 		return;
@@ -273,6 +278,9 @@ status_t BNetAddress::Archive(BMessage* into, bool deep) const
 {
 	if (fInit != B_OK)
 		return B_NO_INIT;
+
+	if (BArchivable::Archive(into, deep) != B_OK)
+		return B_ERROR;
 
 	if (into->AddInt16("bnaddr_family", fFamily) != B_OK)
 		return B_ERROR;

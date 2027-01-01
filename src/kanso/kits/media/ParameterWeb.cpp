@@ -2074,7 +2074,7 @@ BDiscreteParameter::AddItem(int32 value, const char* name)
 	int32* valueCopy = new(std::nothrow) int32(value);
 	if (valueCopy == NULL)
 		return B_NO_MEMORY;
-	char* nameCopy = strndup(name, 255);
+	char* nameCopy = name != NULL ? strndup(name, 255) : NULL;
 	if (name != NULL && nameCopy == NULL) {
 		delete valueCopy;
 		return B_NO_MEMORY;

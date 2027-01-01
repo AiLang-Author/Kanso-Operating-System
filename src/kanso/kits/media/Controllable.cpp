@@ -378,8 +378,9 @@ BControllable::StartControlPanel(BMessenger* _messenger)
 	char arg[32];
 	snprintf(arg, sizeof(arg), "node=%d", (int)ID());
 
+	const char* args = arg;
 	team_id team;
-	if (be_roster->Launch(&ref, 1, (const char* const*)&arg, &team) != B_OK) {
+	if (be_roster->Launch(&ref, 1, &args, &team) != B_OK) {
 		ERROR("BControllable::StartControlPanel Error launching application\n");
 		return B_BAD_VALUE;
 	}

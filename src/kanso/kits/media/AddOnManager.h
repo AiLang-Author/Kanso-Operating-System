@@ -50,6 +50,9 @@ public:
 
 			status_t			GetEncoder(entry_ref* _ref, int32 id);
 
+			status_t			GetDecoder(entry_ref* _ref, int32 id);
+			status_t			GetDecoderID(const char* name, int32* _id);
+
 			status_t			GetWriter(entry_ref* _ref,
 									uint32 internalID);
 
@@ -102,6 +105,7 @@ private:
 			};
 			struct decoder_info {
 				entry_ref			ref;
+				uint32				internalID;
 				List<media_format>	formats;
 			};
 			struct encoder_info {

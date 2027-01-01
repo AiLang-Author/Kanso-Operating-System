@@ -527,7 +527,9 @@ BGridLayout::Instantiate(BMessage* from)
 status_t
 BGridLayout::ItemArchived(BMessage* into, BLayoutItem* item, int32 index) const
 {
-	ItemLayoutData* data =	_LayoutDataForItem(item);
+	ItemLayoutData* data = _LayoutDataForItem(item);
+	if (data == NULL)
+		return B_BAD_VALUE;
 
 	status_t result = into->AddInt32(kItemDimensionsField, data->dimensions.x);
 	if (result == B_OK)
@@ -548,6 +550,8 @@ BGridLayout::ItemUnarchived(const BMessage* from,
 	BLayoutItem* item, int32 index)
 {
 	ItemLayoutData* data = _LayoutDataForItem(item);
+	if (data == NULL)
+		return B_BAD_VALUE;
 	Dimensions& dimensions = data->dimensions;
 
 	index *= 4;
@@ -596,6 +600,8 @@ void
 BGridLayout::ItemRemoved(BLayoutItem* item, int32 fromIndex)
 {
 	ItemLayoutData* data = _LayoutDataForItem(item);
+	if (data == NULL)
+		return;
 	Dimensions itemDimensions = data->dimensions;
 	item->SetLayoutData(NULL);
 	delete data;

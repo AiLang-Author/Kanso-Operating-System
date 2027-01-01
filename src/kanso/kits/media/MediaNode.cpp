@@ -839,6 +839,7 @@ BMediaNode::HandleMessage(int32 message, const void* data, size_t size)
 				"node %" B_PRId32 "\n", fNodeID);
 
 			node_get_attributes_for_reply reply;
+			reply.filled_count = 0;
 
 			media_node_attribute* addr;
 			area_id dataArea = clone_area("client attributes area",
@@ -847,7 +848,8 @@ BMediaNode::HandleMessage(int32 message, const void* data, size_t size)
 
 			if (dataArea < 0) {
 				ERROR("NODE_GET_ATTRIBUTES_FOR can't clone area\n");
-				return B_NO_MEMORY;
+				request->SendReply(B_NO_MEMORY, &reply, sizeof(reply));
+				return B_OK;
 			}
 
 			status_t status = GetNodeAttributes(addr, request->count);

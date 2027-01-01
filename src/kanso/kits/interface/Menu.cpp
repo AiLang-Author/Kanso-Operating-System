@@ -2846,6 +2846,7 @@ BMenu::ScreenLocation()
 	if (superMenu == NULL || superItem == NULL) {
 		debugger("BMenu can't determine where to draw."
 			"Override BMenu::ScreenLocation() to determine location.");
+		return B_ORIGIN;
 	}
 
 	BPoint point;

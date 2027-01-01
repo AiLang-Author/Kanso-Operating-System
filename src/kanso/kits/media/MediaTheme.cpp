@@ -18,7 +18,9 @@
 #include <string.h>
 
 
-static mutex sLock = MUTEX_INITIALIZER("media theme lock");
+// Recursive, because a theme may ask for the preferred one while it makes a
+// view.
+static recursive_lock sLock = RECURSIVE_LOCK_INITIALIZER("media theme lock");
 BMediaTheme* BMediaTheme::sDefaultTheme;
 
 
@@ -69,6 +71,9 @@ BMediaTheme::ViewFor(BParameterWeb* web, const BRect* hintRect,
 {
 	CALLED();
 
+	// The preferred theme must not be deleted while it is used.
+	RecursiveLocker locker(sLock, false, usingTheme == NULL);
+
 	// use default theme if none was specified
 	if (usingTheme == NULL)
 		usingTheme = PreferredTheme();
@@ -92,13 +97,15 @@ BMediaTheme::SetPreferredTheme(BMediaTheme* defaultTheme)
 	// ToDo: this method should probably set some global settings file
 	//	to make the new preferred theme available to all applications
 
-	MutexLocker locker(sLock);
+	RecursiveLocker locker(sLock);
 
 	if (defaultTheme == NULL) {
 		// if the current preferred theme is not the default media theme,
 		// delete it, and set it back to the default
-		if (dynamic_cast<BPrivate::DefaultMediaTheme *>(sDefaultTheme) == NULL)
+		if (dynamic_cast<BPrivate::DefaultMediaTheme *>(sDefaultTheme) == NULL) {
+			delete sDefaultTheme;
 			sDefaultTheme = new BPrivate::DefaultMediaTheme();
+		}
 
 		return B_OK;
 	}
@@ -119,7 +126,7 @@ BMediaTheme::PreferredTheme()
 {
 	CALLED();
 
-	MutexLocker locker(sLock);
+	RecursiveLocker locker(sLock);
 
 	// ToDo: should look in the global prefs file for the preferred
 	//	add-on and load this from disk - in the meantime, just use

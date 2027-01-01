@@ -243,6 +243,9 @@ BMediaEventLooper::ControlLoop()
 				bigtime_t lateness = TimeSource()->RealTime() - waitUntil;
 
 				DispatchEvent(&event, lateness, hasRealtime);
+			} else {
+				// Another thread took the event after we looked.
+				err = B_OK;
 			}
 		} else if (err != B_OK)
 			break;
