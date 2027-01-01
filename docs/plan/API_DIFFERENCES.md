@@ -7,7 +7,9 @@ read this file. Other lanes append their own sections.
 
 `media_node`, `media_source`, and `media_destination` store the owning
 `team_id` in the first reserved word (`Team()` / `SetTeam()`). Kanso ports
-were process-global, so that word was unused. `0` means this team.
+were process-global, so that word was unused. `0` means that no team was
+stored, and `Team()` returns it as it is. `SendToPort` then uses a port of
+this team.
 `BMediaNode::Node()` and a node's own source or destination set it.
 
 `BPrivate::media::dataexchange::SendToPort(team, port, ...)` and the
