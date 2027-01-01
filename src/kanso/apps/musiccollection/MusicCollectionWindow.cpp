@@ -326,7 +326,7 @@ MusicCollectionWindow::_StartNewQuery()
 			fQueryReader->AddQuery(query);
 			continue;
 		}
-		// KnowsQuery() stays false until FS-007. Walk files whose
+		// No queries on this volume. Walk files whose
 		// BEOS:TYPE begins with audio/. This does not run a query and
 		// does not emit live node-monitor updates.
 		if (!volume.IsPersistent() || !volume.KnowsAttr())

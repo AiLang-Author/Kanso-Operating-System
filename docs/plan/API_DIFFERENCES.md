@@ -398,11 +398,11 @@ is printed in hex. A missing driver is "unknown". The block-driver
 control stays disabled and returns no success: Linux drivers are not
 unbound from this panel. There is no Kanso device manager.
 
-`BVolume::KnowsQuery()` is false (`B_FS_HAS_QUERY` stays off until
-FS-007). MusicCollection lists files whose `BEOS:TYPE` attribute begins
-with `audio/` by walking the volume, and does not claim a query ran.
-That walk does not emit live node-monitor updates. When a volume does
-know queries, only `BQuery` is used.
+`BVolume::KnowsQuery()` is true on volumes with user xattrs and on the
+document volume. MusicCollection uses only `BQuery` there. On other
+persistent volumes that know attributes it walks the volume and lists
+files whose `BEOS:TYPE` attribute begins with `audio/`. That walk does
+not emit live node-monitor updates.
 
 VirtualMemory lists `/proc/swaps` and does not change swap. Creating or
 removing swap needs `swapon`, `swapoff`, and `mkswap` through a

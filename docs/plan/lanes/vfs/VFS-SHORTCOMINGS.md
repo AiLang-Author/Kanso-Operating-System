@@ -34,7 +34,7 @@ Kanso has no BFS. The boot path below is what the apps being ported use today. I
 
 `volume.cpp` sets `B_FS_HAS_QUERY` on the same filesystems that have user xattrs. The comment there is the contract Mail and Tracker use: `KnowsQuery()` is true, so they call `_kern_open_query`, and the call scans the disk. The roster does not. `fs_stat_index` of `BEOS:APP_SIG` fails, and `query_for_app` skips a volume with no index, so launching an app does not scan (`docs/plan/API_DIFFERENCES.md`).
 
-An older sentence in that differences doc still says `KnowsQuery()` stays false until FS-007. The flag in `volume.cpp` is what Mail and Tracker see. FS-007 (a B+tree or a SQLite scan replacement on the ext4 volume) is a boot-path task. It does not finish the UUID disk.
+The flag in `volume.cpp` is what Mail and Tracker see. FS-007 (a B+tree or a SQLite scan replacement on the ext4 volume) is a boot-path task. It does not finish the UUID disk.
 
 ### cp and tar drop the attributes
 
