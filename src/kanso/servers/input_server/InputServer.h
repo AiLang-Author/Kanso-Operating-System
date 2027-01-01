@@ -184,6 +184,7 @@ class InputServer : public BApplication {
 		typedef BApplication _inherited;
 
 		status_t _LoadKeymap();
+		void _MoveToCtrlShortcuts(bool saved);
 		status_t _LoadKeymapFile(const char* path);
 		status_t _LoadSystemKeymap();
 		status_t _SaveKeymap(bool isDefault = false, const char* name = NULL);

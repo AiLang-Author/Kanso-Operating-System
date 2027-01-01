@@ -32,6 +32,7 @@
 #include <String.h>
 
 #include <new>
+#include <utility>
 #include <stdio.h>
 #include <strings.h>
 
@@ -244,13 +245,40 @@ InputServer::_InitKeyboardMouseStates()
 
 	memset(&fKeyInfo, 0, sizeof(fKeyInfo));
 
-	if (_LoadKeymap() != B_OK)
+	bool saved = _LoadKeymap() == B_OK;
+	if (!saved)
 		_LoadSystemKeymap();
+	_MoveToCtrlShortcuts(saved);
 
 	BMessage msg(B_MOUSE_MOVED);
 	HandleSetMousePosition(&msg, &msg);
 
 	fActiveMethod = &gKeymapMethod;
+}
+
+
+/*!	Keymaps saved before Ctrl became the shortcut key still say Alt. Switch
+	such a map once. The marker file keeps a later "Switch shortcut keys to
+	Kanso mode" from being undone at the next login.
+*/
+void
+InputServer::_MoveToCtrlShortcuts(bool saved)
+{
+	BPath path;
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK
+		|| path.Append("Key_map_ctrl_shortcuts") != B_OK)
+		return;
+	if (BEntry(path.Path()).Exists())
+		return;
+
+	if (saved && fKeys.left_command_key == 0x5d
+		&& fKeys.left_control_key == 0x5c) {
+		std::swap(fKeys.left_command_key, fKeys.left_control_key);
+		std::swap(fKeys.right_command_key, fKeys.right_control_key);
+		if (_SaveKeymap() != B_OK)
+			return;
+	}
+	BFile marker(path.Path(), B_WRITE_ONLY | B_CREATE_FILE);
 }
 
 

@@ -17,7 +17,17 @@ public:
 		bool ledChanged;
 	};
 
+	// Which key is which modifier, in the order key_map stores them:
+	// caps, scroll, num, then left and right shift, command, control and
+	// option, then menu. The values are Kanso key codes; 0 is no key.
+	enum { kModifierKeyCount = 12 };
+
+	// Starts with Ctrl as the shortcut key (B_COMMAND_KEY) and Alt as
+	// B_CONTROL_KEY, the same as the shipped keymaps.
 	KeyMap();
+
+	// Keys that are down stay down and get their new meaning.
+	void SetModifierKeys(const uint32_t keys[kModifierKeyCount]);
 
 	// Lookup only. Uses modifiers already held, so Alt+PrintScreen is SysRq.
 	uint32_t KansoCode(uint16_t linuxCode) const;
@@ -38,8 +48,15 @@ public:
 
 private:
 	void Compose();
+	int ModifierIndex(uint32_t kansoKey) const;
+	bool IsDown(uint32_t key) const {
+		return key != 0 && key < 128
+			&& (down_[key / 32] & (1u << (key % 32))) != 0;
+	}
 
-	uint32_t held_;
+	uint32_t keys_[kModifierKeyCount];
+	// One bit per key code that is down.
+	uint32_t down_[4];
 	uint32_t locks_;
 	uint32_t modifiers_;
 	bool ledChanged_;

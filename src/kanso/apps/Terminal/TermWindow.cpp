@@ -293,41 +293,41 @@ TermWindow::_BuildMenu()
 
 	BMenu* file = new BMenu("File");
 	BMenuItem* newTab = new BMenuItem("New tab", new BMessage(kMsgNewTab));
-	newTab->SetShortcut('T', B_CONTROL_KEY | B_SHIFT_KEY);
+	newTab->SetShortcut('T', B_COMMAND_KEY | B_SHIFT_KEY);
 	file->AddItem(newTab);
 	BMenuItem* newWindow = new BMenuItem("New window", new BMessage(kMsgNewWindow));
-	newWindow->SetShortcut('N', B_CONTROL_KEY | B_SHIFT_KEY);
+	newWindow->SetShortcut('N', B_COMMAND_KEY | B_SHIFT_KEY);
 	file->AddItem(newWindow);
 	BMenuItem* closeTab = new BMenuItem("Close tab", new BMessage(kMsgCloseTab));
-	closeTab->SetShortcut('W', B_CONTROL_KEY | B_SHIFT_KEY);
+	closeTab->SetShortcut('W', B_COMMAND_KEY | B_SHIFT_KEY);
 	file->AddItem(closeTab);
 	file->AddSeparatorItem();
 	file->AddItem(new BMenuItem("Quit", new BMessage(B_QUIT_REQUESTED), 'Q',
-		B_CONTROL_KEY | B_SHIFT_KEY));
+		B_COMMAND_KEY | B_SHIFT_KEY));
 	fMenu->AddItem(file);
 
 	BMenu* edit = new BMenu("Edit");
 	edit->AddItem(new BMenuItem("Copy", new BMessage(kMsgCopy), 'C',
-		B_CONTROL_KEY | B_SHIFT_KEY));
+		B_COMMAND_KEY | B_SHIFT_KEY));
 	edit->AddItem(new BMenuItem("Paste", new BMessage(kMsgPaste), 'V',
-		B_CONTROL_KEY | B_SHIFT_KEY));
+		B_COMMAND_KEY | B_SHIFT_KEY));
 	edit->AddItem(new BMenuItem("Paste image", new BMessage(kMsgPasteImage)));
 	edit->AddItem(new BMenuItem("Select all", new BMessage(kMsgSelectAll), 'A',
-		B_CONTROL_KEY | B_SHIFT_KEY));
+		B_COMMAND_KEY | B_SHIFT_KEY));
 	edit->AddSeparatorItem();
 	edit->AddItem(new BMenuItem("Find", new BMessage(kMsgFind), 'F',
-		B_CONTROL_KEY | B_SHIFT_KEY));
+		B_COMMAND_KEY | B_SHIFT_KEY));
 	edit->AddSeparatorItem();
 	edit->AddItem(new BMenuItem("Clear scrollback", new BMessage(kMsgClear)));
 	fMenu->AddItem(edit);
 
 	BMenu* view = new BMenu("View");
 	view->AddItem(new BMenuItem("Zoom in", new BMessage(kMsgZoomIn), '+',
-		B_CONTROL_KEY));
+		B_COMMAND_KEY));
 	view->AddItem(new BMenuItem("Zoom out", new BMessage(kMsgZoomOut), '-',
-		B_CONTROL_KEY));
+		B_COMMAND_KEY));
 	view->AddItem(new BMenuItem("Reset size", new BMessage(kMsgZoomReset), '0',
-		B_CONTROL_KEY));
+		B_COMMAND_KEY));
 	fMenu->AddItem(view);
 }
 
@@ -451,6 +451,29 @@ TermWindow::_Find(bool forward, bool fromEdit)
 	if (fromEdit && fFindQuery->Text()[0] == '\0')
 		return;
 	term->Find(fFindQuery->Text(), forward);
+}
+
+
+/*!	A window keeps every key pressed with the shortcut key for itself. That
+	key is Ctrl, and Ctrl+C has to reach the shell.
+*/
+void
+TermWindow::DispatchMessage(BMessage* message, BHandler* target)
+{
+	if (message->what == B_KEY_DOWN || message->what == B_UNMAPPED_KEY_DOWN) {
+		TermView* term = dynamic_cast<TermView*>(target);
+		if (term != NULL && term == CurrentFocus()
+			&& (!message->HasInt32("_token")
+				|| message->GetBool("_feed_focus", false))
+			&& term->TakesKey(message)) {
+			const char* bytes = message->GetString("bytes", "");
+			// Ctrl+Space is a zero byte.
+			int32 length = (int32)strlen(bytes);
+			term->KeyDown(bytes, length > 0 ? length : 1);
+			return;
+		}
+	}
+	BWindow::DispatchMessage(message, target);
 }
 
 
