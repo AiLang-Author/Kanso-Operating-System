@@ -434,6 +434,37 @@ printf 'get\nsystem\npower\nprofile\n' | helper >"$T/out" 2>"$T/h.err" \
 setup_n=$($PSQL -d kanso -U bob -tA -c "SELECT count(*) FROM settings_nodes WHERE owner_role = 'system' AND app = 'setup' AND name = 'complete'")
 [ "$setup_n" = "0" ] || bad "a missing setup row created a node ($setup_n)"
 
+# First-run setup. Unfinished lets anyone at the screen claim the chair, so
+# the old row counts while it is there, and an unreadable table is finished.
+( cd "$INIT" && ./ailangc.sh "$AILANG" tests/setup_done_check.ailang -o "$T/setup_done" ) \
+	>"$T/setup_done.log" 2>&1 || { tail -5 "$T/setup_done.log"; bad "setup_done compile"; }
+chmod 755 "$T/setup_done"
+setup_is() {
+	got=$("$T/setup_done" 2>&1 | tail -1)
+	[ "$got" = "done $1" ] || bad "setup: $2 ($got)"
+}
+sql() { $PSQL -d kanso -U bob -v ON_ERROR_STOP=1 -q -c "$1" >/dev/null; }
+setup_is 0 "no node and no old table is a new machine"
+sql "CREATE TABLE settings (app_id TEXT, key TEXT, value TEXT, PRIMARY KEY (app_id, key))"
+setup_is 0 "an empty old table is a new machine"
+sql "INSERT INTO settings VALUES ('system', 'setup_complete', 'false')"
+setup_is 0 "the old row says false"
+sql "UPDATE settings SET value = 'true'"
+setup_is 1 "the old row was not moved and says true"
+sql "INSERT INTO settings_nodes (owner_role, app, name, kind, secret) VALUES ('system', 'setup', 'complete', 'raw', false)"
+setup_is 1 "the move stopped after the node, before its value"
+sql "ALTER TABLE settings_nodes RENAME TO settings_nodes_away"
+setup_is 1 "no node table, and the old row says true"
+sql "ALTER TABLE settings_nodes_away RENAME TO settings_nodes"
+sql "DROP TABLE settings"
+setup_is 0 "a node without a value is not finished"
+sql "INSERT INTO settings_fields (node_id, field, idx, type, value) SELECT id, '', 0, 0, convert_to('true', 'UTF8') FROM settings_nodes WHERE app = 'setup'"
+setup_is 1 "the node says true"
+sql "DELETE FROM settings_nodes WHERE app = 'setup'"
+sql "CREATE ROLE stranger LOGIN"
+got=$(SDC_USER=stranger "$T/setup_done" 2>&1 | tail -1)
+[ "$got" = "done 1" ] || bad "setup: an unreadable table must count as finished ($got)"
+
 if [ "$fail" -ne 0 ]; then
 	say "lane26_test: failed"
 	exit 1
