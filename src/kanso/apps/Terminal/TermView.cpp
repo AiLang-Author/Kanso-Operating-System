@@ -1222,7 +1222,29 @@ TermView::_DrawRun(BView* view, int row, int col, int cols, const CellStyle& sty
 			*face = style.face;
 		}
 		view->SetLowColor(style.bg);
-		view->DrawString(text, BPoint(x, y + fAscent));
+		// A symbol from a fallback font can be wider than its cells, and the
+		// next cell would paint over the rest. Draw it smaller so it fits.
+		// ASCII is always in the terminal's own font and needs no measuring.
+		float size = fFontSize;
+		float baseline = y + fAscent;
+		if ((uint8)text[0] >= 0x80) {
+			float room = cols * fCellWidth;
+			float wide = view->StringWidth(text);
+			if (wide > room + 0.5f) {
+				size = std::max(1.0f, floorf(fFontSize * room / wide * 4) / 4);
+				// Keep the smaller symbol in the middle of the line.
+				baseline -= floorf(fAscent * (1 - size / fFontSize) / 2);
+			}
+		}
+		if (size != fFontSize) {
+			BFont font;
+			font.SetSize(size);
+			view->SetFont(&font, B_FONT_SIZE);
+			view->DrawString(text, BPoint(x, baseline));
+			font.SetSize(fFontSize);
+			view->SetFont(&font, B_FONT_SIZE);
+		} else
+			view->DrawString(text, BPoint(x, baseline));
 	}
 	if (style.underline != 0) {
 		float base = y + fCellHeight - 2;
