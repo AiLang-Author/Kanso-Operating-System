@@ -11,6 +11,7 @@ FixedPool.Keys {
     "q":      Initialize=0, CanChange=True
     "qn":     Initialize=0, CanChange=True
     "slots":  Initialize=0, CanChange=True
+    "room":   Initialize=0, CanChange=True
     "tick":   Initialize=0, CanChange=True
     "evmap":  Initialize=0, CanChange=True
     "ncount": Initialize=0, CanChange=True
@@ -252,17 +253,89 @@ Function.Keys_Path {
             WRMEM_8(buf, i, RDMEM_8(prefix, i))
             i = Add(i, 1)
         }
-        IfCondition LessThan(dev, 10) ThenBlock: {
-            WRMEM_8(buf, 16, Add(48, dev))
-            WRMEM_8(buf, 17, 0)
+        div = 1
+        WhileLoop GreaterEqual(Divide(dev, div), 10) {
+            div = Multiply(div, 10)
         }
-        IfCondition GreaterEqual(dev, 10) ThenBlock: {
-            tens = Divide(dev, 10)
-            ones = Subtract(dev, Multiply(tens, 10))
-            WRMEM_8(buf, 16, Add(48, tens))
-            WRMEM_8(buf, 17, Add(48, ones))
-            WRMEM_8(buf, 18, 0)
+        WhileLoop GreaterThan(div, 0) {
+            WRMEM_8(buf, i, Add(48, Modulo(Divide(dev, div), 10)))
+            i = Add(i, 1)
+            div = Divide(div, 10)
         }
+        WRMEM_8(buf, i, 0)
+    }
+}
+
+// The number in "eventN", or -1 for any other name.
+Function.Keys_Number {
+    Input: name: Address
+    Output: Integer
+    Body: {
+        prefix = "event"
+        i = 0
+        WhileLoop LessThan(i, 5) {
+            IfCondition NotEqual(RDMEM_8(name, i), RDMEM_8(prefix, i)) ThenBlock: { ReturnValue(-1) }
+            i = Add(i, 1)
+        }
+        IfCondition EqualTo(RDMEM_8(name, 5), 0) ThenBlock: { ReturnValue(-1) }
+        num = 0
+        ch = RDMEM_8(name, i)
+        WhileLoop NotEqual(ch, 0) {
+            IfCondition Or(LessThan(ch, 48), GreaterThan(ch, 57)) ThenBlock: { ReturnValue(-1) }
+            num = Add(Multiply(num, 10), Subtract(ch, 48))
+            i = Add(i, 1)
+            ch = RDMEM_8(name, i)
+        }
+        ReturnValue(num)
+    }
+}
+
+// One past the highest event node in /dev/input. Sound cards add a node
+// for each jack, so a keyboard can have any number.
+Function.Keys_Top {
+    Output: Integer
+    Body: {
+        top = 0
+        fd = SystemCall(2, "/dev/input", 65536, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        buf = Allocate(4096)
+        n = SystemCall(217, fd, buf, 4096)
+        WhileLoop GreaterThan(n, 0) {
+            off = 0
+            WhileLoop LessThan(off, n) {
+                entry = Add(buf, off)
+                num = Keys_Number(Add(entry, 19))
+                IfCondition GreaterEqual(num, top) ThenBlock: { top = Add(num, 1) }
+                len = Add(RDMEM_8(entry, 16), Multiply(RDMEM_8(entry, 17), 256))
+                off = Add(off, len)
+            }
+            n = SystemCall(217, fd, buf, 4096)
+        }
+        Deallocate(buf, 4096)
+        SystemCall(3, fd, 0, 0)
+        ReturnValue(top)
+    }
+}
+
+// Makes slots hold at least top entries; open keyboards keep theirs.
+Function.Keys_Room {
+    Input: top: Integer
+    Body: {
+        IfCondition LessEqual(top, Keys.room) ThenBlock: { ReturnValue(0) }
+        room = Add(top, 32)
+        slots = Allocate(Multiply(room, 8))
+        MemorySet(slots, 0, Multiply(room, 8))
+        i = 0
+        WhileLoop LessThan(i, Keys.room) {
+            WRMEM_64(slots, Multiply(i, 8), RDMEM_64(Keys.slots, Multiply(i, 8)))
+            i = Add(i, 1)
+        }
+        IfCondition GreaterThan(Keys.room, 0) ThenBlock: {
+            Deallocate(Keys.slots, Multiply(Keys.room, 8))
+        }
+        Keys.slots = slots
+        Keys.room = room
+        ReturnValue(0)
     }
 }
 
@@ -273,14 +346,12 @@ Function.Keys_Path {
 Function.Keys_Scan {
     Output: Integer
     Body: {
-        IfCondition EqualTo(Keys.slots, 0) ThenBlock: {
-            Keys.slots = Allocate(160)
-            MemorySet(Keys.slots, 0, 160)
-        }
+        top = Keys_Top()
+        Keys_Room(top)
         path = Allocate(24)
         bits = Allocate(96)
         dev = 0
-        WhileLoop LessThan(dev, 20) {
+        WhileLoop LessThan(dev, top) {
             held = RDMEM_64(Keys.slots, Multiply(dev, 8))
             IfCondition EqualTo(held, 0) ThenBlock: {
                 Keys_Path(dev, path)
@@ -315,11 +386,11 @@ Function.Keys_Open {
         Keys_Scan()
         found = -1
         dev = 0
-        WhileLoop LessThan(dev, 20) {
+        WhileLoop LessThan(dev, Keys.room) {
             held = RDMEM_64(Keys.slots, Multiply(dev, 8))
             IfCondition GreaterThan(held, 0) ThenBlock: {
                 found = Subtract(held, 1)
-                dev = 20
+                dev = Keys.room
             }
             dev = Add(dev, 1)
         }
@@ -366,7 +437,7 @@ Function.Keys_Poll {
             Keys_Scan()
         }
         dev = 0
-        WhileLoop LessThan(dev, 20) {
+        WhileLoop LessThan(dev, Keys.room) {
             held = RDMEM_64(Keys.slots, Multiply(dev, 8))
             IfCondition GreaterThan(held, 0) ThenBlock: {
                 gone = Keys_Read(Subtract(held, 1))
