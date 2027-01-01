@@ -14,7 +14,7 @@ nearest LICENSE file decide its terms.
 | Mail Hound (built from Mozilla's Thunderbird source, unbranded) | Mail Hound build tree | MPL-2.0 |
 | PipeWire's Bluetooth sink and codec table (cut down) | `src/kanso/servers/bluetooth_audio/pipewire/` | MIT, copyright Wim Taymans, Arkadiusz Bokowy and others |
 | libvterm | `src/kanso/libs/libvterm/` | MIT |
-| Apps with their own LICENSE file (Pulse, Clock, People, Magnify, 2048, ...) | each app directory | as stated there |
+| Apps with their own LICENSE file (Clock, People, Magnify, 2048, ...) | each app directory | as stated there |
 | Buildroot packages in the image | the image | each package's license, listed by Buildroot `make legal-info` |
 
 Firefox and Thunderbird are trademarks of the Mozilla Foundation. Kanso
