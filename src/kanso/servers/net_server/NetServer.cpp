@@ -161,7 +161,9 @@ OnceArmed()
 /* Tells whether the peer on a service connection may use this server.
    Root may. Otherwise only the account on the glass, and only outside
    every jail. An empty active-uid means nobody is signed in, so only
-   root is accepted. A store package runs in a jail cgroup on the host
+   root is accepted. A server that a user started for a test or a dev
+   setup also accepts that user; the system's server runs as root, so
+   this adds nobody there. A store package runs in a jail cgroup on the host
    network, so it reaches the abstract socket; it gets nothing here. A
    peer that cannot be read is refused. */
 static bool
@@ -173,7 +175,7 @@ PeerAllowed(int client)
 		|| cred.pid <= 0) {
 		return false;
 	}
-	if (cred.uid != 0) {
+	if (cred.uid != 0 && cred.uid != geteuid()) {
 		uid_t active = ReadActiveUid();
 		if (active == 0 || cred.uid != active)
 			return false;
