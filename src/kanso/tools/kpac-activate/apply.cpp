@@ -14,6 +14,7 @@
 
 #include <libpq-fe.h>
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1120,5 +1121,50 @@ kpac_helper_apply(PGconn *conn, int dry_run, int job, const char *job_name,
 		}
 	}
 	snprintf(reply, reply_cap, "%s", planned);
+	return 0;
+}
+
+static std::string
+list_field(const char *src, size_t most)
+{
+	std::string field = src == nullptr ? "" : src;
+	if (field.size() > most)
+		field.resize(most);
+	for (size_t i = 0; i < field.size(); i++) {
+		if (field[i] == '\t' || field[i] == '\n' || field[i] == '\r')
+			field[i] = ' ';
+	}
+	return field;
+}
+
+extern "C" int
+kpac_helper_list(int fd, PGconn *conn)
+{
+	PGresult *rows = PQexec(conn,
+		"SELECT name, COALESCE(version, ''), COALESCE(trust, ''), "
+		"COALESCE(installed_by, ''), COALESCE(category, 'app') FROM packages "
+		"WHERE installed = true AND name <> 'kanso_base' ORDER BY name");
+	if (rows == nullptr || PQresultStatus(rows) != PGRES_TUPLES_OK) {
+		if (rows != nullptr)
+			PQclear(rows);
+		return -1;
+	}
+	static const size_t kMost[5] = { 128, 64, 32, 64, 32 };
+	std::string text;
+	for (int i = 0; i < PQntuples(rows); i++) {
+		for (int f = 0; f < 5; f++)
+			text += list_field(PQgetvalue(rows, i, f), kMost[f])
+				+ (f < 4 ? '\t' : '\n');
+	}
+	PQclear(rows);
+	text += "\x1eSTATUS 0\n";
+	for (size_t off = 0; off < text.size(); ) {
+		ssize_t w = write(fd, text.data() + off, text.size() - off);
+		if (w < 0 && errno == EINTR)
+			continue;
+		if (w <= 0)
+			return -1;
+		off += (size_t)w;
+	}
 	return 0;
 }
