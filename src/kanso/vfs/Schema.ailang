@@ -580,6 +580,12 @@ Function.VFS_Schema_SeedData {
         r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('depot', 'App Store', '/usr/bin/Depot', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
         VFS_Schema_Note(r)
         VFS_Schema_CreateSandbox(conn, "depot", "depot")
+        // VS Code's window: Chromium, showing only the account's VS Code
+        // server. No /users grant: the server, which is not jailed, opens
+        // the files. jail_fence.cpp lets this row alone reach that server.
+        r = PG_Query(conn, "INSERT INTO packages (name, display_name, binary_path, has_binary, installed, installed_by) VALUES ('vscode', 'VS Code', '/usr/lib/kanso/vscode/kanso-vscode-window', true, true, 'system') ON CONFLICT (name) DO UPDATE SET binary_path = EXCLUDED.binary_path, display_name = EXCLUDED.display_name, has_binary = EXCLUDED.has_binary WHERE packages.kpac_path IS NULL")
+        VFS_Schema_Note(r)
+        VFS_Schema_CreateSandbox(conn, "vscode", "vscode")
         PrintMessage("[SCHEMA]   sandboxes seeded\n")
 
         // --- Default settings ---

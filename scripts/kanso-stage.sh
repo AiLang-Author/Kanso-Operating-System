@@ -96,6 +96,7 @@ sh "$(dirname "$0")/../src/kanso/tools/keymap/build-keymaps.sh" "$DEST"
 # every directory above a jailed program is root's.
 put "$BUILD/src/kanso/tools/kanso-jaild" /usr/lib/kanso/kanso-jaild
 put "$BUILD/src/kanso/tools/kanso-jailprobe" /usr/lib/kanso/jailprobe/kanso-jailprobe
+put "$BUILD/src/kanso/tools/kanso-vscode-window" /usr/lib/kanso/vscode/kanso-vscode-window
 put "$BUILD/src/kanso/tools/kanso-jailrun" /usr/bin/kanso-jailrun
 put "$BUILD/src/kanso/tools/kanso-dev" /usr/bin/kanso-dev
 put "$BUILD/src/kanso/tools/kanso-tools" /usr/bin/kanso-tools
