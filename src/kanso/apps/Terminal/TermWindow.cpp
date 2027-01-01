@@ -15,6 +15,29 @@
 #include <TextControl.h>
 
 
+// Tells the shell view which line to show. It has no target, because
+// BScrollBar would scroll a target by pixels.
+class TermScrollBar : public BScrollBar {
+public:
+	TermScrollBar(TermView* term)
+		:
+		BScrollBar(BRect(0, 0, B_V_SCROLL_BAR_WIDTH, 10), "scroll", NULL, 0, 0,
+			B_VERTICAL),
+		fTerm(term)
+	{
+	}
+
+	void ValueChanged(float value) override
+	{
+		BScrollBar::ValueChanged(value);
+		fTerm->ScrollBarMoved(Value());
+	}
+
+private:
+	TermView* fTerm;
+};
+
+
 class TermWindow::Page : public BView {
 public:
 	Page(TermView* term, BScrollBar* bar)
@@ -334,8 +357,7 @@ void
 TermWindow::NewTab()
 {
 	TermView* term = new TermView();
-	BScrollBar* bar = new BScrollBar(BRect(0, 0, B_V_SCROLL_BAR_WIDTH, 10),
-		"scroll", NULL, 0, 0, B_VERTICAL);
+	BScrollBar* bar = new TermScrollBar(term);
 	term->SetScrollBar(bar);
 	Page* page = new Page(term, bar);
 	BTab* tab = new TermTab(page);
