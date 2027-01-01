@@ -18,6 +18,8 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Modules that no other program links with.
+NOT_LIBRARIES = ("usr/lib/python", "usr/lib/kanso/apps/", "usr/lib/kanso/add-ons/")
 VERSION = re.compile(r"20\d\d\.[1-4](\.\d{1,3})?")
 
 
@@ -132,7 +134,7 @@ def main():
                     else 0o644)
                 old = os.path.join(options.base, rel)
                 if elf and ".so" in file and os.path.exists(old) \
-                        and not rel.startswith("usr/lib/python"):
+                        and not rel.startswith(NOT_LIBRARIES):
                     check_library(path, old, rel)
         meta = os.path.join(work, "meta")
         write(meta, "name %s\nversion %s\narchitecture x86_64\nsummary %s\n"
