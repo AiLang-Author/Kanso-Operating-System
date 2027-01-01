@@ -230,6 +230,9 @@ view answers. `kanso-home-setup`, run by Init as the account, links each
 dot entry of `/data/users/<name>` from the home (DEV MODE only,
 `kanso.dev` or `kanso-dev on`; otherwise it removes such links) and moves documents in
 once (originals kept in `.moved-to-filetree/<time>`), Downloads too.
+In DEV MODE only Desktop, Documents, Downloads, Music, Pictures and Videos
+move; any other entry stays and is linked from the home, and its name in
+`.kept-on-data` keeps it there after `kanso-dev off`.
 `.local` and `.local/share` are folders
 of the home with links inside, so the trash (`.local/share/Trash`) holds
 trashed documents in FileTree. A program that later makes a new folder
