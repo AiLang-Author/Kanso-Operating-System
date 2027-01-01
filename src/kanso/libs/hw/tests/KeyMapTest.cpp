@@ -44,22 +44,55 @@ TEST(KeyMap, BothShifts) {
 	EXPECT_EQ(none.modifiers & kanso::B_SHIFT_KEY, 0u);
 }
 
-TEST(KeyMap, AltIsCommandMetaIsOption) {
+TEST(KeyMap, CtrlIsCommandAltIsControlMetaIsOption) {
 	kanso::KeyMap map;
+	kanso::KeyMap::Result ctrl = map.Apply(KEY_LEFTCTRL, 1);
+	EXPECT_EQ(ctrl.kansoKey, 0x5cu);
+	EXPECT_EQ(ctrl.modifiers, kanso::B_COMMAND_KEY | kanso::B_LEFT_COMMAND_KEY);
+	map.Apply(KEY_LEFTCTRL, 0);
+
 	kanso::KeyMap::Result alt = map.Apply(KEY_LEFTALT, 1);
-	EXPECT_NE(alt.modifiers & kanso::B_COMMAND_KEY, 0u);
-	EXPECT_NE(alt.modifiers & kanso::B_LEFT_COMMAND_KEY, 0u);
-	EXPECT_EQ(alt.modifiers & kanso::B_OPTION_KEY, 0u);
+	EXPECT_EQ(alt.kansoKey, 0x5du);
+	EXPECT_EQ(alt.modifiers, kanso::B_CONTROL_KEY | kanso::B_LEFT_CONTROL_KEY);
+	map.Apply(KEY_LEFTALT, 0);
 
 	kanso::KeyMap::Result meta = map.Apply(KEY_LEFTMETA, 1);
-	EXPECT_NE(meta.modifiers & kanso::B_OPTION_KEY, 0u);
-	EXPECT_NE(meta.modifiers & kanso::B_LEFT_OPTION_KEY, 0u);
 	EXPECT_EQ(meta.kansoKey, 0x66u);
+	EXPECT_EQ(meta.modifiers, kanso::B_OPTION_KEY | kanso::B_LEFT_OPTION_KEY);
+}
 
-	kanso::KeyMap::Result ctrl = map.Apply(KEY_RIGHTCTRL, 1);
-	EXPECT_NE(ctrl.modifiers & kanso::B_CONTROL_KEY, 0u);
-	EXPECT_NE(ctrl.modifiers & kanso::B_RIGHT_CONTROL_KEY, 0u);
-	EXPECT_EQ(ctrl.modifiers & kanso::B_LEFT_CONTROL_KEY, 0u);
+// caps, scroll, num, shifts, commands, controls, options, menu
+const uint32_t kAltShortcuts[kanso::KeyMap::kModifierKeyCount] = {
+	0x3b, 0x0f, 0x22, 0x4b, 0x56, 0x5d, 0x67, 0x5c, 0x60, 0x66, 0x5f, 0x68
+};
+
+TEST(KeyMap, FollowsTheKeymap) {
+	kanso::KeyMap map;
+	map.SetModifierKeys(kAltShortcuts);
+	EXPECT_NE(map.Apply(KEY_LEFTALT, 1).modifiers & kanso::B_LEFT_COMMAND_KEY, 0u);
+	map.Apply(KEY_LEFTALT, 0);
+	EXPECT_NE(map.Apply(KEY_RIGHTCTRL, 1).modifiers & kanso::B_RIGHT_CONTROL_KEY, 0u);
+	map.Apply(KEY_RIGHTCTRL, 0);
+	// AltGr
+	EXPECT_NE(map.Apply(KEY_RIGHTALT, 1).modifiers & kanso::B_OPTION_KEY, 0u);
+	EXPECT_EQ(map.Apply(KEY_RIGHTALT, 0).modifiers, 0u);
+}
+
+TEST(KeyMap, SwitchingWhileHeldLeavesNothingStuck) {
+	kanso::KeyMap map;
+	map.Apply(KEY_LEFTCTRL, 1);
+	map.SetModifierKeys(kAltShortcuts);
+	EXPECT_EQ(map.Modifiers(), kanso::B_CONTROL_KEY | kanso::B_LEFT_CONTROL_KEY);
+	EXPECT_EQ(map.Apply(KEY_LEFTCTRL, 0).modifiers, 0u);
+}
+
+TEST(KeyMap, SysRqFollowsTheAltKeyItself) {
+	kanso::KeyMap map;
+	map.Apply(KEY_LEFTCTRL, 1);
+	EXPECT_EQ(map.KansoCode(KEY_SYSRQ), 0x0eu);
+	map.Apply(KEY_LEFTCTRL, 0);
+	map.Apply(KEY_LEFTALT, 1);
+	EXPECT_EQ(map.KansoCode(KEY_SYSRQ), 0x7eu);
 }
 
 TEST(KeyMap, CapsLockIgnoresRepeat) {

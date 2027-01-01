@@ -3682,6 +3682,23 @@ BWindow::_Switcher(int32 rawKey, uint32 modifiers, bool repeat)
 }
 
 
+/*!	Alt+F4, by the keys themselves, so it does not depend on what the keymap
+	makes of Alt.
+*/
+static bool
+is_close_window_key(const BMessage* event)
+{
+	int32 key;
+	const uint8* states;
+	ssize_t size;
+	if (event->FindInt32("key", &key) != B_OK || key != B_F4_KEY
+		|| event->FindData("states", B_UINT8_TYPE, (const void**)&states, &size)
+			!= B_OK || size < 16)
+		return false;
+	return (states[0x5d >> 3] & (1 << (7 - (0x5d & 7)))) != 0;
+}
+
+
 /*!	Handles keyboard input before it gets forwarded to the target handler.
 	This includes shortcut evaluation, keyboard navigation, etc.
 
@@ -3697,6 +3714,14 @@ BWindow::_HandleKeyDown(BMessage* event)
 	// view
 	if (!_IsFocusMessage(event))
 		return false;
+
+	if (is_close_window_key(event) && (Flags() & B_NOT_CLOSABLE) == 0
+		&& !IsModal()) {
+		BMessage message(B_QUIT_REQUESTED);
+		message.AddBool("shortcut", true);
+		PostMessage(&message);
+		return true;
+	}
 
 	const char* bytes;
 	if (event->FindString("bytes", &bytes) != B_OK)
@@ -3836,6 +3861,14 @@ BWindow::_HandleUnmappedKeyDown(BMessage* event)
 	// view
 	if (!_IsFocusMessage(event))
 		return false;
+
+	if (is_close_window_key(event) && (Flags() & B_NOT_CLOSABLE) == 0
+		&& !IsModal()) {
+		BMessage message(B_QUIT_REQUESTED);
+		message.AddBool("shortcut", true);
+		PostMessage(&message);
+		return true;
+	}
 
 	uint32 modifiers;
 	int32 rawKey;

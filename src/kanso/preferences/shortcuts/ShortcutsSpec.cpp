@@ -11,11 +11,13 @@
 
 #include <ctype.h>
 #include <stdio.h>
+#include <utility>
 
 #include <Beep.h>
 #include <Catalog.h>
 #include <ColumnTypes.h>
 #include <Directory.h>
+#include <InterfaceDefs.h>
 #include <Locale.h>
 #include <NodeInfo.h>
 #include <Path.h>
@@ -622,4 +624,10 @@ ShortcutsSpec::_InitModifierNames()
 		"Name for modifier on keyboard");
 	sCommandName = B_TRANSLATE_COMMENT("Alt",
 		"Name for modifier on keyboard");
+
+	// The names are what is printed on the keys, and the keymap decides
+	// which of the two is the shortcut key.
+	uint32 key = 0;
+	if (get_modifier_key(B_LEFT_COMMAND_KEY, &key) == B_OK && key == 0x5c)
+		std::swap(sControlName, sCommandName);
 }

@@ -2,6 +2,8 @@
 
 #include <linux/input-event-codes.h>
 
+#include <cstring>
+
 namespace kanso {
 
 namespace {
@@ -34,58 +36,58 @@ const uint8_t kEvdev84[56] = {
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x68
 };
 
-uint32_t ModifierBit(uint32_t kanso) {
-	switch (kanso) {
-		case kKansoShiftL:
-			return B_LEFT_SHIFT_KEY;
-		case kKansoShiftR:
-			return B_RIGHT_SHIFT_KEY;
-		case kKansoControlL:
-			return B_LEFT_CONTROL_KEY;
-		case kKansoControlR:
-			return B_RIGHT_CONTROL_KEY;
-		case kKansoCommandL:
-			return B_LEFT_COMMAND_KEY;
-		case kKansoCommandR:
-			return B_RIGHT_COMMAND_KEY;
-		case kKansoOptionL:
-			return B_LEFT_OPTION_KEY;
-		case kKansoOptionR:
-			return B_RIGHT_OPTION_KEY;
-		case kKansoMenu:
-			return B_MENU_KEY;
-		default:
-			return 0;
-	}
-}
+// Same order as KeyMap::SetModifierKeys().
+const uint32_t kModifierBits[KeyMap::kModifierKeyCount] = {
+	B_CAPS_LOCK, B_SCROLL_LOCK, B_NUM_LOCK,
+	B_LEFT_SHIFT_KEY, B_RIGHT_SHIFT_KEY,
+	B_LEFT_COMMAND_KEY, B_RIGHT_COMMAND_KEY,
+	B_LEFT_CONTROL_KEY, B_RIGHT_CONTROL_KEY,
+	B_LEFT_OPTION_KEY, B_RIGHT_OPTION_KEY,
+	B_MENU_KEY
+};
+const int kLockCount = 3;
 
-uint32_t LockBit(uint32_t kanso) {
-	switch (kanso) {
-		case kKansoCapsLock:
-			return B_CAPS_LOCK;
-		case kKansoNumLock:
-			return B_NUM_LOCK;
-		case kKansoScroll:
-			return B_SCROLL_LOCK;
-		default:
-			return 0;
-	}
-}
+// KeyCodes.h names the keys after their BeOS meaning: "Control" is the key
+// with Ctrl printed on it and "Command" the one with Alt.
+const uint32_t kDefaultKeys[KeyMap::kModifierKeyCount] = {
+	kKansoCapsLock, kKansoScroll, kKansoNumLock,
+	kKansoShiftL, kKansoShiftR,
+	kKansoControlL, kKansoControlR,
+	kKansoCommandL, kKansoCommandR,
+	kKansoOptionL, kKansoOptionR,
+	kKansoMenu
+};
 
 }  // namespace
 
 KeyMap::KeyMap()
-	: held_(0),
+	: down_(),
 	  locks_(0),
 	  modifiers_(0),
 	  ledChanged_(false) {
+	memcpy(keys_, kDefaultKeys, sizeof(keys_));
 }
 
 void KeyMap::Reset() {
-	held_ = 0;
+	memset(down_, 0, sizeof(down_));
 	locks_ = 0;
 	modifiers_ = 0;
 	ledChanged_ = false;
+}
+
+void KeyMap::SetModifierKeys(const uint32_t keys[kModifierKeyCount]) {
+	memcpy(keys_, keys, sizeof(keys_));
+	Compose();
+}
+
+int KeyMap::ModifierIndex(uint32_t kansoKey) const {
+	if (kansoKey == 0 || kansoKey >= 128)
+		return -1;
+	for (int i = 0; i < kModifierKeyCount; i++) {
+		if (keys_[i] == kansoKey)
+			return i;
+	}
+	return -1;
 }
 
 uint32_t KeyMap::KansoCode(uint16_t linuxCode) const {
@@ -96,9 +98,9 @@ uint32_t KeyMap::KansoCode(uint16_t linuxCode) const {
 		key = kKansoSystemPowerDown;
 	else if (linuxCode >= 84 && linuxCode < 84 + (uint16_t)sizeof(kEvdev84))
 		key = kEvdev84[linuxCode - 84];
-	// KeyboardProtocolHandler: Alt rewrites PrintScreen and Pause.
-	// Alt is B_COMMAND_KEY on Kanso, not B_OPTION_KEY.
-	if ((modifiers_ & B_COMMAND_KEY) != 0) {
+	// KeyboardProtocolHandler: Alt rewrites PrintScreen and Pause. This is
+	// the key itself, whichever modifier the keymap makes of it.
+	if (IsDown(kKansoCommandL) || IsDown(kKansoCommandR)) {
 		if (key == kKansoPrint)
 			key = kKansoSysRq;
 		else if (key == kKansoPause)
@@ -108,14 +110,19 @@ uint32_t KeyMap::KansoCode(uint16_t linuxCode) const {
 }
 
 void KeyMap::Compose() {
-	uint32_t m = held_ | locks_;
-	if ((held_ & (B_LEFT_SHIFT_KEY | B_RIGHT_SHIFT_KEY)) != 0)
+	uint32_t held = 0;
+	for (int i = kLockCount; i < kModifierKeyCount; i++) {
+		if (IsDown(keys_[i]))
+			held |= kModifierBits[i];
+	}
+	uint32_t m = held | locks_;
+	if ((held & (B_LEFT_SHIFT_KEY | B_RIGHT_SHIFT_KEY)) != 0)
 		m |= B_SHIFT_KEY;
-	if ((held_ & (B_LEFT_CONTROL_KEY | B_RIGHT_CONTROL_KEY)) != 0)
+	if ((held & (B_LEFT_CONTROL_KEY | B_RIGHT_CONTROL_KEY)) != 0)
 		m |= B_CONTROL_KEY;
-	if ((held_ & (B_LEFT_COMMAND_KEY | B_RIGHT_COMMAND_KEY)) != 0)
+	if ((held & (B_LEFT_COMMAND_KEY | B_RIGHT_COMMAND_KEY)) != 0)
 		m |= B_COMMAND_KEY;
-	if ((held_ & (B_LEFT_OPTION_KEY | B_RIGHT_OPTION_KEY)) != 0)
+	if ((held & (B_LEFT_OPTION_KEY | B_RIGHT_OPTION_KEY)) != 0)
 		m |= B_OPTION_KEY;
 	modifiers_ = m;
 }
@@ -123,24 +130,22 @@ void KeyMap::Compose() {
 KeyMap::Result KeyMap::Apply(uint16_t linuxCode, int value) {
 	Result result;
 	result.kansoKey = KansoCode(linuxCode);
-	uint32_t lock = LockBit(result.kansoKey);
-	uint32_t mod = ModifierBit(result.kansoKey);
-	if (lock != 0) {
-		if (value == 1) {
-			if ((locks_ & lock) != 0)
-				locks_ &= ~lock;
-			else
-				locks_ |= lock;
-			ledChanged_ = true;
-			Compose();
-		}
-	} else if (mod != 0) {
+	uint32_t key = result.kansoKey;
+	if (key != 0 && key < 128) {
 		if (value == 0)
-			held_ &= ~mod;
+			down_[key / 32] &= ~(1u << (key % 32));
 		else
-			held_ |= mod;
-		Compose();
+			down_[key / 32] |= 1u << (key % 32);
 	}
+	int index = ModifierIndex(key);
+	if (index >= 0 && index < kLockCount) {
+		if (value == 1) {
+			locks_ ^= kModifierBits[index];
+			ledChanged_ = true;
+		}
+	}
+	if (index >= 0)
+		Compose();
 	result.modifiers = modifiers_;
 	result.ledChanged = ledChanged_;
 	return result;
