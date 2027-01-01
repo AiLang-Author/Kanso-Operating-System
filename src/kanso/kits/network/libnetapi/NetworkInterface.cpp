@@ -445,7 +445,8 @@ BNetworkInterface::GetStats(ifreq_stats& stats)
 	stats.send.errors = Saturate(link.stats.tx_errors);
 	stats.send.bytes = link.stats.tx_bytes;
 	/* Linux does not count transmitted multicast. The constant is not
-	   a packet count of zero and not a saturated counter. */
+	   a packet count of zero. A saturated counter has the same value, but
+	   this field is never a count. */
 	stats.send.multicast_packets = kIfreqStatsUnavailable;
 	stats.send.dropped = Saturate(link.stats.tx_dropped);
 	stats.collisions = Saturate(link.stats.collisions);

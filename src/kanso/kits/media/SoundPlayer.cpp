@@ -18,6 +18,9 @@
 #include <unistd.h>
 #include <time.h>
 
+#include <algorithm>
+#include <limits>
+
 #include <Autolock.h>
 #include <MediaNode.h>
 #include <Sound.h>
@@ -261,6 +264,65 @@ pw_on_process(void* userdata)
 #else
 	(void)userdata;
 #endif
+}
+
+
+// ---- Mixing of the play list ----
+
+
+template<typename T>
+static T
+swap_sample(T value, bool swap)
+{
+	if (swap) {
+		uint8* bytes = (uint8*)&value;
+		std::reverse(bytes, bytes + sizeof(T));
+	}
+	return value;
+}
+
+
+template<typename T>
+static void
+mix_samples(void* _to, const void* _from, size_t size, float volume,
+	int32 silence, bool swap)
+{
+	T* to = (T*)_to;
+	const T* from = (const T*)_from;
+	for (size_t i = 0; i < size / sizeof(T); i++) {
+		double sum = (double)swap_sample(to[i], swap)
+			+ ((double)swap_sample(from[i], swap) - silence) * volume;
+		if (std::numeric_limits<T>::is_integer) {
+			sum = std::min(std::max(sum, (double)std::numeric_limits<T>::min()),
+				(double)std::numeric_limits<T>::max());
+		}
+		to[i] = swap_sample((T)sum, swap);
+	}
+}
+
+
+static void
+mix_sound(void* to, const void* from, size_t size, float volume,
+	const media_raw_audio_format& format)
+{
+	bool swap = format.byte_order == B_MEDIA_BIG_ENDIAN;
+	switch (format.format) {
+		case media_raw_audio_format::B_AUDIO_FLOAT:
+			mix_samples<float>(to, from, size, volume, 0, swap);
+			break;
+		case media_raw_audio_format::B_AUDIO_INT:
+			mix_samples<int32>(to, from, size, volume, 0, swap);
+			break;
+		case media_raw_audio_format::B_AUDIO_SHORT:
+			mix_samples<int16>(to, from, size, volume, 0, swap);
+			break;
+		case media_raw_audio_format::B_AUDIO_UCHAR:
+			mix_samples<uint8>(to, from, size, volume, 128, false);
+			break;
+		case media_raw_audio_format::B_AUDIO_CHAR:
+			mix_samples<int8>(to, from, size, volume, 0, false);
+			break;
+	}
 }
 
 
@@ -540,7 +602,6 @@ BSoundPlayer::play_id
 BSoundPlayer::StartPlaying(BSound* sound, bigtime_t atTime, float withVolume)
 {
 	CALLED();
-	(void)atTime;
 
 	playing_sound* item = (playing_sound*)malloc(sizeof(playing_sound));
 	if (item == NULL)
@@ -553,6 +614,8 @@ BSoundPlayer::StartPlaying(BSound* sound, bigtime_t atTime, float withVolume)
 	item->rate = 0;
 	item->wait_sem = -1;
 	item->volume = withVolume;
+	item->start_time = atTime;
+	item->finished = false;
 
 	if (!fLocker.Lock()) {
 		free(item);
@@ -746,32 +809,65 @@ BSoundPlayer::_SoundPlayBufferFunc(void *cookie, void *buffer, size_t size,
 	const media_raw_audio_format &format)
 {
 	BSoundPlayer *player = (BSoundPlayer *)cookie;
+	int silence = format.format == media_raw_audio_format::B_AUDIO_UCHAR
+		? 0x80 : 0;
 	if (!player->fLocker.Lock()) {
-		memset(buffer, 0, size);
+		memset(buffer, silence, size);
 		return;
 	}
 
-	playing_sound *sound = player->fPlayingSounds;
-	if (sound == NULL) {
+	memset(buffer, silence, size);
+
+	if (player->fPlayingSounds == NULL) {
 		player->SetHasData(false);
 		player->fLocker.Unlock();
-		memset(buffer, 0, size);
 		return;
 	}
 
-	size_t used = 0;
-	if (!sound->sound->GetDataAt(sound->current_offset, buffer, size, &used)) {
-		player->StopPlaying(sound->id);
+	size_t frameSize = (format.format & media_raw_audio_format::B_AUDIO_SIZE_MASK)
+		* format.channel_count;
+	void* data = malloc(size);
+	if (data == NULL || frameSize == 0) {
+		free(data);
 		player->fLocker.Unlock();
-		memset(buffer, 0, size);
 		return;
 	}
 
-	sound->current_offset += used;
-	player->fLocker.Unlock();
+	// the performance time is the system time, see PerformanceTime()
+	bigtime_t now = system_time();
+	for (playing_sound* sound = player->fPlayingSounds; sound != NULL;
+			sound = sound->next) {
+		size_t start = 0;
+		if (sound->start_time > now) {
+			double frames = (double)(sound->start_time - now)
+				* format.frame_rate / 1000000;
+			if (frames >= size / frameSize)
+				continue;
+			start = (size_t)frames * frameSize;
+		}
 
-	if (used < size)
-		memset((uint8 *)buffer + used, 0, size - used);
+		size_t used = 0;
+		if (!sound->sound->GetDataAt(sound->current_offset, data, size - start,
+				&used)) {
+			sound->finished = true;
+			continue;
+		}
+		sound->current_offset += used;
+		sound->start_time = 0;
+		mix_sound((uint8*)buffer + start, data, used, sound->volume, format);
+	}
+	free(data);
+
+	// The notifier may start and stop sounds, so begin again after each one.
+	playing_sound* sound = player->fPlayingSounds;
+	while (sound != NULL) {
+		if (sound->finished) {
+			player->StopPlaying(sound->id);
+			sound = player->fPlayingSounds;
+		} else
+			sound = sound->next;
+	}
+	player->fLocker.Unlock();
 }
 
 

@@ -159,6 +159,8 @@ private:
 		int32			rate;
 		sem_id			wait_sem;
 		float			volume;
+		bigtime_t		start_time;
+		bool			finished;
 	};
 
 	struct waiting_sound {

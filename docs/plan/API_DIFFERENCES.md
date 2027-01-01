@@ -7,7 +7,9 @@ read this file. Other lanes append their own sections.
 
 `media_node`, `media_source`, and `media_destination` store the owning
 `team_id` in the first reserved word (`Team()` / `SetTeam()`). Kanso ports
-were process-global, so that word was unused. `0` means this team.
+were process-global, so that word was unused. `0` means that no team was
+stored, and `Team()` returns it as it is. `SendToPort` then uses a port of
+this team.
 `BMediaNode::Node()` and a node's own source or destination set it.
 
 `BPrivate::media::dataexchange::SendToPort(team, port, ...)` and the
@@ -87,8 +89,10 @@ rtnetlink.
 Flags on `BNetworkRoute` are Linux `rtm_flags` from `<net/route.h>`.
 A default route is a destination whose prefix length is 0.
 `AddRoute` sends the kernel `rtm_flags` 0, protocol `RTPROT_STATIC`,
-table `RT_TABLE_MAIN`, and `NLM_F_CREATE|NLM_F_EXCL`. The route's own
-metric is `RTA_PRIORITY`. Its MTU, when set, is nested
+table `RT_TABLE_MAIN`, and `NLM_F_CREATE|NLM_F_EXCL`. `BNetworkRoute`
+has no metric. `AddRoute` sends `RTA_PRIORITY` 750 for a default route
+over Bluetooth (`bnep*`), so that it stays behind the others, and no
+priority for any other route. The route's MTU, when set, is nested
 `RTA_METRICS` / `RTAX_MTU`.
 
 `GetRoutes` with a non-zero filter keeps routes where
@@ -383,9 +387,10 @@ is `/usr/bin/screenshot`. Option launches the same CLI with `--area`.
 Control adds `--clipboard` and Shift adds `--silent`; those launch the
 GUI signature `application/x-vnd.kanso-screenshot`. The CLI then starts
 the GUI with `posix_spawn` and `--kanso-capture <file>`. Roster
-`Launch` of that GUI waits forever on `B_REG_QUEUE_LAUNCH_MESSAGES`
-while the new team's port is still -1, and a pre-registered app does
-not post its own `B_READY_TO_RUN`, so the window never opens.
+`Launch` does not wait for the port of a new team: the registrar keeps
+the launch messages (`B_REG_QUEUE_LAUNCH_MESSAGES`), replies at once, and
+delivers them when the app registers. It drops them when the app ends
+before that.
 
 Devices reads `/sys/bus/pci/devices`, `/sys/bus/usb/devices`, ACPI, and
 platform. Names come from `pci.ids` / `usb.ids` when those files exist
@@ -394,11 +399,11 @@ is printed in hex. A missing driver is "unknown". The block-driver
 control stays disabled and returns no success: Linux drivers are not
 unbound from this panel. There is no Kanso device manager.
 
-`BVolume::KnowsQuery()` is false (`B_FS_HAS_QUERY` stays off until
-FS-007). MusicCollection lists files whose `BEOS:TYPE` attribute begins
-with `audio/` by walking the volume, and does not claim a query ran.
-That walk does not emit live node-monitor updates. When a volume does
-know queries, only `BQuery` is used.
+`BVolume::KnowsQuery()` is true on volumes with user xattrs and on the
+document volume. MusicCollection uses only `BQuery` there. On other
+persistent volumes that know attributes it walks the volume and lists
+files whose `BEOS:TYPE` attribute begins with `audio/`. That walk does
+not emit live node-monitor updates.
 
 VirtualMemory lists `/proc/swaps` and does not change swap. Creating or
 removing swap needs `swapon`, `swapoff`, and `mkswap` through a
@@ -710,8 +715,8 @@ glibc when `MOZILLA_CLIENT` is set, and it does not define `_DIRENT_H` on
 that path. Tracker still sees `d_pdev` and `d_pino`.
 
 Audio is cubeb's ALSA backend and the image's libasound. The fork's
-`cubeb_kanso.cpp` is not built. WebGL uses EGL. `BGLView` is not in Kanso,
-so the fork's BGL provider is not built. A second launch is a second
+`cubeb_kanso.cpp` is not built. WebGL uses EGL, so
+the fork's `BGLView` provider is not built. A second launch is a second
 process: the fork's single-instance code uses Kanso ports, and the Linux
 remoting code is the GTK one. The widget includes `<game/WindowScreen.h>`.
 That header is the existing `set_mouse_position()` declaration.
@@ -752,10 +757,9 @@ no DMA-BUF texture exists.
 
 ## OpenGL
 
-There is no software rasterizer. Mesa's Gallium drivers are radeonsi,
-r600, iris, crocus, nouveau, and virgl. softpipe, llvmpipe, and swrast
-are not in the image. Vulkan (RADV, ANV) is not built with them; each is
-a separate driver and not a free extra.
+Mesa's Gallium drivers are radeonsi, r600, iris, crocus, nouveau, virgl,
+and swrast, which is the software renderer. The Vulkan drivers are RADV,
+ANV, hasvk, and lavapipe, which is the software one.
 
 GPU kernel drivers are modules (`amdgpu` with SI and CIK, `radeon`,
 `i915`, `nouveau`, `virtio-gpu`, `bochs`). Linux 6.6.18 has no Xe driver,
@@ -766,9 +770,11 @@ amdgpu (`si_support=1 cik_support=1`); radeon keeps older cards.
 
 With no usable GPU, app_server keeps drawing on the framebuffer
 (simpledrm's firmware fb, or the display driver's fbdev emulation once
-that module has bound). A GL context is not created. `BGLView` returns
-`B_ERROR` when EGL cannot initialize and `B_UNSUPPORTED` when the only
-renderer Mesa offers is llvmpipe, softpipe, or swrast.
+that module has bound). `BGLView` does not check which renderer Mesa
+offers, so it accepts the software one. It returns `B_ERROR` when there is
+no EGL display or EGL cannot initialize, and `B_UNSUPPORTED` for option
+bits it does not support, when EGL has no desktop OpenGL, and when the
+framebuffer is incomplete.
 
 app_server presents through DRM/KMS when `/dev/dri/cardN` is the device
 behind `/dev/fb0`. It scans out an XRGB8888 dumb buffer on that CRTC
@@ -838,15 +844,17 @@ Master stays the Kanso mix. WirePlumber is not installed.
 `media_addon_server` is the same process as `media_server`. The signature
 is `application/x-vnd.Be.media-server`. `BMediaRoster::IsRunning()` checks
 that signature only. The add-on port is still published as
-`__media_addon_server_port`. Instantiating a dormant node returns
-`B_NOT_SUPPORTED`. `system_beep` and `add_system_beep_event` message
+`__media_addon_server_port`. There are no dormant nodes:
+`GetDormantNodes` returns `B_NOT_SUPPORTED`, and
+`InstantiateDormantNode` returns `B_NAME_NOT_FOUND`, because the server
+does not know the flavor. `system_beep` and `add_system_beep_event` message
 `application/x-vnd.Be.media-server`.
 
 A time source in another team imports the performance page from the
 abstract service `timesource-<id>`. The message is the four bytes
 `0x54535243` plus the memfd. Areas are process-local, so
-`SERVER_GET_SHARED_BUFFER_AREA` answers `area = -1` and each team keeps a
-private buffer list. `SendBuffer` copies samples into the connection ring
+`SERVER_GET_SHARED_BUFFER_AREA` answers `B_NOT_SUPPORTED` and each team
+keeps a private buffer list. `SendBuffer` copies samples into the connection ring
 and, when the destination team is a different team, recycles the buffer
 in the producer. `play_sound` sends the path to the media server.
 `stop_sound` sends `stop`. `wait_for_sound` returns `B_OK` without waiting
