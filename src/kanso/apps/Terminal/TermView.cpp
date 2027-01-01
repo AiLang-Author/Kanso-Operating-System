@@ -1614,15 +1614,151 @@ TermView::_ClearThunk(void* user)
 }
 
 
+// The keys as they are printed, whatever the keymap makes of them.
+enum {
+	kCtrlDown	= 0x01,
+	kAltDown	= 0x02
+};
+
+
+static key_map* sKeyMap;
+static char* sKeyChars;
+
+
+static void
+LoadKeyMap()
+{
+	free(sKeyMap);
+	free(sKeyChars);
+	sKeyMap = NULL;
+	sKeyChars = NULL;
+	get_key_map(&sKeyMap, &sKeyChars);
+}
+
+
+static int
+PhysicalKeys(int32 mods)
+{
+	if (sKeyMap == NULL)
+		LoadKeyMap();
+	if (sKeyMap == NULL) {
+		return ((mods & B_COMMAND_KEY) != 0 ? kCtrlDown : 0)
+			| ((mods & (B_CONTROL_KEY | B_OPTION_KEY)) != 0 ? kAltDown : 0);
+	}
+
+	const struct {
+		int32	bit;
+		uint32	key;
+	} kKeys[] = {
+		{B_LEFT_COMMAND_KEY, sKeyMap->left_command_key},
+		{B_RIGHT_COMMAND_KEY, sKeyMap->right_command_key},
+		{B_LEFT_CONTROL_KEY, sKeyMap->left_control_key},
+		{B_RIGHT_CONTROL_KEY, sKeyMap->right_control_key},
+		{B_LEFT_OPTION_KEY, sKeyMap->left_option_key},
+		{B_RIGHT_OPTION_KEY, sKeyMap->right_option_key}
+	};
+	int down = 0;
+	for (const auto& key : kKeys) {
+		if ((mods & key.bit) == 0)
+			continue;
+		if (key.key == 0x5c || key.key == 0x60)
+			down |= kCtrlDown;
+		else if (key.key != 0x5f || (key.bit & B_RIGHT_OPTION_KEY) == 0) {
+			// Alt, or a Windows key. A right Alt that is Option is AltGr:
+			// it picks a character and is no modifier of its own.
+			down |= kAltDown;
+		}
+	}
+	return down;
+}
+
+
+/*!	Whether the key types a character. Arrows, Home and such have bytes below
+	0x20 as well, and Ctrl+Left must not turn into Ctrl+\.
+*/
+static bool
+IsTextKey(int32 key)
+{
+	if (sKeyMap == NULL || sKeyChars == NULL || key < 0 || key >= 128)
+		return true;
+	int32 offset = sKeyMap->normal_map[key];
+	return sKeyChars[offset] != 0
+		&& (unsigned char)sKeyChars[offset + 1] >= 0x20
+		&& (unsigned char)sKeyChars[offset + 1] != B_DELETE;
+}
+
+
+bool
+TermView::TakesKey(BMessage* message)
+{
+	int32 mods = message->GetInt32("modifiers", 0);
+	int32 key = message->GetInt32("key", 0);
+	if ((mods & (B_COMMAND_KEY | B_CONTROL_KEY)) == 0 || key <= 0 || key >= 128)
+		return false;
+
+	int down = PhysicalKeys(mods);
+	// Ctrl+Alt is for the window: minimize, zoom and so on.
+	if ((down & (kCtrlDown | kAltDown)) == (kCtrlDown | kAltDown))
+		return false;
+	if ((down & kCtrlDown) != 0) {
+		// Ctrl+Escape opens the menu. Where Ctrl is Control and not the
+		// shortcut key, Ctrl+Tab and Ctrl+` switch between programs.
+		if (key == 0x01 || ((mods & B_CONTROL_KEY) != 0
+				&& (key == 0x26 || key == 0x11)))
+			return false;
+	} else if ((down & kAltDown) != 0) {
+		// Where Alt is the shortcut key, its keys stay the window's. Else
+		// only Alt+Tab, Alt+` and Alt+F4 are.
+		if ((mods & B_COMMAND_KEY) != 0 || key == 0x26 || key == 0x11
+			|| key == B_F4_KEY)
+			return false;
+	} else
+		return false;
+
+	if (sKeyMap == NULL || sKeyChars == NULL)
+		return false;
+
+	// Ctrl makes control characters, Alt leaves the plain one and is sent
+	// along as Meta. The event has it the other way round.
+	bool shift = (mods & B_SHIFT_KEY) != 0;
+	bool caps = (mods & B_CAPS_LOCK) != 0;
+	int32 offset;
+	if ((down & kCtrlDown) != 0 && !shift)
+		offset = sKeyMap->control_map[key];
+	else if (shift)
+		offset = caps ? sKeyMap->caps_shift_map[key] : sKeyMap->shift_map[key];
+	else
+		offset = caps ? sKeyMap->caps_map[key] : sKeyMap->normal_map[key];
+	int length = (unsigned char)sKeyChars[offset];
+	if ((down & kCtrlDown) != 0 && !shift
+		&& (length == 0 || !IsTextKey(key)
+			|| sKeyChars[sKeyMap->normal_map[key] + 1] == '-')) {
+		// Keys without a control character, and Ctrl+-, which is zoom.
+		offset = sKeyMap->normal_map[key];
+		length = (unsigned char)sKeyChars[offset];
+	}
+	if (length == 0 || length > 4)
+		return false;
+
+	char bytes[5];
+	memcpy(bytes, sKeyChars + offset + 1, length);
+	bytes[length] = '\0';
+	message->RemoveName("bytes");
+	message->AddString("bytes", bytes);
+	return true;
+}
+
+
 VTermModifier
 TermView::_Modifier(int32 mods) const
 {
+	int down = PhysicalKeys(mods);
 	int mask = VTERM_MOD_NONE;
 	if ((mods & B_SHIFT_KEY) != 0)
 		mask |= VTERM_MOD_SHIFT;
-	if ((mods & (B_COMMAND_KEY | B_OPTION_KEY)) != 0)
+	if ((down & kAltDown) != 0)
 		mask |= VTERM_MOD_ALT;
-	if ((mods & B_CONTROL_KEY) != 0)
+	if ((down & kCtrlDown) != 0)
 		mask |= VTERM_MOD_CTRL;
 	return (VTermModifier)mask;
 }
@@ -1640,8 +1776,9 @@ TermView::KeyDown(const char* bytes, int32 numBytes)
 		current->FindInt32("modifiers", &mods);
 		current->FindInt32("key", &rawKey);
 	}
+	bool ctrl = (PhysicalKeys(mods) & kCtrlDown) != 0;
 
-	if ((mods & B_CONTROL_KEY) != 0 && numBytes == 1) {
+	if (ctrl && numBytes == 1) {
 		unsigned char ch = (unsigned char)bytes[0];
 		char letter = 0;
 		if (ch >= 1 && ch <= 26)
@@ -1694,8 +1831,8 @@ TermView::KeyDown(const char* bytes, int32 numBytes)
 		}
 	}
 
-	if ((mods & B_CONTROL_KEY) != 0 && numBytes == 1
-		&& (unsigned char)bytes[0] < 0x20) {
+	if (ctrl && numBytes == 1 && (unsigned char)bytes[0] < 0x20
+		&& IsTextKey(rawKey)) {
 		_WritePty(bytes, 1);
 		return;
 	}
@@ -1943,6 +2080,10 @@ void
 TermView::WindowActivated(bool active)
 {
 	fActive = active;
+	if (active) {
+		// The Keymap panel may have been used in the meantime.
+		LoadKeyMap();
+	}
 	fCursorOn = true;
 	if (fTerm != NULL) {
 		if (active)

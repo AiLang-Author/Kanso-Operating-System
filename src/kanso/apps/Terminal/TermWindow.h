@@ -18,6 +18,8 @@ public:
 	virtual						~TermWindow();
 
 	virtual	bool				QuitRequested();
+	virtual	void				DispatchMessage(BMessage* message,
+									BHandler* target);
 	virtual	void				MessageReceived(BMessage* message);
 	virtual	void				FrameResized(float newWidth, float newHeight);
 

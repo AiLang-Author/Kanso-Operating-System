@@ -79,7 +79,7 @@ TEST(SRV_Evdev, KeyWithModifiers)
 	EXPECT_EQ(key->bytes_len, 1);
 	EXPECT_EQ(key->bytes[0], 'A');
 	EXPECT_EQ(key->key_repeat, 0);
-	EXPECT_NE(key->states[0x3c >> 3] & (1u << (0x3c & 7)), 0u);
+	EXPECT_NE(key->states[0x3c >> 3] & (0x80u >> (0x3c & 7)), 0u);
 
 	count = translator.Translate(event, out, 2);
 	key = find_what(out, count, B_KEY_DOWN);

@@ -49,7 +49,8 @@ EvdevTranslator::SetKeyBit(uint32_t key, bool down)
 {
 	if (key >= 128)
 		return;
-	uint8_t bit = (uint8_t)(1u << (key & 7));
+	// BeOS order, as in key_info: key 0 is the top bit of the first byte.
+	uint8_t bit = (uint8_t)(0x80u >> (key & 7));
 	if (down)
 		fStates[key >> 3] |= bit;
 	else

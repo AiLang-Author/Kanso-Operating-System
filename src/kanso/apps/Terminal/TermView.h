@@ -32,6 +32,10 @@ public:
 	virtual	void				MessageReceived(BMessage* message);
 	virtual	void				WindowActivated(bool active);
 
+			// A key that belongs to the program in the terminal and not to
+			// the window's shortcuts. Rewrites the message for KeyDown().
+			bool				TakesKey(BMessage* message);
+
 			void				SetScrollBar(BScrollBar* bar);
 			// The user moved the scroll bar. The value is a line, not a pixel.
 			void				ScrollBarMoved(float value);

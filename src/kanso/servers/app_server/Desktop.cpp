@@ -206,7 +206,9 @@ launch_screenshot_roster(uint32 modifiers)
 	BMessage message(B_ARGV_RECEIVED);
 	int32 argc = 1;
 	message.AddString("argv", "Screenshot");
-	if ((modifiers & B_CONTROL_KEY) != 0) {
+	// Ctrl is one or the other, depending on the keymap. Alt never gets
+	// here: with Alt the key is SysRq.
+	if ((modifiers & (B_CONTROL_KEY | B_COMMAND_KEY)) != 0) {
 		argc++;
 		message.AddString("argv", "--clipboard");
 	}
@@ -246,6 +248,32 @@ launch_screenshot(uint32 modifiers)
 	resume_thread(thread);
 }
 
+/*!	The workspace keys are Windows+F1..F12 and Windows+`. Where the keymap
+	makes Alt the shortcut key they are Alt+F1..F12 as well. Ctrl+F1..F12 is
+	never one of them: programs use those, Ctrl+F5 in a browser for one.
+*/
+static bool
+is_workspace_modifier(const BMessage* message, int32 modifiers)
+{
+	modifiers &= B_COMMAND_KEY | B_CONTROL_KEY | B_OPTION_KEY;
+	if (modifiers == B_OPTION_KEY)
+		return true;
+	if (modifiers != B_COMMAND_KEY)
+		return false;
+
+	const uint8* states;
+	ssize_t size;
+	if (message->FindData("states", B_UINT8_TYPE, (const void**)&states, &size)
+			!= B_OK || size < 16)
+		return false;
+	const int32 kAltKeys[] = {0x5d, 0x5f};
+	for (int32 key : kAltKeys) {
+		if ((states[key >> 3] & (1 << (7 - (key & 7)))) != 0)
+			return true;
+	}
+	return false;
+}
+
 filter_result
 KeyboardFilter::Filter(BMessage* message, EventTarget** _target,
 	int32* /*_viewToken*/, BMessage* /*latestMouseMoved*/)
@@ -280,8 +308,7 @@ KeyboardFilter::Filter(BMessage* message, EventTarget** _target,
 			// workspace change
 
 #if !TEST_MODE
-			if ((modifiers & (B_COMMAND_KEY | B_CONTROL_KEY | B_OPTION_KEY))
-					== B_COMMAND_KEY)
+			if (is_workspace_modifier(message, modifiers))
 #else
 			if ((modifiers & B_CONTROL_KEY) != 0)
 #endif
@@ -291,10 +318,8 @@ KeyboardFilter::Filter(BMessage* message, EventTarget** _target,
 				fDesktop->SetWorkspaceAsync(key - B_F1_KEY, takeWindow);
 				return B_SKIP_MESSAGE;
 			}
-		} else if (key == 0x11
-			&& (modifiers & (B_COMMAND_KEY | B_CONTROL_KEY | B_OPTION_KEY))
-					== B_COMMAND_KEY) {
-			// switch to previous workspace (command + `)
+		} else if (key == 0x11 && is_workspace_modifier(message, modifiers)) {
+			// switch to previous workspace
 			fDesktop->SetWorkspaceAsync(-1, takeWindow);
 			return B_SKIP_MESSAGE;
 		}
