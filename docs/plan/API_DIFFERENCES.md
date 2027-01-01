@@ -847,8 +847,8 @@ does not know the flavor. `system_beep` and `add_system_beep_event` message
 A time source in another team imports the performance page from the
 abstract service `timesource-<id>`. The message is the four bytes
 `0x54535243` plus the memfd. Areas are process-local, so
-`SERVER_GET_SHARED_BUFFER_AREA` answers `area = -1` and each team keeps a
-private buffer list. `SendBuffer` copies samples into the connection ring
+`SERVER_GET_SHARED_BUFFER_AREA` answers `B_NOT_SUPPORTED` and each team
+keeps a private buffer list. `SendBuffer` copies samples into the connection ring
 and, when the destination team is a different team, recycles the buffer
 in the producer. `play_sound` sends the path to the media server.
 `stop_sound` sends `stop`. `wait_for_sound` returns `B_OK` without waiting
