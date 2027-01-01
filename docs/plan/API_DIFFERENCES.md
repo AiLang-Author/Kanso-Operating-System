@@ -387,9 +387,10 @@ is `/usr/bin/screenshot`. Option launches the same CLI with `--area`.
 Control adds `--clipboard` and Shift adds `--silent`; those launch the
 GUI signature `application/x-vnd.kanso-screenshot`. The CLI then starts
 the GUI with `posix_spawn` and `--kanso-capture <file>`. Roster
-`Launch` of that GUI waits forever on `B_REG_QUEUE_LAUNCH_MESSAGES`
-while the new team's port is still -1, and a pre-registered app does
-not post its own `B_READY_TO_RUN`, so the window never opens.
+`Launch` does not wait for the port of a new team: the registrar keeps
+the launch messages (`B_REG_QUEUE_LAUNCH_MESSAGES`), replies at once, and
+delivers them when the app registers. It drops them when the app ends
+before that.
 
 Devices reads `/sys/bus/pci/devices`, `/sys/bus/usb/devices`, ACPI, and
 platform. Names come from `pci.ids` / `usb.ids` when those files exist
