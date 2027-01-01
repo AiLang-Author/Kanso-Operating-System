@@ -714,8 +714,8 @@ glibc when `MOZILLA_CLIENT` is set, and it does not define `_DIRENT_H` on
 that path. Tracker still sees `d_pdev` and `d_pino`.
 
 Audio is cubeb's ALSA backend and the image's libasound. The fork's
-`cubeb_kanso.cpp` is not built. WebGL uses EGL. `BGLView` is not in Kanso,
-so the fork's BGL provider is not built. A second launch is a second
+`cubeb_kanso.cpp` is not built. WebGL uses EGL, so
+the fork's `BGLView` provider is not built. A second launch is a second
 process: the fork's single-instance code uses Kanso ports, and the Linux
 remoting code is the GTK one. The widget includes `<game/WindowScreen.h>`.
 That header is the existing `set_mouse_position()` declaration.
@@ -756,10 +756,9 @@ no DMA-BUF texture exists.
 
 ## OpenGL
 
-There is no software rasterizer. Mesa's Gallium drivers are radeonsi,
-r600, iris, crocus, nouveau, and virgl. softpipe, llvmpipe, and swrast
-are not in the image. Vulkan (RADV, ANV) is not built with them; each is
-a separate driver and not a free extra.
+Mesa's Gallium drivers are radeonsi, r600, iris, crocus, nouveau, virgl,
+and swrast, which is the software renderer. The Vulkan drivers are RADV,
+ANV, hasvk, and lavapipe, which is the software one.
 
 GPU kernel drivers are modules (`amdgpu` with SI and CIK, `radeon`,
 `i915`, `nouveau`, `virtio-gpu`, `bochs`). Linux 6.6.18 has no Xe driver,
@@ -770,9 +769,11 @@ amdgpu (`si_support=1 cik_support=1`); radeon keeps older cards.
 
 With no usable GPU, app_server keeps drawing on the framebuffer
 (simpledrm's firmware fb, or the display driver's fbdev emulation once
-that module has bound). A GL context is not created. `BGLView` returns
-`B_ERROR` when EGL cannot initialize and `B_UNSUPPORTED` when the only
-renderer Mesa offers is llvmpipe, softpipe, or swrast.
+that module has bound). `BGLView` does not check which renderer Mesa
+offers, so it accepts the software one. It returns `B_ERROR` when there is
+no EGL display or EGL cannot initialize, and `B_UNSUPPORTED` for option
+bits it does not support, when EGL has no desktop OpenGL, and when the
+framebuffer is incomplete.
 
 app_server presents through DRM/KMS when `/dev/dri/cardN` is the device
 behind `/dev/fb0`. It scans out an XRGB8888 dumb buffer on that CRTC

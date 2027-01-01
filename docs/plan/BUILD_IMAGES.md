@@ -122,8 +122,8 @@ Broadcom/Cypress, Intel microcode. `wireless-regdb` for regulatory data.
 ### Mesa GL
 
 Gallium: radeonsi, r600, iris, crocus, nouveau, virgl, swrast (software
-fallback). EGL + GBM + OpenGL ES. No GLX, no Vulkan driver (Intel Vulkan
-headers/loader are for future use).
+fallback). EGL + GBM + OpenGL ES. No GLX. Vulkan: RADV, ANV, hasvk, and
+lavapipe (software).
 
 ### Userspace
 
