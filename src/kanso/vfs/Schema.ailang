@@ -736,12 +736,15 @@ Function.VFS_Schema_ActivateOne {
 
 // Packages with manifest rows and activated_at 0. Runs on the bootstrap
 // connection, which is allowed to insert package_files.
+// An installed package is skipped. kpac_seed_image_apps records the image's
+// own programs as installed with activated_at 0: their files are in the
+// image, not in FileTree, so there is no blob and nothing to activate.
 // Rows are grouped by path: the empty attr_name is the node, then attributes.
 // Attribute length is octet_length. StringLength would stop at a NUL in an icon.
 Function.VFS_Schema_ActivatePending {
     Input: conn: Integer
     Body: {
-        names = PG_Query(conn, "SELECT DISTINCT m.package_name AS package_name FROM package_manifest m JOIN packages p ON p.name = m.package_name WHERE p.activated_at = 0 ORDER BY package_name")
+        names = PG_Query(conn, "SELECT DISTINCT m.package_name AS package_name FROM package_manifest m JOIN packages p ON p.name = m.package_name WHERE p.activated_at = 0 AND p.installed IS NOT TRUE ORDER BY package_name")
         IfCondition EqualTo(names, 0) ThenBlock: {
             PrintMessage("[SCHEMA] package activation query failed\n")
             ReturnValue(0)
