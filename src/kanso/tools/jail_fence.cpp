@@ -135,7 +135,7 @@ RunningJails()
 		std::string path = std::string(kSessions) + "/" + session;
 		for (const std::string& jail : Folders(path, "jail-")) {
 			jails.push_back({path.substr(strlen(kCgroups)) + "/" + jail,
-				home});
+				home, JailLocalPort(session, jail)});
 		}
 	}
 	return jails;
@@ -206,7 +206,39 @@ AddSet(std::ostringstream& out, const std::string& name,
 	out << "\t}\n";
 }
 
+// The number after prefix, when text is exactly prefix and digits.
+bool
+NumberAfter(const std::string& text, const std::string& prefix,
+	unsigned long* number)
+{
+	if (text.compare(0, prefix.size(), prefix) != 0)
+		return false;
+	std::string digits = text.substr(prefix.size());
+	if (digits.empty() || digits.size() > 9
+		|| digits.find_first_not_of("0123456789") != std::string::npos)
+		return false;
+	*number = strtoul(digits.c_str(), nullptr, 10);
+	return true;
+}
+
 }  // namespace
+
+int
+VSCodePort(unsigned long uid)
+{
+	return uid >= 1000 && uid < 1100 ? 8390 + static_cast<int>(uid - 1000) : 0;
+}
+
+int
+JailLocalPort(const std::string& session, const std::string& jail)
+{
+	unsigned long uid = 0;
+	unsigned long pid = 0;
+	if (!NumberAfter(session, "session-", &uid)
+		|| !NumberAfter(jail, "jail-vscode-", &pid))
+		return 0;
+	return VSCodePort(uid);
+}
 
 FenceNet
 FenceResolvers(const std::string& resolvConf)
@@ -267,7 +299,15 @@ FenceScript(const std::vector<FenceJail>& jails, const FenceNet& resolvers,
 		meta l4proto { tcp, udp } th dport 53 ip daddr @dns4 accept
 		meta l4proto { tcp, udp } th dport 53 ip6 daddr @dns6 accept
 		ip daddr 127.0.0.1 tcp dport 8888 accept
-		oifname "lo" goto refuse
+)";
+	for (const FenceJail& jail : jails) {
+		if (jail.localPort > 0) {
+			out << "\t\tsocket cgroupv2 level 3 \"" << jail.cgroup
+				<< "\" ip daddr 127.0.0.1 tcp dport " << jail.localPort
+				<< " accept\n";
+		}
+	}
+	out << R"(		oifname "lo" goto refuse
 		socket cgroupv2 level 3 @home_jails ip daddr @home4 accept
 		socket cgroupv2 level 3 @home_jails ip6 daddr @home6 accept
 		ip daddr @home4 goto refuse
