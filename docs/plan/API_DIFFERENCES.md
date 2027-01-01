@@ -838,8 +838,10 @@ Master stays the Kanso mix. WirePlumber is not installed.
 `media_addon_server` is the same process as `media_server`. The signature
 is `application/x-vnd.Be.media-server`. `BMediaRoster::IsRunning()` checks
 that signature only. The add-on port is still published as
-`__media_addon_server_port`. Instantiating a dormant node returns
-`B_NOT_SUPPORTED`. `system_beep` and `add_system_beep_event` message
+`__media_addon_server_port`. There are no dormant nodes:
+`GetDormantNodes` returns `B_NOT_SUPPORTED`, and
+`InstantiateDormantNode` returns `B_NAME_NOT_FOUND`, because the server
+does not know the flavor. `system_beep` and `add_system_beep_event` message
 `application/x-vnd.Be.media-server`.
 
 A time source in another team imports the performance page from the
