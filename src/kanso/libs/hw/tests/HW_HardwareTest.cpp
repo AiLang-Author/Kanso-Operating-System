@@ -209,7 +209,8 @@ TEST(HW_Install, ListOmitsBootDisk) {
 	RunResult r = RunInstall(table, "", "--list", "");
 	EXPECT_EQ(r.status, 0) << r.out;
 	EXPECT_EQ(r.out.find("/dev/sda"), std::string::npos) << r.out;
-	EXPECT_NE(r.out.find("/dev/sdb\tQEMU HARDDISK\t4G\n"), std::string::npos)
+	// Path, model, size, partition count, size in bytes (0 from a table).
+	EXPECT_NE(r.out.find("/dev/sdb\tQEMU HARDDISK\t4G\t0\t0\n"), std::string::npos)
 		<< r.out;
 	EXPECT_EQ(system(("rm -rf '" + root + "'").c_str()), 0);
 }

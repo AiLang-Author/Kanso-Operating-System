@@ -172,7 +172,7 @@ TEST(MENU_VirtualDirectory, MenuEntriesResolveForUser)
 }
 
 
-TEST(MENU_Stage, UnknownAppLandsInSystem)
+TEST(MENU_Stage, UnknownAppLandsInUtilities)
 {
 	std::string dest = make_temp_dir();
 	ASSERT_FALSE(dest.empty());
@@ -182,7 +182,7 @@ TEST(MENU_Stage, UnknownAppLandsInSystem)
 
 	const char* bins[] = {
 		"DeskCalc", "MysteryApp", "app_server", "kanso-fbtest",
-		"DeskbarPreferences", "Clock", "NetworkStatus", "Deskbar", NULL
+		"DeskbarPreferences", "Clock", "Ai4", "NetworkStatus", "Deskbar", NULL
 	};
 	// A ported program carries a .kanso.rsrc section; the script only
 	// greps for that name. A CLI tool without it never reaches the menu.
@@ -202,7 +202,7 @@ TEST(MENU_Stage, UnknownAppLandsInSystem)
 	std::ostringstream errText;
 	errText << err.rdbuf();
 	EXPECT_TRUE(contains(errText.str(),
-		"kanso-deskbar: MysteryApp is not in the deskbar category file; adding it to System"));
+		"kanso-deskbar: MysteryApp is not in the deskbar category file; adding it to Utilities"));
 
 	std::string apps = dest + "/usr/share/kanso/apps";
 	std::string prefs = dest + "/usr/share/kanso/preferences";
@@ -210,22 +210,23 @@ TEST(MENU_Stage, UnknownAppLandsInSystem)
 	std::string menu = dest + "/usr/share/kanso/deskbar/menu";
 
 	EXPECT_EQ(read_link(apps + "/DeskCalc"), "../../../bin/DeskCalc");
-	EXPECT_EQ(read_link(menu + "/Productivity/DeskCalc"), "../../../apps/DeskCalc");
-	EXPECT_EQ(read_link(menu + "/System/MysteryApp"), "../../../apps/MysteryApp");
-	EXPECT_EQ(read_link(menu + "/System/cli-tool"), "");
+	EXPECT_EQ(read_link(menu + "/Utilities/DeskCalc"), "../../../apps/DeskCalc");
+	EXPECT_EQ(read_link(menu + "/Utilities/MysteryApp"), "../../../apps/MysteryApp");
+	EXPECT_EQ(read_link(menu + "/Utilities/cli-tool"), "");
 	EXPECT_EQ(read_link(apps + "/cli-tool"), "");
 	EXPECT_FALSE(contains(errText.str(), "cli-tool"));
 	EXPECT_EQ(read_link(prefs + "/Deskbar"), "../../../bin/DeskbarPreferences");
 	EXPECT_EQ(read_link(menu + "/Preferences/Deskbar"), "../../../preferences/Deskbar");
 	EXPECT_EQ(read_link(menu + "/Desktop applets/NetworkStatus"),
 		"../../../apps/NetworkStatus");
-	EXPECT_EQ(read_link(demos + "/Clock"), "../../../bin/Clock");
-	EXPECT_EQ(read_link(menu + "/Demos/Clock"), "../../../demos/Clock");
+	EXPECT_EQ(read_link(menu + "/Desktop applets/Clock"), "../../../apps/Clock");
+	EXPECT_EQ(read_link(demos + "/Ai4"), "../../../bin/Ai4");
+	EXPECT_EQ(read_link(menu + "/Demos/Ai4"), "../../../demos/Ai4");
 
 	char resolved[PATH_MAX];
 	ASSERT_NE(realpath((apps + "/DeskCalc").c_str(), resolved), nullptr);
 	EXPECT_EQ(std::string(resolved), bin + "/DeskCalc");
-	ASSERT_NE(realpath((menu + "/Productivity/DeskCalc").c_str(), resolved), nullptr);
+	ASSERT_NE(realpath((menu + "/Utilities/DeskCalc").c_str(), resolved), nullptr);
 	EXPECT_EQ(std::string(resolved), bin + "/DeskCalc");
 	ASSERT_NE(realpath((menu + "/Preferences/Deskbar").c_str(), resolved), nullptr);
 	EXPECT_EQ(std::string(resolved), bin + "/DeskbarPreferences");
