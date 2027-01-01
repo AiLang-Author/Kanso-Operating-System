@@ -100,56 +100,6 @@ send_status(int fd, int status)
 }
 
 static void
-copy_field(char *dst, size_t cap, const char *src)
-{
-	size_t j = 0;
-	if (src == nullptr)
-		src = "";
-	for (size_t i = 0; src[i] != '\0' && j + 1 < cap; i++) {
-		unsigned char c = (unsigned char)src[i];
-		if (c == '\t' || c == '\n' || c == '\r')
-			c = ' ';
-		dst[j++] = (char)c;
-	}
-	dst[j] = '\0';
-}
-
-static int
-send_installed(int fd, PGconn *db)
-{
-	PGresult *rows = PQexec(db,
-		"SELECT name, COALESCE(version, ''), COALESCE(trust, ''), "
-		"COALESCE(installed_by, ''), COALESCE(category, 'app') FROM packages "
-		"WHERE installed = true ORDER BY name");
-	if (rows == nullptr || PQresultStatus(rows) != PGRES_TUPLES_OK) {
-		if (rows != nullptr)
-			PQclear(rows);
-		return -1;
-	}
-	int n = PQntuples(rows);
-	for (int i = 0; i < n; i++) {
-		char name[129];
-		char version[65];
-		char trust[33];
-		char by[65];
-		char category[33];
-		copy_field(name, sizeof(name), PQgetvalue(rows, i, 0));
-		copy_field(version, sizeof(version), PQgetvalue(rows, i, 1));
-		copy_field(trust, sizeof(trust), PQgetvalue(rows, i, 2));
-		copy_field(by, sizeof(by), PQgetvalue(rows, i, 3));
-		copy_field(category, sizeof(category), PQgetvalue(rows, i, 4));
-		char line[400];
-		int wrote = snprintf(line, sizeof(line), "%s\t%s\t%s\t%s\t%s\n",
-			name, version, trust, by, category);
-		if (wrote > 0 && (size_t)wrote < sizeof(line))
-			write_all(fd, line, (size_t)wrote);
-	}
-	PQclear(rows);
-	const char trailer[] = "\x1eSTATUS 0\n";
-	return write_all(fd, trailer, sizeof(trailer) - 1);
-}
-
-static void
 conninfo(char *dst, size_t n)
 {
 	const char *host = getenv("KANSO_PG_HOST");
@@ -290,7 +240,7 @@ serve(int conn)
 	if (!seeded && kpac_seed_image_apps(db) == KPAC_OK)
 		seeded = 1;
 	if (op == KPAC_OP_LIST) {
-		int listed = send_installed(conn, db);
+		int listed = kpac_helper_list(conn, db);
 		PQfinish(db);
 		if (listed != 0)
 			send_status(conn, 2);
