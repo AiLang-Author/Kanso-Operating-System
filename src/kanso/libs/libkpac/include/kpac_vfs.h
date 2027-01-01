@@ -53,6 +53,11 @@ int kpac_system_recover(void);
 int kpac_system_version(char *dst, size_t cap);
 /* 2026 for "2026.4.1". 0 when it is not a Kanso version. */
 int kpac_system_year(const char *version);
+/* 1 when the list of apps tested on a system names this app at this version
+   or an older one, so not when only a newer app was tested: /usr/share/kanso/tested-apps in the system package, or on
+   the disk when pkg is NULL. Lines are "<app> <version>". */
+int kpac_system_tested(const kpac *pkg, const char *app, const char *version,
+	int (*newer)(const char *installed, const char *candidate));
 /* Record that version for kanso-system and kanso_base. 0 on success. */
 int kpac_system_sync(PGconn *conn);
 /* The caller has checked the signature and the version. The old files are

@@ -2,7 +2,8 @@
 """Make the system package, kanso-system, or the one-time kanso-updater.
 
 usage: kanso-system-package.py --version V --base ROOT --out DIR
-           (--files DIR | --updater KPAC-ACTIVATE)
+           (--files DIR [--tested FILE] [--retire PACKAGE]...
+            | --updater KPAC-ACTIVATE)
 See README.md beside this file. NM and READELF name the tools to use.
 KPAC_ORIGIN is the App Store repository's kpac-origin.py. The package is not
 signed here: only the owner signs.
@@ -78,6 +79,9 @@ def main():
     parser.add_argument("--version", required=True)
     parser.add_argument("--base", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--tested", help="the list kanso-tested-apps.py wrote")
+    parser.add_argument("--retire", action="append", default=[],
+        help="an image program's package that the update removes")
     what = parser.add_mutually_exclusive_group(required=True)
     what.add_argument("--files")
     what.add_argument("--updater")
@@ -105,6 +109,8 @@ def main():
                 fail("the base is not Kanso " + release)
             write(stage + "/usr/share/kanso/base-provides", set_line(provides,
                 "kanso_base = ", "kanso_base = " + options.version))
+            if options.tested:
+                shutil.copy(options.tested, stage + "/usr/share/kanso/tested-apps")
             commit = output("git", "-C", HERE, "rev-parse", "--short=12",
                 "HEAD").strip()
             os_release = set_line(os_release, "VERSION=",
@@ -130,8 +136,9 @@ def main():
                     check_library(path, old, rel)
         meta = os.path.join(work, "meta")
         write(meta, "name %s\nversion %s\narchitecture x86_64\nsummary %s\n"
-            "provides %s = %s\nrequires kanso_base >= %s\nnet yes\n"
-            % (name, options.version, summary, name, options.version, release))
+            "provides %s = %s\nrequires kanso_base >= %s\n%snet yes\n"
+            % (name, options.version, summary, name, options.version, release,
+                "".join("replaces %s >= 0\n" % one for one in options.retire)))
         origin = os.environ.get("KPAC_ORIGIN", os.path.expanduser(
             "~/Kanso-App-Store/App-Store-Scripts-Tools-Packager/kpac-origin.py"))
         output(sys.executable, "-I", origin, "write", "--folder", HERE,
