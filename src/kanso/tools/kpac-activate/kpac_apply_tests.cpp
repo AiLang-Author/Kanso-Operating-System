@@ -1,6 +1,7 @@
 #include "activate_req.h"
 
 #include "kpac.h"
+#include "kpac_vfs.h"
 
 #include <openssl/evp.h>
 
@@ -15,6 +16,8 @@
 #include <libpq-fe.h>
 
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <sys/xattr.h>
 
 #include <algorithm>
 #include <string>
@@ -603,6 +606,270 @@ core_tests(PGconn *conn, const std::string &work, const std::string &prog,
 		"same depot again");
 }
 
+struct SystemFile {
+	const char *path;
+	std::string text;
+};
+
+static void
+put_file(const std::string &root, const std::string &path,
+	const std::string &text)
+{
+	for (size_t i = 1; i < path.size(); i++) {
+		if (path[i] != '/')
+			continue;
+		mkdir1(root + path.substr(0, i));
+		if (chmod((root + path.substr(0, i)).c_str(), 0755) != 0)
+			die("chmod dir");
+	}
+	write_text(root + path, text);
+	if (chmod((root + path).c_str(), 0755) != 0)
+		die("chmod file");
+}
+
+static std::string
+base_text(const std::string &v)
+{
+	return "kanso_base = " + v + "\nso:libc.so.6\n";
+}
+
+static std::string
+release_text(const std::string &v)
+{
+	return "VERSION=\"" + v + "\"\nVERSION_ID=2026.4\n";
+}
+
+static std::string
+make_system(const std::string &work, const std::string &version,
+	const std::string &says, const std::vector<SystemFile> &files)
+{
+	static int n = 0;
+	std::string tag = "system-" + std::to_string(n++);
+	std::string stage = work + "/stage-" + tag;
+	mkdir1(stage);
+	put_file(stage, "/usr/share/kanso/base-provides", base_text(says));
+	put_file(stage, "/usr/lib/os-release", release_text(says));
+	for (size_t i = 0; i < files.size(); i++)
+		put_file(stage, files[i].path, files[i].text);
+	std::string meta = work + "/" + tag + ".meta";
+	write_text(meta, "name kanso-system\nversion " + version
+		+ "\narchitecture x86_64\nsummary Kanso OS\nprovides kanso-system = "
+		+ version + "\nrequires kanso_base >= 2026.4\nnet yes\n");
+	std::string out = work + "/" + tag + ".kpac";
+	if (kpac_create(stage.c_str(), meta.c_str(), out.c_str()) != KPAC_OK
+		|| kpac_sign(out.c_str(), kSeed) != KPAC_OK)
+		die(tag.c_str());
+	return out;
+}
+
+static std::string
+make_app(const std::string &work, const char *name, const char *requires_)
+{
+	std::string stage = work + "/stage-" + name;
+	mkdir1(stage);
+	put_file(stage, std::string("/usr/bin/") + name, name);
+	std::string meta = work + "/" + name + ".meta";
+	write_text(meta, std::string("name ") + name + "\nversion 1.0.0\n"
+		"architecture x86_64\nsummary " + name + "\nprovides " + name
+		+ " = 1.0.0\n" + requires_ + "net yes\n");
+	std::string out = work + "/" + name + ".kpac";
+	if (kpac_create(stage.c_str(), meta.c_str(), out.c_str()) != KPAC_OK
+		|| kpac_sign(out.c_str(), kSeed) != KPAC_OK)
+		die(name);
+	return out;
+}
+
+/* One update or undo in a process that stops at the nth change to the disk.
+   True when it ran to the end. */
+static bool
+run_cut(const char *conninfo, int job, const std::string &path, int stop)
+{
+	fflush(stdout);
+	pid_t pid = fork();
+	if (pid < 0)
+		die("fork");
+	if (pid == 0) {
+		char text[16];
+		snprintf(text, sizeof(text), "%d", stop);
+		setenv("KPAC_TEST_STOP_AT", text, 1);
+		PGconn *conn = PQconnectdb(conninfo);
+		if (PQstatus(conn) != CONNECTION_OK)
+			_exit(1);
+		exec_ok(conn, "SET search_path TO kpac_apply_test");
+		std::string reply = run_signed(conn, job, "kanso-system", path);
+		_exit(reply.find("OK\n") == std::string::npos ? 2 : 0);
+	}
+	int status = 0;
+	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status)
+		|| (WEXITSTATUS(status) != 99 && WEXITSTATUS(status) != 0))
+		die("cut run");
+	return WEXITSTATUS(status) == 0;
+}
+
+static void
+system_tests(PGconn *conn, const char *conninfo, const std::string &work,
+	const std::string &prog)
+{
+	std::string state = work + "/system";
+	if (setenv("KANSO_SYSTEM_DIR", state.c_str(), 1) != 0)
+		die("setenv");
+	put_file(prog, "/usr/share/kanso/base-provides", base_text("2026.4"));
+	put_file(prog, "/usr/lib/os-release", release_text("2026.4"));
+	put_file(prog, "/usr/lib/libtracker.so", "old tracker");
+	put_file(prog, "/usr/bin/Terminal", "old terminal");
+	put_file(prog, "/usr/bin/StoreApp", "store app");
+	std::string terminal = prog + "/usr/bin/Terminal";
+	if (setxattr(terminal.c_str(), "user.icon", "picture", 7, 0) != 0)
+		die("setxattr");
+	check(chmod((prog + "/usr/lib/libtracker.so").c_str(), 0644) == 0,
+		"chmod");
+	exec_ok(conn, "INSERT INTO packages (name, version, installed, kpac_path) "
+		"VALUES ('removedapp', '1', false, NULL), ('storeapp', '9', true, '/x')");
+	check(kpac_system_recover() == 0, "recover with nothing to do");
+	check(kpac_system_sync(conn) == 0, "sync");
+	check(q1(conn, "SELECT version FROM packages WHERE name='kanso-system'")
+		== "2026.4", "the image's version is recorded");
+
+	std::vector<SystemFile> files = {
+		{ "/usr/lib/libtracker.so", "new tracker" },
+		{ "/usr/bin/Terminal", "new terminal" },
+		{ "/usr/bin/StoreApp", "system copy" },
+		{ "/usr/bin/RemovedApp", "should stay removed" },
+		{ "/usr/lib/python3.11/xml/sax/a.py", "module" },
+	};
+	std::string fix = make_system(work, "2026.4.1", "2026.4.1", files);
+	std::string tree0 = tree_snapshot("prog", prog);
+	std::string db0 = db_snapshot(conn);
+
+	/* Refused, with nothing changed. */
+	struct { std::string path; const char *want; } refused[] = {
+		{ make_system(work, "2026.3.9", "2026.3.9", files),
+			"ERROR Kanso 2026.4 is already installed\n" },
+		{ make_system(work, "2026.4", "2026.4", files),
+			"ERROR Kanso 2026.4 is already installed\n" },
+		{ make_system(work, "2026.4.1", "2026.4.2", files),
+			"ERROR kanso-system failed and the install was rolled back\n" },
+		{ make_system(work, "2026.4.1", "2026.4.1",
+			{ { "/usr/share/kanso/keys/k.pub", "x" } }),
+			"ERROR kanso-system failed and the install was rolled back\n" },
+		{ make_system(work, "2026.4.1", "2026.4.1", { { "/etc/shadow", "x" } }),
+			"ERROR kanso-system failed and the install was rolled back\n" },
+		{ make_system(work, "2026.4.1", "2026.4.1",
+			{ { "/usr/bin/postgres", "x" } }),
+			"ERROR kanso-system failed and the install was rolled back\n" },
+	};
+	for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+		expect_reply(run_signed(conn, KPAC_REQ_JOB_INSTALL, "kanso-system",
+			refused[i].path), refused[i].want, "refused system package");
+		expect_same(tree_snapshot("prog", prog), tree0, "refused system disk");
+	}
+	expect_reply(run_apply(conn, 0, KPAC_REQ_JOB_INSTALL, "kanso-system",
+		{fix}, 0), "ERROR not signed by the Kanso key\n", "no key");
+	expect_reply(run_signed(conn, KPAC_REQ_JOB_REMOVE, "kanso-system", ""),
+		"ERROR there is no earlier version of Kanso to go back to\n",
+		"nothing to go back to");
+	expect_same(tree_snapshot("prog", prog), tree0, "refused system disk");
+	expect_same(db_snapshot(conn), db0, "refused system db");
+
+	/* Forward and back. */
+	std::string planned = run_apply(conn, 1, KPAC_REQ_JOB_UPDATE, "*", {fix}, 0);
+	check(planned.find("upgrade kanso-system 2026.4.1") != std::string::npos
+		|| planned.find("ERROR") == 0, "plan");
+	std::string done = run_signed(conn, KPAC_REQ_JOB_UPDATE, "*", fix);
+	check(done.find("upgrade kanso-system 2026.4.1 ") == 0, done.c_str());
+	std::string tree1 = tree_snapshot("prog", prog);
+	check(tree1.find("RemovedApp") == std::string::npos, "removed app stays");
+	check(tree1.find("kanso-new") == std::string::npos, "no temporary files");
+	std::vector<uint8_t> app = read_bin(prog + "/usr/bin/StoreApp");
+	check(std::string(app.begin(), app.end()) == "store app", "store app stays");
+	char icon[16];
+	check(getxattr(terminal.c_str(), "user.icon", icon, sizeof(icon)) == 7
+		&& memcmp(icon, "picture", 7) == 0, "icon kept");
+	check(q1(conn, "SELECT version FROM packages WHERE name='kanso-system'")
+		== "2026.4.1", "new version recorded");
+	expect_reply(run_signed(conn, KPAC_REQ_JOB_REMOVE, "kanso-system", ""),
+		"remove kanso-system 2026.4.1 user\nOK\n", "go back");
+	expect_same(tree_snapshot("prog", prog), tree0, "went back disk");
+	expect_same(db_snapshot(conn), db0, "went back db");
+	check(getxattr(terminal.c_str(), "user.icon", icon, sizeof(icon)) == 7,
+		"icon kept going back");
+
+	/* A power cut at every step leaves all of one version. */
+	int cuts = 0;
+	int kept_old = 0;
+	for (int job = 0; job < 2; job++) {
+		for (int stop = 1;; stop++) {
+			if (stop > 500)
+				die("no end");
+			if (job == 1) {
+				check(run_signed(conn, KPAC_REQ_JOB_UPDATE, "*", fix)
+					.find("OK\n") != std::string::npos, "update before undo");
+			}
+			bool end = run_cut(conninfo,
+				job == 0 ? KPAC_REQ_JOB_UPDATE : KPAC_REQ_JOB_REMOVE,
+				job == 0 ? fix : "", stop);
+			/* The helper's next start, cut short as well, then whole. */
+			for (int again = 1; !end && again < 4; again++) {
+				pid_t pid = fork();
+				if (pid == 0) {
+					char text[16];
+					snprintf(text, sizeof(text), "%d", again);
+					setenv("KPAC_TEST_STOP_AT", text, 1);
+					kpac_system_recover();
+					_exit(0);
+				}
+				waitpid(pid, nullptr, 0);
+			}
+			check(kpac_system_recover() == 0, "recover");
+			check(kpac_system_sync(conn) == 0, "sync after cut");
+			std::string tree = tree_snapshot("prog", prog);
+			bool old = tree == tree0;
+			if (!old && tree != tree1)
+				fprintf(stderr, "job %d, cut %d\n--- before\n%s--- after\n%s",
+					job, stop, tree0.c_str(), tree.c_str());
+			check(old || tree == tree1, "a cut left a mix of versions");
+			check(q1(conn, "SELECT version FROM packages WHERE "
+				"name='kanso-system'") == (old ? "2026.4" : "2026.4.1"),
+				"version after cut");
+			if (!old) {
+				std::string back = run_signed(conn, KPAC_REQ_JOB_REMOVE,
+					"kanso-system", "");
+				check(back.find("OK\n") != std::string::npos, back.c_str());
+				expect_same(tree_snapshot("prog", prog), tree0, "back after cut");
+			}
+			if (end)
+				break;
+			cuts++;
+			kept_old += old;
+		}
+	}
+	printf("power cuts: %d, old version kept %d, new version kept %d\n", cuts,
+		kept_old, cuts - kept_old);
+
+	/* A new year waits for the apps. */
+	std::string app26 = make_app(work, "app26", "requires kanso_base >= 2026.4\n");
+	std::string both = make_app(work, "appboth",
+		"requires kanso_base >= 2026.4\nrequires kanso_base < 2028\n");
+	check(run_signed(conn, KPAC_REQ_JOB_INSTALL, "app26", app26).find("OK\n")
+		!= std::string::npos, "app26");
+	check(run_signed(conn, KPAC_REQ_JOB_INSTALL, "appboth", both).find("OK\n")
+		!= std::string::npos, "appboth");
+	std::string year = make_system(work, "2027.1", "2027.1", files);
+	expect_reply(run_signed(conn, KPAC_REQ_JOB_UPDATE, "*", year),
+		"ERROR these apps are not ready for Kanso 2027: app26, p1, p2\n",
+		"new year");
+	for (const char *name : { "app26", "p2", "p1" }) {
+		run_signed(conn, KPAC_REQ_JOB_REMOVE, name, "");
+		check(q1(conn, (std::string("SELECT installed::text FROM packages WHERE "
+			"name='") + name + "'").c_str()) == "false", name);
+	}
+	std::string next = run_signed(conn, KPAC_REQ_JOB_UPDATE, "*", year);
+	check(next.find("upgrade kanso-system 2027.1 ") == 0, next.c_str());
+	expect_reply(run_signed(conn, KPAC_REQ_JOB_INSTALL, "app26", app26),
+		"ERROR app26 was made for Kanso 2026 and is not ready for 2027\n",
+		"old app on a new year");
+}
+
 static int
 run(const char *conninfo)
 {
@@ -709,6 +976,7 @@ run(const char *conninfo)
 		== "0", "spare row");
 
 	core_tests(conn, work, prog, blobs, cli, bin);
+	system_tests(conn, conninfo, work, prog);
 
 	exec_ok(conn, "DROP SCHEMA IF EXISTS kpac_apply_test CASCADE");
 	PQfinish(conn);

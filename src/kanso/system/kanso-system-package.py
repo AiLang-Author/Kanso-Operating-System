@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Make the system package, kanso-system, or the one-time kanso-updater.
+
+usage: kanso-system-package.py --version V --base ROOT --out DIR
+           (--files DIR | --updater KPAC-ACTIVATE)
+See README.md beside this file. NM and READELF name the tools to use.
+KPAC_ORIGIN is the App Store repository's kpac-origin.py. The package is not
+signed here: only the owner signs.
+"""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+VERSION = re.compile(r"20\d\d\.[1-4](\.\d{1,3})?")
+
+
+def fail(text):
+    sys.exit("kanso-system-package: " + text)
+
+
+def output(*command):
+    done = subprocess.run(command, capture_output=True, text=True)
+    if done.returncode != 0:
+        fail("%s: %s" % (command[0], done.stderr.strip()))
+    return done.stdout
+
+
+def library_facts(path):
+    """(soname, exported symbols with their sizes for data) of a library."""
+    dynamic = output(os.environ.get("READELF", "readelf"), "-dW", path)
+    soname = re.search(r"SONAME.*\[(.*)\]", dynamic)
+    symbols = set()
+    for line in output(os.environ.get("NM", "nm"), "-DS", "--defined-only",
+            path).splitlines():
+        fields = line.split()
+        name, kind = fields[-1], fields[-2]
+        # A table of virtual functions or a data object that changes size
+        # breaks the programs built with the old one.
+        size = fields[1] if len(fields) == 4 and kind in "VDBRu" else ""
+        symbols.add((name, size))
+    return soname.group(1) if soname else "", symbols
+
+
+def check_library(new, old, name):
+    new_name, new_symbols = library_facts(new)
+    old_name, old_symbols = library_facts(old)
+    if new_name != old_name:
+        fail("%s: the soname changed from %s to %s" % (name, old_name, new_name))
+    lost = sorted(s for s, _ in old_symbols - new_symbols
+        if s.startswith("_ZTV") or s not in {n for n, _ in new_symbols})
+    if lost:
+        fail("%s breaks the ABI: %d symbols gone or resized, such as %s"
+            % (name, len(lost), ", ".join(lost[:5])))
+    print("abi ok: %s, %d symbols" % (name, len(old_symbols)))
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as out:
+        out.write(text)
+
+
+def set_line(text, key, line):
+    changed, count = re.subn(r"(?m)^%s.*$" % re.escape(key), line, text)
+    if count != 1:
+        fail("%r is in the base %d times" % (key, count))
+    return changed
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--base", required=True)
+    parser.add_argument("--out", required=True)
+    what = parser.add_mutually_exclusive_group(required=True)
+    what.add_argument("--files")
+    what.add_argument("--updater")
+    options = parser.parse_args()
+    if not VERSION.fullmatch(options.version):
+        fail("%s is not year.quarter or year.quarter.fix" % options.version)
+    release = ".".join(options.version.split(".")[:2])
+
+    with tempfile.TemporaryDirectory() as work:
+        stage = os.path.join(work, "stage")
+        if options.updater:
+            name, summary = "kanso-updater", "Lets this Kanso install system updates"
+            os.makedirs(stage + "/usr/bin")
+            shutil.copy(options.updater, stage + "/usr/bin/kpac-activate")
+        else:
+            name, summary = "kanso-system", "Kanso OS " + options.version
+            shutil.copytree(options.files, stage, symlinks=True)
+            with open(options.base + "/usr/share/kanso/base-provides",
+                    encoding="utf-8") as f:
+                provides = f.read()
+            with open(options.base + "/usr/lib/os-release",
+                    encoding="utf-8") as f:
+                os_release = f.read()
+            if "VERSION_ID=%s\n" % release not in os_release:
+                fail("the base is not Kanso " + release)
+            write(stage + "/usr/share/kanso/base-provides", set_line(provides,
+                "kanso_base = ", "kanso_base = " + options.version))
+            commit = output("git", "-C", HERE, "rev-parse", "--short=12",
+                "HEAD").strip()
+            os_release = set_line(os_release, "VERSION=",
+                'VERSION="%s"' % options.version)
+            os_release = set_line(os_release, "PRETTY_NAME=",
+                'PRETTY_NAME="Kanso OS %s"' % options.version)
+            write(stage + "/usr/lib/os-release",
+                set_line(os_release, "BUILD_ID=", "BUILD_ID=" + commit))
+        for folder, folders, files in os.walk(stage):
+            os.chmod(folder, 0o755)
+            for file in files:
+                path = os.path.join(folder, file)
+                if os.path.islink(path):
+                    continue
+                rel = os.path.relpath(path, stage)
+                with open(path, "rb") as f:
+                    elf = f.read(4) == b"\x7fELF"
+                os.chmod(path, 0o755 if elf or rel.startswith("usr/bin/")
+                    else 0o644)
+                old = os.path.join(options.base, rel)
+                if elf and ".so" in file and os.path.exists(old) \
+                        and not rel.startswith("usr/lib/python"):
+                    check_library(path, old, rel)
+        meta = os.path.join(work, "meta")
+        write(meta, "name %s\nversion %s\narchitecture x86_64\nsummary %s\n"
+            "provides %s = %s\nrequires kanso_base >= %s\nnet yes\n"
+            % (name, options.version, summary, name, options.version, release))
+        origin = os.environ.get("KPAC_ORIGIN", os.path.expanduser(
+            "~/Kanso-App-Store/App-Store-Scripts-Tools-Packager/kpac-origin.py"))
+        output(sys.executable, "-I", origin, "write", "--folder", HERE,
+            "--stage", stage, "--append", meta)
+        os.makedirs(options.out, exist_ok=True)
+        package = os.path.join(options.out,
+            "%s-%s-x86_64.kpac" % (name, options.version))
+        output(os.environ.get("KPAC", "kpac"), "create", "--stage", stage,
+            "--meta", meta, "--output", package)
+        print(package)
+
+
+if __name__ == "__main__":
+    main()

@@ -283,6 +283,9 @@ serve(int conn)
 		send_status(conn, 2);
 		return;
 	}
+	static int synced = 0;
+	if (!synced && kpac_system_sync(db) == 0)
+		synced = 1;
 	static int seeded = 0;
 	if (!seeded && kpac_seed_image_apps(db) == KPAC_OK)
 		seeded = 1;
@@ -451,6 +454,9 @@ helper_main(void)
 		return 1;
 	}
 	signal(SIGPIPE, SIG_IGN);
+	if (kpac_system_recover() != 0)
+		fprintf(stderr, "kpac-activate: a cut-short system update could not "
+			"be put right\n");
 	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (fd < 0)
 		return 1;
