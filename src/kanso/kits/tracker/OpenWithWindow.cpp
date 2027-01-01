@@ -43,7 +43,9 @@ All rights reserved.
 #include "KansoQuery.h"
 #include "Tracker.h"
 
+#include <algorithm>
 #include <map>
+#include <vector>
 
 #include <Alert.h>
 #include <Button.h>
@@ -65,6 +67,7 @@ All rights reserved.
 #include <stdlib.h>
 #include <stdio.h>
 #include <strings.h>
+#include <sys/stat.h>
 
 
 const char* kDefaultOpenWithTemplate = "OpenWithSettings";
@@ -1357,6 +1360,129 @@ OpenWithMenu::ClearMenuBuildingState()
 }
 
 
+//	#pragma mark - AppWalker
+
+
+namespace {
+
+// Lists applications from the MIME database. A query would read every file on
+// every volume, because no volume has an index, and the "Open with" menu
+// keeps its window locked until the list is complete.
+class AppWalker : public BTrackerPrivate::TWalker {
+public:
+	// All applications.
+	AppWalker()
+		:
+		fAll(true),
+		fFilled(false),
+		fIndex(0)
+	{
+	}
+
+	// The applications with these signatures.
+	AppWalker(const BStringList& signatures)
+		:
+		fSignatures(signatures),
+		fAll(false),
+		fFilled(false),
+		fIndex(0)
+	{
+	}
+
+	virtual status_t GetNextEntry(BEntry* entry, bool traverse = false)
+	{
+		entry_ref ref;
+		status_t result = GetNextRef(&ref);
+		return result == B_OK ? entry->SetTo(&ref, traverse) : result;
+	}
+
+	virtual status_t GetNextRef(entry_ref* ref)
+	{
+		_Fill();
+		if (fIndex >= fRefs.size())
+			return B_ENTRY_NOT_FOUND;
+		*ref = fRefs[fIndex++];
+		return B_OK;
+	}
+
+	virtual int32 GetNextDirents(struct dirent* buffer, size_t length,
+		int32 count = INT_MAX)
+	{
+		if (count < 1)
+			return 0;
+
+		entry_ref ref;
+		while (GetNextRef(&ref) == B_OK) {
+			size_t size = offsetof(struct dirent, d_name) + strlen(ref.name) + 1;
+			struct stat st;
+			if (size > length || BEntry(&ref).GetStat(&st) != B_OK)
+				continue;
+			buffer->d_dev = st.st_dev;
+			buffer->d_ino = st.st_ino;
+			buffer->d_pdev = ref.device;
+			buffer->d_pino = ref.directory;
+			buffer->d_reclen = size;
+			strcpy(buffer->d_name, ref.name);
+			return 1;
+		}
+		return 0;
+	}
+
+	virtual status_t Rewind()
+	{
+		fIndex = 0;
+		return B_OK;
+	}
+
+	virtual int32 CountEntries()
+	{
+		_Fill();
+		return (int32)fRefs.size();
+	}
+
+private:
+	void _Fill()
+	{
+		if (fFilled)
+			return;
+		fFilled = true;
+
+		if (!fAll) {
+			for (int32 i = 0; i < fSignatures.CountStrings(); i++) {
+				entry_ref ref;
+				if (be_roster->FindApp(fSignatures.StringAt(i), &ref) == B_OK)
+					_Add(ref);
+			}
+			return;
+		}
+
+		BMessage types;
+		BMimeType::GetInstalledTypes("application", &types);
+		const char* type;
+		for (int32 i = 0; types.FindString("types", i, &type) == B_OK; i++) {
+			entry_ref ref;
+			if (BMimeType(type).GetAppHint(&ref) == B_OK && BEntry(&ref).Exists())
+				_Add(ref);
+		}
+	}
+
+	void _Add(const entry_ref& ref)
+	{
+		if (std::find(fRefs.begin(), fRefs.end(), ref) == fRefs.end())
+			fRefs.push_back(ref);
+	}
+
+private:
+	BStringList				fSignatures;
+	bool					fAll;
+	bool					fFilled;
+	std::vector<entry_ref>	fRefs;
+	size_t					fIndex;
+};
+
+} // namespace
+
+
 //	#pragma mark - SearchForSignatureEntryList
 
 
@@ -1412,26 +1538,6 @@ SearchForSignatureEntryList::GetNextDirents(struct dirent* buffer,
 }
 
 
-struct AddOneTermParams {
-	BString* result;
-	bool first;
-};
-
-
-static bool
-AddOnePredicateTerm(const BString& item, void* castToParams)
-{
-	AddOneTermParams* params = (AddOneTermParams*)castToParams;
-	if (!params->first)
-		(*params->result) << " || ";
-	(*params->result) << kAttrAppSignature << " = " << item.String();
-
-	params->first = false;
-
-	return false;
-}
-
-
 status_t
 SearchForSignatureEntryList::Rewind()
 {
@@ -1446,20 +1552,7 @@ SearchForSignatureEntryList::Rewind()
 		// We cannot sort the cached inodes, as CanOpenWithFilter() relies
 		// on the fact that ConditionalAllAppsIterator results come last.
 
-	// build the predicate string by oring queries for the individual
-	// signatures
-	BString predicateString;
-
-	AddOneTermParams params;
-	params.result = &predicateString;
-	params.first = true;
-
-	fSignatures.DoForEach(AddOnePredicateTerm, &params);
-
-	ASSERT(predicateString.Length());
-//	PRINT(("query predicate %s\n", predicateString.String()));
-	fIteratorList->AddItem(new TWalkerWrapper(
-		new BTrackerPrivate::TQueryWalker(predicateString.String())));
+	fIteratorList->AddItem(new TWalkerWrapper(new AppWalker(fSignatures)));
 	fIteratorList->AddItem(new ConditionalAllAppsIterator(this));
 
 	return fIteratorList->Rewind();
@@ -1802,11 +1895,7 @@ ConditionalAllAppsIterator::Instantiate()
 	if (fWalker != NULL)
 		return;
 
-	BString lookForAppsPredicate;
-	lookForAppsPredicate << "(" << kAttrAppSignature << " = \"*\" ) && ( "
-		<< kAttrMIMEType << " = " << B_APP_MIME_TYPE << " ) ";
-	fWalker
-		= new BTrackerPrivate::TQueryWalker(lookForAppsPredicate.String());
+	fWalker = new AppWalker();
 }
 
 
