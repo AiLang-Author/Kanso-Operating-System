@@ -641,7 +641,8 @@ release_text(const std::string &v)
 
 static std::string
 make_system(const std::string &work, const std::string &version,
-	const std::string &says, const std::vector<SystemFile> &files)
+	const std::string &says, const std::vector<SystemFile> &files,
+	const std::string &extra = "")
 {
 	static int n = 0;
 	std::string tag = "system-" + std::to_string(n++);
@@ -654,7 +655,7 @@ make_system(const std::string &work, const std::string &version,
 	std::string meta = work + "/" + tag + ".meta";
 	write_text(meta, "name kanso-system\nversion " + version
 		+ "\narchitecture x86_64\nsummary Kanso OS\nprovides kanso-system = "
-		+ version + "\nrequires kanso_base >= 2026.4\nnet yes\n");
+		+ version + "\nrequires kanso_base >= 2026.4\n" + extra + "net yes\n");
 	std::string out = work + "/" + tag + ".kpac";
 	if (kpac_create(stage.c_str(), meta.c_str(), out.c_str()) != KPAC_OK
 		|| kpac_sign(out.c_str(), kSeed) != KPAC_OK)
@@ -846,6 +847,21 @@ system_tests(PGconn *conn, const char *conninfo, const std::string &work,
 	printf("power cuts: %d, old version kept %d, new version kept %d\n", cuts,
 		kept_old, cuts - kept_old);
 
+	/* The update can retire a program of the image. */
+	put_file(prog, "/usr/bin/Pulse", "pulse");
+	exec_ok(conn, "INSERT INTO packages (name, version, installed) VALUES "
+		"('pulse', '1.0.0', true)");
+	exec_ok(conn, "INSERT INTO package_manifest (package_name, path, kind) "
+		"VALUES ('pulse', '/usr/bin/Pulse', 'file')");
+	std::string retire = run_signed(conn, KPAC_REQ_JOB_INSTALL, "kanso-system",
+		make_system(work, "2026.4.2", "2026.4.2", files,
+			"replaces pulse >= 0\n"));
+	check(retire.find("OK\n") != std::string::npos
+		&& retire.find("remove pulse") != std::string::npos, retire.c_str());
+	check(access((prog + "/usr/bin/Pulse").c_str(), F_OK) != 0, "pulse is gone");
+	check(q1(conn, "SELECT installed::text FROM packages WHERE name='pulse'")
+		== "false", "pulse is not installed");
+
 	/* A new year waits for the apps. */
 	std::string app26 = make_app(work, "app26", "requires kanso_base >= 2026.4\n");
 	std::string both = make_app(work, "appboth",
@@ -858,13 +874,25 @@ system_tests(PGconn *conn, const char *conninfo, const std::string &work,
 	expect_reply(run_signed(conn, KPAC_REQ_JOB_UPDATE, "*", year),
 		"ERROR these apps are not ready for Kanso 2027: app26, p1, p2\n",
 		"new year");
-	for (const char *name : { "app26", "p2", "p1" }) {
+	std::vector<SystemFile> listed = files;
+	listed.push_back({ "/usr/share/kanso/tested-apps",
+		"app26 1.0.0\np1 0.9\n" });
+	std::string marked = make_system(work, "2027.1", "2027.1", listed);
+	expect_reply(run_signed(conn, KPAC_REQ_JOB_UPDATE, "*", marked),
+		"ERROR these apps are not ready for Kanso 2027: p2\n",
+		"the list names app26 and p1");
+	for (const char *name : { "p2", "p1" }) {
 		run_signed(conn, KPAC_REQ_JOB_REMOVE, name, "");
 		check(q1(conn, (std::string("SELECT installed::text FROM packages WHERE "
 			"name='") + name + "'").c_str()) == "false", name);
 	}
-	std::string next = run_signed(conn, KPAC_REQ_JOB_UPDATE, "*", year);
+	std::string next = run_signed(conn, KPAC_REQ_JOB_UPDATE, "*", marked);
 	check(next.find("upgrade kanso-system 2027.1 ") == 0, next.c_str());
+	run_signed(conn, KPAC_REQ_JOB_REMOVE, "app26", "");
+	check(run_signed(conn, KPAC_REQ_JOB_INSTALL, "app26", app26).find("OK\n")
+		!= std::string::npos, "a listed app installs on the new year");
+	run_signed(conn, KPAC_REQ_JOB_REMOVE, "app26", "");
+	check(unlink((prog + "/usr/share/kanso/tested-apps").c_str()) == 0, "list");
 	expect_reply(run_signed(conn, KPAC_REQ_JOB_INSTALL, "app26", app26),
 		"ERROR app26 was made for Kanso 2026 and is not ready for 2027\n",
 		"old app on a new year");

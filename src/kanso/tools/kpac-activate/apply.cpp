@@ -695,7 +695,8 @@ runs_on(const BaseRange &range, int year)
 /* A new year may change the ABI. It waits until every installed app says it
    runs there. */
 static int
-system_update_refused(PGconn *conn, const char *version, std::string *why)
+system_update_refused(PGconn *conn, const kpac *pkg, const char *version,
+	std::string *why)
 {
 	char have[65];
 	if (kpac_system_version(have, sizeof(have)) != 0) {
@@ -714,7 +715,8 @@ system_update_refused(PGconn *conn, const char *version, std::string *why)
 	if (year == kpac_system_year(have))
 		return 0;
 	PGresult *r = PQexec(conn,
-		"SELECT p.name, r.op, r.version FROM package_resolvables r "
+		"SELECT p.name, r.op, r.version, COALESCE(p.version, '') "
+		"FROM package_resolvables r "
 		"JOIN packages p ON p.name = r.package_name "
 		"WHERE p.installed IS TRUE AND r.kind = 'requires' "
 		"AND r.name = 'kanso_base' ORDER BY p.name");
@@ -727,10 +729,13 @@ system_update_refused(PGconn *conn, const char *version, std::string *why)
 	std::string waiting;
 	for (int i = 0; i < PQntuples(r);) {
 		std::string name = PQgetvalue(r, i, 0);
+		std::string app_version = PQgetvalue(r, i, 3);
 		BaseRange range;
 		for (; i < PQntuples(r) && name == PQgetvalue(r, i, 0); i++)
 			base_row(&range, PQgetvalue(r, i, 1), PQgetvalue(r, i, 2));
-		if (kpac_core_package(name.c_str()) || runs_on(range, year))
+		if (kpac_core_package(name.c_str()) || runs_on(range, year)
+			|| kpac_system_tested(pkg, name.c_str(), app_version.c_str(),
+				kpac_solv_version_newer))
 			continue;
 		waiting += (waiting.empty() ? "" : ", ") + name;
 	}
@@ -764,7 +769,9 @@ app_refused(const kpac *pkg, std::string *why)
 		base_row(&range, op_word(row.op), row.version);
 	}
 	int year = kpac_system_year(have);
-	if (year == 0 || runs_on(range, year))
+	if (year == 0 || runs_on(range, year)
+		|| kpac_system_tested(nullptr, id->name, id->version,
+			kpac_solv_version_newer))
 		return 0;
 	*why = std::string(id->name) + " was made for Kanso "
 		+ std::to_string(range.made_for) + " and is not ready for "
@@ -799,7 +806,7 @@ core_update_refused(PGconn *conn, const kpac *pkg, int have_key,
 		return 1;
 	}
 	if (system)
-		return system_update_refused(conn, id->version, why);
+		return system_update_refused(conn, pkg, id->version, why);
 	PGresult *r = PQexec(conn,
 		"SELECT COALESCE(version, '') FROM packages WHERE name='depot' AND installed");
 	if (r == nullptr || PQresultStatus(r) != PGRES_TUPLES_OK) {

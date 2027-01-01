@@ -67,6 +67,13 @@ requires kanso_base >= 2026.4
 requires kanso_base < 2028
 ```
 
+Published apps do not have to be packed again for this. The system package of a
+new year carries a list, `/usr/share/kanso/tested-apps`, with the apps and
+versions that were tested on it. An app on the list counts as ready.
+`src/kanso/system/kanso-tested-apps.py` makes a first list from what each app
+takes from the system libraries. That finds apps that need a rebuild. It does
+not replace trying them.
+
 The updater refuses a new year's system while an installed app is not ready for
 it, and names the apps. It refuses an app made for an earlier year in the same
 way.
@@ -83,6 +90,8 @@ way.
   goes back to them, once.
 - A power cut during an update leaves the old version or the new one. The
   package helper puts it right at the next start.
+- An update can retire a program of the image, as 2026.4.1 does with Pulse.
+  Going back does not bring that program back.
 - An app the user removed is not brought back, and an app updated from the App
   Store keeps the store's version.
 

@@ -44,6 +44,7 @@
 static const char kSystemPackage[] = "kanso-system";
 static const char kBasePath[] = "/usr/share/kanso/base-provides";
 static const char kReleasePath[] = "/usr/lib/os-release";
+static const char kTestedPath[] = "/usr/share/kanso/tested-apps";
 static const char kListHead[] = "KANSO-UPDATE 1";
 
 struct Entry {
@@ -456,6 +457,28 @@ kpac_system_year(const char *version)
 		|| (version[4] != '.' && version[4] != '\0'))
 		return 0;
 	return atoi(version);
+}
+
+extern "C" int
+kpac_system_tested(const kpac *pkg, const char *app, const char *version,
+	int (*newer)(const char *installed, const char *candidate))
+{
+	std::vector<uint8_t> data;
+	if (app == nullptr || version == nullptr)
+		return 0;
+	if (pkg == nullptr) {
+		if (!read_file(kpac_vfs_disk(kTestedPath), &data))
+			return 0;
+	} else {
+		for (size_t i = 0; i < pkg->members.size(); i++) {
+			if (pkg->members[i].kind == 2
+				&& "/" + pkg->members[i].path == kTestedPath
+				&& kpac_vfs_member_bytes(pkg, pkg->members[i], &data) != KPAC_OK)
+				return 0;
+		}
+	}
+	std::string tested = value_of(data, std::string(app) + " ");
+	return !tested.empty() && !newer(version, tested.c_str());
 }
 
 static bool
