@@ -4,7 +4,6 @@
 #include <Window.h>
 
 class BMenuBar;
-class BMessageRunner;
 class BScrollBar;
 class BTabView;
 class BTextControl;
@@ -41,7 +40,6 @@ private:
 private:
 			BMenuBar*			fMenu;
 			BTabView*			fTabs;
-			BMessageRunner*		fDrain;
 			BView*				fFindBar;
 			BTextControl*		fFindQuery;
 			bool				fFindVisible;

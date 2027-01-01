@@ -1,20 +1,63 @@
 #ifndef TERM_VIEW_H
 #define TERM_VIEW_H
 
+#include <Messenger.h>
 #include <String.h>
 #include <View.h>
+#include <condition_variable>
 #include <deque>
+#include <mutex>
 #include <vector>
 
 #include <vterm.h>
+
+#include "TermCanvas.h"
 
 class BBitmap;
 class BMessageRunner;
 class BScrollBar;
 
 
+// Serves threads in the order they came. With a plain mutex the thread that
+// reads a busy shell would take it again and again, and Ctrl+C would wait.
+class TermLock {
+public:
+			void				lock();
+			void				unlock();
+
+private:
+			std::mutex			fMutex;
+			std::condition_variable fTurn;
+			uint64				fNext = 0;
+			uint64				fServing = 0;
+};
+
+
+// What the shell did that only the window thread can answer.
+struct TermNews {
+			BRect				changed;
+			bool				scrolled = false;
+			bool				bell = false;
+			bool				exited = false;
+			bool				titled = false;
+			bool				copied = false;
+			bool				asked = false;
+			BString				title;
+			BString				copy;
+			VTermSelectionMask	askedMask = VTERM_SELECTION_CLIPBOARD;
+};
+
+
 // Kanso window chrome around libvterm. VTE is a GTK widget and needs an
 // X11 parent, which app_server does not provide.
+//
+// Three threads, and none waits for the slow work of another:
+// - The shell thread reads the pty and runs libvterm. It never draws.
+// - The draw thread takes a snapshot and draws it into TermCanvas.
+// - The window thread takes keys and the mouse, and shows the finished picture.
+// fLock guards the terminal and everything below it in this class. Hold it to
+// read or change state only: never during a call to app_server, the clipboard
+// or the window.
 class TermView : public BView {
 public:
 								TermView();
@@ -39,10 +82,10 @@ public:
 			void				SetScrollBar(BScrollBar* bar);
 			// The user moved the scroll bar. The value is a line, not a pixel.
 			void				ScrollBarMoved(float value);
-			// Read whatever the shell has written. Called on the window thread.
-			bool				Drain();
 			void				PushBytes(const void* data, size_t length);
-			void				ShellExited();
+			// After kMsgNews. Does what the view can do itself; the window
+			// looks at the title and at whether the shell has ended.
+			void				TakeNews(TermNews* news);
 
 			void				Copy();
 			void				Paste();
@@ -59,42 +102,26 @@ private:
 				std::vector<VTermScreenCell> cells;
 			};
 
-			// What a cell looks like on screen. Cells next to each other with
-			// the same style draw as one run.
-			struct CellStyle {
-				rgb_color			fg;
-				rgb_color			bg;
-				uint16				face;
-				int					underline;
-				bool				strike;
-				bool				conceal;
-			};
-
-			CellStyle			_StyleOf(const VTermScreenCell* cell, int abs,
-									int col, bool cursorHere,
+			void				_FillGlyph(TermGlyph* glyph, int abs, int col,
 									bool markSelection) const;
-	static	bool				_SameStyle(const CellStyle& a, const CellStyle& b);
-			void				_DrawRow(BView* view, int row, int col0, int col1,
-									VTermPos cursor);
-			void				_DrawRun(BView* view, int row, int col, int cols,
-									const CellStyle& style, const char* text,
-									bool blank, uint16* face) const;
-			void				_DrawCursorMark(BView* view, int row, int col);
-			void				_DrawMargins(BView* view, BRect updateRect);
-			void				_Paint(BView* view, BRect updateRect);
-			bool				_Render();
-			bool				_BufferFits() const;
-			void				_Touch();
-			void				_Touch(BRect rect);
+			void				_Capture(TermFrame* frame) const;
+			void				_Changed();
+			void				_Tell();
 			void				_SetSync(bool on);
-			void				_InvalidateCursor();
 
-			void				_Spawn();
+	static	int32				_ShellEntry(void* user);
+	static	int32				_DrawEntry(void* user);
+			void				_ShellLoop();
+			void				_DrawLoop();
+			void				_WakeShell();
+
+			bool				_Spawn(BString* error);
 			void				_Stop();
 			void				_MeasureFont();
 			void				_ApplySize();
 			void				_WritePty(const char* bytes, size_t length);
-			void				_SyncScroll();
+			void				_ScrollChanged();
+			void				_UpdateScrollBar();
 			void				_ScrollBy(int lines);
 			void				_ScrollToAbs(int abs);
 			bool				_CellAt(BPoint where, int* abs, int* col) const;
@@ -118,26 +145,17 @@ private:
 			void				_PasteText(const BString& text);
 			bool				_PasteClipboardImage();
 			BBitmap*			_SelectionBitmap() const;
-			void				_PaintSelection(BView* view, int abs1, int col1,
-									int abs2, int col2, int lines) const;
 			void				_Drop(BMessage* message);
 			int					_SelectionSet(VTermSelectionMask mask,
 									VTermStringFragment frag);
 			int					_SelectionQuery(VTermSelectionMask mask);
 			VTermModifier		_Modifier(int32 mods) const;
-			void				_PostTitle();
-			void				_Damage(VTermRect rect);
-			void				_MoveCursor(VTermPos pos, VTermPos oldPos);
 			void				_PushLine(int cols, const VTermScreenCell* cells);
 			int					_PopLine(int cols, VTermScreenCell* cells);
 			void				_ClearScrollback();
 			int					_SetTermProp(VTermProp prop, VTermValue* val);
-			void				_Bell();
 
 	static	void				_Output(const char* bytes, size_t length, void* user);
-	static	int					_DamageThunk(VTermRect rect, void* user);
-	static	int					_MoveCursorThunk(VTermPos pos, VTermPos oldPos,
-									int visible, void* user);
 	static	int					_SetTermPropThunk(VTermProp prop, VTermValue* val,
 									void* user);
 	static	int					_BellThunk(void* user);
@@ -161,6 +179,9 @@ private:
 			float				fCellWidth;
 			float				fCellHeight;
 			float				fAscent;
+			// The size of the view, for the other threads.
+			float				fViewWidth;
+			float				fViewHeight;
 			float				fFontSize;
 			rgb_color			fFg;
 			rgb_color			fBg;
@@ -171,22 +192,37 @@ private:
 			bool				fCursorBlink;
 			bool				fCursorOn;
 			bool				fActive;
-			uint16				fDrawFace;
-			// The finished picture of the screen, and the part of it that is
-			// older than the screen itself.
-			BBitmap*			fBuffer;
-			BView*				fBufferView;
-			BRect				fStale;
-			// A program is between the start and the end of a frame.
+			TermCanvas			fCanvas;
+			// The terminal has changed since the last snapshot.
+			bool				fDirty;
+			bool				fAttached;
+			// The window has shown the last picture.
+			bool				fShown;
+			// A program is between the start and the end of a frame. fHeld is
+			// the screen from before it.
 			bool				fSync;
 			bigtime_t			fSyncStart;
+			TermFrame			fHeld;
+			bool				fHolding;
 			bool				fUpdatingScroll;
 			BScrollBar*			fScrollBar;
 			BMessageRunner*		fBlink;
 
+			mutable TermLock	fLock;
+			std::condition_variable_any fWork;
+			thread_id			fShellThread;
+			thread_id			fDrawThread;
+			bool				fQuit;
+			int					fWakeFd;
+			BMessenger			fWindow;
+			TermNews			fNews;
+			bool				fHasNews;
+			bool				fToldWindow;
+
 			int					fFd;
 			pid_t				fPid;
-			BString				fError;
+			// Keys and answers that the pty has not taken yet.
+			std::string			fToShell;
 			BString				fTitle;
 
 			bool				fSelecting;
