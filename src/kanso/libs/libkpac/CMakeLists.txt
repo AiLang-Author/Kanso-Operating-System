@@ -28,6 +28,7 @@ endif()
 add_library(libkpac_vfs STATIC
 	vfs/activate.cpp
 	vfs/cli_launch.cpp
+	vfs/system_update.cpp
 )
 set_target_properties(libkpac_vfs PROPERTIES OUTPUT_NAME kpac_vfs)
 target_include_directories(libkpac_vfs PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

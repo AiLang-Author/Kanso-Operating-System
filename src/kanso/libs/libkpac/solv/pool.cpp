@@ -74,8 +74,7 @@ is_base_provide(const kpac_solv_dep *d)
 {
 	return strcmp(d->kind, "provides") == 0
 		&& strcmp(d->name, "kanso_base") == 0
-		&& strcmp(d->op, "=") == 0
-		&& strcmp(d->version, "2026.4") == 0;
+		&& strcmp(d->op, "=") == 0;
 }
 
 Pkg *

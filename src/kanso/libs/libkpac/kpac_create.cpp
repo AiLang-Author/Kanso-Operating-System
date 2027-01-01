@@ -107,6 +107,18 @@ parse_dec_u64(const std::string &s, uint64_t &out)
 	return true;
 }
 
+/* A Kanso release: year.quarter, or year.quarter.fix. */
+bool
+release_ok(const std::string &v)
+{
+	if (v.size() < 6 || v.find_first_not_of("0123456789.") != std::string::npos
+		|| v.compare(0, 2, "20") != 0 || v.find('.') != 4
+		|| v[5] < '1' || v[5] > '4')
+		return false;
+	return v.size() == 6 || (v[6] == '.' && v.size() > 7 && v.size() <= 10
+		&& v.find('.', 7) == std::string::npos);
+}
+
 kpac_status
 parse_meta(const std::vector<uint8_t> &bytes, Meta &meta)
 {
@@ -388,7 +400,7 @@ parse_meta(const std::vector<uint8_t> &bytes, Meta &meta)
 			&& r.version == meta.version)
 			self = true;
 		if (r.kind == 2 && r.op == 2 && r.name == "kanso_base"
-			&& r.version == "2026.4")
+			&& release_ok(r.version))
 			base = true;
 	}
 	if (!self || !base)

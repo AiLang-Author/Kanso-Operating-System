@@ -23,8 +23,9 @@ typedef struct kpac_activate_opts {
 } kpac_activate_opts;
 
 /* 1 for the programs the system cannot do without: Deskbar, Tracker, the
-   App Store, DriveSetup, and the Installer. None of them can be removed.
-   Only the App Store can be updated from a package. */
+   App Store, DriveSetup, the Installer, kanso-system and kanso-updater. None
+   of them can be removed. Only the App Store and kanso-system can be
+   updated from a package. */
 int kpac_core_package(const char *name);
 
 kpac_status kpac_activate(PGconn *conn, const kpac *pkg,
@@ -42,6 +43,23 @@ kpac_status kpac_deactivate(PGconn *conn, const char *package_name,
    it cannot be removed. A row that already has kpac_path, or that
    was uninstalled, is left alone. */
 kpac_status kpac_seed_image_apps(PGconn *conn);
+
+/* The system package, kanso-system. See vfs/system_update.cpp. */
+int kpac_system_package(const char *name);
+/* Finish or put back an update that a power failure cut short. Call before
+   the first request. 0 on success. */
+int kpac_system_recover(void);
+/* The version in /usr/share/kanso/base-provides. 0 on success. */
+int kpac_system_version(char *dst, size_t cap);
+/* 2026 for "2026.4.1". 0 when it is not a Kanso version. */
+int kpac_system_year(const char *version);
+/* Record that version for kanso-system and kanso_base. 0 on success. */
+int kpac_system_sync(PGconn *conn);
+/* The caller has checked the signature and the version. The old files are
+   kept for going back once. */
+kpac_status kpac_system_apply(PGconn *conn, const kpac *pkg);
+int kpac_system_can_go_back(void);
+kpac_status kpac_system_go_back(PGconn *conn);
 
 #ifdef __cplusplus
 }
