@@ -130,9 +130,12 @@ def main():
                 rel = os.path.relpath(path, stage)
                 with open(path, "rb") as f:
                     elf = f.read(4) == b"\x7fELF"
-                os.chmod(path, 0o755 if elf or rel.startswith("usr/bin/")
-                    else 0o644)
+                # The system starts some scripts only when they are executable,
+                # and says nothing when one is not. Keep the base's mode.
                 old = os.path.join(options.base, rel)
+                mode = os.stat(old if os.path.isfile(old) else path).st_mode
+                run = elf or rel.startswith("usr/bin/") or mode & 0o100
+                os.chmod(path, 0o755 if run else 0o644)
                 if elf and ".so" in file and os.path.exists(old) \
                         and not rel.startswith(NOT_LIBRARIES):
                     check_library(path, old, rel)

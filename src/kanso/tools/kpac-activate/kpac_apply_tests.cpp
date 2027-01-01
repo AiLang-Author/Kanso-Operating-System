@@ -1,6 +1,7 @@
 #include "activate_req.h"
 
 #include "kpac.h"
+#include "kpac_solv.h"
 #include "kpac_vfs.h"
 
 #include <openssl/evp.h>
@@ -707,6 +708,43 @@ run_cut(const char *conninfo, int job, const std::string &path, int stop)
 	return WEXITSTATUS(status) == 0;
 }
 
+/* What kpac and the App Store do with the LIST reply: every row goes into
+   their solver. One refused row stops every later install. */
+static void
+check_list_plans(PGconn *conn)
+{
+	int ends[2];
+	check(pipe(ends) == 0, "pipe");
+	check(kpac_helper_list(ends[1], conn) == 0, "list");
+	close(ends[1]);
+	std::string text;
+	char buf[4096];
+	ssize_t got;
+	while ((got = read(ends[0], buf, sizeof(buf))) > 0)
+		text.append(buf, (size_t)got);
+	close(ends[0]);
+	size_t end = text.find("\x1eSTATUS 0\n");
+	check(end != std::string::npos, "list status");
+	check(text.find("kanso-system\t2026.4\t") != std::string::npos,
+		text.c_str());
+	kpac_solv_pool *pool = kpac_solv_pool_create();
+	check(pool != nullptr && kpac_solv_pool_load_base(pool, nullptr) == 0,
+		"pool");
+	for (size_t at = 0; at < end; at = text.find('\n', at) + 1) {
+		size_t tab = text.find('\t', at);
+		std::string name = text.substr(at, tab - at);
+		std::string version = text.substr(tab + 1,
+			text.find('\t', tab + 1) - tab - 1);
+		kpac_solv_pkg row;
+		memset(&row, 0, sizeof(row));
+		row.name = name.c_str();
+		row.version = version.c_str();
+		check(kpac_solv_pool_add_installed(pool, &row, 1) == 0,
+			("the planner refuses " + name).c_str());
+	}
+	kpac_solv_pool_free(pool);
+}
+
 static void
 system_tests(PGconn *conn, const char *conninfo, const std::string &work,
 	const std::string &prog)
@@ -728,6 +766,7 @@ system_tests(PGconn *conn, const char *conninfo, const std::string &work,
 		"VALUES ('removedapp', '1', false, NULL), ('storeapp', '9', true, '/x')");
 	check(kpac_system_recover() == 0, "recover with nothing to do");
 	check(kpac_system_sync(conn) == 0, "sync");
+	check_list_plans(conn);
 	check(q1(conn, "SELECT version FROM packages WHERE name='kanso-system'")
 		== "2026.4", "the image's version is recorded");
 
