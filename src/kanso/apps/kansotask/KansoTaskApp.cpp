@@ -7,6 +7,7 @@
 #include <Application.h>
 #include <File.h>
 #include <FindDirectory.h>
+#include <Messenger.h>
 #include <Path.h>
 
 class KansoTaskApp : public BApplication {
@@ -54,7 +55,28 @@ public:
 		if (!haveFrame)
 			win->CenterOnScreen();
 		win->Show();
+		fWindow = BMessenger(win);
 	}
+
+	// Opened again while it runs, from the Deskbar monitor or a menu. The
+	// window can be minimized, and activating the app leaves it that way.
+	void MessageReceived(BMessage* message) override
+	{
+		if (message->what != B_SILENT_RELAUNCH) {
+			BApplication::MessageReceived(message);
+			return;
+		}
+		BMessage restore(B_MINIMIZE);
+		restore.AddBool("minimize", false);
+		fWindow.SendMessage(&restore);
+		BMessage front(B_SET_PROPERTY);
+		front.AddSpecifier("Active");
+		front.AddBool("data", true);
+		fWindow.SendMessage(&front);
+	}
+
+private:
+	BMessenger fWindow;
 };
 
 int main()

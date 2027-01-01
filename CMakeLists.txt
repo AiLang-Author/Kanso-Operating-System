@@ -148,7 +148,7 @@ if(KANSO_BUILD_KITS)
         diskprobe diskusage drivesetup expander fontdemo gradients installer kanso2048 icon-o-matic
         kansotask
         launchbox magnify mandelbrot networkstatus overlayimage pairs people
-        powerstatus processcontroller pulse resedit screenshot screenrecorder serialconnect
+        powerstatus processcontroller resedit screenshot screenrecorder serialconnect
         showimage stylededit sudoku switcher text_search workspaces
         devices musiccollection poorman mediaconverter iceweasel
         codycam mediaplayer midiplayer soundrecorder chart patchbay
