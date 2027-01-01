@@ -159,9 +159,12 @@ one kernel rebuild, in J2.
 Until the jail has its own namespace, `src/kanso/tools/jail_fence.cpp`
 loads the same policy as nftables output rules that match the jail's
 cgroup (`CONFIG_NFT_SOCKET`). `kanso-jaild` loads them before the program
-starts and refuses to start it when they do not load. Two differences
-from the list above: the web search on `127.0.0.1:8888` is allowed, and
-the home network is a switch per account (`kanso-lan`, off by default).
+starts and refuses to start it when they do not load. Three
+differences from the list above: the web search on `127.0.0.1:8888` is
+allowed, the home network is a switch per account (`kanso-lan`, off by
+default), and VS Code's window (`jail-vscode-<pid>`) may reach its own
+account's VS Code server on `127.0.0.1`, port 8390 for uid 1000 and one up
+for each next account. No other jail may.
 
 It does not cover abstract unix sockets, which nftables never sees, and it
 has no input rules. The addresses are read when a jail starts, so a

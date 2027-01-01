@@ -77,6 +77,13 @@ add_executable(kanso-jailprobe kanso-jailprobe.cpp)
 target_compile_features(kanso-jailprobe PRIVATE cxx_std_17)
 target_compile_options(kanso-jailprobe PRIVATE -Wall -Wextra)
 
+# VS Code's window: the program of the vscode catalog row.
+add_executable(kanso-vscode-window kanso-vscode-window.cpp jail_fence.cpp)
+target_compile_features(kanso-vscode-window PRIVATE cxx_std_17)
+target_compile_options(kanso-vscode-window PRIVATE -Wall -Wextra)
+target_include_directories(kanso-vscode-window PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR})
+
 # DEV MODE's switch: asks PID 1's account gate with the account's password.
 add_executable(kanso-dev kanso-dev.cpp)
 

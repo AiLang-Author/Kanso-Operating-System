@@ -48,3 +48,33 @@ TEST(JailFence, ReplacesTheTableAndRefusesThisPcBeforeAnythingElse)
 	ASSERT_NE(lo, std::string::npos);
 	EXPECT_LT(lo, script.find("@home_jails ip daddr"));
 }
+
+TEST(JailFence, OnlyVSCodesJailHasALocalPort)
+{
+	EXPECT_EQ(JailLocalPort("session-1000", "jail-vscode-123"), 8390);
+	EXPECT_EQ(JailLocalPort("session-1001", "jail-vscode-123"), 8391);
+	EXPECT_EQ(JailLocalPort("session-1000", "jail-iceweasel-123"), 0);
+	EXPECT_EQ(JailLocalPort("session-1000", "jail-vscode_x-123"), 0);
+	EXPECT_EQ(JailLocalPort("session-1000", "jail-vscode-"), 0);
+	EXPECT_EQ(JailLocalPort("session-1000", "jail-vscode-1-2"), 0);
+	EXPECT_EQ(JailLocalPort("session-0", "jail-vscode-123"), 0);
+	EXPECT_EQ(JailLocalPort("session-", "jail-vscode-123"), 0);
+}
+
+TEST(JailFence, LocalPortIsOpenForThatJailAloneAndBeforeTheRefusal)
+{
+	std::string script = FenceScript(
+		{{"kanso/session-1000/jail-iceweasel-1", true},
+			{"kanso/session-1000/jail-vscode-2", false, 8390}}, {}, {});
+	size_t rule = script.find("socket cgroupv2 level 3 "
+		"\"kanso/session-1000/jail-vscode-2\" ip daddr 127.0.0.1 "
+		"tcp dport 8390 accept\n");
+	ASSERT_NE(rule, std::string::npos);
+	EXPECT_LT(rule, script.find("oifname \"lo\" goto refuse"));
+	EXPECT_EQ(script.find("dport 8390"), script.rfind("dport 8390"));
+	EXPECT_EQ(script.find("level 3 \"kanso/session-1000/jail-iceweasel-1\""),
+		std::string::npos);
+	std::string without = FenceScript(
+		{{"kanso/session-1000/jail-iceweasel-1", true}}, {}, {});
+	EXPECT_EQ(without.find("8390"), std::string::npos);
+}
