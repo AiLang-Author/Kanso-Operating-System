@@ -69,6 +69,19 @@ is_shared_object_mime_type(const BString &type)
 }
 
 
+// Linux does not open a running program for writing. Attributes can be
+// written through a read-only descriptor, so a program that runs while the
+// boot script goes over /usr/bin gets its icon and signature too.
+static status_t
+open_for_attributes(BFile* file, const entry_ref& entry)
+{
+	status_t err = file->SetTo(&entry, B_READ_WRITE);
+	if (err != B_OK)
+		err = file->SetTo(&entry, B_READ_ONLY);
+	return err;
+}
+
+
 namespace BPrivate {
 namespace Storage {
 namespace Mime {
@@ -132,7 +145,7 @@ MimeInfoUpdater::Do(const entry_ref& entry, bool* _entryIsDir)
 	BAppFileInfo appFileInfoWrite;
 	if (!err && updateAppInfo && node.IsFile()
 		&& is_shared_object_mime_type(type)
-		&& (err = file.SetTo(&entry, B_READ_WRITE)) == B_OK
+		&& (err = open_for_attributes(&file, entry)) == B_OK
 		&& (err = appFileInfoRead.SetTo(&file)) == B_OK
 		&& (err = appFileInfoWrite.SetTo(&file)) == B_OK) {
 
