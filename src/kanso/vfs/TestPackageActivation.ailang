@@ -212,9 +212,9 @@ Function.TPA_EnsurePkg {
 Function.TPA_Cleanup {
     Input: conn: Integer
     Body: {
-        wipe = PG_Query(conn, "DELETE FROM files WHERE id IN (WITH RECURSIVE t AS (SELECT id FROM files WHERE name IN ('pkgtest','pkgfail','pkgcascade','pkgmanifest','pkgextra') AND parent_id IN (SELECT id FROM files WHERE parent_id=1 AND name='home') UNION ALL SELECT c.id FROM files c JOIN t ON c.parent_id = t.id) SELECT id FROM t)")
+        wipe = PG_Query(conn, "DELETE FROM files WHERE id IN (WITH RECURSIVE t AS (SELECT id FROM files WHERE name IN ('pkgtest','pkgfail','pkgcascade','pkgmanifest','pkgimage','pkgextra') AND parent_id IN (SELECT id FROM files WHERE parent_id=1 AND name='home') UNION ALL SELECT c.id FROM files c JOIN t ON c.parent_id = t.id) SELECT id FROM t)")
         IfCondition NotEqual(wipe, 0) ThenBlock: { PG_DestroyResult(wipe) }
-        pkgs = PG_Query(conn, "DELETE FROM packages WHERE name IN ('pkgtest','pkgfail','pkgcascade','pkgmanifest','pkgmanfile','pkgextra')")
+        pkgs = PG_Query(conn, "DELETE FROM packages WHERE name IN ('pkgtest','pkgfail','pkgcascade','pkgmanifest','pkgmanfile','pkgimage','pkgextra')")
         IfCondition NotEqual(pkgs, 0) ThenBlock: { PG_DestroyResult(pkgs) }
     }
 }
@@ -456,6 +456,15 @@ SubRoutine.Main {
     IfCondition NotEqual(f1, 0) ThenBlock: { PG_DestroyResult(f1) }
     f2 = FT_Text1(conn, "INSERT INTO package_manifest (package_name, path, kind, attr_name, attr_type_code, attr_value, seq) VALUES ($1, '/home/pkgmanifest/note.txt', 'file', 'BEOS:TYPE', 1296649555, convert_to('text/plain', 'UTF8'), 2)", "pkgmanfile")
     IfCondition NotEqual(f2, 0) ThenBlock: { PG_DestroyResult(f2) }
+    // An image program: installed by the seed, activated_at 0. A directory
+    // node would activate, so the pass must not pick the package at all.
+    img_pkg = TPA_EnsurePkg(conn, "pkgimage")
+    img_row = EqualTo(img_pkg, 0)
+    TPA_Check(img_row, "insert pkgimage row")
+    g1 = FT_Text1(conn, "UPDATE packages SET installed=true, activated_at=0 WHERE name=$1", "pkgimage")
+    IfCondition NotEqual(g1, 0) ThenBlock: { PG_DestroyResult(g1) }
+    g2 = FT_Text1(conn, "INSERT INTO package_manifest (package_name, path, kind, attr_name, attr_type_code, attr_value, seq) VALUES ($1, '/home/pkgimage', 'dir', '', 0, ''::bytea, 0)", "pkgimage")
+    IfCondition NotEqual(g2, 0) ThenBlock: { PG_DestroyResult(g2) }
     VFS_Schema_ActivatePending(conn)
     st8 = TPA_PkgState(conn, "pkgmanifest", inst_buf, cnt_buf, when_buf)
     man_inst = RDMEM_64(inst_buf)
@@ -473,6 +482,18 @@ SubRoutine.Main {
     TPA_Check(man_attr, "manifest attr directory")
     child_attr = TPA_AttrOk(conn, "/home/pkgmanifest/child", "application/x-vnd.Be-directory")
     TPA_Check(child_attr, "manifest child attr directory")
+    st8g = TPA_PkgState(conn, "pkgimage", inst_buf, cnt_buf, when_buf)
+    img_inst = RDMEM_64(inst_buf)
+    img_when = RDMEM_64(when_buf)
+    img_read = EqualTo(st8g, 0)
+    img_on = EqualTo(img_inst, 1)
+    img_time = EqualTo(img_when, 0)
+    TPA_Check(img_read, "read pkgimage row")
+    TPA_Check(img_on, "image package stays installed")
+    TPA_Check(img_time, "image package is not activated")
+    img_node = FileTree_Resolve(conn, "/home/pkgimage")
+    img_none = EqualTo(img_node, 0)
+    TPA_Check(img_none, "image package adds no files row")
     st8f = TPA_PkgState(conn, "pkgmanfile", inst_buf, cnt_buf, when_buf)
     file_inst = RDMEM_64(inst_buf)
     file_cnt = RDMEM_64(cnt_buf)
