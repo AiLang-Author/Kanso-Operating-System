@@ -7,6 +7,8 @@
 LibraryImport.PostgreSQL_Complete
 LibraryImport.Arrays
 
+Import.SettingsSchema
+
 // Statements that failed during this boot's bootstrap. Init stamps the
 // database only when none did, so a failed seed runs again next boot.
 FixedPool.SvcSchema {
@@ -186,6 +188,13 @@ Function.Schema_Bootstrap {
         Schema_Exec(conn, "UPDATE services SET on_switch = 'keep' WHERE name NOT IN ('pipewire', 'media_server', 'media_presenter', 'bluetooth_audio', 'kanso-camera', 'kanso_filepicker', 'assistant_api')")
 
         PrintMessage("[SCHEMA] services seeded\n")
+        // Machine and account settings. A failed statement is retried next
+        // boot. setup_complete and net_once move into nodes, then the old
+        // settings table is dropped.
+        nodes = SettingsSchema_Ensure(conn)
+        IfCondition EqualTo(nodes, 0) ThenBlock: {
+            SvcSchema.failed = Add(SvcSchema.failed, 1)
+        }
         ReturnValue(SvcSchema.failed)
     }
 }

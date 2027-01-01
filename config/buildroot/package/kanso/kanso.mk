@@ -150,6 +150,7 @@ define KANSO_BUILD_INIT
 	cd $(@D)/src/kanso/init && ./ailangc.sh $(KANSO_AILANG) BootSplash.ailang -o $(@D)/kanso-bootsplash
 	cd $(@D)/src/kanso/init && ./ailangc.sh $(KANSO_AILANG) LoginScreen.ailang -o $(@D)/kanso-login
 	cd $(@D)/src/kanso/init && ./ailangc.sh $(KANSO_AILANG) Accounts.ailang -o $(@D)/kanso-accounts
+	cd $(@D)/src/kanso/init && ./ailangc.sh $(KANSO_AILANG) KansoSettings.ailang -o $(@D)/kanso-settings
 endef
 KANSO_POST_BUILD_HOOKS += KANSO_BUILD_INIT
 

@@ -1,0 +1,39 @@
+// setup_done_check.ailang
+// Prints what Setup_Done answers for the role in SDC_USER.
+// lane26_test.sh runs it on its private cluster.
+
+LibraryImport.Arena
+LibraryImport.Env
+LibraryImport.Socket
+LibraryImport.Hash
+LibraryImport.Arrays
+LibraryImport.StringUtils
+LibraryImport.PostgreSQL_Complete
+
+Import.Syscalls
+Import.Util
+Import.Setup
+
+Function.SDC_Run {
+    Body: {
+        host = Rk_EnvOr("KANSO_PG_HOST", "/run/postgresql")
+        db = Rk_EnvOr("KANSO_PG_DB", "kanso")
+        user = Rk_EnvOr("SDC_USER", "bob")
+        port = Rk_EnvInt("KANSO_PG_PORT", 5433)
+        conn = PG_Connect(host, port, db, user, "")
+        IfCondition EqualTo(conn, 0) ThenBlock: {
+            PrintMessage("no connection\n")
+            ReturnValue(0)
+        }
+        d = Setup_Done(conn)
+        PrintMessage("done ")
+        PrintNumber(d)
+        PrintMessage("\n")
+    }
+}
+
+SubRoutine.Main {
+    SDC_Run()
+}
+
+RunTask(Main)

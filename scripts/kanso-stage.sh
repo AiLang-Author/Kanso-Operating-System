@@ -301,6 +301,7 @@ put "$BUILD/kanso-svc" /usr/sbin/kanso-svc
 put "$BUILD/kanso-bootsplash" /usr/lib/kanso/kanso-bootsplash
 put "$BUILD/kanso-login" /usr/lib/kanso/kanso-login
 put "$BUILD/kanso-accounts" /usr/lib/kanso/kanso-accounts
+put "$BUILD/kanso-settings" /usr/lib/kanso/kanso-settings
 
 # Boot and login SVGs plus the VIF font Library.SVG's text path uses.
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

@@ -2,6 +2,7 @@
 
 #include <bt_server.h>
 
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -464,6 +465,9 @@ BluetoothServerApp::MessageReceived(BMessage* message)
 int
 bluetooth_server_main()
 {
+	// SystemSettings writes a pipe. The helper can exit first, and that
+	// write would end this process. Same disposition as kanso-power.
+	signal(SIGPIPE, SIG_IGN);
 	BluetoothServerApp app;
 	app.Run();
 	return 0;

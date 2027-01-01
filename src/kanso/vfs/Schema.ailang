@@ -226,13 +226,9 @@ Function.VFS_Schema_Bootstrap {
 
         PrintMessage("[SCHEMA]   sessions table OK\n")
 
-        // =====================================================================
-        // TABLE: settings — system and app configuration (key-value)
-        // =====================================================================
-        r = PG_Query(conn, "CREATE TABLE IF NOT EXISTS settings (app_id TEXT, key TEXT, value TEXT, PRIMARY KEY (app_id, key))")
-        VFS_Schema_Note(r)
-
-        PrintMessage("[SCHEMA]   settings table OK\n")
+        // settings_nodes replaced the settings table. The boot schema copies
+        // setup_complete and net_once, then drops the old table. This
+        // bootstrap does not create it.
 
         // =====================================================================
         // TABLE: service_status — runtime state (PIDs, health)
@@ -489,7 +485,7 @@ Function.VFS_Schema_Bootstrap {
 }
 
 // =============================================================================
-// SEED DATA — filesystem root, admin user, settings
+// SEED DATA — filesystem root, admin user
 // Services are registered by the Installer — NOT seeded here.
 // =============================================================================
 Function.VFS_Schema_SeedData {
@@ -588,24 +584,9 @@ Function.VFS_Schema_SeedData {
         VFS_Schema_CreateSandbox(conn, "vscode", "vscode")
         PrintMessage("[SCHEMA]   sandboxes seeded\n")
 
-        // --- Default settings ---
-        r = PG_Query(conn, "INSERT INTO settings VALUES ('system', 'hostname', 'ailang-os') ON CONFLICT (app_id, key) DO NOTHING")
-        VFS_Schema_Note(r)
-        r = PG_Query(conn, "INSERT INTO settings VALUES ('system', 'theme', 'dark') ON CONFLICT (app_id, key) DO NOTHING")
-        VFS_Schema_Note(r)
-        r = PG_Query(conn, "INSERT INTO settings VALUES ('display', 'font_size', '16') ON CONFLICT (app_id, key) DO NOTHING")
-        VFS_Schema_Note(r)
-        r = PG_Query(conn, "INSERT INTO settings VALUES ('display', 'font_name', 'DejaVuSans') ON CONFLICT (app_id, key) DO NOTHING")
-        VFS_Schema_Note(r)
-        r = PG_Query(conn, "INSERT INTO settings VALUES ('display', 'wallpaper_path', '/system/media/wallpapers/workbench-grid.png') ON CONFLICT (app_id, key) DO NOTHING")
-        VFS_Schema_Note(r)
-        r = PG_Query(conn, "INSERT INTO settings VALUES ('display', 'wallpaper_mode', 'tile') ON CONFLICT (app_id, key) DO NOTHING")
-        VFS_Schema_Note(r)
-        r = PG_Query(conn, "INSERT INTO settings VALUES ('system', 'setup_complete', 'false') ON CONFLICT (app_id, key) DO NOTHING")
-        VFS_Schema_Note(r)
-
-        PrintMessage("[SCHEMA]   settings seeded\n")
-
+        // Hostname, theme, fonts and the desktop picture are not rows in
+        // the old settings table. setup_complete is a system node, written
+        // when the first-run form finishes. A missing node means not done.
 
         Schema_SeedAttrIndexes(conn)
         VFS_Schema_AssignOwners(conn)
@@ -1065,7 +1046,6 @@ Function.VFS_Schema_EnableRLS {
         VFS_Schema_Exec(conn, "ALTER TABLE package_manifest ENABLE ROW LEVEL SECURITY")
         VFS_Schema_Exec(conn, "ALTER TABLE users ENABLE ROW LEVEL SECURITY")
         VFS_Schema_Exec(conn, "ALTER TABLE sessions ENABLE ROW LEVEL SECURITY")
-        VFS_Schema_Exec(conn, "ALTER TABLE settings ENABLE ROW LEVEL SECURITY")
         VFS_Schema_Exec(conn, "ALTER TABLE services ENABLE ROW LEVEL SECURITY")
         VFS_Schema_Exec(conn, "ALTER TABLE service_status ENABLE ROW LEVEL SECURITY")
         VFS_Schema_Exec(conn, "ALTER TABLE packages ENABLE ROW LEVEL SECURITY")
@@ -1094,11 +1074,6 @@ Function.VFS_Schema_EnableRLS {
         VFS_Schema_Exec(conn, "CREATE POLICY sessions_own ON sessions FOR SELECT TO app_user USING (user_id = (SELECT id FROM users WHERE username = replace(current_user, '_user', '')))")
         VFS_Schema_Exec(conn, "DROP POLICY IF EXISTS sessions_system ON sessions")
         VFS_Schema_Exec(conn, "CREATE POLICY sessions_system ON sessions FOR ALL TO ailang_system_role USING (true)")
-
-        VFS_Schema_Exec(conn, "DROP POLICY IF EXISTS settings_app ON settings")
-        VFS_Schema_Exec(conn, "CREATE POLICY settings_app ON settings FOR ALL TO app_user USING (app_id = current_setting('app.current_app', true))")
-        VFS_Schema_Exec(conn, "DROP POLICY IF EXISTS settings_system ON settings")
-        VFS_Schema_Exec(conn, "CREATE POLICY settings_system ON settings FOR ALL TO ailang_system_role USING (true)")
 
         VFS_Schema_Exec(conn, "DROP POLICY IF EXISTS services_read ON services")
         VFS_Schema_Exec(conn, "CREATE POLICY services_read ON services FOR SELECT TO app_user USING (true)")

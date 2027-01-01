@@ -103,7 +103,8 @@ do_build() {
 			./ailangc.sh "$AILANG" ServiceDaemonMain.ailang -o "$BUILD/kanso-svc" &&
 			./ailangc.sh "$AILANG" BootSplash.ailang -o "$BUILD/kanso-bootsplash" &&
 			./ailangc.sh "$AILANG" LoginScreen.ailang -o "$BUILD/kanso-login" &&
-			./ailangc.sh "$AILANG" Accounts.ailang -o "$BUILD/kanso-accounts") \
+			./ailangc.sh "$AILANG" Accounts.ailang -o "$BUILD/kanso-accounts" &&
+			./ailangc.sh "$AILANG" KansoSettings.ailang -o "$BUILD/kanso-settings") \
 			>"$log" 2>&1 || { cat "$log" >&2; exit 1; }
 	fi
 	rm -rf "$STAGE"

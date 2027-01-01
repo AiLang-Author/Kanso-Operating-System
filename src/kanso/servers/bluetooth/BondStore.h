@@ -55,9 +55,22 @@ public:
 private:
 			status_t			Write(const std::string& file,
 									const std::string& text);
+			status_t			WriteNode(const std::string& name, bool secret,
+									const std::string& text);
+			void				LoadFiles();
+			bool				LoadNodes();
+			bool				ImportFile(const std::string& name, bool secret);
+			void				Remember(const std::string& name,
+									const std::string& text);
+			// Caller holds fLock. A failed node read retries here. Writes
+			// wait until that read works, so a standard value cannot replace
+			// a pairing the database still has.
+			bool				ReleaseHold();
 
 			std::mutex			fLock;
 			std::string			fDirectory;
+			bool				fNodes;
+			bool				fHold;
 			std::vector<Bond>	fBonds;
 			AdapterDefaults		fDefaults;
 };
