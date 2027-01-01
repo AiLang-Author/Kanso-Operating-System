@@ -161,7 +161,6 @@ applets Moe-AI
 applets NetworkStatus
 applets PowerStatus
 applets ProcessController
-applets Pulse
 applets Switcher
 applets Tipster
 applets Weather
