@@ -1849,24 +1849,7 @@ Function.Login_Cursor {
 Function.Login_MarkPtr {
     Input: n: Integer
     Body: {
-        buf = Allocate(32)
-        MemorySet(buf, 0, 32)
-        src = "kanso-login: pointer "
-        i = 0
-        WhileLoop NotEqual(RDMEM_8(src, i), 0) {
-            WRMEM_8(buf, i, RDMEM_8(src, i))
-            i = Add(i, 1)
-        }
-        IfCondition GreaterEqual(n, 10) ThenBlock: {
-            WRMEM_8(buf, i, Add(48, Divide(n, 10)))
-            i = Add(i, 1)
-            n = Modulo(n, 10)
-        }
-        WRMEM_8(buf, i, Add(48, n))
-        i = Add(i, 1)
-        WRMEM_8(buf, i, 10)
-        Login_Mark(buf)
-        Deallocate(buf, 32)
+        Login_Mark(StringConcat(StringConcat("kanso-login: pointer ", NumberToString(n)), "\n"))
         ReturnValue(0)
     }
 }
@@ -1883,7 +1866,8 @@ Function.Login_OpenPointer {
         absbits = Allocate(16)
         opened = 0
         dev = 0
-        WhileLoop LessThan(dev, 20) {
+        top = Keys_Top()
+        WhileLoop LessThan(dev, top) {
             Keys_Path(dev, path)
             fd = SystemCall(2, path, 2048, 0)
             IfCondition GreaterEqual(fd, 0) ThenBlock: {
