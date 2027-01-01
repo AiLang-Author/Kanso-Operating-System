@@ -33,11 +33,18 @@ private:
 			static void			OnEvent(const kanso::InputEvent& event,
 									void* user);
 			void				Loop();
+			status_t			_LoadKeymap();
+			void				_TakeModifierKeys();
 			void				Handle(const kanso::InputEvent& event);
 
 			kanso::InputManager	fManager;
 			EvdevTranslator		fTranslator;
 			KeymapState			fKeys;
+			// Set by whoever loads a keymap, taken by the input thread.
+			pthread_mutex_t		fModifierLock;
+			uint32_t			fModifierKeys[
+									kanso::KeyMap::kModifierKeyCount];
+			std::atomic<bool>	fModifiersChanged;
 			std::atomic<bool>	fRun;
 			bool				fStarted;
 			pthread_t			fThread;

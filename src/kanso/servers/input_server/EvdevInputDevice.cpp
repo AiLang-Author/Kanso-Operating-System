@@ -19,9 +19,12 @@
 
 EvdevInputDevice::EvdevInputDevice()
 	:
+	fModifierKeys(),
+	fModifiersChanged(false),
 	fRun(false),
 	fStarted(false)
 {
+	pthread_mutex_init(&fModifierLock, NULL);
 	fKeys.activeDead = 0;
 }
 
@@ -29,6 +32,7 @@ EvdevInputDevice::EvdevInputDevice()
 EvdevInputDevice::~EvdevInputDevice()
 {
 	Stop(NULL, NULL);
+	pthread_mutex_destroy(&fModifierLock);
 }
 
 
@@ -38,7 +42,7 @@ EvdevInputDevice::Start(const char* /*device*/, void* /*cookie*/)
 	if (fStarted)
 		return B_OK;
 
-	status_t loaded = EvdevKeymapLoad(&fKeys);
+	status_t loaded = _LoadKeymap();
 	if (loaded != B_OK)
 		return loaded;
 	fTranslator.SetKeyChars(&EvdevKeymapHook, &fKeys);
@@ -77,7 +81,7 @@ EvdevInputDevice::Control(const char* device, void* cookie, uint32 code,
 	BMessage* message)
 {
 	if (code == B_KEY_MAP_CHANGED)
-		return EvdevKeymapLoad(&fKeys);
+		return _LoadKeymap();
 	return BInputServerDevice::Control(device, cookie, code, message);
 }
 
@@ -117,6 +121,49 @@ EvdevInputDevice::OnEvent(const kanso::InputEvent& event, void* user)
 }
 
 
+/*!	The keymap says which key is Command and which is Control, so the driver
+	has to follow it: this is what the Keymap panel's "Switch shortcut keys"
+	changes.
+*/
+status_t
+EvdevInputDevice::_LoadKeymap()
+{
+	status_t status = EvdevKeymapLoad(&fKeys);
+	if (status != B_OK)
+		return status;
+
+	const key_map& map = fKeys.map.Map();
+	pthread_mutex_lock(&fModifierLock);
+	fModifierKeys[0] = map.caps_key;
+	fModifierKeys[1] = map.scroll_key;
+	fModifierKeys[2] = map.num_key;
+	fModifierKeys[3] = map.left_shift_key;
+	fModifierKeys[4] = map.right_shift_key;
+	fModifierKeys[5] = map.left_command_key;
+	fModifierKeys[6] = map.right_command_key;
+	fModifierKeys[7] = map.left_control_key;
+	fModifierKeys[8] = map.right_control_key;
+	fModifierKeys[9] = map.left_option_key;
+	fModifierKeys[10] = map.right_option_key;
+	fModifierKeys[11] = map.menu_key;
+	fModifiersChanged.store(true);
+	pthread_mutex_unlock(&fModifierLock);
+	return B_OK;
+}
+
+
+void
+EvdevInputDevice::_TakeModifierKeys()
+{
+	if (!fModifiersChanged.load())
+		return;
+	pthread_mutex_lock(&fModifierLock);
+	fManager.SetModifierKeys(fModifierKeys);
+	fModifiersChanged.store(false);
+	pthread_mutex_unlock(&fModifierLock);
+}
+
+
 void
 EvdevInputDevice::Loop()
 {
@@ -130,6 +177,7 @@ EvdevInputDevice::Loop()
 				continue;
 			break;
 		}
+		_TakeModifierKeys();
 		if (ready > 0)
 			fManager.Dispatch(&EvdevInputDevice::OnEvent, this);
 	}

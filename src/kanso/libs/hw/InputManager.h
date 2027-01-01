@@ -33,6 +33,11 @@ public:
 	int PointerX() const { return pointer_.X(); }
 	int PointerY() const { return pointer_.Y(); }
 
+	// See KeyMap. Call it on the thread that calls Dispatch().
+	void SetModifierKeys(const uint32_t keys[KeyMap::kModifierKeyCount]) {
+		keys_.SetModifierKeys(keys);
+	}
+
 	int DeviceCount() const;
 	EvdevDevice* DeviceAt(int index);
 	const EvdevDevice* DeviceAt(int index) const;

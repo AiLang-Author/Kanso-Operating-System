@@ -485,6 +485,23 @@ usage(void)
 	exit(2);
 }
 
+/*
+ * The Haiku sources make Alt the shortcut key (Command). Kanso ships with
+ * Ctrl, as on Windows and Linux: what the Keymap panel's "Switch shortcut
+ * keys" does. Words 6 to 9 are left and right Command, left and right
+ * Control. An Alt that the layout uses as AltGr is Option and stays so.
+ */
+static void
+use_ctrl_shortcuts(struct keymap *map)
+{
+	uint32_t left = map->words[6];
+	uint32_t right = map->words[7];
+	map->words[6] = map->words[8];
+	map->words[7] = map->words[9];
+	map->words[8] = left;
+	map->words[9] = right;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -507,6 +524,7 @@ main(int argc, char **argv)
 		struct keymap map;
 		compile_file(&map, in);
 		fclose(in);
+		use_ctrl_shortcuts(&map);
 		FILE *out = fopen(out_path, "wb");
 		if (out == NULL)
 			die(strerror(errno));
