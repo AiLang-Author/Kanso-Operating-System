@@ -89,8 +89,10 @@ rtnetlink.
 Flags on `BNetworkRoute` are Linux `rtm_flags` from `<net/route.h>`.
 A default route is a destination whose prefix length is 0.
 `AddRoute` sends the kernel `rtm_flags` 0, protocol `RTPROT_STATIC`,
-table `RT_TABLE_MAIN`, and `NLM_F_CREATE|NLM_F_EXCL`. The route's own
-metric is `RTA_PRIORITY`. Its MTU, when set, is nested
+table `RT_TABLE_MAIN`, and `NLM_F_CREATE|NLM_F_EXCL`. `BNetworkRoute`
+has no metric. `AddRoute` sends `RTA_PRIORITY` 750 for a default route
+over Bluetooth (`bnep*`), so that it stays behind the others, and no
+priority for any other route. The route's MTU, when set, is nested
 `RTA_METRICS` / `RTAX_MTU`.
 
 `GetRoutes` with a non-zero filter keeps routes where
