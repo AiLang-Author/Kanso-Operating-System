@@ -10,6 +10,26 @@
 #include <string.h>
 
 
+// signal_strength is a dBm reading with the minus sign removed, so 40 is
+// strong and 90 is weak. Sort with kanso_signal_order (smaller first).
+// RadioView fills more bows as its percent rises, so draw with
+// kanso_signal_percent rather than the magnitude.
+static inline int
+kanso_signal_order(unsigned char a, unsigned char b)
+{
+	return (int)a - (int)b;
+}
+
+
+static inline int
+kanso_signal_percent(unsigned char level)
+{
+	if (level == 0 || level >= 100)
+		return 0;
+	return 100 - (int)level;
+}
+
+
 // authentication modes
 enum {
 	B_NETWORK_AUTHENTICATION_NONE		= 0,

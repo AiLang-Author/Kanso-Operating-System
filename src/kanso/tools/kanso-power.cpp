@@ -34,6 +34,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <kanso/SystemSettings.h>
+
 namespace {
 
 // Idle states that take longer than this to leave are the "deep" ones.
@@ -48,6 +50,8 @@ const size_t kMaxRequest = 64;
 
 std::string gRoot;		// "" or a test directory that stands in for /
 std::string gSocket = "kanso/power";
+// A database error keeps the running choice and refuses the next save.
+bool gHold = false;
 
 struct Settings {
 	std::string profile = "balanced";
@@ -267,13 +271,24 @@ ValidIdle(const std::string& name)
 
 const char kStateFile[] = "/data/kanso/power";
 
+// The --root tests keep the file. A real start, and a test that sets
+// KANSO_POWER_NODES, uses the system node.
+bool
+NodeStore()
+{
+	const char* force = getenv("KANSO_POWER_NODES");
+	if (force != NULL && force[0] == '1' && force[1] == '\0')
+		return true;
+	return gRoot.empty();
+}
+
 Settings
-LoadSettings()
+ParseSettings(const std::string& text)
 {
 	Settings settings;
-	std::ifstream file(gRoot + kStateFile);
+	std::istringstream input(text);
 	std::string line;
-	while (std::getline(file, line)) {
+	while (std::getline(input, line)) {
 		if (line.compare(0, 8, "profile=") == 0 && ValidProfile(line.substr(8)))
 			settings.profile = line.substr(8);
 		else if (line.compare(0, 5, "idle=") == 0 && ValidIdle(line.substr(5)))
@@ -283,7 +298,25 @@ LoadSettings()
 }
 
 bool
-SaveSettings(const Settings& settings)
+ReadWhole(const std::string& path, std::string* text)
+{
+	int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+	char buffer[512];
+	std::string got;
+	ssize_t n;
+	while ((n = read(fd, buffer, sizeof(buffer))) > 0)
+		got.append(buffer, (size_t)n);
+	close(fd);
+	if (n < 0)
+		return false;
+	*text = got;
+	return true;
+}
+
+bool
+SaveSettingsFile(const Settings& settings)
 {
 	const std::string path = gRoot + kStateFile;
 	const std::string fresh = path + ".new";
@@ -298,6 +331,99 @@ SaveSettings(const Settings& settings)
 			return false;
 	}
 	return rename(fresh.c_str(), path.c_str()) == 0;
+}
+
+bool
+SaveSettingsNode(const Settings& settings)
+{
+	std::string text = "profile=" + settings.profile + "\nidle="
+		+ settings.idle + "\n";
+	std::string error;
+	if (kanso::SystemSettings::Put("system", "power", "profile", false, text,
+			&error) != kanso::SettingsAnswer::kValue) {
+		fprintf(stderr, "kanso-power: settings were not saved (%s)\n",
+			error.c_str());
+		return false;
+	}
+	std::string back;
+	if (kanso::SystemSettings::Get("system", "power", "profile", &back, &error)
+			!= kanso::SettingsAnswer::kValue || back != text) {
+		fprintf(stderr, "kanso-power: settings did not read back\n");
+		return false;
+	}
+	// A confirmed node replaces the file. A leftover file would be imported
+	// again at the next start and undo this save.
+	unlink((gRoot + kStateFile).c_str());
+	return true;
+}
+
+// Read the old file, write the node, read it back, and only then delete.
+// On any doubt the file stays and the save is refused.
+bool
+ImportPowerFile(const std::string& text)
+{
+	std::string error;
+	if (kanso::SystemSettings::Put("system", "power", "profile", false, text,
+			&error) != kanso::SettingsAnswer::kValue) {
+		fprintf(stderr, "kanso-power: kept %s (%s)\n", kStateFile,
+			error.c_str());
+		return false;
+	}
+	std::string back;
+	if (kanso::SystemSettings::Get("system", "power", "profile", &back, &error)
+			!= kanso::SettingsAnswer::kValue || back != text) {
+		fprintf(stderr, "kanso-power: kept %s\n", kStateFile);
+		kanso::SystemSettings::Delete("system", "power", "profile", &error);
+		return false;
+	}
+	if (unlink((gRoot + kStateFile).c_str()) != 0) {
+		fprintf(stderr, "kanso-power: kept %s\n", kStateFile);
+		return false;
+	}
+	return true;
+}
+
+Settings
+LoadSettings()
+{
+	std::string file;
+	bool haveFile = ReadWhole(gRoot + kStateFile, &file);
+	if (!NodeStore()) {
+		gHold = false;
+		return haveFile ? ParseSettings(file) : Settings();
+	}
+	if (haveFile) {
+		if (!ImportPowerFile(file)) {
+			gHold = true;
+			return ParseSettings(file);
+		}
+		gHold = false;
+		return ParseSettings(file);
+	}
+	std::string text;
+	std::string error;
+	kanso::SettingsAnswer answer = kanso::SystemSettings::Get(
+		"system", "power", "profile", &text, &error);
+	if (answer == kanso::SettingsAnswer::kError) {
+		fprintf(stderr, "kanso-power: settings unreadable (%s)\n",
+			error.c_str());
+		gHold = true;
+		return Settings();
+	}
+	gHold = false;
+	if (answer == kanso::SettingsAnswer::kNone)
+		return Settings();
+	return ParseSettings(text);
+}
+
+bool
+SaveSettings(const Settings& settings)
+{
+	if (gHold)
+		return false;
+	if (!NodeStore())
+		return SaveSettingsFile(settings);
+	return SaveSettingsNode(settings);
 }
 
 std::string

@@ -105,3 +105,16 @@ TEST(NET_Wpa, ScanAndJoinAgainstFakeSupplicant)
 	rmdir(directory);
 	unsetenv("KANSO_WPA_CTRL_DIR");
 }
+
+
+TEST(NET_Wpa, StrongerSignalSortsAndDrawsFirst)
+{
+	EXPECT_LT(kanso_signal_order(40, 90), 0);
+	EXPECT_GT(kanso_signal_order(90, 40), 0);
+	EXPECT_EQ(kanso_signal_order(40, 40), 0);
+	EXPECT_EQ(kanso_signal_percent(40), 60);
+	EXPECT_EQ(kanso_signal_percent(90), 10);
+	EXPECT_EQ(kanso_signal_percent(0), 0);
+	EXPECT_EQ(kanso_signal_percent(100), 0);
+	EXPECT_EQ(kanso_signal_percent(255), 0);
+}
