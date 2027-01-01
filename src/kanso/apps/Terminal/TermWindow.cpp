@@ -9,7 +9,6 @@
 #include <string.h>
 #include <MenuBar.h>
 #include <MenuItem.h>
-#include <MessageRunner.h>
 #include <ScrollBar.h>
 #include <TabView.h>
 #include <TextControl.h>
@@ -233,7 +232,6 @@ TermWindow::TermWindow()
 	BWindow(BRect(80, 60, 980, 680), "Terminal", B_TITLED_WINDOW, 0),
 	fMenu(NULL),
 	fTabs(NULL),
-	fDrain(NULL),
 	fFindBar(NULL),
 	fFindQuery(NULL),
 	fFindVisible(false)
@@ -262,17 +260,11 @@ TermWindow::TermWindow()
 
 	_Layout();
 	NewTab();
-	// One painter, this window's thread. It also empties every tab's pty.
-	// A reader thread that waits on this thread fills the pty and the shell
-	// blocks in write.
-	fDrain = new BMessageRunner(BMessenger(this), new BMessage(kMsgDrain), 20000);
 }
 
 
 TermWindow::~TermWindow()
 {
-	delete fDrain;
-	fDrain = NULL;
 }
 
 
@@ -486,30 +478,25 @@ TermWindow::MessageReceived(BMessage* message)
 		from = static_cast<TermView*>(pointer);
 
 	switch (message->what) {
-		case kMsgDrain:
-		{
-			// A tab whose shell exited closes; the last one closes the window.
-			for (int32 i = fTabs->CountTabs() - 1; i >= 0; i--) {
-				TermView* term = _Term(i);
-				if (term != NULL && term->Drain())
-					_CloseTab(i);
-			}
-			break;
-		}
-		case kMsgTitle:
+		case kMsgNews:
 		{
 			if (!_Knows(from))
 				break;
-			const char* title = NULL;
-			if (message->FindString("title", &title) == B_OK && title != NULL
-				&& title[0] != '\0') {
-				BTab* tab = fTabs->TabAt(_IndexOf(from));
+			TermNews news;
+			from->TakeNews(&news);
+			int32 index = _IndexOf(from);
+			if (news.titled && news.title.Length() > 0) {
+				const char* title = news.title.String();
+				BTab* tab = fTabs->TabAt(index);
 				if (tab != NULL && (tab->Label() == NULL
 					|| strcmp(tab->Label(), title) != 0))
 					tab->SetLabel(title);
 				if (from == _ActiveTerm() && strcmp(Title(), title) != 0)
 					SetTitle(title);
 			}
+			// A tab whose shell exited closes; the last one closes the window.
+			if (news.exited)
+				_CloseTab(index);
 			break;
 		}
 		case kMsgNewTab:

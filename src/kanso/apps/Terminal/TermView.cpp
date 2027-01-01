@@ -26,7 +26,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
 #include <unistd.h>
+#include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -416,6 +418,26 @@ MakeRgb(uint8 red, uint8 green, uint8 blue)
 }
 
 
+void
+TermLock::lock()
+{
+	std::unique_lock<std::mutex> guard(fMutex);
+	uint64 turn = fNext++;
+	fTurn.wait(guard, [&] { return fServing == turn; });
+}
+
+
+void
+TermLock::unlock()
+{
+	{
+		std::lock_guard<std::mutex> guard(fMutex);
+		fServing++;
+	}
+	fTurn.notify_all();
+}
+
+
 TermView::TermView()
 	:
 	BView("term", B_WILL_DRAW | B_FRAME_EVENTS | B_NAVIGABLE | B_PULSE_NEEDED),
@@ -427,6 +449,8 @@ TermView::TermView()
 	fCellWidth(8),
 	fCellHeight(16),
 	fAscent(12),
+	fViewWidth(0),
+	fViewHeight(0),
 	fFontSize(kDefaultFont),
 	// Fixed. Appearance's light and dark document colours stay out of this view.
 	fFg(MakeRgb(244, 244, 242)),
@@ -438,14 +462,21 @@ TermView::TermView()
 	fCursorBlink(false),
 	fCursorOn(true),
 	fActive(true),
-	fDrawFace(B_REGULAR_FACE),
-	fBuffer(NULL),
-	fBufferView(NULL),
+	fDirty(true),
+	fAttached(false),
+	fShown(true),
 	fSync(false),
 	fSyncStart(0),
+	fHolding(false),
 	fUpdatingScroll(false),
 	fScrollBar(NULL),
 	fBlink(NULL),
+	fShellThread(-1),
+	fDrawThread(-1),
+	fQuit(false),
+	fWakeFd(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)),
+	fHasNews(false),
+	fToldWindow(false),
 	fFd(-1),
 	fPid(-1),
 	fSelecting(false),
@@ -474,9 +505,10 @@ TermView::TermView()
 	vterm_output_set_callback(fTerm, &_Output, this);
 	fScreen = vterm_obtain_screen(fTerm);
 	static const VTermScreenCallbacks kScreenCallbacks = {
-		&TermView::_DamageThunk,
+		// The draw thread compares whole screens, so damage is not needed.
 		NULL,
-		&TermView::_MoveCursorThunk,
+		NULL,
+		NULL,
 		&TermView::_SetTermPropThunk,
 		&TermView::_BellThunk,
 		NULL,
@@ -514,8 +546,8 @@ TermView::~TermView()
 	_Stop();
 	if (fTerm != NULL)
 		vterm_free(fTerm);
-	// The bitmap owns its view.
-	delete fBuffer;
+	if (fWakeFd >= 0)
+		close(fWakeFd);
 }
 
 
@@ -524,16 +556,36 @@ TermView::AttachedToWindow()
 {
 	BView::AttachedToWindow();
 	// BTabView removes this page while another tab is selected, then adds it
-	// again on the way back. The shell belongs to the view. The window thread
-	// reads it. A second attach must not open another pty.
+	// again on the way back. The shell and the two threads belong to the view
+	// and go on meanwhile. A second attach must not open another pty.
 	MakeFocus(true);
 	_ApplySize();
-	if (fFd < 0)
-		_Spawn();
+	bool start;
+	{
+		std::lock_guard<TermLock> guard(fLock);
+		fWindow = BMessenger(Window());
+		fAttached = true;
+		fShown = true;
+		start = fDrawThread < 0;
+	}
+	if (start) {
+		BString error;
+		if (!_Spawn(&error) && error.Length() > 0)
+			PushBytes(error.String(), error.Length());
+		fShellThread = spawn_thread(&_ShellEntry, "terminal shell",
+			B_NORMAL_PRIORITY, this);
+		fDrawThread = spawn_thread(&_DrawEntry, "terminal draw",
+			B_DISPLAY_PRIORITY, this);
+		if (fShellThread >= 0)
+			resume_thread(fShellThread);
+		if (fDrawThread >= 0)
+			resume_thread(fDrawThread);
+	}
 	if (fBlink == NULL)
 		fBlink = new BMessageRunner(BMessenger(this), new BMessage(kMsgBlink), 500000);
-	_SyncScroll();
-	_Touch();
+	_UpdateScrollBar();
+	std::lock_guard<TermLock> guard(fLock);
+	_Changed();
 }
 
 
@@ -542,6 +594,10 @@ TermView::DetachedFromWindow()
 {
 	delete fBlink;
 	fBlink = NULL;
+	{
+		std::lock_guard<TermLock> guard(fLock);
+		fAttached = false;
+	}
 	BView::DetachedFromWindow();
 }
 
@@ -559,29 +615,33 @@ TermView::SetScrollBar(BScrollBar* bar)
 void
 TermView::ScrollBarMoved(float value)
 {
-	if (fUpdatingScroll || fAltScreen)
+	if (fUpdatingScroll)
+		return;
+	std::lock_guard<TermLock> guard(fLock);
+	if (fAltScreen)
 		return;
 	int count = (int)fScrollback.size();
 	int scroll = Clamp(count - (int)value, 0, count);
 	if (scroll == fScroll)
 		return;
 	fScroll = scroll;
-	_Touch();
+	_Changed();
 }
 
 
+// Asks app_server, so not under fLock. Only the window thread changes these.
 void
 TermView::_MeasureFont()
 {
 	font_height height;
 	GetFontHeight(&height);
-	fAscent = ceilf(height.ascent);
-	fCellHeight = fAscent + ceilf(height.descent) + ceilf(height.leading);
-	if (fCellHeight < 1)
-		fCellHeight = 1;
-	fCellWidth = StringWidth("M");
-	if (fCellWidth < 1)
-		fCellWidth = 1;
+	float ascent = ceilf(height.ascent);
+	float cellHeight = ascent + ceilf(height.descent) + ceilf(height.leading);
+	float cellWidth = StringWidth("M");
+	std::lock_guard<TermLock> guard(fLock);
+	fAscent = ascent;
+	fCellHeight = cellHeight < 1 ? 1 : cellHeight;
+	fCellWidth = cellWidth < 1 ? 1 : cellWidth;
 }
 
 
@@ -595,6 +655,10 @@ TermView::_ApplySize()
 		rows = 2;
 	if (cols < 2)
 		cols = 2;
+	std::lock_guard<TermLock> guard(fLock);
+	fViewWidth = Bounds().Width();
+	fViewHeight = Bounds().Height();
+	_Changed();
 	if (rows == fRows && cols == fCols)
 		return;
 	fRows = rows;
@@ -610,7 +674,7 @@ TermView::_ApplySize()
 		size.ws_ypixel = (unsigned short)(fRows * fCellHeight);
 		ioctl(fFd, TIOCSWINSZ, &size);
 	}
-	_SyncScroll();
+	_ScrollChanged();
 }
 
 
@@ -618,7 +682,6 @@ void
 TermView::FrameResized(float, float)
 {
 	_ApplySize();
-	_Touch();
 }
 
 
@@ -659,11 +722,11 @@ PosixHome(BString* path)
 }
 
 
-void
-TermView::_Spawn()
+bool
+TermView::_Spawn(BString* error)
 {
 	if (fFd >= 0 || fPid > 0)
-		return;
+		return true;
 
 	BString shell;
 	const char* envShell = getenv("SHELL");
@@ -685,19 +748,19 @@ TermView::_Spawn()
 
 	int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
 	if (master < 0) {
-		fError = "No pseudo terminal is available.";
-		return;
+		*error = "No pseudo terminal is available.";
+		return false;
 	}
 	if (grantpt(master) != 0 || unlockpt(master) != 0) {
 		close(master);
-		fError = "Could not unlock the pseudo terminal.";
-		return;
+		*error = "Could not unlock the pseudo terminal.";
+		return false;
 	}
 	char name[64];
 	if (ptsname_r(master, name, sizeof(name)) != 0) {
 		close(master);
-		fError = "Could not name the pseudo terminal.";
-		return;
+		*error = "Could not name the pseudo terminal.";
+		return false;
 	}
 
 	struct winsize size;
@@ -709,8 +772,8 @@ TermView::_Spawn()
 	pid_t pid = fork();
 	if (pid < 0) {
 		close(master);
-		fError = "Could not start the shell.";
-		return;
+		*error = "Could not start the shell.";
+		return false;
 	}
 	if (pid == 0) {
 		close(master);
@@ -755,75 +818,295 @@ TermView::_Spawn()
 		fcntl(master, F_SETFL, flags | O_NONBLOCK);
 	fFd = master;
 	fPid = pid;
+	return true;
+}
+
+
+// Ends a shell without keeping the window waiting for it.
+static int32
+ReapShell(void* data)
+{
+	pid_t pid = (pid_t)(addr_t)data;
+	for (int i = 0; i < 30; i++) {
+		if (waitpid(pid, NULL, WNOHANG) != 0)
+			return 0;
+		usleep(10000);
+	}
+	kill(-pid, SIGKILL);
+	waitpid(pid, NULL, 0);
+	return 0;
 }
 
 
 void
 TermView::_Stop()
 {
+	{
+		std::lock_guard<TermLock> guard(fLock);
+		fQuit = true;
+		fWork.notify_all();
+	}
+	_WakeShell();
+	status_t result;
+	if (fShellThread >= 0)
+		wait_for_thread(fShellThread, &result);
+	if (fDrawThread >= 0)
+		wait_for_thread(fDrawThread, &result);
+	fShellThread = -1;
+	fDrawThread = -1;
 	if (fFd >= 0) {
 		close(fFd);
 		fFd = -1;
 	}
 	if (fPid > 0) {
 		kill(-fPid, SIGHUP);
-		int status = 0;
-		usleep(30000);
-		if (waitpid(fPid, &status, WNOHANG) == 0) {
-			kill(-fPid, SIGKILL);
-			waitpid(fPid, &status, 0);
-		}
+		thread_id reaper = spawn_thread(&ReapShell, "terminal reaper",
+			B_LOW_PRIORITY, (void*)(addr_t)fPid);
+		if (reaper >= 0)
+			resume_thread(reaper);
 		fPid = -1;
 	}
 }
 
 
-bool
-TermView::Drain()
+int32
+TermView::_ShellEntry(void* user)
 {
-	// A program that stops in the middle of a frame must not freeze the view.
-	if (fSync && system_time() - fSyncStart > kSyncLimit)
-		_SetSync(false);
-	if (fFd < 0)
-		return false;
-	char buffer[8192];
+	static_cast<TermView*>(user)->_ShellLoop();
+	return 0;
+}
+
+
+int32
+TermView::_DrawEntry(void* user)
+{
+	static_cast<TermView*>(user)->_DrawLoop();
+	return 0;
+}
+
+
+void
+TermView::_WakeShell()
+{
+	uint64_t one = 1;
+	if (fWakeFd >= 0)
+		(void)!write(fWakeFd, &one, sizeof(one));
+}
+
+
+// Everything between the pty and libvterm. Waits for the shell, for keys to
+// send, and for nothing else.
+void
+TermView::_ShellLoop()
+{
+	// Small, because a key has to wait for the piece that is being read.
+	static const size_t kChunk = 8192;
+	std::vector<char> buffer(kChunk);
 	for (;;) {
-		ssize_t got = read(fFd, buffer, sizeof(buffer));
-		if (got > 0) {
-			PushBytes(buffer, (size_t)got);
-			continue;
+		int fd;
+		bool sending;
+		bool retry;
+		{
+			std::lock_guard<TermLock> guard(fLock);
+			if (fQuit)
+				return;
+			// The window's queue was full.
+			if (fHasNews && !fToldWindow)
+				_Tell();
+			retry = fHasNews && !fToldWindow;
+			fd = fFd;
+			sending = !fToShell.empty();
 		}
-		// Linux reports a hung-up pty master as EIO, not end of file.
-		if (got == 0 || errno == EIO) {
+
+		struct pollfd fds[2];
+		fds[0].fd = fWakeFd;
+		fds[0].events = POLLIN;
+		fds[0].revents = 0;
+		fds[1].fd = fd;
+		fds[1].events = (short)(POLLIN | (sending ? POLLOUT : 0));
+		fds[1].revents = 0;
+		if (poll(fds, 2, retry ? 20 : -1) < 0 && errno != EINTR)
+			snooze(10000);
+		if ((fds[0].revents & POLLIN) != 0) {
+			uint64_t count;
+			(void)!read(fWakeFd, &count, sizeof(count));
+		}
+		if (fd < 0)
+			continue;
+
+		if ((fds[1].revents & POLLOUT) != 0) {
+			std::lock_guard<TermLock> guard(fLock);
+			ssize_t wrote = write(fd, fToShell.data(), fToShell.size());
+			if (wrote > 0)
+				fToShell.erase(0, (size_t)wrote);
+		}
+		if ((fds[1].revents & (POLLIN | POLLHUP | POLLERR)) == 0)
+			continue;
+
+		size_t have = 0;
+		bool ended = false;
+		while (have < kChunk) {
+			ssize_t got = read(fd, buffer.data() + have, kChunk - have);
+			if (got > 0) {
+				have += (size_t)got;
+				continue;
+			}
+			if (got < 0 && errno == EINTR)
+				continue;
+			// Linux reports a hung-up pty master as EIO, not end of file.
+			ended = got == 0 || (errno != EAGAIN && errno != EWOULDBLOCK);
+			break;
+		}
+		PushBytes(buffer.data(), have);
+		if (ended) {
+			std::lock_guard<TermLock> guard(fLock);
 			close(fFd);
 			fFd = -1;
-			ShellExited();
-			return true;
+			fToShell.clear();
+			fNews.exited = true;
+			_Tell();
 		}
-		if (errno == EINTR)
-			continue;
-		return false;
 	}
 }
 
 
+// Everything between libvterm and the picture. fLock is held for the snapshot
+// and not while drawing.
+void
+TermView::_DrawLoop()
+{
+	static const bigtime_t kFrameTime = 16000;
+	// A program writes a screen in pieces. This is time for the rest of it.
+	static const bigtime_t kSettle = 1500;
+	// A covered or minimized window does not draw. Its picture still has to be
+	// fairly new when it comes back.
+	static const int kHiddenWait = 250;
+
+	TermFrame frame;
+	bigtime_t last = 0;
+	while (true) {
+		{
+			std::unique_lock<TermLock> guard(fLock);
+			fWork.wait(guard, [&] {
+				return fQuit || (fAttached && (fDirty || fHolding));
+			});
+			if (!fQuit && !fShown) {
+				fWork.wait_for(guard, std::chrono::milliseconds(kHiddenWait),
+					[&] { return fQuit || fShown; });
+			}
+			if (fQuit)
+				return;
+		}
+		bigtime_t wait = std::max(kSettle, last + kFrameTime - system_time());
+		snooze(wait);
+
+		{
+			std::unique_lock<TermLock> guard(fLock);
+			if (fSync && !fHolding) {
+				// In the middle of a frame. A program that stops there must
+				// not freeze the view.
+				bigtime_t left = fSyncStart + kSyncLimit - system_time();
+				if (left > 0) {
+					fWork.wait_for(guard, std::chrono::microseconds(left),
+						[&] { return fQuit || !fSync || fHolding; });
+				}
+				if (fSync && !fHolding
+					&& system_time() >= fSyncStart + kSyncLimit)
+					fSync = false;
+			}
+			if (fQuit)
+				return;
+			if (fSync && !fHolding)
+				continue;
+			if (fSync) {
+				std::swap(frame, fHeld);
+			} else {
+				_Capture(&frame);
+				fDirty = false;
+			}
+			fHolding = false;
+		}
+
+		last = system_time();
+		BRect changed;
+		if (!fCanvas.Update(frame, &changed)) {
+			// No memory for the picture, or no room for one. Try again later.
+			snooze(100000);
+			std::lock_guard<TermLock> guard(fLock);
+			fDirty = true;
+			continue;
+		}
+		if (changed.IsValid()) {
+			std::lock_guard<TermLock> guard(fLock);
+			fNews.changed = fNews.changed.IsValid()
+				? (fNews.changed | changed) : changed;
+			fShown = false;
+			_Tell();
+		}
+	}
+}
+
+
+// The terminal is not what was drawn last. fLock is held.
+void
+TermView::_Changed()
+{
+	fDirty = true;
+	fWork.notify_all();
+}
+
+
+// There is something in fNews. One message is enough until the window has
+// looked. Never waits: the window may be waiting for fLock. fLock is held.
+void
+TermView::_Tell()
+{
+	fHasNews = true;
+	if (fToldWindow)
+		return;
+	BMessage message(kMsgNews);
+	message.AddPointer("view", this);
+	fToldWindow = fWindow.SendMessage(&message, (BHandler*)NULL, 0) == B_OK;
+	if (!fToldWindow && find_thread(NULL) != fShellThread)
+		_WakeShell();
+}
+
+
+void
+TermView::TakeNews(TermNews* news)
+{
+	{
+		std::lock_guard<TermLock> guard(fLock);
+		*news = fNews;
+		fNews = TermNews();
+		fHasNews = false;
+		fToldWindow = false;
+	}
+	if (news->changed.IsValid())
+		Invalidate(news->changed);
+	if (news->scrolled)
+		_UpdateScrollBar();
+	if (news->copied)
+		_CommitText(news->copy);
+	if (news->asked)
+		_SelectionQuery(news->askedMask);
+	if (news->bell)
+		beep();
+}
+
+
+// For the shell. The shell thread sends it, so a program that does not read
+// its input cannot block the window. fLock is held.
 void
 TermView::_WritePty(const char* bytes, size_t length)
 {
 	if (fFd < 0 || bytes == NULL || length == 0)
 		return;
-	size_t wrote = 0;
-	while (wrote < length) {
-		ssize_t n = write(fFd, bytes + wrote, length - wrote);
-		if (n < 0) {
-			if (errno == EINTR)
-				continue;
-			if (errno == EAGAIN)
-				break;
-			return;
-		}
-		wrote += (size_t)n;
-	}
+	// With something left to send, the shell thread is awake already.
+	bool wake = fToShell.empty();
+	fToShell.append(bytes, length);
+	if (wake)
+		_WakeShell();
 }
 
 
@@ -839,38 +1122,43 @@ TermView::PushBytes(const void* data, size_t length)
 {
 	if (fTerm == NULL || data == NULL || length == 0)
 		return;
+	std::lock_guard<TermLock> guard(fLock);
 	vterm_input_write(fTerm, (const char*)data, length);
 	vterm_screen_flush_damage(fScreen);
+	_Changed();
 }
 
 
+// fLock is held.
 void
-TermView::ShellExited()
+TermView::_ScrollChanged()
 {
-	if (fPid > 0) {
-		int status = 0;
-		waitpid(fPid, &status, 0);
-		fPid = -1;
-	}
-	fError = "The shell exited.";
-	_Touch();
+	fNews.scrolled = true;
+	_Tell();
 }
 
 
+// On the window thread, without fLock: the bar calls ScrollBarMoved().
 void
-TermView::_SyncScroll()
+TermView::_UpdateScrollBar()
 {
 	if (fScrollBar == NULL)
 		return;
-	int count = (int)fScrollback.size();
-	if (fAltScreen)
-		count = 0;
+	int count;
+	int scroll;
+	int rows;
+	{
+		std::lock_guard<TermLock> guard(fLock);
+		count = fAltScreen ? 0 : (int)fScrollback.size();
+		scroll = fScroll;
+		rows = fRows;
+	}
 	fUpdatingScroll = true;
 	fScrollBar->SetRange(0, count);
-	float total = (float)(count + fRows);
-	fScrollBar->SetProportion(total <= 0 ? 1.0f : (float)fRows / total);
-	fScrollBar->SetSteps(1, fRows > 1 ? fRows - 1 : 1);
-	fScrollBar->SetValue(count - fScroll);
+	float total = (float)(count + rows);
+	fScrollBar->SetProportion(total <= 0 ? 1.0f : (float)rows / total);
+	fScrollBar->SetSteps(1, rows > 1 ? rows - 1 : 1);
+	fScrollBar->SetValue(count - scroll);
 	fUpdatingScroll = false;
 }
 
@@ -880,8 +1168,8 @@ TermView::_ScrollBy(int lines)
 {
 	int count = (int)fScrollback.size();
 	fScroll = Clamp(fScroll + lines, 0, count);
-	_SyncScroll();
-	_Touch();
+	_ScrollChanged();
+	_Changed();
 }
 
 
@@ -895,8 +1183,8 @@ TermView::_ScrollToAbs(int abs)
 	else if (abs >= start + fRows)
 		fScroll = count - (abs - fRows + 1);
 	fScroll = Clamp(fScroll, 0, count);
-	_SyncScroll();
-	_Touch();
+	_ScrollChanged();
+	_Changed();
 }
 
 
@@ -1013,7 +1301,7 @@ TermView::_SelectRange(int abs1, int col1, int abs2, int col2)
 	fSelCol1 = col1;
 	fSelAbs2 = abs2;
 	fSelCol2 = col2;
-	_Touch();
+	_Changed();
 }
 
 
@@ -1064,377 +1352,123 @@ CellRgb(VTermScreen* screen, VTermColor color, rgb_color fallback)
 }
 
 
-void
-TermView::_Touch()
-{
-	_Touch(Bounds());
-}
-
-
-// The screen changed here. While a program is in the middle of a frame the
-// change only waits; _SetSync(false) shows all of it at once.
-void
-TermView::_Touch(BRect rect)
-{
-	fStale = fStale.IsValid() ? (fStale | rect) : rect;
-	if (!fSync)
-		Invalidate(rect);
-}
-
-
+// fLock is held.
 void
 TermView::_SetSync(bool on)
 {
 	if (on == fSync)
 		return;
-	vterm_screen_flush_damage(fScreen);
 	if (on) {
-		// Keep the last complete screen in the bitmap. Draw() shows that
-		// until the frame ends.
-		_Render();
-		fSync = true;
-		fSyncStart = system_time();
-		return;
-	}
-	fSync = false;
-	if (fStale.IsValid())
-		Invalidate(fStale);
-}
-
-
-bool
-TermView::_BufferFits() const
-{
-	return fBuffer != NULL && fBuffer->Bounds().Width() == ceilf(Bounds().Width())
-		&& fBuffer->Bounds().Height() == ceilf(Bounds().Height());
-}
-
-
-// Bring the bitmap up to date with the screen.
-bool
-TermView::_Render()
-{
-	if (Window() == NULL)
-		return false;
-	if (!_BufferFits()) {
-		delete fBuffer;
-		fBufferView = NULL;
-		BRect bounds(0, 0, ceilf(Bounds().Width()), ceilf(Bounds().Height()));
-		fBuffer = new BBitmap(bounds, B_BITMAP_ACCEPTS_VIEWS, B_RGB32);
-		if (fBuffer->InitCheck() != B_OK) {
-			delete fBuffer;
-			fBuffer = NULL;
-			return false;
+		// Keep the last complete screen. The draw thread shows that one until
+		// the frame ends. One that it has not fetched yet is new enough: a
+		// program can send thousands of frames for each one that is drawn.
+		if (!fHolding) {
+			_Capture(&fHeld);
+			fHolding = true;
 		}
-		fBufferView = new BView(bounds, "screen", B_FOLLOW_NONE, B_WILL_DRAW);
-		fBuffer->AddChild(fBufferView);
-		fStale = bounds;
+		fSyncStart = system_time();
 	}
-	if (!fStale.IsValid())
-		return true;
-	if (!fBuffer->Lock())
-		return false;
-	_Paint(fBufferView, fStale & fBuffer->Bounds());
-	fBufferView->Sync();
-	fBuffer->Unlock();
-	fStale = BRect();
-	return true;
+	fSync = on;
+	_Changed();
 }
 
 
 // Painting straight into the window shows the cleared background before the
-// text. The window only ever gets finished pixels from the bitmap.
+// text. The window only ever gets finished pixels from the canvas.
 void
 TermView::Draw(BRect updateRect)
 {
-	if ((fSync && _BufferFits()) || _Render()) {
-		BRect rect(floorf(updateRect.left), floorf(updateRect.top),
-			ceilf(updateRect.right), ceilf(updateRect.bottom));
-		rect = rect & fBuffer->Bounds();
-		if (rect.IsValid())
-			DrawBitmap(fBuffer, rect, rect);
-		return;
+	BRect covered = fCanvas.Show(this, updateRect);
+	// The window grew and the draw thread has not caught up yet.
+	SetLowColor(fBg);
+	if (!covered.IsValid())
+		FillRect(updateRect, B_SOLID_LOW);
+	else {
+		if (updateRect.right > covered.right) {
+			FillRect(BRect(std::max(updateRect.left, covered.right + 1),
+				updateRect.top, updateRect.right, updateRect.bottom),
+				B_SOLID_LOW);
+		}
+		if (updateRect.bottom > covered.bottom) {
+			FillRect(BRect(updateRect.left,
+				std::max(updateRect.top, covered.bottom + 1),
+				updateRect.right, updateRect.bottom), B_SOLID_LOW);
+		}
 	}
-	_Paint(this, updateRect);
+	std::lock_guard<TermLock> guard(fLock);
+	fShown = true;
+	fWork.notify_all();
 }
 
 
+// The glyph is zeroed or the empty one of TermFrame::SetGrid(). fLock is held.
 void
-TermView::_Paint(BView* view, BRect updateRect)
+TermView::_FillGlyph(TermGlyph* glyph, int abs, int col, bool markSelection) const
 {
-	view->SetLowColor(fBg);
-	view->FillRect(updateRect, B_SOLID_LOW);
-	if (fTerm == NULL)
-		return;
-	_DrawMargins(view, updateRect);
-
-	int row0 = Clamp((int)(updateRect.top / fCellHeight), 0, fRows - 1);
-	int row1 = Clamp((int)(updateRect.bottom / fCellHeight), 0, fRows - 1);
-	int col0 = Clamp((int)(updateRect.left / fCellWidth), 0, fCols - 1);
-	int col1 = Clamp((int)(updateRect.right / fCellWidth), 0, fCols - 1);
-
-	VTermPos cursor;
-	cursor.row = 0;
-	cursor.col = 0;
-	vterm_state_get_cursorpos(vterm_obtain_state(fTerm), &cursor);
-
-	// The font is set once here; runs change only its face.
-	BFont font(be_fixed_font);
-	font.SetSize(fFontSize);
-	font.SetFace(B_REGULAR_FACE);
-	view->SetFont(&font);
-	fDrawFace = B_REGULAR_FACE;
-
-	for (int row = row0; row <= row1; row++)
-		_DrawRow(view, row, col0, col1, cursor);
-
-	if (fError.Length() > 0) {
-		view->SetHighColor(fFg);
-		view->SetLowColor(fBg);
-		view->DrawString(fError.String(), BPoint(4, fAscent + 4));
+	VTermScreenCell cell;
+	bool swap = false;
+	if (_GetCell(abs, col, &cell)) {
+		if (cell.width == 0 || cell.chars[0] == (uint32_t)-1) {
+			glyph->width = 0;
+			return;
+		}
+		glyph->width = cell.width > 1 ? 2 : 1;
+		for (int i = 0; i < VTERM_MAX_CHARS_PER_CELL && cell.chars[i] != 0; i++)
+			glyph->chars[i] = cell.chars[i];
+		glyph->fg = CellRgb(fScreen, cell.fg, fFg);
+		glyph->bg = CellRgb(fScreen, cell.bg, fBg);
+		if (cell.attrs.bold || cell.attrs.italic) {
+			glyph->face = (cell.attrs.bold ? B_BOLD_FACE : 0)
+				| (cell.attrs.italic ? B_ITALIC_FACE : 0);
+		}
+		glyph->underline = cell.attrs.underline;
+		if (cell.attrs.strike)
+			glyph->flags |= TermGlyph::kStrike;
+		if (cell.attrs.conceal)
+			glyph->flags |= TermGlyph::kConceal;
+		swap = cell.attrs.reverse;
 	}
-}
-
-
-TermView::CellStyle
-TermView::_StyleOf(const VTermScreenCell* cell, int abs, int col,
-	bool cursorHere, bool markSelection) const
-{
-	CellStyle style;
-	style.fg = cell != NULL ? CellRgb(fScreen, cell->fg, fFg) : fFg;
-	style.bg = cell != NULL ? CellRgb(fScreen, cell->bg, fBg) : fBg;
-	style.face = B_REGULAR_FACE;
-	style.underline = 0;
-	style.strike = false;
-	style.conceal = false;
-	if (cell != NULL) {
-		if (cell->attrs.bold)
-			style.face |= B_BOLD_FACE;
-		if (cell->attrs.italic)
-			style.face |= B_ITALIC_FACE;
-		style.underline = cell->attrs.underline;
-		style.strike = cell->attrs.strike;
-		style.conceal = cell->attrs.conceal;
-	}
-	bool swap = cell != NULL && cell->attrs.reverse;
 	if (markSelection && _Selected(abs, col))
 		swap = !swap;
-	if (cursorHere && fCursorShape == VTERM_PROP_CURSORSHAPE_BLOCK)
-		swap = !swap;
-	if (swap) {
-		rgb_color fg = style.fg;
-		style.fg = style.bg;
-		style.bg = fg;
-	}
-	return style;
+	if (swap)
+		std::swap(glyph->fg, glyph->bg);
 }
 
 
-bool
-TermView::_SameStyle(const CellStyle& a, const CellStyle& b)
-{
-	return a.fg == b.fg && a.bg == b.bg && a.face == b.face
-		&& a.underline == b.underline && a.strike == b.strike
-		&& a.conceal == b.conceal;
-}
-
-
-// One screen row of the update. Printable ASCII cells with the same style
-// join into one run: one fill and one DrawString. Other characters draw
-// one cell at a time at their own column, so a glyph from a fallback font
-// with another width cannot shift the rest of the row.
+// fLock is held.
 void
-TermView::_DrawRow(BView* view, int row, int col0, int col1, VTermPos cursor)
+TermView::_Capture(TermFrame* frame) const
 {
-	int abs = (int)fScrollback.size() - fScroll + row;
-	bool cursorRow = fScroll == 0 && fCursorVisible && fCursorOn && fActive
-		&& row == cursor.row;
-
-	BString run;
-	CellStyle runStyle;
-	int runStart = -1;
-	bool runBlank = true;
-
-	int col = col0;
-	while (col <= col1 + 1) {
-		VTermScreenCell cell;
-		bool have = col <= col1 && _GetCell(abs, col, &cell);
-		bool end = col > col1;
-		if (have && (cell.width == 0 || cell.chars[0] == (uint32_t)-1)) {
-			// The right half of a wide character: its left half drew it.
-			col++;
-			continue;
-		}
-		int width = have && cell.width > 1 ? cell.width : 1;
-		uint32_t cp = have ? cell.chars[0] : 0;
-		bool simple = !end && width == 1
-			&& (cp == 0 || (cp >= 0x20 && cp < 0x7f))
-			&& (!have || cell.chars[1] == 0);
-		CellStyle style;
-		if (!end) {
-			style = _StyleOf(have ? &cell : NULL, abs, col,
-				cursorRow && col == cursor.col, true);
-		}
-
-		if (runStart >= 0 && (!simple || !_SameStyle(style, runStyle))) {
-			_DrawRun(view, row, runStart, run.Length(), runStyle, run.String(),
-				runBlank, &fDrawFace);
-			runStart = -1;
-		}
-		if (end)
-			break;
-		if (!simple) {
-			BString text;
-			for (int i = 0; i < VTERM_MAX_CHARS_PER_CELL && cell.chars[i] != 0; i++)
-				AppendCodepoint(&text, cell.chars[i]);
-			_DrawRun(view, row, col, width, style, text.String(),
-				text.Length() == 0, &fDrawFace);
-			col += width;
-			continue;
-		}
-		if (runStart < 0) {
-			runStart = col;
-			runStyle = style;
-			run = "";
-			runBlank = true;
-		}
-		char ch = cp == 0 ? ' ' : (char)cp;
-		run += ch;
-		if (ch != ' ')
-			runBlank = false;
-		col++;
+	frame->width = (int)ceilf(fViewWidth) + 1;
+	frame->height = (int)ceilf(fViewHeight) + 1;
+	frame->cellWidth = fCellWidth;
+	frame->cellHeight = fCellHeight;
+	frame->ascent = fAscent;
+	frame->fontSize = fFontSize;
+	frame->fg = fFg;
+	frame->bg = fBg;
+	frame->SetGrid(fRows, fCols);
+	int top = (int)fScrollback.size() - fScroll;
+	for (int row = 0; row < fRows; row++) {
+		TermGlyph* line = frame->Row(row);
+		for (int col = 0; col < fCols; col++)
+			_FillGlyph(&line[col], top + row, col, true);
 	}
 
-	if (cursorRow && cursor.col >= col0 && cursor.col <= col1)
-		_DrawCursorMark(view, row, cursor.col);
-}
-
-
-void
-TermView::_DrawRun(BView* view, int row, int col, int cols, const CellStyle& style,
-	const char* text, bool blank, uint16* face) const
-{
-	float x = col * fCellWidth;
-	float y = row * fCellHeight;
-	float right = x + cols * fCellWidth - 1;
-	view->SetLowColor(style.bg);
-	view->FillRect(BRect(x, y, right, y + fCellHeight - 1), B_SOLID_LOW);
-	view->SetHighColor(style.fg);
-	if (!blank && !style.conceal) {
-		if (style.face != *face) {
-			BFont font;
-			font.SetFace(style.face);
-			view->SetFont(&font, B_FONT_FACE);
-			*face = style.face;
-		}
-		view->SetLowColor(style.bg);
-		// A symbol from a fallback font can be wider than its cells, and the
-		// next cell would paint over the rest. Draw it smaller so it fits.
-		// ASCII is always in the terminal's own font and needs no measuring.
-		float size = fFontSize;
-		float baseline = y + fAscent;
-		if ((uint8)text[0] >= 0x80) {
-			float room = cols * fCellWidth;
-			float wide = view->StringWidth(text);
-			if (wide > room + 0.5f) {
-				size = std::max(1.0f, floorf(fFontSize * room / wide * 4) / 4);
-				// Keep the smaller symbol in the middle of the line.
-				baseline -= floorf(fAscent * (1 - size / fFontSize) / 2);
-			}
-		}
-		if (size != fFontSize) {
-			BFont font;
-			font.SetSize(size);
-			view->SetFont(&font, B_FONT_SIZE);
-			view->DrawString(text, BPoint(x, baseline));
-			font.SetSize(fFontSize);
-			view->SetFont(&font, B_FONT_SIZE);
-		} else
-			view->DrawString(text, BPoint(x, baseline));
-	}
-	if (style.underline != 0) {
-		float base = y + fCellHeight - 2;
-		view->StrokeLine(BPoint(x, base), BPoint(right, base));
-		if (style.underline == VTERM_UNDERLINE_DOUBLE)
-			view->StrokeLine(BPoint(x, base - 2), BPoint(right, base - 2));
-	}
-	if (style.strike) {
-		float mid = y + fCellHeight / 2;
-		view->StrokeLine(BPoint(x, mid), BPoint(right, mid));
-	}
-}
-
-
-// The underline and bar cursor shapes. The block cursor is drawn by
-// swapping the cell's colours in _StyleOf().
-void
-TermView::_DrawCursorMark(BView* view, int row, int col)
-{
-	float x = col * fCellWidth;
-	float y = row * fCellHeight;
-	view->SetHighColor(fFg);
-	if (fCursorShape == VTERM_PROP_CURSORSHAPE_UNDERLINE) {
-		float base = y + fCellHeight - 2;
-		view->StrokeLine(BPoint(x, base), BPoint(x + fCellWidth - 1, base));
-	} else if (fCursorShape == VTERM_PROP_CURSORSHAPE_BAR_LEFT)
-		view->FillRect(BRect(x, y, x + 1, y + fCellHeight - 1));
-}
-
-
-// The strips right of the last column and below the last row, which no
-// cell covers.
-void
-TermView::_DrawMargins(BView* view, BRect updateRect)
-{
-	view->SetLowColor(fBg);
-	float gridRight = fCols * fCellWidth;
-	float gridBottom = fRows * fCellHeight;
-	if (updateRect.right >= gridRight) {
-		view->FillRect(BRect(std::max(updateRect.left, gridRight), updateRect.top,
-			updateRect.right, updateRect.bottom), B_SOLID_LOW);
-	}
-	if (updateRect.bottom >= gridBottom) {
-		view->FillRect(BRect(updateRect.left, std::max(updateRect.top, gridBottom),
-			std::min(updateRect.right, gridRight - 1), updateRect.bottom),
-			B_SOLID_LOW);
-	}
-}
-
-
-void
-TermView::_InvalidateCursor()
-{
-	if (fTerm == NULL)
+	if (fScroll != 0 || !fCursorVisible || !fCursorOn || !fActive)
 		return;
 	VTermPos cursor;
 	vterm_state_get_cursorpos(vterm_obtain_state(fTerm), &cursor);
-	_Touch(BRect(cursor.col * fCellWidth, cursor.row * fCellHeight,
-		(cursor.col + 2) * fCellWidth, (cursor.row + 1) * fCellHeight));
-}
-
-
-void
-TermView::_Damage(VTermRect rect)
-{
-	if (fScroll != 0)
+	if (cursor.row < 0 || cursor.row >= fRows || cursor.col < 0
+		|| cursor.col >= fCols)
 		return;
-	float left = rect.start_col * fCellWidth;
-	float top = rect.start_row * fCellHeight;
-	float right = rect.end_col * fCellWidth;
-	float bottom = rect.end_row * fCellHeight;
-	_Touch(BRect(left, top, right, bottom));
-}
-
-
-void
-TermView::_MoveCursor(VTermPos pos, VTermPos oldPos)
-{
-	if (fScroll != 0)
-		return;
-	_Touch(BRect(oldPos.col * fCellWidth, oldPos.row * fCellHeight,
-		(oldPos.col + 1) * fCellWidth, (oldPos.row + 1) * fCellHeight));
-	_Touch(BRect(pos.col * fCellWidth, pos.row * fCellHeight,
-		(pos.col + 1) * fCellWidth, (pos.row + 1) * fCellHeight));
+	TermGlyph& glyph = frame->Row(cursor.row)[cursor.col];
+	if (fCursorShape == VTERM_PROP_CURSORSHAPE_BLOCK)
+		std::swap(glyph.fg, glyph.bg);
+	else if (fCursorShape == VTERM_PROP_CURSORSHAPE_UNDERLINE)
+		glyph.flags |= TermGlyph::kCursorUnderline;
+	else
+		glyph.flags |= TermGlyph::kCursorBar;
 }
 
 
@@ -1455,9 +1489,7 @@ TermView::_PushLine(int cols, const VTermScreenCell* cells)
 				fSelActive = false;
 		}
 	}
-	_SyncScroll();
-	if (fScroll == 0)
-		_Touch();
+	_ScrollChanged();
 }
 
 
@@ -1479,7 +1511,7 @@ TermView::_PopLine(int cols, VTermScreenCell* cells)
 	if (fScroll > 0)
 		fScroll--;
 	fSelActive = false;
-	_SyncScroll();
+	_ScrollChanged();
 	return 1;
 }
 
@@ -1490,8 +1522,8 @@ TermView::_ClearScrollback()
 	fScrollback.clear();
 	fScroll = 0;
 	fSelActive = false;
-	_SyncScroll();
-	_Touch();
+	_ScrollChanged();
+	_Changed();
 }
 
 
@@ -1504,12 +1536,15 @@ TermView::_SetTermProp(VTermProp prop, VTermValue* val)
 				fTitle.SetTo(val->string.str, (int32)val->string.len);
 			else if (val->string.str != NULL)
 				fTitle.Append(val->string.str, (int32)val->string.len);
-			if (val->string.final)
-				_PostTitle();
+			if (val->string.final) {
+				fNews.titled = true;
+				fNews.title = fTitle;
+				_Tell();
+			}
 			return 1;
 		case VTERM_PROP_CURSORVISIBLE:
 			fCursorVisible = val->boolean;
-			_Touch();
+			_Changed();
 			return 1;
 		case VTERM_PROP_CURSORBLINK:
 			fCursorBlink = val->boolean;
@@ -1517,7 +1552,7 @@ TermView::_SetTermProp(VTermProp prop, VTermValue* val)
 			return 1;
 		case VTERM_PROP_CURSORSHAPE:
 			fCursorShape = val->number;
-			_Touch();
+			_Changed();
 			return 1;
 		case VTERM_PROP_MOUSE:
 			fMouseMode = val->number;
@@ -1532,47 +1567,12 @@ TermView::_SetTermProp(VTermProp prop, VTermValue* val)
 			_ForgetAppSelection();
 			fScroll = 0;
 			fSelActive = false;
-			_SyncScroll();
-			_Touch();
+			_ScrollChanged();
+			_Changed();
 			return 1;
 		default:
 			return 1;
 	}
-}
-
-
-void
-TermView::_PostTitle()
-{
-	if (Window() == NULL)
-		return;
-	BMessage message(kMsgTitle);
-	message.AddPointer("view", this);
-	message.AddString("title", fTitle.String());
-	Window()->PostMessage(&message);
-}
-
-
-void
-TermView::_Bell()
-{
-	beep();
-}
-
-
-int
-TermView::_DamageThunk(VTermRect rect, void* user)
-{
-	static_cast<TermView*>(user)->_Damage(rect);
-	return 1;
-}
-
-
-int
-TermView::_MoveCursorThunk(VTermPos pos, VTermPos oldPos, int, void* user)
-{
-	static_cast<TermView*>(user)->_MoveCursor(pos, oldPos);
-	return 1;
 }
 
 
@@ -1586,7 +1586,9 @@ TermView::_SetTermPropThunk(VTermProp prop, VTermValue* val, void* user)
 int
 TermView::_BellThunk(void* user)
 {
-	static_cast<TermView*>(user)->_Bell();
+	TermView* view = static_cast<TermView*>(user);
+	view->fNews.bell = true;
+	view->_Tell();
 	return 1;
 }
 
@@ -1822,6 +1824,7 @@ TermView::KeyDown(const char* bytes, int32 numBytes)
 		}
 	}
 
+	std::lock_guard<TermLock> guard(fLock);
 	if (numBytes >= 1 && (unsigned char)bytes[0] == B_FUNCTION_KEY) {
 		if (rawKey >= B_F1_KEY && rawKey <= B_F12_KEY) {
 			int number = rawKey - B_F1_KEY + 1;
@@ -1914,7 +1917,11 @@ TermView::MouseDown(BPoint where)
 	}
 	bool shift = (mods & B_SHIFT_KEY) != 0;
 	bool right = (buttons & B_SECONDARY_MOUSE_BUTTON) != 0;
-	bool mouse = fMouseMode != VTERM_PROP_MOUSE_NONE;
+	bool mouse;
+	{
+		std::lock_guard<TermLock> guard(fLock);
+		mouse = fMouseMode != VTERM_PROP_MOUSE_NONE;
+	}
 	// Right-click is the menu, including while a program tracks the mouse.
 	// Shift+right-click is the one gesture that still goes to the program.
 	if (right && !(mouse && shift)) {
@@ -1923,6 +1930,7 @@ TermView::MouseDown(BPoint where)
 	}
 	// Shift+drag and Shift+middle stay here. Every other click is the program's.
 	if (mouse && (!shift || right)) {
+		std::lock_guard<TermLock> guard(fLock);
 		int abs = 0;
 		int col = 0;
 		if (!_CellAt(where, &abs, &col))
@@ -1938,7 +1946,7 @@ TermView::MouseDown(BPoint where)
 			fAppSelecting = true;
 			if (fSelActive) {
 				fSelActive = false;
-				_Touch();
+				_Changed();
 			}
 		}
 		vterm_mouse_move(fTerm, abs - ((int)fScrollback.size() - fScroll), col,
@@ -1949,14 +1957,15 @@ TermView::MouseDown(BPoint where)
 		return;
 	}
 
-	int abs = 0;
-	int col = 0;
-	if (!_CellAt(where, &abs, &col))
-		return;
 	if ((buttons & B_TERTIARY_MOUSE_BUTTON) != 0) {
 		Paste();
 		return;
 	}
+	std::lock_guard<TermLock> guard(fLock);
+	int abs = 0;
+	int col = 0;
+	if (!_CellAt(where, &abs, &col))
+		return;
 	_ForgetAppSelection();
 	fCopyOnUp = true;
 	if (clicks >= 3)
@@ -1968,7 +1977,7 @@ TermView::MouseDown(BPoint where)
 		fSelActive = false;
 		fSelAbs1 = fSelAbs2 = abs;
 		fSelCol1 = fSelCol2 = col;
-		_Touch();
+		_Changed();
 	}
 	SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
 }
@@ -1977,6 +1986,7 @@ TermView::MouseDown(BPoint where)
 void
 TermView::MouseMoved(BPoint where, uint32, const BMessage*)
 {
+	std::lock_guard<TermLock> guard(fLock);
 	int abs = 0;
 	int col = 0;
 	if (fSelecting) {
@@ -1987,7 +1997,7 @@ TermView::MouseMoved(BPoint where, uint32, const BMessage*)
 		fSelAbs2 = abs;
 		fSelCol2 = col;
 		fSelActive = fSelAbs1 != fSelAbs2 || fSelCol1 != fSelCol2;
-		_Touch();
+		_Changed();
 		return;
 	}
 	// A word or line click owns the gesture until mouse-up. Do not also
@@ -2012,6 +2022,7 @@ TermView::MouseUp(BPoint where)
 	int32 mods = 0;
 	if (Window() != NULL && Window()->CurrentMessage() != NULL)
 		Window()->CurrentMessage()->FindInt32("modifiers", &mods);
+	std::unique_lock<TermLock> guard(fLock);
 	if (fAppButton != 0) {
 		int button = fAppButton;
 		fAppButton = 0;
@@ -2032,7 +2043,9 @@ TermView::MouseUp(BPoint where)
 	bool copy = fCopyOnUp;
 	fSelecting = false;
 	fCopyOnUp = false;
-	if (copy && fSelActive)
+	copy = copy && fSelActive;
+	guard.unlock();
+	if (copy)
 		_CopySelection();
 }
 
@@ -2046,6 +2059,7 @@ TermView::MessageReceived(BMessage* message)
 			float delta = 0;
 			if (message->FindFloat("be:wheel_delta_y", &delta) != B_OK || delta == 0)
 				break;
+			std::lock_guard<TermLock> guard(fLock);
 			if (fMouseMode != VTERM_PROP_MOUSE_NONE) {
 				int button = delta > 0 ? 5 : 4;
 				int32 mods = 0;
@@ -2059,11 +2073,14 @@ TermView::MessageReceived(BMessage* message)
 			break;
 		}
 		case kMsgBlink:
+		{
+			std::lock_guard<TermLock> guard(fLock);
 			if (fCursorBlink && fActive) {
 				fCursorOn = !fCursorOn;
-				_InvalidateCursor();
+				_Changed();
 			}
 			break;
+		}
 		case B_SIMPLE_DATA:
 		case B_REFS_RECEIVED:
 		case B_MIME_DATA:
@@ -2079,11 +2096,12 @@ TermView::MessageReceived(BMessage* message)
 void
 TermView::WindowActivated(bool active)
 {
-	fActive = active;
 	if (active) {
 		// The Keymap panel may have been used in the meantime.
 		LoadKeyMap();
 	}
+	std::lock_guard<TermLock> guard(fLock);
+	fActive = active;
 	fCursorOn = true;
 	if (fTerm != NULL) {
 		if (active)
@@ -2091,7 +2109,7 @@ TermView::WindowActivated(bool active)
 		else
 			vterm_state_focus_out(vterm_obtain_state(fTerm));
 	}
-	_InvalidateCursor();
+	_Changed();
 }
 
 
@@ -2116,7 +2134,10 @@ TermView::_SelectionBounds(int* abs1, int* col1, int* abs2, int* col2) const
 void
 TermView::_CopySelection()
 {
-	if (!fSelActive || be_clipboard == NULL)
+	if (be_clipboard == NULL)
+		return;
+	std::unique_lock<TermLock> guard(fLock);
+	if (!fSelActive)
 		return;
 	int abs1 = 0;
 	int col1 = 0;
@@ -2155,6 +2176,7 @@ TermView::_CopySelection()
 		if (abs != abs2)
 			text.Append("\n", 1);
 	}
+	guard.unlock();
 	// Draw before taking the clipboard lock. The offscreen view talks to
 	// the app server, and the clipboard lock must stay short.
 	BBitmap* bitmap = _SelectionBitmap();
@@ -2184,10 +2206,16 @@ TermView::_CopySelection()
 void
 TermView::Copy()
 {
-	if (fSelActive)
+	BString text;
+	{
+		std::lock_guard<TermLock> guard(fLock);
+		if (!fSelActive)
+			text = fAppText;
+	}
+	if (text.Length() > 0)
+		_CommitText(text);
+	else
 		_CopySelection();
-	else if (_CanCopy())
-		_CommitText(fAppText);
 }
 
 
@@ -2196,6 +2224,7 @@ TermView::Copy()
 bool
 TermView::_CanCopy() const
 {
+	std::lock_guard<TermLock> guard(fLock);
 	return fSelActive || fAppText.Length() > 0;
 }
 
@@ -2213,6 +2242,7 @@ TermView::_PasteText(const BString& text)
 {
 	if (fTerm == NULL || text.Length() <= 0)
 		return;
+	std::lock_guard<TermLock> guard(fLock);
 	vterm_keyboard_start_paste(fTerm);
 	int32 offset = 0;
 	while (offset < text.Length()) {
@@ -2376,35 +2406,48 @@ TermView::_PasteClipboardImage()
 BBitmap*
 TermView::_SelectionBitmap() const
 {
-	if (!fSelActive || fCellWidth < 1.0f || fCellHeight < 1.0f)
-		return NULL;
-	int abs1 = 0;
-	int col1 = 0;
-	int abs2 = 0;
-	int col2 = 0;
-	_SelectionBounds(&abs1, &col1, &abs2, &col2);
-	int lines = abs2 - abs1 + 1;
-	if (lines > kMaxClipLines)
-		lines = kMaxClipLines;
-	if (lines < 1)
-		return NULL;
-	int cells = 1;
-	for (int i = 0; i < lines; i++) {
-		int abs = abs1 + i;
-		int from = abs == abs1 ? col1 : 0;
-		int to = abs == abs2 ? col2 : _LineCols(abs) - 1;
-		int span = to - from + 1;
-		if (span > cells)
-			cells = span;
+	TermFrame frame;
+	{
+		std::lock_guard<TermLock> guard(fLock);
+		if (!fSelActive || fCellWidth < 1.0f || fCellHeight < 1.0f)
+			return NULL;
+		int abs1 = 0;
+		int col1 = 0;
+		int abs2 = 0;
+		int col2 = 0;
+		_SelectionBounds(&abs1, &col1, &abs2, &col2);
+		int lines = std::min(abs2 - abs1 + 1, kMaxClipLines);
+		if (lines < 1)
+			return NULL;
+		int cols = 1;
+		for (int i = 0; i < lines; i++) {
+			int abs = abs1 + i;
+			int from = abs == abs1 ? col1 : 0;
+			int to = abs == abs2 ? col2 : _LineCols(abs) - 1;
+			cols = std::max(cols, to - from + 1);
+		}
+		frame.width = (int)(cols * fCellWidth + 0.999f);
+		frame.height = (int)(lines * fCellHeight + 0.999f);
+		if (frame.width < 1 || frame.height < 1
+			|| (int64)frame.width * (int64)frame.height > kMaxClipPixels)
+			return NULL;
+		frame.cellWidth = fCellWidth;
+		frame.cellHeight = fCellHeight;
+		frame.ascent = fAscent;
+		frame.fontSize = fFontSize;
+		frame.fg = fFg;
+		frame.bg = fBg;
+		frame.SetGrid(lines, cols);
+		for (int i = 0; i < lines; i++) {
+			int abs = abs1 + i;
+			int from = abs == abs1 ? col1 : 0;
+			int to = abs == abs2 ? col2 : _LineCols(abs) - 1;
+			for (int col = from; col <= to; col++)
+				_FillGlyph(&frame.Row(i)[col - from], abs, col, false);
+		}
 	}
-	int pixelW = (int)(cells * fCellWidth + 0.999f);
-	int pixelH = (int)(lines * fCellHeight + 0.999f);
-	if (pixelW < 1 || pixelH < 1)
-		return NULL;
-	if ((int64)pixelW * (int64)pixelH > kMaxClipPixels)
-		return NULL;
 
-	BRect bounds(0, 0, pixelW - 1, pixelH - 1);
+	BRect bounds(0, 0, frame.width - 1, frame.height - 1);
 	BBitmap* bitmap = new BBitmap(bounds, B_BITMAP_ACCEPTS_VIEWS, B_RGB32);
 	if (bitmap->InitCheck() != B_OK) {
 		delete bitmap;
@@ -2416,82 +2459,17 @@ TermView::_SelectionBitmap() const
 		delete bitmap;
 		return NULL;
 	}
-	view->SetLowColor(fBg);
+	view->SetLowColor(frame.bg);
 	view->FillRect(bounds, B_SOLID_LOW);
-	BFont font(be_fixed_font);
-	font.SetSize(fFontSize);
-	view->SetFont(&font);
-	_PaintSelection(view, abs1, col1, abs2, col2, lines);
+	TermPainter painter;
+	painter.Begin(view, frame);
+	for (int row = 0; row < frame.rows; row++)
+		painter.DrawRow(view, frame, row);
 	view->Sync();
 	view->RemoveSelf();
 	delete view;
 	bitmap->Unlock();
 	return bitmap;
-}
-
-
-void
-TermView::_PaintSelection(BView* view, int abs1, int col1, int abs2, int col2,
-	int lines) const
-{
-	uint16 face = B_REGULAR_FACE;
-	for (int i = 0; i < lines; i++) {
-		int abs = abs1 + i;
-		int from = abs == abs1 ? col1 : 0;
-		int to = abs == abs2 ? col2 : _LineCols(abs) - 1;
-		if (to < from)
-			continue;
-
-		BString run;
-		CellStyle runStyle;
-		int runStart = -1;
-		bool runBlank = true;
-		int col = from;
-		while (col <= to + 1) {
-			VTermScreenCell cell;
-			bool have = col <= to && _GetCell(abs, col, &cell);
-			bool end = col > to;
-			if (have && (cell.width == 0 || cell.chars[0] == (uint32_t)-1)) {
-				col++;
-				continue;
-			}
-			int width = have && cell.width > 1 ? cell.width : 1;
-			uint32_t cp = have ? cell.chars[0] : 0;
-			bool simple = !end && width == 1
-				&& (cp == 0 || (cp >= 0x20 && cp < 0x7f))
-				&& (!have || cell.chars[1] == 0);
-			CellStyle style;
-			if (!end)
-				style = _StyleOf(have ? &cell : NULL, abs, col, false, false);
-			if (runStart >= 0 && (!simple || !_SameStyle(style, runStyle))) {
-				_DrawRun(view, i, runStart - from, run.Length(), runStyle,
-					run.String(), runBlank, &face);
-				runStart = -1;
-			}
-			if (end)
-				break;
-			if (!simple) {
-				BString text;
-				for (int n = 0; n < VTERM_MAX_CHARS_PER_CELL && cell.chars[n] != 0; n++)
-					AppendCodepoint(&text, cell.chars[n]);
-				_DrawRun(view, i, col - from, width, style, text.String(),
-					text.Length() == 0, &face);
-				col += width;
-				continue;
-			}
-			if (runStart < 0) {
-				runStart = col;
-				runStyle = style;
-				run = "";
-				runBlank = true;
-			}
-			char ch = cp == 0 ? ' ' : (char)cp;
-			run += ch;
-			if (ch != ' ')
-				runBlank = false;
-			col++;
-		}
-	}
 }
 
 
@@ -2544,7 +2522,9 @@ TermView::_SelectionSet(VTermSelectionMask, VTermStringFragment frag)
 			fOscClip.Append(frag.str, (int32)frag.len);
 	}
 	if (frag.final && !fOscOverflow) {
-		_CommitText(fOscClip);
+		fNews.copied = true;
+		fNews.copy = fOscClip;
+		_Tell();
 		// Only text sent after a click in the program is its selection.
 		if (fAppSelecting)
 			fAppText = fOscClip;
@@ -2564,6 +2544,7 @@ TermView::_SelectionQuery(VTermSelectionMask mask)
 	_ClipboardText(&text);
 	if (text.Length() > kOscLimit)
 		text.Truncate(kOscLimit);
+	std::lock_guard<TermLock> guard(fLock);
 	VTermSelectionMask reply = VTERM_SELECTION_CLIPBOARD;
 	for (int bit = 0; bit < 4; bit++) {
 		if ((mask & (1 << bit)) != 0) {
@@ -2592,19 +2573,25 @@ TermView::_SelectionSetThunk(VTermSelectionMask mask, VTermStringFragment frag,
 int
 TermView::_SelectionQueryThunk(VTermSelectionMask mask, void* user)
 {
-	return static_cast<TermView*>(user)->_SelectionQuery(mask);
+	TermView* view = static_cast<TermView*>(user);
+	view->fNews.asked = true;
+	view->fNews.askedMask = mask;
+	view->_Tell();
+	return 1;
 }
 
 
 void
 TermView::SelectAll()
 {
-	int count = (int)fScrollback.size();
-	int last = count + fRows - 1;
-	if (last < 0)
-		return;
-	int cols = _LineCols(last);
-	_SelectRange(0, 0, last, cols > 0 ? cols - 1 : 0);
+	{
+		std::lock_guard<TermLock> guard(fLock);
+		int last = (int)fScrollback.size() + fRows - 1;
+		if (last < 0)
+			return;
+		int cols = _LineCols(last);
+		_SelectRange(0, 0, last, cols > 0 ? cols - 1 : 0);
+	}
 	_CopySelection();
 }
 
@@ -2612,10 +2599,11 @@ TermView::SelectAll()
 void
 TermView::Clear()
 {
+	std::lock_guard<TermLock> guard(fLock);
 	_ClearScrollback();
 	if (fScreen != NULL)
 		vterm_screen_reset(fScreen, 1);
-	_Touch();
+	_Changed();
 }
 
 
@@ -2624,6 +2612,7 @@ TermView::Find(const char* query, bool forward)
 {
 	if (query == NULL || query[0] == '\0' || fTerm == NULL)
 		return false;
+	std::unique_lock<TermLock> guard(fLock);
 	int count = (int)fScrollback.size();
 	int total = count + fRows;
 	if (total <= 0)
@@ -2662,9 +2651,9 @@ TermView::Find(const char* query, bool forward)
 	int step = forward ? 1 : -1;
 	bool wrapped = false;
 	int abs = start;
-	int guard = 0;
-	while (guard < total * 2) {
-		guard++;
+	int steps = 0;
+	while (steps < total * 2) {
+		steps++;
 		if (abs < 0 || abs >= total) {
 			if (wrapped)
 				break;
@@ -2716,6 +2705,7 @@ TermView::Find(const char* query, bool forward)
 		} else if (wrapped && abs == start)
 			break;
 	}
+	guard.unlock();
 	beep();
 	return false;
 }
@@ -2724,17 +2714,15 @@ TermView::Find(const char* query, bool forward)
 void
 TermView::Zoom(int direction)
 {
-	if (direction == 0)
-		fFontSize = kDefaultFont;
-	else
-		fFontSize = fFontSize + (direction > 0 ? 1.0f : -1.0f);
-	if (fFontSize < kMinFont)
-		fFontSize = kMinFont;
-	if (fFontSize > kMaxFont)
-		fFontSize = kMaxFont;
+	float size = direction == 0 ? kDefaultFont
+		: fFontSize + (direction > 0 ? 1.0f : -1.0f);
+	size = std::min(std::max(size, kMinFont + 0.0f), kMaxFont + 0.0f);
 	BFont font(be_fixed_font);
-	font.SetSize(fFontSize);
+	font.SetSize(size);
 	SetFont(&font);
+	{
+		std::lock_guard<TermLock> guard(fLock);
+		fFontSize = size;
+	}
 	_ApplySize();
-	_Touch();
 }
