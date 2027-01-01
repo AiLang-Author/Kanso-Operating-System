@@ -1,6 +1,6 @@
 #include "kpac_vfs.h"
 
-#include "../kpac_internal.h"
+#include "vfs_internal.h"
 #include "cli_launch.h"
 
 #include <dirent.h>
@@ -1900,7 +1900,8 @@ static bool
 core_package(const std::string &name)
 {
 	return name == "deskbar" || name == "filemanager" || name == "tracker"
-		|| name == "depot" || name == "drivesetup" || name == "installer";
+		|| name == "depot" || name == "drivesetup" || name == "installer"
+		|| name == "kanso-system" || name == "kanso-updater";
 }
 
 static bool
@@ -2613,4 +2614,23 @@ kpac_deactivate(PGconn *conn, const char *package_name, const char *blob_dir)
 	} catch (const std::bad_alloc &) {
 		return KPAC_ERR_IO;
 	}
+}
+
+std::string
+kpac_vfs_disk(const std::string &path)
+{
+	return disk_of(path);
+}
+
+kpac_status
+kpac_vfs_member_bytes(const kpac *pkg, const KpacMember &m,
+	std::vector<uint8_t> *raw)
+{
+	return decode_member(pkg, m, *raw);
+}
+
+std::string
+kpac_vfs_package_for(const std::string &base)
+{
+	return package_name_for(base);
 }

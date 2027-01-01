@@ -540,6 +540,11 @@ roll_back(PGconn *conn, const char *blob_dir, const std::vector<Done> &done)
 {
 	for (size_t n = done.size(); n > 0; n--) {
 		const Done &d = done[n - 1];
+		if (kpac_system_package(d.name.c_str())) {
+			if (kpac_system_go_back(conn) != KPAC_OK)
+				fprintf(stderr, "kpac-apply: rollback %s\n", d.name.c_str());
+			continue;
+		}
 		kpac_status st = kpac_deactivate(conn, d.name.c_str(), blob_dir);
 		if (st != KPAC_OK)
 			fprintf(stderr, "kpac-apply: rollback %s: %d\n",
@@ -657,8 +662,118 @@ open_files(int *fds, int nfds, const uint8_t *key, int have_key,
 	return 0;
 }
 
-/* The core programs. None can be removed. Only the App Store can be
-   replaced, and only by a newer one that carries the Kanso signature.
+/* The last year an app's "requires kanso_base" lines allow. The API and ABI
+   hold for a year, so "requires kanso_base >= 2026.4" alone means 2026. An
+   app tested on the next year says so with a second line, such as
+   "requires kanso_base < 2028". */
+struct BaseRange {
+	int made_for = 0;
+	int last = 0;
+};
+
+static void
+base_row(BaseRange *range, const char *op, const char *version)
+{
+	int year = kpac_system_year(version);
+	if (year == 0)
+		return;
+	if (strcmp(op, ">=") == 0 || strcmp(op, ">") == 0 || strcmp(op, "=") == 0)
+		range->made_for = year;
+	else if (strcmp(op, "<=") == 0)
+		range->last = year;
+	else if (strcmp(op, "<") == 0)
+		range->last = strchr(version, '.') != nullptr ? year : year - 1;
+}
+
+static int
+runs_on(const BaseRange &range, int year)
+{
+	int last = range.last != 0 ? range.last : range.made_for;
+	return range.made_for == 0 || last >= year;
+}
+
+/* A new year may change the ABI. It waits until every installed app says it
+   runs there. */
+static int
+system_update_refused(PGconn *conn, const char *version, std::string *why)
+{
+	char have[65];
+	if (kpac_system_version(have, sizeof(have)) != 0) {
+		*why = "the installed Kanso has no version to compare";
+		return 1;
+	}
+	int year = kpac_system_year(version);
+	if (year == 0) {
+		*why = "the package has no Kanso version";
+		return 1;
+	}
+	if (!kpac_solv_version_newer(have, version)) {
+		*why = std::string("Kanso ") + have + " is already installed";
+		return 1;
+	}
+	if (year == kpac_system_year(have))
+		return 0;
+	PGresult *r = PQexec(conn,
+		"SELECT p.name, r.op, r.version FROM package_resolvables r "
+		"JOIN packages p ON p.name = r.package_name "
+		"WHERE p.installed IS TRUE AND r.kind = 'requires' "
+		"AND r.name = 'kanso_base' ORDER BY p.name");
+	if (r == nullptr || PQresultStatus(r) != PGRES_TUPLES_OK) {
+		if (r != nullptr)
+			PQclear(r);
+		*why = "the package set could not be solved";
+		return 1;
+	}
+	std::string waiting;
+	for (int i = 0; i < PQntuples(r);) {
+		std::string name = PQgetvalue(r, i, 0);
+		BaseRange range;
+		for (; i < PQntuples(r) && name == PQgetvalue(r, i, 0); i++)
+			base_row(&range, PQgetvalue(r, i, 1), PQgetvalue(r, i, 2));
+		if (kpac_core_package(name.c_str()) || runs_on(range, year))
+			continue;
+		waiting += (waiting.empty() ? "" : ", ") + name;
+	}
+	PQclear(r);
+	if (waiting.empty())
+		return 0;
+	if (waiting.size() > 400)
+		waiting = waiting.substr(0, waiting.rfind(',', 400)) + " and others";
+	*why = std::string("these apps are not ready for Kanso ")
+		+ std::to_string(year) + ": " + waiting;
+	return 1;
+}
+
+static int
+app_refused(const kpac *pkg, std::string *why)
+{
+	const kpac_identity *id = kpac_get_identity(pkg);
+	char have[65];
+	if (id == nullptr || id->name == nullptr
+		|| kpac_system_package(id->name)
+		|| kpac_system_version(have, sizeof(have)) != 0)
+		return 0;
+	BaseRange range;
+	uint32_t n = kpac_resolvable_count(pkg);
+	for (uint32_t i = 0; i < n; i++) {
+		kpac_resolvable row;
+		if (kpac_resolvable_at(pkg, i, &row) != KPAC_OK || row.kind != 2
+			|| row.name == nullptr || strcmp(row.name, "kanso_base") != 0
+			|| op_word(row.op) == nullptr)
+			continue;
+		base_row(&range, op_word(row.op), row.version);
+	}
+	int year = kpac_system_year(have);
+	if (year == 0 || runs_on(range, year))
+		return 0;
+	*why = std::string(id->name) + " was made for Kanso "
+		+ std::to_string(range.made_for) + " and is not ready for "
+		+ std::to_string(year);
+	return 1;
+}
+
+/* The core programs. None can be removed. The App Store and the system can
+   be replaced, and only by a newer one that carries the Kanso signature.
    The solver calls an older version an upgrade too, so the versions are
    compared here. Returns 0 when pkg may be activated. */
 static int
@@ -672,7 +787,8 @@ core_update_refused(PGconn *conn, const kpac *pkg, int have_key,
 	}
 	if (!kpac_core_package(id->name))
 		return 0;
-	if (strcmp(id->name, "depot") != 0) {
+	int system = kpac_system_package(id->name);
+	if (!system && strcmp(id->name, "depot") != 0) {
 		*why = std::string(id->name)
 			+ " is part of Kanso and is updated with it";
 		return 1;
@@ -682,6 +798,8 @@ core_update_refused(PGconn *conn, const kpac *pkg, int have_key,
 		*why = "not signed by the Kanso key";
 		return 1;
 	}
+	if (system)
+		return system_update_refused(conn, id->version, why);
 	PGresult *r = PQexec(conn,
 		"SELECT COALESCE(version, '') FROM packages WHERE name='depot' AND installed");
 	if (r == nullptr || PQresultStatus(r) != PGRES_TUPLES_OK) {
@@ -761,6 +879,24 @@ kpac_helper_apply(PGconn *conn, int dry_run, int job, const char *job_name,
 
 	if (open_files(fds, nfds, key, have_key, &pkgs, reply, reply_cap) != 0)
 		return 0;
+
+	/* Removing the system package goes back to the version before it. */
+	if (job == KPAC_REQ_JOB_REMOVE && kpac_system_package(job_name)) {
+		char have[65];
+		if (kpac_system_version(have, sizeof(have)) != 0
+			|| !kpac_system_can_go_back()) {
+			set_error(reply, reply_cap,
+				"there is no earlier version of Kanso to go back to");
+			return 0;
+		}
+		if (!dry_run && kpac_system_go_back(conn) != KPAC_OK) {
+			set_error(reply, reply_cap,
+				"going back did not finish; it continues at the next start");
+			return 0;
+		}
+		snprintf(reply, reply_cap, "remove %s %s user\nOK\n", job_name, have);
+		return 0;
+	}
 
 	kpac_solv_pool *pool = kpac_solv_pool_create();
 	struct PoolClose {
@@ -863,7 +999,8 @@ kpac_helper_apply(PGconn *conn, int dry_run, int job, const char *job_name,
 	   when the solver left it out. */
 	for (size_t i = 0; i < pkgs.size(); i++) {
 		std::string why;
-		if (core_update_refused(conn, pkgs[i], have_key, &why)) {
+		if (core_update_refused(conn, pkgs[i], have_key, &why)
+			|| app_refused(pkgs[i], &why)) {
 			set_error(reply, reply_cap, why.c_str());
 			return 0;
 		}
@@ -944,7 +1081,8 @@ kpac_helper_apply(PGconn *conn, int dry_run, int job, const char *job_name,
 		/* core_update_refused passed for every file above. */
 		opt.core_update = kpac_core_package(name);
 		if (st == KPAC_OK)
-			st = kpac_activate(conn, pkg, &opt);
+			st = kpac_system_package(name) ? kpac_system_apply(conn, pkg)
+				: kpac_activate(conn, pkg, &opt);
 		if (st != KPAC_OK) {
 			fail_step(conn, blob_dir.c_str(), done, name, (int)st, reply,
 				reply_cap);
