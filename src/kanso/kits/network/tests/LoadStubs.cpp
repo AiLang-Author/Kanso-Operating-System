@@ -1,6 +1,5 @@
-/* Data symbols the dynamic loader binds when this library is opened.
-   The code that owns them lives in kits and libkanso objects this test
-   library does not link. Nothing here implements those kits. */
+/* Stand-ins for what libkanso provides, for the test library that does not
+   link it. KitPlaceholders.cpp has the symbols of other kits. */
 
 #include <errno.h>
 #include <fcntl.h>
@@ -28,20 +27,6 @@ void (*const kanso_capture_args)(int, char**, char**) =
 
 mode_t __gUmask = 022;
 
-}
-
-struct screen_id {
-	int32 id;
-};
-extern const struct screen_id B_MAIN_SCREEN_ID;
-const struct screen_id B_MAIN_SCREEN_ID = {0};
-
-namespace BPrivate {
-class KMessage {
-public:
-	static const uint32 kMessageHeaderMagic;
-};
-const uint32 KMessage::kMessageHeaderMagic = 'kMsG';
 }
 
 /* BLocker constructs a semaphore from its constructor. The real semaphore
@@ -480,20 +465,6 @@ __init_once(int32* control, status_t (*initRoutine)(void*), void* data)
 		*control = -4;
 	return status;
 }
-
-/* Address-only stand-ins. The tests do not construct windows. */
-asm(
-	".globl _ZTI7BWindow\n"
-	".type _ZTI7BWindow, @object\n"
-	".size _ZTI7BWindow, 16\n"
-	"_ZTI7BWindow:\n"
-	".zero 16\n"
-	".globl _ZTIN8BPrivate11BMenuWindowE\n"
-	".type _ZTIN8BPrivate11BMenuWindowE, @object\n"
-	".size _ZTIN8BPrivate11BMenuWindowE, 16\n"
-	"_ZTIN8BPrivate11BMenuWindowE:\n"
-	".zero 16\n"
-);
 
 /* BFile talks to the storage kit's _kern_* file calls. libkanso owns the
    real table. These tests only read and write a settings file, so the
