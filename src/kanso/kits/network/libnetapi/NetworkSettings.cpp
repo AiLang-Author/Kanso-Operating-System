@@ -1270,12 +1270,11 @@ BNetworkInterfaceSettings::RemoveAddress(int32 index)
 }
 
 
-/*!	This is a convenience method that returns the current state of the
-	interface, not just the one configured.
+/*!	This is a convenience method that returns the stored setting of the
+	first address of the family, or of the one without a family.
 
-	This means, even if the settings say: auto configured, this method
-	may still return false, if the configuration has been manually tempered
-	with.
+	It does not look at the interface, so it does not notice when the
+	configuration was changed by hand.
 */
 bool
 BNetworkInterfaceSettings::IsAutoConfigure(int family) const
