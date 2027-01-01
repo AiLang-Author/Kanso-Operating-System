@@ -805,6 +805,11 @@ static void set_dec_mode(VTermState *state, int num, int val)
     state->mode.report_focus = val;
     break;
 
+  case 2026: // synchronized output
+    settermprop_bool(state, VTERM_PROP_SYNCOUTPUT, val);
+    state->mode.sync_output = val;
+    break;
+
   case 1005:
     state->mouse_protocol = val ? MOUSE_UTF8 : MOUSE_X10;
     break;
@@ -907,6 +912,10 @@ static void request_dec_mode(VTermState *state, int num)
 
     case 2004:
       reply = state->mode.bracketpaste;
+      break;
+
+    case 2026:
+      reply = state->mode.sync_output;
       break;
 
     default:
@@ -2086,6 +2095,9 @@ void vterm_state_reset(VTermState *state, int hard)
   state->mode.leftrightmargin = 0;
   state->mode.bracketpaste    = 0;
   state->mode.report_focus    = 0;
+  if(state->mode.sync_output)
+    settermprop_bool(state, VTERM_PROP_SYNCOUTPUT, 0);
+  state->mode.sync_output     = 0;
 
   state->mouse_flags = 0;
 
@@ -2227,6 +2239,9 @@ int vterm_state_set_termprop(VTermState *state, VTermProp prop, VTermValue *val)
     return 1;
   case VTERM_PROP_FOCUSREPORT:
     state->mode.report_focus = val->boolean;
+    return 1;
+  case VTERM_PROP_SYNCOUTPUT:
+    state->mode.sync_output = val->boolean;
     return 1;
 
   case VTERM_N_PROPS:

@@ -70,13 +70,19 @@ private:
 									int col, bool cursorHere,
 									bool markSelection) const;
 	static	bool				_SameStyle(const CellStyle& a, const CellStyle& b);
-			void				_DrawRow(int row, int col0, int col1,
+			void				_DrawRow(BView* view, int row, int col0, int col1,
 									VTermPos cursor);
 			void				_DrawRun(BView* view, int row, int col, int cols,
 									const CellStyle& style, const char* text,
 									bool blank, uint16* face) const;
-			void				_DrawCursorMark(int row, int col);
-			void				_DrawMargins(BRect updateRect);
+			void				_DrawCursorMark(BView* view, int row, int col);
+			void				_DrawMargins(BView* view, BRect updateRect);
+			void				_Paint(BView* view, BRect updateRect);
+			bool				_Render();
+			bool				_BufferFits() const;
+			void				_Touch();
+			void				_Touch(BRect rect);
+			void				_SetSync(bool on);
 			void				_InvalidateCursor();
 
 			void				_Spawn();
@@ -103,6 +109,8 @@ private:
 			void				_ClipboardKinds(bool* hasText, bool* hasImage) const;
 			bool				_ClipboardText(BString* text) const;
 			void				_CommitText(const BString& text);
+			bool				_CanCopy() const;
+			void				_ForgetAppSelection();
 			void				_PasteText(const BString& text);
 			bool				_PasteClipboardImage();
 			BBitmap*			_SelectionBitmap() const;
@@ -160,6 +168,14 @@ private:
 			bool				fCursorOn;
 			bool				fActive;
 			uint16				fDrawFace;
+			// The finished picture of the screen, and the part of it that is
+			// older than the screen itself.
+			BBitmap*			fBuffer;
+			BView*				fBufferView;
+			BRect				fStale;
+			// A program is between the start and the end of a frame.
+			bool				fSync;
+			bigtime_t			fSyncStart;
 			bool				fUpdatingScroll;
 			BScrollBar*			fScrollBar;
 			BMessageRunner*		fBlink;
@@ -181,6 +197,8 @@ private:
 			// Mouse button the program was told is down. 0 when the
 			// gesture belongs to this view.
 			int					fAppButton;
+			bool				fAppSelecting;
+			BString				fAppText;
 			BString				fOscClip;
 			bool				fOscOverflow;
 			// libvterm decodes OSC 52 into this. It is a scratch buffer,
@@ -188,6 +206,7 @@ private:
 			char				fSelectionBuf[4096];
 
 			static const int	kScrollbackLimit = 10000;
+			static const bigtime_t	kSyncLimit = 150000;
 			static constexpr float	kMinFont = 8.0f;
 			static constexpr float	kMaxFont = 28.0f;
 			static constexpr float	kDefaultFont = 12.0f;
