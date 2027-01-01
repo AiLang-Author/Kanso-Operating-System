@@ -8,6 +8,7 @@
 #include <Entry.h>
 #include <MenuItem.h>
 #include <MessageRunner.h>
+#include <OS.h>
 #include <Path.h>
 #include <PopUpMenu.h>
 #include <ScrollBar.h>
@@ -438,6 +439,10 @@ TermView::TermView()
 	fCursorOn(true),
 	fActive(true),
 	fDrawFace(B_REGULAR_FACE),
+	fBuffer(NULL),
+	fBufferView(NULL),
+	fSync(false),
+	fSyncStart(0),
 	fUpdatingScroll(false),
 	fScrollBar(NULL),
 	fBlink(NULL),
@@ -451,6 +456,7 @@ TermView::TermView()
 	fSelCol2(0),
 	fCopyOnUp(false),
 	fAppButton(0),
+	fAppSelecting(false),
 	fOscOverflow(false)
 {
 	VTERM_CHECK_VERSION;
@@ -482,13 +488,15 @@ TermView::TermView()
 	vterm_screen_set_damage_merge(fScreen, VTERM_DAMAGE_ROW);
 	vterm_screen_enable_altscreen(fScreen, 1);
 	vterm_screen_enable_reflow(fScreen, true);
-	vterm_screen_reset(fScreen, 1);
 
 	VTermColor fg;
 	VTermColor bg;
 	vterm_color_rgb(&fg, fFg.red, fFg.green, fFg.blue);
 	vterm_color_rgb(&bg, fBg.red, fBg.green, fBg.blue);
 	vterm_screen_set_default_colors(fScreen, &fg, &bg);
+	// After the colours. The reset copies them into the pen, and a program
+	// that restores a saved cursor gets that pen back.
+	vterm_screen_reset(fScreen, 1);
 
 	static const VTermSelectionCallbacks kSelectionCallbacks = {
 		&TermView::_SelectionSetThunk,
@@ -506,6 +514,8 @@ TermView::~TermView()
 	_Stop();
 	if (fTerm != NULL)
 		vterm_free(fTerm);
+	// The bitmap owns its view.
+	delete fBuffer;
 }
 
 
@@ -523,7 +533,7 @@ TermView::AttachedToWindow()
 	if (fBlink == NULL)
 		fBlink = new BMessageRunner(BMessenger(this), new BMessage(kMsgBlink), 500000);
 	_SyncScroll();
-	Invalidate();
+	_Touch();
 }
 
 
@@ -556,7 +566,7 @@ TermView::ScrollBarMoved(float value)
 	if (scroll == fScroll)
 		return;
 	fScroll = scroll;
-	Invalidate();
+	_Touch();
 }
 
 
@@ -608,7 +618,7 @@ void
 TermView::FrameResized(float, float)
 {
 	_ApplySize();
-	Invalidate();
+	_Touch();
 }
 
 
@@ -771,6 +781,9 @@ TermView::_Stop()
 bool
 TermView::Drain()
 {
+	// A program that stops in the middle of a frame must not freeze the view.
+	if (fSync && system_time() - fSyncStart > kSyncLimit)
+		_SetSync(false);
 	if (fFd < 0)
 		return false;
 	char buffer[8192];
@@ -840,7 +853,7 @@ TermView::ShellExited()
 		fPid = -1;
 	}
 	fError = "The shell exited.";
-	Invalidate();
+	_Touch();
 }
 
 
@@ -868,7 +881,7 @@ TermView::_ScrollBy(int lines)
 	int count = (int)fScrollback.size();
 	fScroll = Clamp(fScroll + lines, 0, count);
 	_SyncScroll();
-	Invalidate();
+	_Touch();
 }
 
 
@@ -883,7 +896,7 @@ TermView::_ScrollToAbs(int abs)
 		fScroll = count - (abs - fRows + 1);
 	fScroll = Clamp(fScroll, 0, count);
 	_SyncScroll();
-	Invalidate();
+	_Touch();
 }
 
 
@@ -1000,7 +1013,7 @@ TermView::_SelectRange(int abs1, int col1, int abs2, int col2)
 	fSelCol1 = col1;
 	fSelAbs2 = abs2;
 	fSelCol2 = col2;
-	Invalidate();
+	_Touch();
 }
 
 
@@ -1052,15 +1065,108 @@ CellRgb(VTermScreen* screen, VTermColor color, rgb_color fallback)
 
 
 void
+TermView::_Touch()
+{
+	_Touch(Bounds());
+}
+
+
+// The screen changed here. While a program is in the middle of a frame the
+// change only waits; _SetSync(false) shows all of it at once.
+void
+TermView::_Touch(BRect rect)
+{
+	fStale = fStale.IsValid() ? (fStale | rect) : rect;
+	if (!fSync)
+		Invalidate(rect);
+}
+
+
+void
+TermView::_SetSync(bool on)
+{
+	if (on == fSync)
+		return;
+	vterm_screen_flush_damage(fScreen);
+	if (on) {
+		// Keep the last complete screen in the bitmap. Draw() shows that
+		// until the frame ends.
+		_Render();
+		fSync = true;
+		fSyncStart = system_time();
+		return;
+	}
+	fSync = false;
+	if (fStale.IsValid())
+		Invalidate(fStale);
+}
+
+
+bool
+TermView::_BufferFits() const
+{
+	return fBuffer != NULL && fBuffer->Bounds().Width() == ceilf(Bounds().Width())
+		&& fBuffer->Bounds().Height() == ceilf(Bounds().Height());
+}
+
+
+// Bring the bitmap up to date with the screen.
+bool
+TermView::_Render()
+{
+	if (Window() == NULL)
+		return false;
+	if (!_BufferFits()) {
+		delete fBuffer;
+		fBufferView = NULL;
+		BRect bounds(0, 0, ceilf(Bounds().Width()), ceilf(Bounds().Height()));
+		fBuffer = new BBitmap(bounds, B_BITMAP_ACCEPTS_VIEWS, B_RGB32);
+		if (fBuffer->InitCheck() != B_OK) {
+			delete fBuffer;
+			fBuffer = NULL;
+			return false;
+		}
+		fBufferView = new BView(bounds, "screen", B_FOLLOW_NONE, B_WILL_DRAW);
+		fBuffer->AddChild(fBufferView);
+		fStale = bounds;
+	}
+	if (!fStale.IsValid())
+		return true;
+	if (!fBuffer->Lock())
+		return false;
+	_Paint(fBufferView, fStale & fBuffer->Bounds());
+	fBufferView->Sync();
+	fBuffer->Unlock();
+	fStale = BRect();
+	return true;
+}
+
+
+// Painting straight into the window shows the cleared background before the
+// text. The window only ever gets finished pixels from the bitmap.
+void
 TermView::Draw(BRect updateRect)
 {
-	// The view is transparent, so anything not painted here stays on screen.
-	// That includes the previous tab after BTabView swaps pages.
-	SetLowColor(fBg);
-	FillRect(updateRect, B_SOLID_LOW);
+	if ((fSync && _BufferFits()) || _Render()) {
+		BRect rect(floorf(updateRect.left), floorf(updateRect.top),
+			ceilf(updateRect.right), ceilf(updateRect.bottom));
+		rect = rect & fBuffer->Bounds();
+		if (rect.IsValid())
+			DrawBitmap(fBuffer, rect, rect);
+		return;
+	}
+	_Paint(this, updateRect);
+}
+
+
+void
+TermView::_Paint(BView* view, BRect updateRect)
+{
+	view->SetLowColor(fBg);
+	view->FillRect(updateRect, B_SOLID_LOW);
 	if (fTerm == NULL)
 		return;
-	_DrawMargins(updateRect);
+	_DrawMargins(view, updateRect);
 
 	int row0 = Clamp((int)(updateRect.top / fCellHeight), 0, fRows - 1);
 	int row1 = Clamp((int)(updateRect.bottom / fCellHeight), 0, fRows - 1);
@@ -1076,16 +1182,16 @@ TermView::Draw(BRect updateRect)
 	BFont font(be_fixed_font);
 	font.SetSize(fFontSize);
 	font.SetFace(B_REGULAR_FACE);
-	SetFont(&font);
+	view->SetFont(&font);
 	fDrawFace = B_REGULAR_FACE;
 
 	for (int row = row0; row <= row1; row++)
-		_DrawRow(row, col0, col1, cursor);
+		_DrawRow(view, row, col0, col1, cursor);
 
 	if (fError.Length() > 0) {
-		SetHighColor(fFg);
-		SetLowColor(fBg);
-		DrawString(fError.String(), BPoint(4, fAscent + 4));
+		view->SetHighColor(fFg);
+		view->SetLowColor(fBg);
+		view->DrawString(fError.String(), BPoint(4, fAscent + 4));
 	}
 }
 
@@ -1138,7 +1244,7 @@ TermView::_SameStyle(const CellStyle& a, const CellStyle& b)
 // one cell at a time at their own column, so a glyph from a fallback font
 // with another width cannot shift the rest of the row.
 void
-TermView::_DrawRow(int row, int col0, int col1, VTermPos cursor)
+TermView::_DrawRow(BView* view, int row, int col0, int col1, VTermPos cursor)
 {
 	int abs = (int)fScrollback.size() - fScroll + row;
 	bool cursorRow = fScroll == 0 && fCursorVisible && fCursorOn && fActive
@@ -1171,7 +1277,7 @@ TermView::_DrawRow(int row, int col0, int col1, VTermPos cursor)
 		}
 
 		if (runStart >= 0 && (!simple || !_SameStyle(style, runStyle))) {
-			_DrawRun(this, row, runStart, run.Length(), runStyle, run.String(),
+			_DrawRun(view, row, runStart, run.Length(), runStyle, run.String(),
 				runBlank, &fDrawFace);
 			runStart = -1;
 		}
@@ -1181,7 +1287,7 @@ TermView::_DrawRow(int row, int col0, int col1, VTermPos cursor)
 			BString text;
 			for (int i = 0; i < VTERM_MAX_CHARS_PER_CELL && cell.chars[i] != 0; i++)
 				AppendCodepoint(&text, cell.chars[i]);
-			_DrawRun(this, row, col, width, style, text.String(),
+			_DrawRun(view, row, col, width, style, text.String(),
 				text.Length() == 0, &fDrawFace);
 			col += width;
 			continue;
@@ -1200,7 +1306,7 @@ TermView::_DrawRow(int row, int col0, int col1, VTermPos cursor)
 	}
 
 	if (cursorRow && cursor.col >= col0 && cursor.col <= col1)
-		_DrawCursorMark(row, cursor.col);
+		_DrawCursorMark(view, row, cursor.col);
 }
 
 
@@ -1262,33 +1368,33 @@ TermView::_DrawRun(BView* view, int row, int col, int cols, const CellStyle& sty
 // The underline and bar cursor shapes. The block cursor is drawn by
 // swapping the cell's colours in _StyleOf().
 void
-TermView::_DrawCursorMark(int row, int col)
+TermView::_DrawCursorMark(BView* view, int row, int col)
 {
 	float x = col * fCellWidth;
 	float y = row * fCellHeight;
-	SetHighColor(fFg);
+	view->SetHighColor(fFg);
 	if (fCursorShape == VTERM_PROP_CURSORSHAPE_UNDERLINE) {
 		float base = y + fCellHeight - 2;
-		StrokeLine(BPoint(x, base), BPoint(x + fCellWidth - 1, base));
+		view->StrokeLine(BPoint(x, base), BPoint(x + fCellWidth - 1, base));
 	} else if (fCursorShape == VTERM_PROP_CURSORSHAPE_BAR_LEFT)
-		FillRect(BRect(x, y, x + 1, y + fCellHeight - 1));
+		view->FillRect(BRect(x, y, x + 1, y + fCellHeight - 1));
 }
 
 
 // The strips right of the last column and below the last row, which no
 // cell covers.
 void
-TermView::_DrawMargins(BRect updateRect)
+TermView::_DrawMargins(BView* view, BRect updateRect)
 {
-	SetLowColor(fBg);
+	view->SetLowColor(fBg);
 	float gridRight = fCols * fCellWidth;
 	float gridBottom = fRows * fCellHeight;
 	if (updateRect.right >= gridRight) {
-		FillRect(BRect(std::max(updateRect.left, gridRight), updateRect.top,
+		view->FillRect(BRect(std::max(updateRect.left, gridRight), updateRect.top,
 			updateRect.right, updateRect.bottom), B_SOLID_LOW);
 	}
 	if (updateRect.bottom >= gridBottom) {
-		FillRect(BRect(updateRect.left, std::max(updateRect.top, gridBottom),
+		view->FillRect(BRect(updateRect.left, std::max(updateRect.top, gridBottom),
 			std::min(updateRect.right, gridRight - 1), updateRect.bottom),
 			B_SOLID_LOW);
 	}
@@ -1302,7 +1408,7 @@ TermView::_InvalidateCursor()
 		return;
 	VTermPos cursor;
 	vterm_state_get_cursorpos(vterm_obtain_state(fTerm), &cursor);
-	Invalidate(BRect(cursor.col * fCellWidth, cursor.row * fCellHeight,
+	_Touch(BRect(cursor.col * fCellWidth, cursor.row * fCellHeight,
 		(cursor.col + 2) * fCellWidth, (cursor.row + 1) * fCellHeight));
 }
 
@@ -1316,7 +1422,7 @@ TermView::_Damage(VTermRect rect)
 	float top = rect.start_row * fCellHeight;
 	float right = rect.end_col * fCellWidth;
 	float bottom = rect.end_row * fCellHeight;
-	Invalidate(BRect(left, top, right, bottom));
+	_Touch(BRect(left, top, right, bottom));
 }
 
 
@@ -1325,9 +1431,9 @@ TermView::_MoveCursor(VTermPos pos, VTermPos oldPos)
 {
 	if (fScroll != 0)
 		return;
-	Invalidate(BRect(oldPos.col * fCellWidth, oldPos.row * fCellHeight,
+	_Touch(BRect(oldPos.col * fCellWidth, oldPos.row * fCellHeight,
 		(oldPos.col + 1) * fCellWidth, (oldPos.row + 1) * fCellHeight));
-	Invalidate(BRect(pos.col * fCellWidth, pos.row * fCellHeight,
+	_Touch(BRect(pos.col * fCellWidth, pos.row * fCellHeight,
 		(pos.col + 1) * fCellWidth, (pos.row + 1) * fCellHeight));
 }
 
@@ -1351,7 +1457,7 @@ TermView::_PushLine(int cols, const VTermScreenCell* cells)
 	}
 	_SyncScroll();
 	if (fScroll == 0)
-		Invalidate();
+		_Touch();
 }
 
 
@@ -1385,7 +1491,7 @@ TermView::_ClearScrollback()
 	fScroll = 0;
 	fSelActive = false;
 	_SyncScroll();
-	Invalidate();
+	_Touch();
 }
 
 
@@ -1403,7 +1509,7 @@ TermView::_SetTermProp(VTermProp prop, VTermValue* val)
 			return 1;
 		case VTERM_PROP_CURSORVISIBLE:
 			fCursorVisible = val->boolean;
-			Invalidate();
+			_Touch();
 			return 1;
 		case VTERM_PROP_CURSORBLINK:
 			fCursorBlink = val->boolean;
@@ -1411,17 +1517,23 @@ TermView::_SetTermProp(VTermProp prop, VTermValue* val)
 			return 1;
 		case VTERM_PROP_CURSORSHAPE:
 			fCursorShape = val->number;
-			Invalidate();
+			_Touch();
 			return 1;
 		case VTERM_PROP_MOUSE:
 			fMouseMode = val->number;
+			if (fMouseMode == VTERM_PROP_MOUSE_NONE)
+				_ForgetAppSelection();
+			return 1;
+		case VTERM_PROP_SYNCOUTPUT:
+			_SetSync(val->boolean);
 			return 1;
 		case VTERM_PROP_ALTSCREEN:
 			fAltScreen = val->boolean;
+			_ForgetAppSelection();
 			fScroll = 0;
 			fSelActive = false;
 			_SyncScroll();
-			Invalidate();
+			_Touch();
 			return 1;
 		default:
 			return 1;
@@ -1683,6 +1795,15 @@ TermView::MouseDown(BPoint where)
 			button = 3;
 		else if ((buttons & B_TERTIARY_MOUSE_BUTTON) != 0)
 			button = 2;
+		if (button == 1) {
+			// The program starts its own selection, so an older one is over.
+			_ForgetAppSelection();
+			fAppSelecting = true;
+			if (fSelActive) {
+				fSelActive = false;
+				_Touch();
+			}
+		}
 		vterm_mouse_move(fTerm, abs - ((int)fScrollback.size() - fScroll), col,
 			_Modifier(mods));
 		vterm_mouse_button(fTerm, button, true, _Modifier(mods));
@@ -1699,6 +1820,7 @@ TermView::MouseDown(BPoint where)
 		Paste();
 		return;
 	}
+	_ForgetAppSelection();
 	fCopyOnUp = true;
 	if (clicks >= 3)
 		_SelectLine(abs);
@@ -1709,7 +1831,7 @@ TermView::MouseDown(BPoint where)
 		fSelActive = false;
 		fSelAbs1 = fSelAbs2 = abs;
 		fSelCol1 = fSelCol2 = col;
-		Invalidate();
+		_Touch();
 	}
 	SetMouseEventMask(B_POINTER_EVENTS, B_LOCK_WINDOW_FOCUS);
 }
@@ -1723,10 +1845,12 @@ TermView::MouseMoved(BPoint where, uint32, const BMessage*)
 	if (fSelecting) {
 		if (!_CellAt(where, &abs, &col))
 			return;
+		if (abs == fSelAbs2 && col == fSelCol2)
+			return;
 		fSelAbs2 = abs;
 		fSelCol2 = col;
 		fSelActive = fSelAbs1 != fSelAbs2 || fSelCol1 != fSelCol2;
-		Invalidate();
+		_Touch();
 		return;
 	}
 	// A word or line click owns the gesture until mouse-up. Do not also
@@ -1919,7 +2043,27 @@ TermView::_CopySelection()
 void
 TermView::Copy()
 {
-	_CopySelection();
+	if (fSelActive)
+		_CopySelection();
+	else if (_CanCopy())
+		_CommitText(fAppText);
+}
+
+
+// A program that tracks the mouse draws its own selection. Terminal only
+// learns of it when the program sends the text through OSC 52.
+bool
+TermView::_CanCopy() const
+{
+	return fSelActive || fAppText.Length() > 0;
+}
+
+
+void
+TermView::_ForgetAppSelection()
+{
+	fAppSelecting = false;
+	fAppText.SetTo("");
 }
 
 
@@ -1975,7 +2119,7 @@ TermView::_ShowContextMenu(BPoint where)
 
 	BPopUpMenu menu("Terminal", false, false);
 	BMenuItem* copy = new BMenuItem("Copy", new BMessage(kMsgCopy));
-	copy->SetEnabled(fSelActive);
+	copy->SetEnabled(_CanCopy());
 	menu.AddItem(copy);
 	if (hasText) {
 		menu.AddItem(new BMenuItem("Paste", new BMessage(kMsgPaste)));
@@ -2258,8 +2402,12 @@ TermView::_SelectionSet(VTermSelectionMask, VTermStringFragment frag)
 		} else
 			fOscClip.Append(frag.str, (int32)frag.len);
 	}
-	if (frag.final && !fOscOverflow)
+	if (frag.final && !fOscOverflow) {
 		_CommitText(fOscClip);
+		// Only text sent after a click in the program is its selection.
+		if (fAppSelecting)
+			fAppText = fOscClip;
+	}
 	if (frag.final)
 		fOscClip.SetTo("");
 	return 1;
@@ -2326,7 +2474,7 @@ TermView::Clear()
 	_ClearScrollback();
 	if (fScreen != NULL)
 		vterm_screen_reset(fScreen, 1);
-	Invalidate();
+	_Touch();
 }
 
 
@@ -2447,5 +2595,5 @@ TermView::Zoom(int direction)
 	font.SetSize(fFontSize);
 	SetFont(&font);
 	_ApplySize();
-	Invalidate();
+	_Touch();
 }
