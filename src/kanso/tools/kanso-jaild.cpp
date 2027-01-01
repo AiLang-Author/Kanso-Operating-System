@@ -31,6 +31,7 @@
 //   EXIT <status>      the jail ended (status as from waitpid)
 // The client may send TERM; closing the connection kills the jail.
 
+#include "jail_builtin.h"
 #include "jail_fence.h"
 #include "jail_nonet.h"
 #include "jail_share.h"
@@ -1467,6 +1468,38 @@ Listen()
 
 }  // namespace
 
+// VS Code's jail, where the catalog does not have it (jail_builtin.h).
+// Init has written the catalog before any service starts.
+static void
+AddVSCodeJail()
+{
+	std::string text;
+	std::string why;
+	if (!ReadText(kCatalog, &text)
+		|| !kanso::jail::CatalogWithVSCode(text, &text)
+		|| !ProgramTrusted(kanso::jail::kVSCodeWindow, &why))
+		return;
+	// The folders Init makes for a row (Init_SandboxDirs).
+	const std::string root = kanso::jail::kVSCodeRoot;
+	const std::string users = root + "/users";
+	for (const char* part : {"/home/.config/kanso", "/tmp", "/upper", "/work",
+			"/users"}) {
+		if (!MakeDirs(root + part, 0755)) {
+			Log("no folders for the vscode jail: %s", strerror(errno));
+			return;
+		}
+	}
+	const std::string next = std::string(kCatalog) + ".new";
+	if (chmod(users.c_str(), 01733) != 0 || !WriteText(next, text, 0644)
+		|| chmod(next.c_str(), 0644) != 0
+		|| rename(next.c_str(), kCatalog) != 0) {
+		Log("cannot add the vscode jail: %s", strerror(errno));
+		unlink(next.c_str());
+		return;
+	}
+	Log("added the vscode jail");
+}
+
 int
 main()
 {
@@ -1474,6 +1507,7 @@ main()
 		Log("must run as root");
 		return 1;
 	}
+	AddVSCodeJail();
 	int fd = Listen();
 	if (fd < 0) {
 		Log("cannot listen on @%s: %s", kSocketName, strerror(errno));
