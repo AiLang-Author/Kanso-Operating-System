@@ -166,6 +166,13 @@ default), and VS Code's window (`jail-vscode-<pid>`) may reach its own
 account's VS Code server on `127.0.0.1`, port 8390 for uid 1000 and one up
 for each next account. No other jail may.
 
+VS Code's catalog row comes from Init's schema. An update that leaves Init
+alone cannot bring it, so kanso-jaild adds the row to
+`/run/kanso/sandboxes.tab` when it starts, if the row is missing and the
+window program is installed and owned by root (`jail_builtin.h`). Init writes
+that file anew at each start, so going back to an older kanso-jaild also takes
+the row away.
+
 It does not cover abstract unix sockets, which nftables never sees, and it
 has no input rules. The addresses are read when a jail starts, so a
 network joined later counts as home only if its range is private or after
