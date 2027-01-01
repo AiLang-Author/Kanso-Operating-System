@@ -26,7 +26,8 @@
 /* Userspace counters for GetStats(). Not an ifreq and not passed to
    ioctl. Packet counters are uint32; a larger kernel counter saturates
    at 0xffffffff. Linux has no transmitted-multicast counter:
-   send.multicast_packets is kIfreqStatsUnavailable, which is not a count. */
+   send.multicast_packets is always kIfreqStatsUnavailable, which is not a
+   count. In any other field the same value is a saturated counter. */
 const uint32 kIfreqStatsUnavailable = 0xffffffffu;
 
 struct ifreq_stats {
