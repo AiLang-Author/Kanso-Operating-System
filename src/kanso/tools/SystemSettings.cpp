@@ -2,6 +2,9 @@
  * Copyright 2026, Kanso.
  * Distributed under the terms of the MIT License.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <kanso/SystemSettings.h>
 
 #include <cerrno>
@@ -10,6 +13,7 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -121,11 +125,13 @@ Run(const std::string& request, std::string* output, int* status)
 	*status = -1;
 	int toChild[2] = {-1, -1};
 	int fromChild[2] = {-1, -1};
-	if (pipe(toChild) != 0 || pipe(fromChild) != 0) {
-		if (toChild[0] >= 0) {
-			close(toChild[0]);
-			close(toChild[1]);
-		}
+	// O_CLOEXEC so a missing helper, or any other exec, cannot inherit the
+	// parent's ends. The child's dup2 onto stdin and stdout clears it there.
+	if (pipe2(toChild, O_CLOEXEC) != 0)
+		return false;
+	if (pipe2(fromChild, O_CLOEXEC) != 0) {
+		close(toChild[0]);
+		close(toChild[1]);
 		return false;
 	}
 	pid_t pid = fork();
@@ -150,7 +156,14 @@ Run(const std::string& request, std::string* output, int* status)
 	}
 	close(toChild[0]);
 	close(fromChild[1]);
+	// The helper may already have exited (it was missing, or it rejected
+	// the request). A write to that pipe raises SIGPIPE. Ignore it for the
+	// write, then put the previous disposition back. bluetooth_server also
+	// ignores SIGPIPE for the whole process.
+	void (*previous)(int) = signal(SIGPIPE, SIG_IGN);
 	bool wrote = WriteAll(toChild[1], request.data(), request.size());
+	if (previous != SIG_ERR)
+		signal(SIGPIPE, previous);
 	close(toChild[1]);
 	bool read = wrote && ReadAll(fromChild[0], output);
 	close(fromChild[0]);

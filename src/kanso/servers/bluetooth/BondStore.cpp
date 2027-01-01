@@ -115,7 +115,8 @@ FieldsFrom(const std::string& text)
 BondStore::BondStore(const char* directory)
 	:
 	fDirectory(directory),
-	fNodes(NodeMode(directory))
+	fNodes(NodeMode(directory)),
+	fHold(fNodes)
 {
 }
 
@@ -318,9 +319,39 @@ BondStore::Load()
 	std::lock_guard<std::mutex> locked(fLock);
 	fBonds.clear();
 	fDefaults = AdapterDefaults();
-	if (fNodes && LoadNodes())
+	if (!fNodes) {
+		fHold = false;
+		LoadFiles();
 		return;
+	}
+	if (LoadNodes()) {
+		fHold = false;
+		return;
+	}
+	// The nodes are still the record. Files the import already deleted are
+	// not a substitute, and a later SetDefaults must not write the standard
+	// adapter over the saved one. Leftover files stay in memory only.
+	fHold = true;
 	LoadFiles();
+}
+
+
+bool
+BondStore::ReleaseHold()
+{
+	if (!fHold)
+		return true;
+	std::vector<Bond> bonds = fBonds;
+	AdapterDefaults defaults = fDefaults;
+	fBonds.clear();
+	fDefaults = AdapterDefaults();
+	if (LoadNodes()) {
+		fHold = false;
+		return true;
+	}
+	fBonds.swap(bonds);
+	fDefaults = defaults;
+	return false;
 }
 
 
@@ -368,6 +399,8 @@ BondStore::Put(const Bond& bond)
 
 	std::lock_guard<std::mutex> locked(fLock);
 	if (fNodes) {
+		if (!ReleaseHold())
+			return B_IO_ERROR;
 		status_t wrote = WriteNode(bond.address, true, text.str());
 		if (wrote != B_OK)
 			return wrote;
@@ -394,6 +427,11 @@ BondStore::Remove(const std::string& address)
 		return;
 	std::lock_guard<std::mutex> locked(fLock);
 	if (fNodes) {
+		if (!ReleaseHold()) {
+			fprintf(stderr, "[bluetooth] bond store: kept %s (database unreadable)\n",
+				address.c_str());
+			return;
+		}
 		std::string error;
 		if (kanso::SystemSettings::Delete("system", "bluetooth",
 				address.c_str(), &error) == kanso::SettingsAnswer::kError) {
@@ -437,6 +475,8 @@ BondStore::SetDefaults(const AdapterDefaults& d)
 		<< "\nminor=" << d.minor << "\n";
 	std::lock_guard<std::mutex> locked(fLock);
 	if (fNodes) {
+		if (!ReleaseHold())
+			return B_IO_ERROR;
 		status_t wrote = WriteNode("settings", false, text.str());
 		if (wrote != B_OK)
 			return wrote;

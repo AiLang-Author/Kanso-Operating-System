@@ -307,9 +307,10 @@ make_time_page()
 			return B_OK;
 		};
 
-		// Local time in the hardware clock needs PID 1 to correct the
-		// system clock once at boot. That file is still on the net-once
-		// branch, so the control stays out of the window rather than grey.
+		// The hardware clock is not in this window. net-once has landed,
+		// so L4 can decide whether local time in that clock, corrected
+		// once at boot, belongs in V6. Until that decision the control
+		// stays out of the window rather than grey.
 	}
 
 	{

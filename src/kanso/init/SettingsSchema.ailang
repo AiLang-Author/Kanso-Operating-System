@@ -7,10 +7,11 @@
 //
 // app_user may read its own nodes and system nodes, never a secret, and may
 // write only its own nodes that are not secret. ailang_system_role may do
-// everything. The old settings table stays until setup_complete moves.
-// system/net_once is copied into the system node net_once/expiry first.
-// The old row is removed only after the stored bytes match. A node that
-// is already there is not overwritten.
+// everything. system/net_once and system/setup_complete are copied into
+// nodes first. A node that is already there is not overwritten. The old
+// row is removed only after the stored bytes match. The old settings
+// table is dropped only when both of those rows are gone. If either row
+// is still there, this call fails so the next boot tries again.
 
 Function.SettingsSchema_Exec {
     Input: conn: Integer
@@ -77,13 +78,77 @@ Function.SettingsSchema_MoveNetOnce {
     }
 }
 
+// Copy system/setup_complete into system/setup/complete the same way.
+// No old table, or no row, is success. A failed copy fails the boot.
+Function.SettingsSchema_MoveSetup {
+    Input: conn: Integer
+    Output: Integer
+    Body: {
+        old = SettingsSchema_OldTable(conn)
+        IfCondition LessThan(old, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(old, 0) ThenBlock: { ReturnValue(1) }
+        step = SettingsSchema_Exec(conn, "INSERT INTO settings_nodes (owner_role, app, name, kind, secret) SELECT 'system', 'setup', 'complete', 'raw', false WHERE EXISTS (SELECT 1 FROM settings WHERE app_id = 'system' AND key = 'setup_complete') AND NOT EXISTS (SELECT 1 FROM settings_nodes WHERE owner_role = 'system' AND app = 'setup' AND name = 'complete')")
+        IfCondition EqualTo(step, 0) ThenBlock: { ReturnValue(0) }
+        step = SettingsSchema_Exec(conn, "INSERT INTO settings_fields (node_id, field, idx, type, value) SELECT n.id, '', 0, 0, convert_to(s.value, 'UTF8') FROM settings_nodes n JOIN settings s ON s.app_id = 'system' AND s.key = 'setup_complete' WHERE n.owner_role = 'system' AND n.app = 'setup' AND n.name = 'complete' AND NOT EXISTS (SELECT 1 FROM settings_fields f WHERE f.node_id = n.id AND f.field = '' AND f.idx = 0)")
+        IfCondition EqualTo(step, 0) ThenBlock: { ReturnValue(0) }
+        step = SettingsSchema_Exec(conn, "DELETE FROM settings AS s WHERE s.app_id = 'system' AND s.key = 'setup_complete' AND EXISTS (SELECT 1 FROM settings_nodes n JOIN settings_fields f ON f.node_id = n.id AND f.field = '' AND f.idx = 0 WHERE n.owner_role = 'system' AND n.app = 'setup' AND n.name = 'complete' AND convert_from(f.value, 'UTF8') = s.value)")
+        IfCondition EqualTo(step, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(1)
+    }
+}
+
+// 1 when a net_once or setup_complete row is still in the old table,
+// 0 when neither is, -1 on a query error.
+Function.SettingsSchema_BlockingRows {
+    Input: conn: Integer
+    Output: Integer
+    Body: {
+        r = PG_Query(conn, "SELECT 1 FROM settings WHERE (app_id = 'system' AND key = 'net_once') OR (app_id = 'system' AND key = 'setup_complete')")
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        n = Array.Size(r)
+        PG_DestroyResult(r)
+        IfCondition GreaterThan(n, 0) ThenBlock: { ReturnValue(1) }
+        ReturnValue(0)
+    }
+}
+
+// Drop the old table only after both records are gone. Other seed rows
+// have no node and go with the table. The caller has to own the table;
+// the boot schema does. A leftover record keeps the table and fails.
+Function.SettingsSchema_DropOld {
+    Input: conn: Integer
+    Output: Integer
+    Body: {
+        old = SettingsSchema_OldTable(conn)
+        IfCondition LessThan(old, 0) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(old, 0) ThenBlock: { ReturnValue(1) }
+        block = SettingsSchema_BlockingRows(conn)
+        IfCondition NotEqual(block, 0) ThenBlock: { ReturnValue(0) }
+        step = SettingsSchema_Exec(conn, "DROP TABLE IF EXISTS settings")
+        IfCondition EqualTo(step, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(1)
+    }
+}
+
+Function.SettingsSchema_FinishOld {
+    Input: conn: Integer
+    Output: Integer
+    Body: {
+        moved = SettingsSchema_MoveNetOnce(conn)
+        IfCondition EqualTo(moved, 0) ThenBlock: { ReturnValue(0) }
+        moved = SettingsSchema_MoveSetup(conn)
+        IfCondition EqualTo(moved, 0) ThenBlock: { ReturnValue(0) }
+        ReturnValue(SettingsSchema_DropOld(conn))
+    }
+}
+
 Function.SettingsSchema_Ensure {
     Input: conn: Integer
     Output: Integer
     Body: {
         ready = SettingsSchema_Ready(conn)
         IfCondition EqualTo(ready, 1) ThenBlock: {
-            ReturnValue(SettingsSchema_MoveNetOnce(conn))
+            ReturnValue(SettingsSchema_FinishOld(conn))
         }
         bad = 0
         step = SettingsSchema_Exec(conn, "CREATE TABLE IF NOT EXISTS settings_nodes (id BIGSERIAL PRIMARY KEY, owner_role TEXT NOT NULL, app TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, secret BOOLEAN NOT NULL DEFAULT false, mac BYTEA, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE (owner_role, app, name))")
@@ -151,7 +216,7 @@ Function.SettingsSchema_Ensure {
         step = SettingsSchema_Exec(conn, "CREATE POLICY settings_fields_system ON settings_fields FOR ALL TO ailang_system_role USING (true) WITH CHECK (true)")
         IfCondition EqualTo(step, 0) ThenBlock: { bad = Add(bad, 1) }
         IfCondition NotEqual(bad, 0) ThenBlock: { ReturnValue(0) }
-        moved = SettingsSchema_MoveNetOnce(conn)
+        moved = SettingsSchema_FinishOld(conn)
         IfCondition EqualTo(moved, 0) ThenBlock: { ReturnValue(0) }
         ReturnValue(SettingsSchema_Ready(conn))
     }

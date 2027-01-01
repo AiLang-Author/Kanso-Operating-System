@@ -287,6 +287,153 @@ count=$($PSQL -d kanso -U ada_user -tA -c "SELECT count(*) FROM settings_nodes W
 count=$($PSQL -d kanso -U ada_user -tA -c "SELECT count(*) FROM settings_nodes WHERE app = 'bluetooth' AND name = 'settings'")
 [ "$count" = 1 ] || bad "ada cannot see the non-secret adapter settings ($count)"
 
+# The import test removed the pairing. Put it back so a failed read has a
+# saved bond and saved adapter settings it must not overwrite.
+cat >"$T/bond.txt" <<'EOF'
+name=Pad key=00
+key=00070e151c232a31383f464d545b6269
+key_type=4
+pin_length=0
+parser=256
+vendor=1118
+product=0
+version=0
+country=0
+subclass=0
+descriptor=0102ff
+note=kept
+EOF
+blen=$(wc -c <"$T/bond.txt" | tr -d ' ')
+{
+	printf 'put\nsystem\nbluetooth\n00:11:22:AA:BB:CC\n1\nraw\n%s\n' "$blen"
+	cat "$T/bond.txt"
+} >"$T/bond.req"
+helper <"$T/bond.req" >"$T/out" 2>"$T/h.err" || bad "restore bond exited $?"
+printf 'ok\n' >"$T/expect"
+cmp -s "$T/out" "$T/expect" || bad "restore bond: $(od -An -tx1 "$T/out")"
+
+node_hex() {
+	$PSQL -d kanso -U bob -tA -c "SELECT encode(f.value, 'hex') FROM settings_nodes n JOIN settings_fields f ON f.node_id = n.id AND f.field = '' AND f.idx = 0 WHERE n.owner_role = 'system' AND n.app = 'bluetooth' AND n.name = '$1'" >"$2"
+}
+node_hex settings "$T/settings.hex"
+node_hex '00:11:22:AA:BB:CC' "$T/bond.hex"
+[ -s "$T/settings.hex" ] || bad "no adapter settings snapshot"
+[ -s "$T/bond.hex" ] || bad "no bond snapshot"
+
+# Database socket is not there. Writes wait, and the saved bytes stay.
+mkdir -p "$T/no-sock"
+KANSO_PG_HOST=$T/no-sock KANSO_BOND_NODES=1 \
+	run_root "$T/bond_node_drive" hold "$T/bonds-hold" \
+	>"$T/hold.out" 2>"$T/hold.err" \
+	|| bad "unreadable database ended the bond store ($?)"
+printf 'bond_node_drive: held\n' >"$T/expect"
+cmp -s "$T/hold.out" "$T/expect" || bad "hold: $(cat "$T/hold.out")"
+node_hex settings "$T/settings2.hex"
+node_hex '00:11:22:AA:BB:CC' "$T/bond2.hex"
+cmp -s "$T/settings.hex" "$T/settings2.hex" \
+	|| bad "adapter settings changed while the database was down"
+cmp -s "$T/bond.hex" "$T/bond2.hex" \
+	|| bad "bond changed while the database was down"
+
+# The database is back. A new store still finds the pairing and the name.
+KANSO_BOND_NODES=1 run_root "$T/bond_node_drive" see "$T/bonds-see" \
+	>"$T/see.out" 2>"$T/see.err" || bad "later read failed ($?)"
+printf 'bond_node_drive: saw\n' >"$T/expect"
+cmp -s "$T/see.out" "$T/expect" \
+	|| bad "later read: $(cat "$T/see.out") $(cat "$T/see.err")"
+
+# A missing helper is an error, not a missing row, and not SIGPIPE.
+KANSO_SETTINGS_BIN=$T/no-such-helper \
+	run_root "$T/bond_node_drive" missing \
+	>"$T/miss.out" 2>"$T/miss.err" \
+	|| bad "missing helper ended the process ($?)"
+printf 'bond_node_drive: missing\n' >"$T/expect"
+cmp -s "$T/miss.out" "$T/expect" \
+	|| bad "missing helper: $(cat "$T/miss.out") $(cat "$T/miss.err")"
+
+# Old settings table. Differing nodes are kept and the table stays, so the
+# helper fails closed. Matching bytes are deleted and the table is dropped.
+# The helper's role has to own the table; on a machine the boot schema does.
+$PSQL -d kanso -U bob -v ON_ERROR_STOP=1 >"$T/old.out" <<'SQL'
+CREATE TABLE settings (
+    app_id TEXT,
+    key TEXT,
+    value TEXT,
+    PRIMARY KEY (app_id, key)
+);
+ALTER TABLE settings OWNER TO ailang_system_role;
+INSERT INTO settings_nodes (owner_role, app, name, kind, secret)
+    VALUES ('system', 'setup', 'complete', 'raw', false);
+INSERT INTO settings_fields (node_id, field, idx, type, value)
+    SELECT id, '', 0, 0, convert_to('true', 'UTF8') FROM settings_nodes
+    WHERE owner_role = 'system' AND app = 'setup' AND name = 'complete';
+INSERT INTO settings_nodes (owner_role, app, name, kind, secret)
+    VALUES ('system', 'net_once', 'expiry', 'raw', false);
+INSERT INTO settings_fields (node_id, field, idx, type, value)
+    SELECT id, '', 0, 0, convert_to('111', 'UTF8') FROM settings_nodes
+    WHERE owner_role = 'system' AND app = 'net_once' AND name = 'expiry';
+INSERT INTO settings VALUES ('system', 'setup_complete', 'false');
+INSERT INTO settings VALUES ('system', 'net_once', '222');
+INSERT INTO settings VALUES ('system', 'hostname', 'ailang-os');
+SQL
+printf 'get\nsystem\npower\nprofile\n' | helper >"$T/out" 2>"$T/h.err" || true
+printf 'error\ndatabase error\n' >"$T/expect"
+cmp -s "$T/out" "$T/expect" \
+	|| bad "mismatch should fail the helper: $(od -An -tx1 "$T/out")"
+setup_now=$($PSQL -d kanso -U bob -tA -c "SELECT convert_from(f.value, 'UTF8') FROM settings_nodes n JOIN settings_fields f ON f.node_id = n.id AND f.field = '' AND f.idx = 0 WHERE n.owner_role = 'system' AND n.app = 'setup' AND n.name = 'complete'")
+[ "$setup_now" = "true" ] || bad "setup node was overwritten ($setup_now)"
+once_now=$($PSQL -d kanso -U bob -tA -c "SELECT convert_from(f.value, 'UTF8') FROM settings_nodes n JOIN settings_fields f ON f.node_id = n.id AND f.field = '' AND f.idx = 0 WHERE n.owner_role = 'system' AND n.app = 'net_once' AND n.name = 'expiry'")
+[ "$once_now" = "111" ] || bad "net_once node was overwritten ($once_now)"
+left=$($PSQL -d kanso -U bob -tA -c "SELECT count(*) FROM settings WHERE app_id = 'system' AND key IN ('setup_complete', 'net_once')")
+[ "$left" = "2" ] || bad "mismatch deleted old rows ($left)"
+still=$($PSQL -d kanso -U bob -tA -c "SELECT to_regclass('public.settings') IS NOT NULL")
+[ "$still" = "t" ] || bad "mismatch dropped the old table ($still)"
+
+$PSQL -d kanso -U bob -v ON_ERROR_STOP=1 -c "UPDATE settings SET value = 'true' WHERE app_id = 'system' AND key = 'setup_complete'" >/dev/null
+$PSQL -d kanso -U bob -v ON_ERROR_STOP=1 -c "UPDATE settings SET value = '111' WHERE app_id = 'system' AND key = 'net_once'" >/dev/null
+printf 'get\nsystem\npower\nprofile\n' | helper >"$T/out" 2>"$T/h.err" \
+	|| bad "matched rows did not move"
+gone=$($PSQL -d kanso -U bob -tA -c "SELECT to_regclass('public.settings') IS NULL")
+[ "$gone" = "t" ] || bad "matched rows left the old table ($gone)"
+setup_now=$($PSQL -d kanso -U bob -tA -c "SELECT convert_from(f.value, 'UTF8') FROM settings_nodes n JOIN settings_fields f ON f.node_id = n.id AND f.field = '' AND f.idx = 0 WHERE n.owner_role = 'system' AND n.app = 'setup' AND n.name = 'complete'")
+[ "$setup_now" = "true" ] || bad "setup node changed on the matching delete ($setup_now)"
+once_now=$($PSQL -d kanso -U bob -tA -c "SELECT convert_from(f.value, 'UTF8') FROM settings_nodes n JOIN settings_fields f ON f.node_id = n.id AND f.field = '' AND f.idx = 0 WHERE n.owner_role = 'system' AND n.app = 'net_once' AND n.name = 'expiry'")
+[ "$once_now" = "111" ] || bad "net_once node changed on the matching delete ($once_now)"
+
+# No node yet: the old row is copied, then the table is dropped. A hostname
+# seed has no node and does not become one.
+$PSQL -d kanso -U bob -v ON_ERROR_STOP=1 >"$T/old.out" <<'SQL'
+DELETE FROM settings_nodes WHERE owner_role = 'system' AND app = 'setup' AND name = 'complete';
+DELETE FROM settings_nodes WHERE owner_role = 'system' AND app = 'net_once' AND name = 'expiry';
+CREATE TABLE settings (
+    app_id TEXT,
+    key TEXT,
+    value TEXT,
+    PRIMARY KEY (app_id, key)
+);
+ALTER TABLE settings OWNER TO ailang_system_role;
+INSERT INTO settings VALUES ('system', 'setup_complete', 'false');
+INSERT INTO settings VALUES ('system', 'net_once', '1700000000');
+INSERT INTO settings VALUES ('system', 'hostname', 'ailang-os');
+SQL
+printf 'get\nsystem\npower\nprofile\n' | helper >"$T/out" 2>"$T/h.err" \
+	|| bad "fresh copy failed"
+gone=$($PSQL -d kanso -U bob -tA -c "SELECT to_regclass('public.settings') IS NULL")
+[ "$gone" = "t" ] || bad "fresh copy left the old table ($gone)"
+setup_now=$($PSQL -d kanso -U bob -tA -c "SELECT convert_from(f.value, 'UTF8') FROM settings_nodes n JOIN settings_fields f ON f.node_id = n.id AND f.field = '' AND f.idx = 0 WHERE n.owner_role = 'system' AND n.app = 'setup' AND n.name = 'complete'")
+[ "$setup_now" = "false" ] || bad "setup_complete was not copied ($setup_now)"
+once_now=$($PSQL -d kanso -U bob -tA -c "SELECT convert_from(f.value, 'UTF8') FROM settings_nodes n JOIN settings_fields f ON f.node_id = n.id AND f.field = '' AND f.idx = 0 WHERE n.owner_role = 'system' AND n.app = 'net_once' AND n.name = 'expiry'")
+[ "$once_now" = "1700000000" ] || bad "net_once was not copied ($once_now)"
+hostn=$($PSQL -d kanso -U bob -tA -c "SELECT count(*) FROM settings_nodes WHERE name = 'hostname' OR app = 'hostname'")
+[ "$hostn" = "0" ] || bad "hostname seed became a node ($hostn)"
+
+# No old row and no node: nothing is created.
+$PSQL -d kanso -U bob -v ON_ERROR_STOP=1 -c "DELETE FROM settings_nodes WHERE owner_role = 'system' AND app = 'setup' AND name = 'complete'" >/dev/null
+printf 'get\nsystem\npower\nprofile\n' | helper >"$T/out" 2>"$T/h.err" \
+	|| bad "missing setup row failed the helper"
+setup_n=$($PSQL -d kanso -U bob -tA -c "SELECT count(*) FROM settings_nodes WHERE owner_role = 'system' AND app = 'setup' AND name = 'complete'")
+[ "$setup_n" = "0" ] || bad "a missing setup row created a node ($setup_n)"
+
 if [ "$fail" -ne 0 ]; then
 	say "lane26_test: failed"
 	exit 1

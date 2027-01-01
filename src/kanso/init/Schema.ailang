@@ -189,7 +189,8 @@ Function.Schema_Bootstrap {
 
         PrintMessage("[SCHEMA] services seeded\n")
         // Machine and account settings. A failed statement is retried next
-        // boot; the old settings table is left for setup_complete.
+        // boot. setup_complete and net_once move into nodes, then the old
+        // settings table is dropped.
         nodes = SettingsSchema_Ensure(conn)
         IfCondition EqualTo(nodes, 0) ThenBlock: {
             SvcSchema.failed = Add(SvcSchema.failed, 1)

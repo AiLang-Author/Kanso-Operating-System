@@ -1,10 +1,13 @@
 #include "BondStore.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#include <kanso/SystemSettings.h>
 
 #include <fstream>
 #include <string>
@@ -18,9 +21,88 @@ fail(const char* text)
 }
 
 
+static int
+prepare(const char* dir)
+{
+	if (mkdir(dir, 0700) != 0 && errno != EEXIST)
+		return fail("mkdir");
+	return 0;
+}
+
+
+// The helper path does not exist. That is an error, not a missing row,
+// and it must not end this process.
+static int
+missing()
+{
+	std::string value;
+	std::string error;
+	kanso::SettingsAnswer answer = kanso::SystemSettings::Get(
+		"system", "bluetooth", "settings", &value, &error);
+	if (answer == kanso::SettingsAnswer::kNone)
+		return fail("missing helper looked like no row");
+	if (answer != kanso::SettingsAnswer::kError)
+		return fail("missing helper was not an error");
+	printf("bond_node_drive: missing\n");
+	return 0;
+}
+
+
+// The database cannot be read. Defaults and a new pairing must not be saved.
+static int
+hold(const char* dir)
+{
+	if (prepare(dir) != 0)
+		return 1;
+	BondStore store(dir);
+	store.Load();
+	AdapterDefaults defaults;
+	defaults.name = "Standard";
+	defaults.powered = true;
+	if (store.SetDefaults(defaults) == B_OK)
+		return fail("defaults were saved while the database was down");
+	Bond bond;
+	bond.address = "00:11:22:AA:BB:CC";
+	bond.name = "New";
+	memset(bond.key, 1, sizeof(bond.key));
+	if (store.Put(bond) == B_OK)
+		return fail("a bond was saved while the database was down");
+	printf("bond_node_drive: held\n");
+	return 0;
+}
+
+
+// A later start, with the database up, still has the pairing and the name.
+static int
+see(const char* dir)
+{
+	if (prepare(dir) != 0)
+		return 1;
+	BondStore store(dir);
+	store.Load();
+	Bond back;
+	if (!store.Find("00:11:22:AA:BB:CC", &back))
+		return fail("pairing was missing after the database returned");
+	if (back.key[1] != 7)
+		return fail("pairing changed while the database was down");
+	if (store.Defaults().powered)
+		return fail("adapter power changed while the database was down");
+	if (store.Defaults().name != "Desk")
+		return fail("adapter name changed while the database was down");
+	printf("bond_node_drive: saw\n");
+	return 0;
+}
+
+
 int
 main(int argc, char** argv)
 {
+	if (argc == 2 && strcmp(argv[1], "missing") == 0)
+		return missing();
+	if (argc == 3 && strcmp(argv[1], "hold") == 0)
+		return hold(argv[2]);
+	if (argc == 3 && strcmp(argv[1], "see") == 0)
+		return see(argv[2]);
 	if (argc != 2)
 		return fail("usage: bond_node_drive <directory>");
 	const char* dir = argv[1];

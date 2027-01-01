@@ -69,12 +69,14 @@ Function.Setup_Rollback {
     }
 }
 
-// 1 when settings.system.setup_complete is the string true.
+// 1 when system/setup/complete is the string true.
+// A missing node is not done, so the first-run form still shows.
+// A query failure is not done either.
 Function.Setup_Done {
     Input: conn: Integer
     Output: Integer
     Body: {
-        r = PG_Query(conn, "SELECT value AS v FROM settings WHERE app_id='system' AND key='setup_complete'")
+        r = PG_Query(conn, "SELECT convert_from(f.value, 'UTF8') AS v FROM settings_nodes n JOIN settings_fields f ON f.node_id = n.id AND f.field = '' AND f.idx = 0 WHERE n.owner_role = 'system' AND n.app = 'setup' AND n.name = 'complete'")
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
         n = Array.Size(r)
         ok = 0
@@ -371,8 +373,21 @@ Function.Setup_Finish {
         granted = Setup_GrantBase(conn)
         IfCondition EqualTo(granted, 0) ThenBlock: { ReturnValue(0) }
         Setup_RetireFactory(conn, admin_name)
-        marked = Setup_Exec1(conn, "UPDATE settings SET value='true' WHERE app_id=$1 AND key='setup_complete'", "system")
+        sql = "WITH up AS (INSERT INTO settings_nodes (owner_role, app, name, kind, secret) VALUES ('system', 'setup', 'complete', 'raw', false) ON CONFLICT (owner_role, app, name) DO UPDATE SET kind = EXCLUDED.kind, secret = EXCLUDED.secret, updated_at = now() RETURNING id) INSERT INTO settings_fields (node_id, field, idx, type, value) SELECT up.id, '', 0, 0, convert_to('true', 'UTF8') FROM up ON CONFLICT (node_id, field, idx) DO UPDATE SET type = EXCLUDED.type, value = EXCLUDED.value"
+        marked = PG_Query(conn, sql)
         IfCondition EqualTo(marked, 0) ThenBlock: { ReturnValue(0) }
+        PG_DestroyResult(marked)
+        back = PG_Query(conn, "SELECT convert_from(f.value, 'UTF8') AS v FROM settings_nodes n JOIN settings_fields f ON f.node_id = n.id AND f.field = '' AND f.idx = 0 WHERE n.owner_role = 'system' AND n.app = 'setup' AND n.name = 'complete'")
+        IfCondition EqualTo(back, 0) ThenBlock: { ReturnValue(0) }
+        bn = Array.Size(back)
+        same = 0
+        IfCondition GreaterThan(bn, 0) ThenBlock: {
+            brow = Array.Get(back, 0)
+            bv = Hash.Get(brow, "v")
+            same = Cap_Eq(bv, "true")
+        }
+        PG_DestroyResult(back)
+        IfCondition EqualTo(same, 0) ThenBlock: { ReturnValue(0) }
         ReturnValue(1)
     }
 }

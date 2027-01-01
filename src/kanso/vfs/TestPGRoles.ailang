@@ -113,8 +113,6 @@ Function.TPR_Cleanup {
         IfCondition NotEqual(row, 0) ThenBlock: { PG_DestroyResult(row) }
         probe = PG_Query(conn, "DELETE FROM files WHERE name='pgroles_probe'")
         IfCondition NotEqual(probe, 0) ThenBlock: { PG_DestroyResult(probe) }
-        setting = PG_Query(conn, "DELETE FROM settings WHERE app_id='pgroles'")
-        IfCondition NotEqual(setting, 0) ThenBlock: { PG_DestroyResult(setting) }
         drop = PG_Query(conn, "DROP ROLE IF EXISTS jim_user")
         IfCondition NotEqual(drop, 0) ThenBlock: { PG_DestroyResult(drop) }
         nope = PG_Query(conn, "DROP TABLE IF EXISTS pgroles_nope")
@@ -194,7 +192,6 @@ SubRoutine.Main {
     TPR_Ok(sys, "SELECT count(*) FROM attribute_indexes", "system SELECT attribute_indexes")
     TPR_Ok(sys, "SELECT count(*) FROM users", "system SELECT users")
     TPR_Ok(sys, "SELECT count(*) FROM sessions", "system SELECT sessions")
-    TPR_Ok(sys, "SELECT count(*) FROM settings", "system SELECT settings")
     TPR_Ok(sys, "SELECT count(*) FROM services", "system SELECT services")
     TPR_Ok(sys, "SELECT count(*) FROM service_status", "system SELECT service_status")
     TPR_Ok(sys, "SELECT count(*) FROM packages", "system SELECT packages")
@@ -204,9 +201,6 @@ SubRoutine.Main {
     TPR_Ok(sys, "INSERT INTO files (parent_id, name, type) VALUES (1, 'pgroles_probe', 'file')", "system INSERT files")
     TPR_Ok(sys, "UPDATE files SET type='file' WHERE name='pgroles_probe'", "system UPDATE files")
     TPR_Ok(sys, "DELETE FROM files WHERE name='pgroles_probe'", "system DELETE files")
-    TPR_Ok(sys, "INSERT INTO settings (app_id, key, value) VALUES ('pgroles', 'probe', '1')", "system INSERT settings")
-    TPR_Ok(sys, "UPDATE settings SET value='2' WHERE app_id='pgroles' AND key='probe'", "system UPDATE settings")
-    TPR_Ok(sys, "DELETE FROM settings WHERE app_id='pgroles'", "system DELETE settings")
 
     usr = PG_Connect("127.0.0.1", 5432, "ailang_system", "user_user", "")
     usr_ok = GreaterThan(usr, 0)

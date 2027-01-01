@@ -469,12 +469,6 @@ SubRoutine.Main {
         RLS_ExpectCount(usr, "SELECT count(*) AS n FROM users WHERE username='admin'", 1, "user sees own users row")
         RLS_ExpectCount(usr, "SELECT count(*) AS n FROM users WHERE username='testuser2'", 0, "user does not see testuser2 account")
 
-        RLS_ExpectCount(usr, "SELECT count(*) AS n FROM settings", 0, "user sees no settings until app.current_app is set")
-        appset = PG_Query(usr, "SELECT set_config('app.current_app', 'display', false)")
-        IfCondition NotEqual(appset, 0) ThenBlock: { PG_DestroyResult(appset) }
-        RLS_ExpectSome(usr, "SELECT count(*) AS n FROM settings WHERE app_id='display'", "user sees the current app settings")
-        RLS_ExpectCount(usr, "SELECT count(*) AS n FROM settings WHERE app_id='system'", 0, "user does not see another app's settings")
-
         RLS_SqlOk(usr, "SELECT count(*) AS n FROM services", "user SELECT services")
         RLS_SqlOk(usr, "SELECT count(*) AS n FROM service_status", "user SELECT service_status")
         RLS_SqlOk(usr, "SELECT count(*) AS n FROM packages", "user SELECT packages")
