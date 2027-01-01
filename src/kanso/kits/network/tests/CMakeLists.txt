@@ -8,7 +8,7 @@ if(TARGET gtest)
 endif()
 
 # driver_settings.cpp is the libkanso parser BNetworkSettings already calls.
-# The test libraries do not link libkanso, so this one file is compiled in.
+# kanso_network_tests does not link libkanso, so this one file is compiled in.
 set(_kanso_driver_settings
 	${KANSO_SOURCE_DIR}/libs/libkanso/compat/driver_settings.cpp)
 
@@ -22,6 +22,7 @@ add_library(kanso_network_tests SHARED
 	StatsTest.cpp
 	WirelessServerTest.cpp
 	RunTests.cpp
+	KitPlaceholders.cpp
 	LoadStubs.cpp
 	${_kanso_driver_settings}
 )
@@ -29,8 +30,7 @@ add_library(kanso_network_netns_tests SHARED
 	NetnsTest.cpp
 	ServerTest.cpp
 	RunTests.cpp
-	LoadStubs.cpp
-	${_kanso_driver_settings}
+	KitPlaceholders.cpp
 )
 
 set(_kanso_network_test_includes
@@ -50,6 +50,10 @@ foreach(_target kanso_network_tests kanso_network_netns_tests)
 		-Wl,-z,lazy
 		-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/libbe.versions)
 endforeach()
+
+# Network events go to their targets through ports, and NetnsTest receives
+# them. That takes the real libkanso, not the stand-ins in LoadStubs.cpp.
+target_link_libraries(kanso_network_netns_tests PRIVATE kanso)
 
 function(kanso_network_test_runner runner library)
 	add_executable(${runner} runner.cpp)
