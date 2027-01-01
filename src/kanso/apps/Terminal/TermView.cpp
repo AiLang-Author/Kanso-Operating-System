@@ -539,9 +539,24 @@ TermView::DetachedFromWindow()
 void
 TermView::SetScrollBar(BScrollBar* bar)
 {
+	// The bar counts lines. It must not target this view: BScrollBar scrolls
+	// its target by the value in pixels, so every saved line would push the
+	// whole screen up by one pixel.
 	fScrollBar = bar;
-	if (fScrollBar != NULL)
-		fScrollBar->SetTarget(this);
+}
+
+
+void
+TermView::ScrollBarMoved(float value)
+{
+	if (fUpdatingScroll || fAltScreen)
+		return;
+	int count = (int)fScrollback.size();
+	int scroll = Clamp(count - (int)value, 0, count);
+	if (scroll == fScroll)
+		return;
+	fScroll = scroll;
+	Invalidate();
 }
 
 
@@ -1760,13 +1775,6 @@ TermView::MessageReceived(BMessage* message)
 			}
 			break;
 		}
-		case B_VALUE_CHANGED:
-			if (!fUpdatingScroll && fScrollBar != NULL && !fAltScreen) {
-				int count = (int)fScrollback.size();
-				fScroll = Clamp(count - (int)fScrollBar->Value(), 0, count);
-				Invalidate();
-			}
-			break;
 		case kMsgBlink:
 			if (fCursorBlink && fActive) {
 				fCursorOn = !fCursorOn;

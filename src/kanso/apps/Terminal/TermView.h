@@ -33,6 +33,8 @@ public:
 	virtual	void				WindowActivated(bool active);
 
 			void				SetScrollBar(BScrollBar* bar);
+			// The user moved the scroll bar. The value is a line, not a pixel.
+			void				ScrollBarMoved(float value);
 			// Read whatever the shell has written. Called on the window thread.
 			bool				Drain();
 			void				PushBytes(const void* data, size_t length);
