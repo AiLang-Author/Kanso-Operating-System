@@ -30,6 +30,12 @@
 #    included, never over a name the home already has. The originals then
 #    move to /data/users/NAME/.moved-to-filetree/<time>/ and stay there.
 #    Downloads moves too: the browser jail binds the FileTree one now.
+#    In DEV MODE only the folders every home has (Documents, Downloads and
+#    so on) move. Anything else there is a developer's: source trees,
+#    builds, programs. /users is noexec and their paths are in use, so
+#    they stay and the home links to them. Their names go into
+#    /data/users/NAME/.kept-on-data, and `kanso-dev off` does not move
+#    them either.
 set -u
 name=${1:?account name}
 case "$name" in */*|.*|"") exit 2 ;; esac
@@ -140,7 +146,7 @@ if [ "$dev" = 1 ]; then
 	for src in "$data"/.[!.]* "$data"/..?*; do
 		[ -e "$src" ] || [ -L "$src" ] || continue
 		base=${src##*/}
-		case "$base" in .moved-to-filetree|.local) continue ;; esac
+		case "$base" in .moved-to-filetree|.kept-on-data|.local) continue ;; esac
 		if [ ! -e "$home/$base" ] && [ ! -L "$home/$base" ]; then
 			ln -s "$src" "$home/$base" \
 				|| echo "kanso-home-setup: cannot link $home/$base" >&2
@@ -163,12 +169,29 @@ fi
 rmdir "$data/.local/share/Trash/files" "$data/.local/share/Trash/info" \
 	"$data/.local/share/Trash" 2>/dev/null
 
+# kept NAME: a developer's own folder, which stays in /data.
+kept_list=$data/.kept-on-data
+kept() {
+	[ -f "$kept_list" ] && grep -Fqx -e "$1" "$kept_list"
+}
+
 moved=""
 for src in "$data"/*; do
 	[ -e "$src" ] || [ -L "$src" ] || continue
 	base=${src##*/}
 	# `go` is a tool tree. Turning the switch off leaves it on ext4.
 	[ "$base" = go ] && continue
+	if [ "$dev" = 1 ]; then
+		case "$base" in
+			Desktop|Documents|Downloads|Music|Pictures|Videos) ;;
+			*)
+				kept "$base" || printf '%s\n' "$base" >>"$kept_list"
+				link_one "$src" "$home/$base"
+				continue ;;
+		esac
+	elif kept "$base"; then
+		continue
+	fi
 	# Init used to bind /data/users/NAME/Downloads for the browser jail;
 	# a folder still mounted waits for the next boot.
 	grep -q " $src " /proc/self/mountinfo && continue

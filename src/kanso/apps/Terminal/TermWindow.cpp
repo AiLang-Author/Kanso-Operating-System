@@ -9,10 +9,32 @@
 #include <string.h>
 #include <MenuBar.h>
 #include <MenuItem.h>
-#include <MessageRunner.h>
 #include <ScrollBar.h>
 #include <TabView.h>
 #include <TextControl.h>
+
+
+// Tells the shell view which line to show. It has no target, because
+// BScrollBar would scroll a target by pixels.
+class TermScrollBar : public BScrollBar {
+public:
+	TermScrollBar(TermView* term)
+		:
+		BScrollBar(BRect(0, 0, B_V_SCROLL_BAR_WIDTH, 10), "scroll", NULL, 0, 0,
+			B_VERTICAL),
+		fTerm(term)
+	{
+	}
+
+	void ValueChanged(float value) override
+	{
+		BScrollBar::ValueChanged(value);
+		fTerm->ScrollBarMoved(Value());
+	}
+
+private:
+	TermView* fTerm;
+};
 
 
 class TermWindow::Page : public BView {
@@ -210,7 +232,6 @@ TermWindow::TermWindow()
 	BWindow(BRect(80, 60, 980, 680), "Terminal", B_TITLED_WINDOW, 0),
 	fMenu(NULL),
 	fTabs(NULL),
-	fDrain(NULL),
 	fFindBar(NULL),
 	fFindQuery(NULL),
 	fFindVisible(false)
@@ -239,17 +260,11 @@ TermWindow::TermWindow()
 
 	_Layout();
 	NewTab();
-	// One painter, this window's thread. It also empties every tab's pty.
-	// A reader thread that waits on this thread fills the pty and the shell
-	// blocks in write.
-	fDrain = new BMessageRunner(BMessenger(this), new BMessage(kMsgDrain), 20000);
 }
 
 
 TermWindow::~TermWindow()
 {
-	delete fDrain;
-	fDrain = NULL;
 }
 
 
@@ -270,41 +285,41 @@ TermWindow::_BuildMenu()
 
 	BMenu* file = new BMenu("File");
 	BMenuItem* newTab = new BMenuItem("New tab", new BMessage(kMsgNewTab));
-	newTab->SetShortcut('T', B_CONTROL_KEY | B_SHIFT_KEY);
+	newTab->SetShortcut('T', B_COMMAND_KEY | B_SHIFT_KEY);
 	file->AddItem(newTab);
 	BMenuItem* newWindow = new BMenuItem("New window", new BMessage(kMsgNewWindow));
-	newWindow->SetShortcut('N', B_CONTROL_KEY | B_SHIFT_KEY);
+	newWindow->SetShortcut('N', B_COMMAND_KEY | B_SHIFT_KEY);
 	file->AddItem(newWindow);
 	BMenuItem* closeTab = new BMenuItem("Close tab", new BMessage(kMsgCloseTab));
-	closeTab->SetShortcut('W', B_CONTROL_KEY | B_SHIFT_KEY);
+	closeTab->SetShortcut('W', B_COMMAND_KEY | B_SHIFT_KEY);
 	file->AddItem(closeTab);
 	file->AddSeparatorItem();
 	file->AddItem(new BMenuItem("Quit", new BMessage(B_QUIT_REQUESTED), 'Q',
-		B_CONTROL_KEY | B_SHIFT_KEY));
+		B_COMMAND_KEY | B_SHIFT_KEY));
 	fMenu->AddItem(file);
 
 	BMenu* edit = new BMenu("Edit");
 	edit->AddItem(new BMenuItem("Copy", new BMessage(kMsgCopy), 'C',
-		B_CONTROL_KEY | B_SHIFT_KEY));
+		B_COMMAND_KEY | B_SHIFT_KEY));
 	edit->AddItem(new BMenuItem("Paste", new BMessage(kMsgPaste), 'V',
-		B_CONTROL_KEY | B_SHIFT_KEY));
+		B_COMMAND_KEY | B_SHIFT_KEY));
 	edit->AddItem(new BMenuItem("Paste image", new BMessage(kMsgPasteImage)));
 	edit->AddItem(new BMenuItem("Select all", new BMessage(kMsgSelectAll), 'A',
-		B_CONTROL_KEY | B_SHIFT_KEY));
+		B_COMMAND_KEY | B_SHIFT_KEY));
 	edit->AddSeparatorItem();
 	edit->AddItem(new BMenuItem("Find", new BMessage(kMsgFind), 'F',
-		B_CONTROL_KEY | B_SHIFT_KEY));
+		B_COMMAND_KEY | B_SHIFT_KEY));
 	edit->AddSeparatorItem();
 	edit->AddItem(new BMenuItem("Clear scrollback", new BMessage(kMsgClear)));
 	fMenu->AddItem(edit);
 
 	BMenu* view = new BMenu("View");
 	view->AddItem(new BMenuItem("Zoom in", new BMessage(kMsgZoomIn), '+',
-		B_CONTROL_KEY));
+		B_COMMAND_KEY));
 	view->AddItem(new BMenuItem("Zoom out", new BMessage(kMsgZoomOut), '-',
-		B_CONTROL_KEY));
+		B_COMMAND_KEY));
 	view->AddItem(new BMenuItem("Reset size", new BMessage(kMsgZoomReset), '0',
-		B_CONTROL_KEY));
+		B_COMMAND_KEY));
 	fMenu->AddItem(view);
 }
 
@@ -334,8 +349,7 @@ void
 TermWindow::NewTab()
 {
 	TermView* term = new TermView();
-	BScrollBar* bar = new BScrollBar(BRect(0, 0, B_V_SCROLL_BAR_WIDTH, 10),
-		"scroll", NULL, 0, 0, B_VERTICAL);
+	BScrollBar* bar = new TermScrollBar(term);
 	term->SetScrollBar(bar);
 	Page* page = new Page(term, bar);
 	BTab* tab = new TermTab(page);
@@ -432,6 +446,29 @@ TermWindow::_Find(bool forward, bool fromEdit)
 }
 
 
+/*!	A window keeps every key pressed with the shortcut key for itself. That
+	key is Ctrl, and Ctrl+C has to reach the shell.
+*/
+void
+TermWindow::DispatchMessage(BMessage* message, BHandler* target)
+{
+	if (message->what == B_KEY_DOWN || message->what == B_UNMAPPED_KEY_DOWN) {
+		TermView* term = dynamic_cast<TermView*>(target);
+		if (term != NULL && term == CurrentFocus()
+			&& (!message->HasInt32("_token")
+				|| message->GetBool("_feed_focus", false))
+			&& term->TakesKey(message)) {
+			const char* bytes = message->GetString("bytes", "");
+			// Ctrl+Space is a zero byte.
+			int32 length = (int32)strlen(bytes);
+			term->KeyDown(bytes, length > 0 ? length : 1);
+			return;
+		}
+	}
+	BWindow::DispatchMessage(message, target);
+}
+
+
 void
 TermWindow::MessageReceived(BMessage* message)
 {
@@ -441,30 +478,25 @@ TermWindow::MessageReceived(BMessage* message)
 		from = static_cast<TermView*>(pointer);
 
 	switch (message->what) {
-		case kMsgDrain:
-		{
-			// A tab whose shell exited closes; the last one closes the window.
-			for (int32 i = fTabs->CountTabs() - 1; i >= 0; i--) {
-				TermView* term = _Term(i);
-				if (term != NULL && term->Drain())
-					_CloseTab(i);
-			}
-			break;
-		}
-		case kMsgTitle:
+		case kMsgNews:
 		{
 			if (!_Knows(from))
 				break;
-			const char* title = NULL;
-			if (message->FindString("title", &title) == B_OK && title != NULL
-				&& title[0] != '\0') {
-				BTab* tab = fTabs->TabAt(_IndexOf(from));
+			TermNews news;
+			from->TakeNews(&news);
+			int32 index = _IndexOf(from);
+			if (news.titled && news.title.Length() > 0) {
+				const char* title = news.title.String();
+				BTab* tab = fTabs->TabAt(index);
 				if (tab != NULL && (tab->Label() == NULL
 					|| strcmp(tab->Label(), title) != 0))
 					tab->SetLabel(title);
 				if (from == _ActiveTerm() && strcmp(Title(), title) != 0)
 					SetTitle(title);
 			}
+			// A tab whose shell exited closes; the last one closes the window.
+			if (news.exited)
+				_CloseTab(index);
 			break;
 		}
 		case kMsgNewTab:

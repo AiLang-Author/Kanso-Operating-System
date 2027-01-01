@@ -124,3 +124,30 @@ echo "$err" | grep -q "command-line tools on" && fail "tools stays on after the 
 [ "$(cat "$WORK/data/tester/.grok/auth.json")" = token ] || fail "tools off lost the agent data"
 find "$home" -type l -exec readlink {} \; | grep -q "^$WORK/data" && fail "a link into /data is left after tools off"
 pass "only root's tools marker counts; off removes the links and leaves the data"
+
+# A developer's folders stay in /data, in dev mode and after it. The
+# folders every home has still move.
+D=$WORK/data/tester
+mkdir -p "$D/apps/bin" "$D/My Projects" "$D/Documents"
+echo run >"$D/apps/bin/tool"
+echo src >"$D/My Projects/a.c"
+echo doc >"$D/Documents/letter"
+echo loose >"$D/disk.img"
+echo on >"$KANSO_DEV_DIR/tester"
+for run in first second; do
+	err=$(KANSO_DEV_OWNER=$(id -u) sh "$SCRIPT" tester 2>&1 >/dev/null) || fail "keep, $run run: $err"
+	[ "$(cat "$D/apps/bin/tool")" = run ] || fail "dev mode moved apps ($run run)"
+	[ "$(cat "$D/My Projects/a.c")" = src ] || fail "dev mode moved a folder with a space ($run run)"
+	[ -f "$D/disk.img" ] || fail "dev mode moved a loose file ($run run)"
+done
+[ -L "$home/apps" ] && [ "$(cat "$home/apps/bin/tool")" = run ] || fail "dev mode: no link to apps"
+[ "$(grep -c . "$D/.kept-on-data")" = 3 ] || fail "the kept list is wrong: $(cat "$D/.kept-on-data")"
+[ "$(cat "$home/Documents/letter")" = doc ] && [ ! -e "$D/Documents" ] || fail "dev mode did not move Documents"
+rm "$KANSO_DEV_DIR/tester"
+mkdir "$D/Later"
+echo new >"$D/Later/b"
+err=$(sh "$SCRIPT" tester 2>&1 >/dev/null) || fail "dev off after keep: $err"
+[ "$(cat "$D/apps/bin/tool")" = run ] && [ -d "$D/My Projects" ] && [ -f "$D/disk.img" ] || fail "turning dev mode off moved a kept folder"
+[ ! -L "$home/apps" ] || fail "dev mode off left the apps link"
+[ "$(cat "$home/Later/b")" = new ] && [ ! -e "$D/Later" ] || fail "a new document did not move after dev mode"
+pass "dev mode keeps a developer's folders in /data, also after it is off"

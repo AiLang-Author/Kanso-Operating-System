@@ -4,7 +4,6 @@
 #include <Window.h>
 
 class BMenuBar;
-class BMessageRunner;
 class BScrollBar;
 class BTabView;
 class BTextControl;
@@ -18,6 +17,8 @@ public:
 	virtual						~TermWindow();
 
 	virtual	bool				QuitRequested();
+	virtual	void				DispatchMessage(BMessage* message,
+									BHandler* target);
 	virtual	void				MessageReceived(BMessage* message);
 	virtual	void				FrameResized(float newWidth, float newHeight);
 
@@ -39,7 +40,6 @@ private:
 private:
 			BMenuBar*			fMenu;
 			BTabView*			fTabs;
-			BMessageRunner*		fDrain;
 			BView*				fFindBar;
 			BTextControl*		fFindQuery;
 			bool				fFindVisible;

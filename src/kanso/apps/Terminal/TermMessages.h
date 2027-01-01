@@ -2,8 +2,7 @@
 #define TERM_MESSAGES_H
 
 enum {
-	kMsgDrain		= 'pdat',
-	kMsgTitle		= 'titl',
+	kMsgNews		= 'news',
 	kMsgNewTab		= 'ntab',
 	kMsgCloseTab	= 'ctab',
 	kMsgNewWindow	= 'nwin',
