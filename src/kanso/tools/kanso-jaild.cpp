@@ -746,7 +746,10 @@ BuildRoot(const Plan& plan, std::string* failed)
 	// instead of Gecko's empty chooser. It holds nothing of the user's.
 	// ca-certificates: /etc/ssl/certs entries are links into that tree.
 	// Without it, TLS cannot find an issuer.
-	for (const char* dir : {"/usr/share/fonts", "/usr/share/zoneinfo",
+	// fontconfig: /etc/fonts/conf.d entries are links into that tree.
+	// Without them no font answers to "sans-serif".
+	for (const char* dir : {"/usr/share/fonts", "/usr/share/fontconfig",
+			"/usr/share/zoneinfo",
 			"/usr/share/kanso/mime_db", "/usr/share/ca-certificates",
 			"/usr/share/kanso/keys"}) {
 		struct stat st;
