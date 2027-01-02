@@ -124,6 +124,7 @@ program never starts:
 | Resource | Inside the jail |
 |----------|-----------------|
 | Libraries | `/lib`, `/lib64`, `/usr/lib` read-only. (A per-app library list replaces this when packages record their needs.) |
+| System version | The App Store only: a copy of `/usr/share/kanso/base-provides`, to plan installs. |
 | Programs | The app's own directory, read-only and executable. Not `/bin`, `/sbin` or `/usr/bin`. |
 | `/etc` | Generated: `passwd` and `group` with one line each, `hosts`, `resolv.conf` pointing at the gate's resolver (J2), `fonts/`, `ssl/`. Nothing else of the host's `/etc`. |
 | Home | `/data/sandboxes/<id>/users/<uid>/home` as `/root`, `tmp` as `/tmp`: private per account, `noexec`. |
