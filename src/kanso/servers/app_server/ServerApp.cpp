@@ -594,9 +594,10 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			port_id clientReplyPort = -1;
 			status_t status = _CreateWindow(code, link, clientReplyPort);
 
-			// if successful, ServerWindow::Run() will already have replied
-			if (status < B_OK) {
-				// window creation failed, we need to notify the client
+			// Success is answered by the new window thread. Failure is
+			// answered inside _CreateWindow, before the window is
+			// deleted. A second reply here would be a stray message.
+			if (status < B_OK && clientReplyPort >= B_OK) {
 				BPrivate::LinkSender reply(clientReplyPort);
 				reply.SetTargetTeam(fClientTeam);
 				reply.StartMessage(status);
@@ -3844,7 +3845,11 @@ ServerApp::_CreateWindow(int32 code, BPrivate::LinkReceiver& link,
 
 	free(title);
 
-	// NOTE: the reply to the client is handled in ServerWindow::Run()
+	// The new window thread sends the success reply from its own loop.
+	// On failure that reply never comes. Answer first, then delete.
+	// ~ServerWindow takes the desktop write lock, and a plugin window
+	// that already holds the read lock waits on this client. Replying
+	// afterwards leaves MediaWerks blocked inside the create call.
 	if (window != NULL) {
 		status = window->Init(frame, (window_look)look, (window_feel)feel,
 			flags, workspaces);
@@ -3852,12 +3857,20 @@ ServerApp::_CreateWindow(int32 code, BPrivate::LinkReceiver& link,
 			status = window->Run();
 			if (status != B_OK) {
 				syslog(LOG_ERR, "ServerApp::_CreateWindow() - failed to run "
-					"the window thread\n");
+					"the window thread: %s\n", strerror(status));
 			}
 		}
 
-		if (status != B_OK)
+		if (status != B_OK) {
+			if (clientReplyPort >= B_OK) {
+				BPrivate::LinkSender reply(clientReplyPort);
+				reply.SetTargetTeam(fClientTeam);
+				reply.StartMessage(status);
+				reply.Flush();
+				clientReplyPort = -1;
+			}
 			delete window;
+		}
 	}
 
 	return status;
