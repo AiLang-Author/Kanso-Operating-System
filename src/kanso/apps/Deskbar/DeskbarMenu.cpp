@@ -101,7 +101,7 @@ SettingsMenu()
 		{"update", B_TRANSLATE_MARK("System Update"), R_MenuUpdateIcon},
 	};
 
-	BMenu* menu = new BMenu(B_TRANSLATE("Settings"));
+	BMenu* menu = new ButtonMenu(B_TRANSLATE("Settings"));
 	for (const auto& page : kPages) {
 		BMessage* open = new BMessage(kOpenSettings);
 		open->AddString("tab", page.tab);
@@ -123,6 +123,8 @@ TDeskbarMenu::TDeskbarMenu(TBarView* barView)
 	fBarView(barView),
 	fAppList(false)
 {
+	BRect margins = MenuButton::Margins();
+	SetItemMargins(margins.left, margins.top, margins.right, margins.bottom);
 }
 
 
@@ -222,7 +224,7 @@ TDeskbarMenu::AddNextItem()
 				enabled |= recentItem[i]->RecentsEnabled();
 		}
 		if (enabled) {
-			BMenu* recent = new BMenu(B_TRANSLATE("Recent"));
+			BMenu* recent = new ButtonMenu(B_TRANSLATE("Recent"));
 
 			for (int i = 0; i < recentTypes; i++) {
 				if (!recentItem[i])
@@ -295,7 +297,7 @@ TDeskbarMenu::AddShutdownMenu()
 
 	AddSeparatorItem();
 
-	BMenu* shutdownMenu = new BMenu(B_TRANSLATE("Shutdown"));
+	BMenu* shutdownMenu = new ButtonMenu(B_TRANSLATE("Shutdown"));
 
 	item = new MenuButton(B_TRANSLATE("Power off"),
 		new BMessage(kShutdownSystem), R_MenuPowerIcon);

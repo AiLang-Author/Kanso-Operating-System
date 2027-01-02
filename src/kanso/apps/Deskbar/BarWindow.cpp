@@ -722,7 +722,7 @@ TBarWindow::SetSizeLimits()
 
 				minWidth = maxWidth = screenFrame.Width();
 				minHeight = kMenuBarHeight - 1;
-				maxHeight = max + iconPadding / 2;
+				maxHeight = max + iconPadding / 2 + TBarView::ExtraHeight();
 			}
 		}
 

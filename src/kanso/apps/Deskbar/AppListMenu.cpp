@@ -109,7 +109,7 @@ AddAppListSections(BMenu* menu, const BMessenger& target)
 					const kanso::fs::AppListEntry* b) {
 				return strcasecmp(a->name.c_str(), b->name.c_str()) < 0;
 			});
-		BMenu* submenu = new BMenu(group.first.c_str());
+		BMenu* submenu = new ButtonMenu(group.first.c_str());
 		for (const kanso::fs::AppListEntry* entry : group.second) {
 			BMenuItem* item = ProgramItem(*entry, target);
 			if (item != NULL)

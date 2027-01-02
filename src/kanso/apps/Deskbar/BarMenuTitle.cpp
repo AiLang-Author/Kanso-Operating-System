@@ -137,7 +137,8 @@ TBarMenuTitle::DrawContent()
 	// cut-off the leaf
 	bool isLeafMenu = dynamic_cast<TDeskbarMenu*>(fMenu) != NULL;
 	if (isLeafMenu)
-		iconRect.OffsetBy(widthOffset, frame.Height() - iconRect.Height() + 2);
+		iconRect.OffsetBy(widthOffset, frame.Height() - iconRect.Height() + 2
+			- ceilf(TBarView::ExtraHeight() / 2));
 	else
 		iconRect.OffsetBy(widthOffset, heightOffset);
 

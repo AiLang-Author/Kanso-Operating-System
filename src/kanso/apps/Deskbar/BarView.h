@@ -169,6 +169,7 @@ public:
 
 			float			TeamMenuItemHeight() const;
 			float			TabHeight() const { return fTabHeight; };
+	static	float			ExtraHeight();
 
 private:
 	friend class TBarApp;

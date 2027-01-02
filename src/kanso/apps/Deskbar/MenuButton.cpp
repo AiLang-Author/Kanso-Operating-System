@@ -16,6 +16,8 @@
 // A dead receiver must not hold the menu.
 static const bigtime_t kInvokeTimeout = 5000000;
 
+static const int32 kIconSize = 20;
+
 
 MenuButton::MenuButton(const char* label, BMessage* message, int32 icon)
 	:
@@ -55,10 +57,19 @@ MenuButton::~MenuButton()
 
 
 /*static*/ BRect
+MenuButton::Margins()
+{
+	float spacing = be_control_look->DefaultLabelSpacing();
+	float edge = ceilf(spacing / 3);
+	return BRect(ceilf(spacing * 4 / 3), edge, ceilf(spacing * 5 / 3), edge);
+}
+
+
+/*static*/ BRect
 MenuButton::IconFrame()
 {
 	return BRect(BPoint(0, 0),
-		be_control_look->ComposeIconSize((B_MINI_ICON + B_LARGE_ICON) / 2));
+		be_control_look->ComposeIconSize(kIconSize));
 }
 
 
@@ -136,10 +147,16 @@ MenuButton::Draw()
 	rgb_color back = ui_color(B_MENU_BACKGROUND_COLOR);
 	bool raised = IsSelected() && (IsEnabled() || Submenu() != NULL);
 
+	// Every row is in a box. Under the pointer the box is a raised button.
+	BRect rect = Frame().InsetByCopy(2, 0);
+	rect.bottom--;
+	float radius = ceilf(be_control_look->DefaultLabelSpacing() / 2);
+
 	menu->PushState();
-	if (raised) {
-		BRect rect = Frame().InsetByCopy(2, 0);
-		float radius = ceilf(be_control_look->DefaultLabelSpacing() / 2);
+	if (!raised) {
+		menu->SetHighColor(tint_color(back, B_DARKEN_1_TINT));
+		menu->StrokeRoundRect(rect, radius, radius);
+	} else {
 		rgb_color face = tint_color(back, B_LIGHTEN_1_TINT);
 		be_control_look->DrawButtonFrame(menu, rect, rect, radius, face,
 			back);
@@ -164,4 +181,16 @@ MenuButton::Draw()
 			BControlLook::B_RIGHT_ARROW, 0, B_NO_TINT);
 	}
 	menu->PopState();
+}
+
+
+//	#pragma mark - ButtonMenu
+
+
+ButtonMenu::ButtonMenu(const char* name)
+	:
+	BMenu(name)
+{
+	BRect margins = MenuButton::Margins();
+	SetItemMargins(margins.left, margins.top, margins.right, margins.bottom);
 }

@@ -1302,6 +1302,7 @@ TReplicantTray::TrayOrigin()
 		const int32 iconSize = static_cast<TBarApp*>(be_app)->TeamIconSize();
 		float yOffset = iconSize > B_MINI_ICON ? 3 : 2;
 			// squeeze icons in there at 16x16, reduce border by 1px
+		yOffset += floorf(TBarView::ExtraHeight() / 2);
 
 		if (fBarView->Top()) {
 			// align top

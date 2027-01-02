@@ -4,6 +4,7 @@
 // A row of the Start menu: a picture, a name, and a raised button under it
 // while the pointer is on it. A row with a submenu opens it to the side.
 
+#include <Menu.h>
 #include <MenuItem.h>
 
 #include <memory>
@@ -25,6 +26,9 @@ public:
 									BBitmap* icon);
 	virtual						~MenuButton();
 
+	// The space around the content of a row, for BMenu::SetItemMargins().
+	static	BRect				Margins();
+
 	// The size of a row's picture, and one drawn from vector data. NULL when
 	// the data is no icon.
 	static	BRect				IconFrame();
@@ -39,6 +43,13 @@ private:
 	static	BBitmap*			_DeskbarIcon(int32 id);
 
 			std::unique_ptr<BBitmap> fIcon;
+};
+
+
+// A menu of these rows.
+class ButtonMenu : public BMenu {
+public:
+								ButtonMenu(const char* name);
 };
 
 

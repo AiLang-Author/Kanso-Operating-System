@@ -163,6 +163,7 @@ TBarView::TBarView(BRect frame, bool vertical, bool left, bool top,
 		}
 		delete tmpWindow;
 	}
+	fTabHeight += ExtraHeight();
 
 	// determine the initial Be menu size
 	// (will be updated later)
@@ -1291,6 +1292,15 @@ TBarView::IconFrame(const char* name) const
 }
 
 
+// What the bar is taller than its text and icons need, so that it matches
+// the rows of the Start menu. Grows with the font.
+float
+TBarView::ExtraHeight()
+{
+	return ceilf(be_control_look->DefaultLabelSpacing() / 2);
+}
+
+
 float
 TBarView::TeamMenuItemHeight() const
 {
@@ -1312,11 +1322,11 @@ TBarView::TeamMenuItemHeight() const
 
 	if (fBarApp->Settings()->hideLabels && iconSize > B_MINI_ICON) {
 		// height is determined based solely on icon size
-		return iconOnlyHeight;
+		return iconOnlyHeight + ExtraHeight();
 	} else if (!Vertical() || (Vertical() && iconSize <= large)) {
 		// horizontal or vertical with label on same row as icon:
 		// height based on icon size or font size, whichever is bigger
-		return std::max(iconOnlyHeight, labelHeight);
+		return std::max(iconOnlyHeight, labelHeight) + ExtraHeight();
 	} else if (Vertical() && iconSize > large) {
 		// vertical with label below icon: height based on icon and label
 		return ceilf(iconOnlyHeight + labelHeight);
