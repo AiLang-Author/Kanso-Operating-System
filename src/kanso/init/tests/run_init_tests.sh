@@ -42,6 +42,22 @@ case "$STUB" in
     *\'*) fail "stub path contains a quote" ;;
 esac
 
+# The tests send STOP, REBOOT and POWEROFF to these names. On a running
+# Kanso they are the machine's own, so the tests do not start there.
+python3 - <<'PY' || fail "this is a running Kanso: run these tests on another machine or in a VM"
+import socket, sys
+for name in ("kanso/init/control", "kanso/init/svcctl"):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(2)
+    try:
+        s.connect("\0" + name)
+    except ConnectionRefusedError:
+        continue
+    except OSError:
+        pass
+    sys.exit(1)
+PY
+
 PGBASE=/usr/lib/postgresql/16/bin
 [ -x "$PGBASE/initdb" ] || fail "missing $PGBASE/initdb"
 INITDB=$PGBASE/initdb
