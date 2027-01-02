@@ -129,11 +129,11 @@ program never starts:
 | Home | `/data/sandboxes/<id>/users/<uid>/home` as `/root`, `tmp` as `/tmp`: private per account, `noexec`. |
 | Shares | Downloads, `noexec`. Documents the user hands in (J3). |
 | Processes | A private PID namespace; a fresh `/proc` shows only the jail. |
-| `/sys` | Not mounted. A row with `gpu` gets `/sys/dev/char` and the GPU's `/sys/devices` entry read-only (J2). |
+| `/sys` | Not mounted. A jail with the graphics card gets a made, read-only `/sys` with copies of that card's six identity files (see Graphics card). |
 | IPC | A private IPC namespace. A private network namespace (J2): no host abstract socket, no host loopback service. |
 | Kanso servers | Only through the jail gate (J2/J3). |
 | Network | Outbound internet only, enforced on the host (J2). |
-| Devices | `null`, `zero`, `random`, `urandom`; with `gpu`, the render node `/dev/dri/renderD*`. Never the card node, input devices, `tty`, USB, `mem`, or sound devices (sound goes through the media server, J3). |
+| Devices | `null`, `zero`, `random`, `urandom`; with the graphics card, its one render node `/dev/dri/renderD*`. Never the card node, input devices, `tty`, USB, `mem`, or sound devices (sound goes through the media server, J3). |
 | Descriptors | 0-2 on `/dev/null`; nothing else unless handed in. |
 | Privileges | The account's uid, every capability set empty, `no_new_privs`, seccomp. |
 
@@ -561,6 +561,27 @@ ABI is killed) and then refuses with `EPERM`:
 This list is the development policy. Each app's real needs replace it
 with an allowlist once the probe and the app run under a logging
 filter.
+
+## Graphics card
+
+Only Iceweasel gets the card, for WebGL. `jail_gpu.cpp` holds the list,
+because the catalog has no column for it: Init writes the rows from its
+own schema. The file `/etc/kanso/jail-gpu-off` turns it off for every jail.
+
+- **Which card.** The PCI card the PC started with, or else the first
+  one, and only if `GpuFilter` knows its driver. Today that is `amdgpu`.
+  Any other PC starts the jail as before and draws in software.
+- **Memory.** The driver gives every open of the render node its own GPU
+  address space, so one program cannot address another's buffers. The
+  jail does not add to this; it is the card's own fence.
+- **Driver calls.** What is left is the kernel driver. A second seccomp
+  filter allows only the DRM ioctls Mesa draws with and refuses the rest:
+  global buffer names, display modes, leases, and amdgpu's `USERPTR`,
+  `VM` and `SCHED`. seccomp cannot see inside an ioctl's argument, so a
+  bug in an allowed call is still reachable.
+- **Who can reach it.** The node is in the whole jail. Iceweasel draws
+  WebGL in its main process; its tab processes have the browser's own
+  sandbox on top.
 
 ## Catalog rows
 
