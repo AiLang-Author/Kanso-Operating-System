@@ -1,0 +1,33 @@
+// util_write_check: Rk_WriteFile says 1 only for a file that is whole.
+Import.Syscalls
+Import.Util
+
+FixedPool.T {
+    "bad": Initialize=0, CanChange=True
+}
+
+Function.T_Expect {
+    Input: what: Address
+    Input: got: Integer
+    Input: want: Integer
+    Body: {
+        word = "ok    "
+        IfCondition NotEqual(got, want) ThenBlock: {
+            word = "FAIL  "
+            T.bad = 1
+        }
+        PrintString(word)
+        PrintString(what)
+        PrintMessage("\n")
+    }
+}
+
+SubRoutine.Main {
+    T_Expect("a folder that is not there", Rk_WriteFile("/nowhere/at/all", "text"), 0)
+    // The kernel refuses every byte here with "no space left".
+    T_Expect("a full disk", Rk_WriteFile("/dev/full", "text"), 0)
+    T_Expect("an ordinary file", Rk_WriteFile("/dev/null", "text"), 1)
+    T_Expect("an empty text", Rk_WriteFile("/dev/null", ""), 1)
+    IfCondition NotEqual(T.bad, 0) ThenBlock: { ProcessExit(1) }
+}
+RunTask(Main)
