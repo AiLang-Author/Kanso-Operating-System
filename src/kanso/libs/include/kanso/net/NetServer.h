@@ -26,6 +26,12 @@
 /* device, nameserver (up to 3, none: automatic), domain (may be missing).
    For the administrator. kMsgSetInterfaceSettings leaves these alone. */
 #define kMsgSetNameServers			'SNif'
+/* The clock from the network. Get answers known, sync, server[], running and
+   error. Set (sync, server[], both may be missing) and Ask (now) are for the
+   administrator. Ask only starts it: Get says when it is done. */
+#define kMsgGetNetworkTime			'GNtm'
+#define kMsgSetNetworkTime			'SNtm'
+#define kMsgAskNetworkTime			'ANtm'
 /* "device" and "command", one of SCAN, SCAN_RESULTS and STATUS. Answers with
    "reply". The Wi-Fi program itself talks to root only. */
 #define kMsgQueryWireless			'QWnw'

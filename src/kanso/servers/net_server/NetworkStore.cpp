@@ -345,4 +345,32 @@ SaveInterfaceNode(const char* device, const std::string& text)
 			&error), error);
 }
 
+
+bool
+ReadTimeChoice(TimeChoice* choice)
+{
+	std::string error;
+	std::string value;
+	SettingsAnswer answer = SystemSettings::Get(kSystem, "clock", "network",
+		&value, &error);
+	if (!Said("the network time settings cannot be read", answer, error))
+		return false;
+	if (answer == SettingsAnswer::kValue && !ReadTimeNode(value, choice)) {
+		fprintf(stderr, "net_server: the network time settings have "
+			"something unknown in them\n");
+		return false;
+	}
+	return true;
+}
+
+
+bool
+SaveTimeChoice(const TimeChoice& choice)
+{
+	std::string error;
+	return Said("the network time settings were not saved",
+		SystemSettings::Put(kSystem, "clock", "network", false,
+			TimeNode(choice), &error), error);
+}
+
 } // namespace kanso

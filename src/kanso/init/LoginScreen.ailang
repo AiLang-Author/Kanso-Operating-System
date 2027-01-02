@@ -1454,7 +1454,12 @@ Function.Login_Fire {
             idx = Add(Keys.scroll, Subtract(hit, 40))
             IfCondition LessThan(idx, Keys.ncount) ThenBlock: {
                 ok = Keys_Apply(idx)
-                IfCondition EqualTo(ok, 1) ThenBlock: { Keys_Save(idx) }
+                IfCondition EqualTo(ok, 1) ThenBlock: {
+                    // The mark first: PID 1 then takes the file as the
+                    // newer one at the next boot.
+                    Rk_WriteFile("/etc/kanso/keymap.picked", "1\n")
+                    Keys_Save(idx)
+                }
             }
             Login.km_open = 0
         }

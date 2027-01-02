@@ -30,6 +30,7 @@
 #include "OpenProgram.h"
 #include "PrinterState.h"
 #include "PrintStore.h"
+#include "ClockGate.h"
 #include "Setting.h"
 #include "SettingsWindow.h"
 
@@ -338,7 +339,7 @@ login_keymap()
 	ssize_t length = file.InitCheck() == B_OK
 		? file.Read(text, sizeof(text) - 1) : 0;
 	if (length <= 0)
-		return "US-International.keymap";
+		return "US.keymap";
 	text[length] = '\0';
 	text[strcspn(text, "\r\n")] = '\0';
 	return text;
@@ -444,8 +445,8 @@ add_keyboard_tab(Page& page)
 		kAdmin);
 	login.choices = keymaps;
 	login.get = login_keymap;
-	login.blocked = []() {
-		return BString(B_TRANSLATE("Not available yet"));
+	login.set = [](const BString& value) -> status_t {
+		return set_login_keymap_through_gate(value);
 	};
 
 	add_program_button(tab, B_TRANSLATE("Layout editor"),

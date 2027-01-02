@@ -6,6 +6,7 @@ add_library(kanso_net_server STATIC
 	FenceRefresh.cpp
 	InterfaceNode.cpp
 	NetworkStore.cpp
+	NetworkTime.cpp
 	Supplicant.cpp
 	WifiNetworks.cpp
 	${KANSO_SOURCE_DIR}/tools/SystemSettings.cpp

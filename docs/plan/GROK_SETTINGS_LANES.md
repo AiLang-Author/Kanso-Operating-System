@@ -40,8 +40,8 @@ brief" here). Read it first. Where the two differ, this file wins.
 | L0 | Done, and part of `settings-ui`. |
 | L1 | Started in `~/kanso-wt/lane-2-6`: tables, helper, class, and the move of `net_once`. Open: see below. |
 | L2 | Only the signal order is done, in `lane-2-6`. |
-| L3 | Not started. |
-| L4 | Only the new label is done, and the hardware clock control is hidden, in `lane-2-6`. |
+| L3 | Done on `settings-lane-3`, tested in a VM. Addresses and DNS are `system/interface/<device>`. |
+| L4 | Done on `settings-lane-3`, tested in a VM. The hardware clock stays in UTC and its control stays hidden. |
 | L5, L6 | Written in `lane-2-6`. `lane26_test.sh` passes. Not run in a VM. |
 | L7, L8 | Not started. |
 

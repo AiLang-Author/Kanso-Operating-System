@@ -22,6 +22,7 @@
 #include <SupportDefs.h>
 
 #include "FenceRefresh.h"
+#include "NetworkTime.h"
 #include "WifiNetworks.h"
 #include "linux/NetworkSink.h"
 
@@ -61,6 +62,8 @@ private:
 			status_t			SetNameServers(BMessage& message);
 			bool				MayConfigure(uint32 what, uid_t from);
 			void				ReadInterfaces();
+			void				ReadTime();
+			status_t			SetTime(BMessage& message);
 			void				EnsureResolver(const char* device);
 			status_t			ConfigureResolver(BMessage& message);
 			void				AdoptResolver(const std::string& except);
@@ -108,6 +111,7 @@ private:
 			std::set<std::string>
 								fAutoDevices;
 			FenceRefresh		fFence;
+			kanso::NetworkTime	fTime;
 			// What each interface said about name servers, first one first.
 			std::vector<std::pair<std::string, BMessage> >
 								fResolvers;

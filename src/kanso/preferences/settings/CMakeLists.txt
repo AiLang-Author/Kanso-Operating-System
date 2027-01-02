@@ -41,8 +41,6 @@ foreach(_target kanso_port_Settings Settings)
 			${KANSO_SOURCE_DIR}/preferences/keymap/Keymap.cpp
 			${KANSO_SOURCE_DIR}/preferences/media/PwDeviceList.cpp
 			${KANSO_SOURCE_DIR}/preferences/time/ClockGate.cpp
-			${KANSO_SOURCE_DIR}/preferences/time/NetworkTimeView.cpp
-			${KANSO_SOURCE_DIR}/preferences/time/ntp.cpp
 			${KANSO_SOURCE_DIR}/preferences/users/AccountDialogs.cpp
 			${KANSO_SOURCE_DIR}/preferences/users/Accounts.cpp)
 	endif()

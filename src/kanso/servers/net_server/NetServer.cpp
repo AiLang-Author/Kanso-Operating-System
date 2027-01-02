@@ -855,6 +855,42 @@ NetServer::SetNameServers(BMessage& message)
 }
 
 
+void
+NetServer::ReadTime()
+{
+	kanso::TimeChoice choice;
+	if (kanso::ReadTimeChoice(&choice))
+		fTime.Set(choice);
+}
+
+
+status_t
+NetServer::SetTime(BMessage& message)
+{
+	if (!fTime.Get().known)
+		ReadTime();
+	kanso::NetworkTime::State state = fTime.Get();
+	/* Without the saved choice, saving would lose the part not named here. */
+	if (!state.known)
+		return B_IO_ERROR;
+	message.FindBool("sync", &state.choice.sync);
+	if (message.HasString("server")) {
+		state.choice.servers.clear();
+		const char* server = NULL;
+		for (int32 i = 0; message.FindString("server", i, &server) == B_OK;
+				i++) {
+			if (i == 10 || !kanso::ValidTimeServer(server))
+				return B_BAD_VALUE;
+			state.choice.servers.push_back(server);
+		}
+	}
+	if (!kanso::SaveTimeChoice(state.choice))
+		return B_IO_ERROR;
+	fTime.Set(state.choice);
+	return B_OK;
+}
+
+
 /* An interface that is up with name servers set by hand needs none from a
    DHCP server to be asked. */
 void
@@ -1061,6 +1097,8 @@ NetServer::WriteResolver()
 			before.append(buffer, got);
 		fclose(file);
 	}
+	if (text.find("\nnameserver ") != std::string::npos)
+		fTime.Connected();
 	if (before == text)
 		return B_OK;
 	/* In place: a running jail has this very file, and a new one of the same
@@ -1555,6 +1593,8 @@ NetServer::ReadRules(uid_t uid)
 	fRulesDelay = 2;
 	if (!fInterfacesRead)
 		ReadInterfaces();
+	if (!fTime.Get().known)
+		ReadTime();
 	ApplyRules(true);
 	return true;
 }
@@ -1870,7 +1910,8 @@ NetServer::MayConfigure(uint32 what, uid_t from)
 	if (what == kMsgConfigureResolver || what == kMsgAutoConfigureFailed)
 		return false;
 	if (what != kMsgConfigureInterface && what != kMsgSetInterfaceSettings
-		&& what != kMsgSetNameServers)
+		&& what != kMsgSetNameServers && what != kMsgSetNetworkTime
+		&& what != kMsgAskNetworkTime)
 		return true;
 	kanso::NetworkRules rules;
 	return RulesFor(from, &rules) && rules.Admin();
@@ -1926,6 +1967,28 @@ NetServer::Handle(BMessage& message, BMessage* reply, uid_t from)
 		case kMsgSetNameServers:
 			status = SetNameServers(message);
 			break;
+
+		case kMsgSetNetworkTime:
+			status = SetTime(message);
+			break;
+
+		case kMsgAskNetworkTime:
+			fTime.Now();
+			status = B_OK;
+			break;
+
+		case kMsgGetNetworkTime:
+		{
+			kanso::NetworkTime::State state = fTime.Get();
+			reply->AddBool("known", state.known);
+			reply->AddBool("sync", state.choice.sync);
+			for (const std::string& server : state.choice.servers)
+				reply->AddString("server", server.c_str());
+			reply->AddBool("running", state.running);
+			reply->AddString("error", state.error.c_str());
+			status = B_OK;
+			break;
+		}
 
 		case kMsgAutoConfigureFailed:
 		{

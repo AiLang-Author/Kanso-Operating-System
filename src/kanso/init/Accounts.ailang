@@ -13,6 +13,7 @@
 //   lan \n on|off \n password
 //   clock \n seconds-since-1970
 //   zone \n tzdata-name
+//   keymap \n layout-file-name
 //   netonce \n admin-name \n password
 //
 // status prints: ok, session name, 1 when that session is the chair, 1 when
@@ -26,7 +27,8 @@
 // lan lets the session account's jailed apps reach the home network
 // (kanso-lan): the chair only, with its own password.
 // clock sets the system and hardware clocks, zone the system time zone
-// (ClockSet.ailang): the chair only.
+// (ClockSet.ailang), keymap the layout of the login screen: the chair
+// only. zone and keymap are rows first, files second (SystemRow.ailang).
 // own runs on the {session}_user connection. The other commands run on the
 // system role. netonce checks the named administrator. The rest require
 // the session to be the chair before they start.
@@ -47,6 +49,7 @@ Import.Login
 Import.OS.Schema
 Import.OS.Capabilities
 Import.ClockSet
+Import.SystemRow
 
 FixedPool.Acct {
     "session": Initialize=0, CanChange=True
@@ -328,7 +331,28 @@ Function.Acct_Zone {
             Acct_No()
             ReturnValue(0)
         }
-        set = Clk_SetZone(name)
+        set = Row_SetZone(conn, name)
+        IfCondition EqualTo(set, 1) ThenBlock: {
+            PrintMessage("ok\n")
+            ReturnValue(1)
+        }
+        Acct_No()
+        ReturnValue(0)
+    }
+}
+
+// The layout of the login screen. It is the PC's, so it is the
+// administrator's: another account could lock everybody out with it.
+Function.Acct_Keymap {
+    Input: conn: Integer
+    Input: name: Address
+    Body: {
+        chair = Acct_Chair(conn)
+        IfCondition EqualTo(chair, 0) ThenBlock: {
+            Acct_No()
+            ReturnValue(0)
+        }
+        set = Row_SetKeymap(conn, name)
         IfCondition EqualTo(set, 1) ThenBlock: {
             PrintMessage("ok\n")
             ReturnValue(1)
@@ -861,12 +885,15 @@ Function.Acct_Run {
         IfCondition EqualTo(is_clock, 1) ThenBlock: { Acct_Clock(conn, a) }
         is_zone = Rk_StrEq(cmd, "zone")
         IfCondition EqualTo(is_zone, 1) ThenBlock: { Acct_Zone(conn, a) }
+        is_keymap = Rk_StrEq(cmd, "keymap")
+        IfCondition EqualTo(is_keymap, 1) ThenBlock: { Acct_Keymap(conn, a) }
         is_netonce = Rk_StrEq(cmd, "netonce")
         IfCondition EqualTo(is_netonce, 1) ThenBlock: { Acct_NetOnce(conn, a, b) }
         known = BitwiseOr(is_status, BitwiseOr(is_list, BitwiseOr(is_add, BitwiseOr(is_remove, BitwiseOr(is_lower, BitwiseOr(is_setup, BitwiseOr(is_dev, is_tools)))))))
         known = BitwiseOr(known, is_lan)
         known = BitwiseOr(known, is_clock)
         known = BitwiseOr(known, is_zone)
+        known = BitwiseOr(known, is_keymap)
         known = BitwiseOr(known, is_netonce)
         IfCondition EqualTo(known, 0) ThenBlock: { Acct_No() }
         PG_Disconnect(conn)

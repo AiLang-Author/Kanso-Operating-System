@@ -9,6 +9,7 @@
 #include <map>
 #include <sys/types.h>
 
+#include "NetworkTime.h"
 #include "WifiNetworks.h"
 
 namespace kanso {
@@ -26,6 +27,10 @@ bool	SaveShareNew(bool share);
 // deletes them.
 bool	ReadInterfaceNodes(std::map<std::string, std::string>* nodes);
 bool	SaveInterfaceNode(const char* device, const std::string& text);
+
+// The clock from the network. True with no row: the choice stays as it is.
+bool	ReadTimeChoice(TimeChoice* choice);
+bool	SaveTimeChoice(const TimeChoice& choice);
 
 // The networks an adapter saw last, as wpa_supplicant lists them, for the time
 // until it has looked again. Saving replaces the whole list.

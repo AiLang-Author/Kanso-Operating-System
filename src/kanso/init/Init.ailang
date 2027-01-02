@@ -55,6 +55,8 @@ Import.DeviceBroker
 Import.AccountGate
 Import.NetOnce
 Import.Sessions
+Import.ClockSet
+Import.SystemRow
 
 FixedPool.InitRun {
     "stopping":    Initialize=0, CanChange=True
@@ -2427,6 +2429,7 @@ Function.Init_Boot {
             IfCondition EqualTo(skip, 1) ThenBlock: {
                 PrintMessage("[INIT] schema stamp matches this Init, bootstrap skipped\n")
             }
+            Row_Restore(conn)
             AppList_Load(conn)
             Pw_Sync(conn)
             Pw_PgIdent(conn)

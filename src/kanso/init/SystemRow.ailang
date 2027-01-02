@@ -1,0 +1,216 @@
+// SystemRow.ailang
+// Single values of the PC in the settings database (owner 'system'), and
+// the files that are written from them at boot. The database has the
+// truth. A file that was deleted comes back, and a value of an older
+// Kanso that is only in a file moves into the database once.
+// Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
+
+LibraryImport.Arena
+LibraryImport.Socket
+LibraryImport.Hash
+LibraryImport.Arrays
+LibraryImport.PostgreSQL_Complete
+
+Import.Syscalls
+Import.Util
+Import.ClockSet
+
+// The value as a new string. 0 is no row, -1 is a database error.
+Function.Row_Get {
+    Input: conn: Integer
+    Input: app: Address
+    Input: name: Address
+    Output: Integer
+    Body: {
+        params = Array.Create(2)
+        Array.Push(params, app)
+        Array.Push(params, name)
+        r = PG_QueryParamsText(conn, "SELECT convert_from(f.value, 'UTF8') AS v FROM settings_nodes n JOIN settings_fields f ON f.node_id = n.id AND f.field = '' AND f.idx = 0 WHERE n.owner_role = 'system' AND n.app = $1 AND n.name = $2", 2, params)
+        Array.Destroy(params)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        text = 0
+        n = Array.Size(r)
+        IfCondition GreaterThan(n, 0) ThenBlock: {
+            row = Array.Get(r, 0)
+            v = Hash.Get(row, "v")
+            IfCondition NotEqual(v, 0) ThenBlock: { text = StringConcat(v, "") }
+        }
+        PG_DestroyResult(r)
+        ReturnValue(text)
+    }
+}
+
+// 1 when the row was written and reads back the same.
+Function.Row_Put {
+    Input: conn: Integer
+    Input: app: Address
+    Input: name: Address
+    Input: text: Address
+    Output: Integer
+    Body: {
+        params = Array.Create(3)
+        Array.Push(params, app)
+        Array.Push(params, name)
+        Array.Push(params, text)
+        r = PG_QueryParamsText(conn, "WITH up AS (INSERT INTO settings_nodes (owner_role, app, name, kind, secret) VALUES ('system', $1, $2, 'raw', false) ON CONFLICT (owner_role, app, name) DO UPDATE SET kind = EXCLUDED.kind, secret = EXCLUDED.secret, updated_at = now() RETURNING id) INSERT INTO settings_fields (node_id, field, idx, type, value) SELECT up.id, '', 0, 0, convert_to($3, 'UTF8') FROM up ON CONFLICT (node_id, field, idx) DO UPDATE SET type = EXCLUDED.type, value = EXCLUDED.value", 3, params)
+        Array.Destroy(params)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        PG_DestroyResult(r)
+        back = Row_Get(conn, app, name)
+        IfCondition EqualTo(back, -1) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(back, 0) ThenBlock: { ReturnValue(0) }
+        same = Rk_StrEq(back, text)
+        ReturnValue(same)
+    }
+}
+
+// The first line of a small file as a new string, 0 when there is none.
+Function.Row_FirstLine {
+    Input: path: Address
+    Output: Integer
+    Body: {
+        // O_RDONLY | O_CLOEXEC
+        fd = SystemCall(RkSys.SYS_OPEN, path, 524288, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        buf = Allocate(128)
+        MemorySet(buf, 0, 128)
+        n = SystemCall(RkSys.SYS_READ, fd, buf, 127)
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        i = 0
+        WhileLoop LessThan(i, n) {
+            c = RDMEM_8(buf, i)
+            IfCondition LessThan(c, 32) ThenBlock: { WRMEM_8(buf, i, 0) }
+            i = Add(i, 1)
+        }
+        IfCondition LessThan(n, 1) ThenBlock: {
+            Deallocate(buf, 128)
+            ReturnValue(0)
+        }
+        IfCondition EqualTo(RDMEM_8(buf, 0), 0) ThenBlock: {
+            Deallocate(buf, 128)
+            ReturnValue(0)
+        }
+        ReturnValue(buf)
+    }
+}
+
+// 1 when s names a layout of this system: a file in the Keymaps folder,
+// no path, nothing a shell or a line reader could trip over.
+Function.Row_KeymapOk {
+    Input: s: Address
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(s, 0) ThenBlock: { ReturnValue(0) }
+        n = StringLength(s)
+        IfCondition LessThan(n, 1) ThenBlock: { ReturnValue(0) }
+        IfCondition GreaterThan(n, 64) ThenBlock: { ReturnValue(0) }
+        IfCondition EqualTo(RDMEM_8(s, 0), 46) ThenBlock: { ReturnValue(0) }
+        i = 0
+        WhileLoop LessThan(i, n) {
+            c = RDMEM_8(s, i)
+            IfCondition LessThan(c, 32) ThenBlock: { ReturnValue(0) }
+            IfCondition EqualTo(c, 47) ThenBlock: { ReturnValue(0) }
+            IfCondition EqualTo(c, 127) ThenBlock: { ReturnValue(0) }
+            i = Add(i, 1)
+        }
+        path = StringConcat("/usr/share/kanso/Keymaps/", s)
+        there = Clk_IsFile(path)
+        ReturnValue(there)
+    }
+}
+
+Function.Row_KeymapFile {
+    Input: name: Address
+    Output: Integer
+    Body: {
+        Rk_Mkdir("/etc/kanso")
+        line = StringConcat(name, "\n")
+        ok = Rk_ReplaceFile("/etc/kanso/keymap", line)
+        IfCondition EqualTo(ok, 1) ThenBlock: {
+            SystemCall(RkSys.SYS_CHMOD, "/etc/kanso/keymap", RkConst.MODE_FILE, 0)
+        }
+        ReturnValue(ok)
+    }
+}
+
+// Row first, then the file. A layout picked on the login screen before
+// is older than this one, so its mark goes.
+Function.Row_SetKeymap {
+    Input: conn: Integer
+    Input: name: Address
+    Output: Integer
+    Body: {
+        ok = Row_KeymapOk(name)
+        IfCondition EqualTo(ok, 0) ThenBlock: { ReturnValue(0) }
+        ok = Row_Put(conn, "keyboard", "login_layout", name)
+        IfCondition EqualTo(ok, 0) ThenBlock: { ReturnValue(0) }
+        SystemCall(RkSys.SYS_UNLINK, "/etc/kanso/keymap.picked", 0, 0)
+        ok = Row_KeymapFile(name)
+        ReturnValue(ok)
+    }
+}
+
+Function.Row_SetZone {
+    Input: conn: Integer
+    Input: name: Address
+    Output: Integer
+    Body: {
+        ok = Clk_ZoneName(name)
+        IfCondition EqualTo(ok, 0) ThenBlock: { ReturnValue(0) }
+        path = StringConcat("/usr/share/zoneinfo/", name)
+        ok = Clk_IsFile(path)
+        IfCondition EqualTo(ok, 0) ThenBlock: { ReturnValue(0) }
+        ok = Row_Put(conn, "clock", "zone", name)
+        IfCondition EqualTo(ok, 0) ThenBlock: { ReturnValue(0) }
+        ok = Clk_SetZone(name)
+        ReturnValue(ok)
+    }
+}
+
+// At boot, before the login screen. On a database error the files stay
+// as they are and nothing is saved.
+Function.Row_Restore {
+    Input: conn: Integer
+    Body: {
+        file = Row_FirstLine("/etc/timezone")
+        row = Row_Get(conn, "clock", "zone")
+        IfCondition EqualTo(row, 0) ThenBlock: {
+            ok = Clk_ZoneName(file)
+            IfCondition EqualTo(ok, 1) ThenBlock: {
+                Row_Put(conn, "clock", "zone", file)
+            }
+        }
+        IfCondition And(NotEqual(row, 0), NotEqual(row, -1)) ThenBlock: {
+            same = 0
+            IfCondition NotEqual(file, 0) ThenBlock: { same = Rk_StrEq(row, file) }
+            there = Clk_IsFile("/etc/localtime")
+            IfCondition EqualTo(BitwiseAnd(same, there), 0) ThenBlock: { Clk_SetZone(row) }
+        }
+
+        // The login screen has no database. What is picked there is in
+        // the file, and the mark says that the file is the newer one.
+        file = Row_FirstLine("/etc/kanso/keymap")
+        good = Row_KeymapOk(file)
+        picked = Clk_IsFile("/etc/kanso/keymap.picked")
+        row = Row_Get(conn, "keyboard", "login_layout")
+        IfCondition NotEqual(row, -1) ThenBlock: {
+            take = 0
+            IfCondition EqualTo(row, 0) ThenBlock: { take = good }
+            IfCondition EqualTo(picked, 1) ThenBlock: { take = good }
+            IfCondition EqualTo(take, 1) ThenBlock: {
+                ok = Row_Put(conn, "keyboard", "login_layout", file)
+                IfCondition EqualTo(ok, 1) ThenBlock: {
+                    SystemCall(RkSys.SYS_UNLINK, "/etc/kanso/keymap.picked", 0, 0)
+                }
+            }
+            IfCondition And(EqualTo(take, 0), NotEqual(row, 0)) ThenBlock: {
+                same = 0
+                IfCondition NotEqual(file, 0) ThenBlock: { same = Rk_StrEq(row, file) }
+                IfCondition EqualTo(same, 0) ThenBlock: {
+                    ok = Row_KeymapOk(row)
+                    IfCondition EqualTo(ok, 1) ThenBlock: { Row_KeymapFile(row) }
+                }
+            }
+        }
+    }
+}

@@ -94,3 +94,15 @@ set_zone_through_gate(const char* zoneID)
 	snprintf(request, sizeof(request), "zone\n%s\n", zoneID);
 	return call_gate(request);
 }
+
+
+status_t
+set_login_keymap_through_gate(const char* name)
+{
+	if (name == NULL || strlen(name) == 0 || strlen(name) > 64
+		|| strpbrk(name, "\r\n/") != NULL)
+		return B_BAD_VALUE;
+	char request[80];
+	snprintf(request, sizeof(request), "keymap\n%s\n", name);
+	return call_gate(request);
+}

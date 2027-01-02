@@ -5,24 +5,32 @@
 
 
 #include <algorithm>
+#include <mutex>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 
 #include <Catalog.h>
+#include <Entry.h>
+#include <File.h>
+#include <FindDirectory.h>
 #include <FormattingConventions.h>
 #include <Language.h>
 #include <Locale.h>
 #include <LocaleRoster.h>
 #include <Messenger.h>
 #include <MutableLocaleRoster.h>
+#include <Path.h>
 #include <TimeZone.h>
 
+#include "Accounts.h"
 #include "ClockGate.h"
-#include "NetworkTimeView.h"
 #include "Setting.h"
 #include "SettingsWindow.h"
 #include "TimeMessages.h"
+
+#include <NetServer.h>
+#include "linux/NetServerClient.h"
 
 
 #undef B_TRANSLATION_CONTEXT
@@ -175,6 +183,101 @@ set_clock(const char* format, const BString& value)
 }
 
 
+// What net_server says about the clock and the network.
+struct NetworkClock {
+	std::mutex	lock;
+	bool		known = false;
+	bool		sync = false;
+	bool		imported = false;
+};
+
+
+static status_t
+ask_net_server(BMessage& message, BMessage& reply)
+{
+	status_t status = kanso::SendToNetServer(message, &reply);
+	if (status == B_OK && reply.FindInt32("status", &status) != B_OK)
+		status = B_ERROR;
+	return status;
+}
+
+
+/*!	Time servers of an older Kanso are in a file of the account. They move
+	to the PC's settings once. An account that may not change those keeps its
+	file, and it does nothing.
+*/
+static void
+import_time_servers(const BMessage& now)
+{
+	BPath path;
+	if (find_directory(B_USER_SETTINGS_DIRECTORY, &path) != B_OK
+		|| path.Append("networktime settings") != B_OK)
+		return;
+	BFile file(path.Path(), B_READ_ONLY);
+	BMessage old;
+	if (file.InitCheck() != B_OK || old.Unflatten(&file) != B_OK
+		|| !old.HasString("server") || now.HasString("server"))
+		return;
+	BMessage message(kMsgSetNetworkTime);
+	const char* server = NULL;
+	for (int32 i = 0; old.FindString("server", i, &server) == B_OK; i++)
+		message.AddString("server", server);
+	BMessage reply;
+	BMessage check;
+	BMessage get(kMsgGetNetworkTime);
+	if (ask_net_server(message, reply) != B_OK
+		|| ask_net_server(get, check) != B_OK)
+		return;
+	for (int32 i = 0; old.FindString("server", i, &server) == B_OK; i++) {
+		if (BString(check.GetString("server", i, "")) != server)
+			return;
+	}
+	BEntry(path.Path()).Remove();
+}
+
+
+static void
+read_network_time(NetworkClock& clock)
+{
+	BMessage message(kMsgGetNetworkTime);
+	BMessage reply;
+	bool known = ask_net_server(message, reply) == B_OK
+		&& reply.GetBool("known", false);
+	bool import = false;
+	{
+		std::lock_guard<std::mutex> guard(clock.lock);
+		clock.known = known;
+		clock.sync = reply.GetBool("sync", false);
+		import = known && !clock.imported;
+		if (known)
+			clock.imported = true;
+	}
+	if (import)
+		import_time_servers(reply);
+}
+
+
+/*!	Has net_server set the clock, and waits until it is done. */
+static status_t
+ask_for_time(BString& error)
+{
+	BMessage message(kMsgAskNetworkTime);
+	BMessage reply;
+	status_t status = ask_net_server(message, reply);
+	for (int32 i = 0; status == B_OK && i < 300; i++) {
+		snooze(100000);
+		BMessage get(kMsgGetNetworkTime);
+		BMessage state;
+		status = ask_net_server(get, state);
+		if (status == B_OK && !state.GetBool("running", false)) {
+			error = state.GetString("error", "");
+			return error.IsEmpty() ? B_OK : B_ERROR;
+		}
+	}
+	return status == B_OK ? B_TIMED_OUT : status;
+}
+
+
 static void
 add_clock_box(Tab& tab, const char* label, uint32 what,
 	const std::shared_ptr<ClockState>& state, bool ClockState::* field,
@@ -259,7 +362,12 @@ make_time_page()
 	{
 		Tab& tab = page.Add("clock", B_TRANSLATE("Date and time"));
 		tab.refresh = 1000000;
-		tab.load = []() { return std::function<void()>(); };
+		std::shared_ptr<NetworkClock> network
+			= std::make_shared<NetworkClock>();
+		tab.load = [network]() {
+			read_network_time(*network);
+			return std::function<void()>();
+		};
 
 		Setting& date = tab.Add(kText, B_TRANSLATE("Date (year-month-day)"),
 			kAdmin | kSelector);
@@ -278,14 +386,23 @@ make_time_page()
 		Setting& boot = tab.Add(kCheck,
 			B_TRANSLATE("Synchronize when the network connects"),
 			kAdmin);
-		std::shared_ptr<Settings> stored = std::make_shared<Settings>();
-		boot.get = [stored]() {
-			return on_off(stored->GetSynchronizeAtBoot());
+		boot.flags |= kSlow;
+		boot.get = [network]() {
+			std::lock_guard<std::mutex> guard(network->lock);
+			return network->known ? on_off(network->sync) : BString();
 		};
-		boot.set = [stored](const BString& value) -> status_t {
-			stored->SetSynchronizeAtBoot(value == "on");
-			return stored->Save();
+		boot.set = [network](const BString& value) -> status_t {
+			BMessage message(kMsgSetNetworkTime);
+			message.AddBool("sync", value == "on");
+			BMessage reply;
+			status_t status = ask_net_server(message, reply);
+			if (status == B_OK) {
+				std::lock_guard<std::mutex> guard(network->lock);
+				network->sync = value == "on";
+			}
+			return status;
 		};
+		boot.standard = "on";
 
 		Setting& now = tab.Add(kButton, B_TRANSLATE("Network time"), kAdmin);
 		now.action = B_TRANSLATE("Set the clock now");
@@ -293,14 +410,13 @@ make_time_page()
 			window->SetStatus(B_TRANSLATE("Asking for the time"
 				B_UTF8_ELLIPSIS));
 			window->RunAside([window]() -> Worker::Done {
-				Settings settings;
-				const char* error = NULL;
-				int32 code = 0;
-				status_t status = update_time(settings, &error, &code);
+				BString error;
+				status_t status = ask_for_time(error);
 				BString text(B_TRANSLATE("The clock is set."));
 				if (status != B_OK) {
 					text = B_TRANSLATE("The clock was not set:");
-					text << " " << (error != NULL ? error : strerror(status));
+					text << " " << (error.IsEmpty() ? strerror(status)
+						: error.String());
 				}
 				return [window, text]() { window->SetStatus(text); };
 			});
@@ -326,7 +442,9 @@ make_time_page()
 		zone.set = [](const BString& value) -> status_t {
 			// The administrator sets the zone of the system. The helper
 			// refuses it to anybody else, whose choice is their own.
-			set_zone_through_gate(value);
+			status_t status = set_zone_through_gate(value);
+			if (status != B_OK && Accounts::Status().admin)
+				return status;
 			return MutableLocaleRoster::Default()->SetDefaultTimeZone(
 				BTimeZone(value));
 		};

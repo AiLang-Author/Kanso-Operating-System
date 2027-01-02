@@ -26,5 +26,9 @@ status_t	set_clock_through_gate(time_t seconds);
 // "Europe/Paris". Same rules and results as set_clock_through_gate().
 status_t	set_zone_through_gate(const char* zoneID);
 
+// Sets the layout of the login screen to a file of the Keymaps folder.
+// Same rules and results.
+status_t	set_login_keymap_through_gate(const char* name);
+
 
 #endif	// CLOCK_GATE_H

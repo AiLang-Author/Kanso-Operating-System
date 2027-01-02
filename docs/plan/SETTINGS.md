@@ -122,6 +122,31 @@ shared, at the first start.
 Known limits: another access point with the same name and password counts
 as the same network. An open network can be imitated by anybody.
 
+## Addresses, DNS and the clock
+
+Rows of the PC (owner `system`). The files are written from them, and a
+deleted file comes back.
+
+| Row | Output | Who writes it |
+|---|---|---|
+| `interface/<device>` | `/etc/kanso/network/interfaces`, `resolv.conf` | `net_server` |
+| `clock/network` | nothing | `net_server`, which also sets the clock |
+| `clock/zone` | `/etc/localtime`, `/etc/timezone` | `kanso-accounts zone` |
+| `keyboard/login_layout` | `/etc/kanso/keymap` | `kanso-accounts keymap` |
+
+- Only the administrator may change them, and the service checks that. Only
+  root may tell `net_server` about a DHCP lease.
+- Name servers set by hand win over the ones a lease brings.
+- `resolv.conf` is written in place, never renamed: each jail has that very
+  file mounted read-only. After a change `net_server` runs `kanso-jaild
+  --fence`, which loads the fence of the running jails again.
+- PID 1 restores the zone and the login layout before the login screen
+  (`Row_Restore`). The login screen has no database: a layout picked there is
+  in the file, and `/etc/kanso/keymap.picked` says that the file is newer.
+- Network time runs once after the network connects, then at the next
+  connection when six hours have passed. Time servers of an older Kanso move
+  from the administrator's `networktime settings`.
+
 ## Apps that are not Kanso apps
 
 Firefox, MailHound and command-line tools write their own config
