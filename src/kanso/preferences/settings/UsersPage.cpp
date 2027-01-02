@@ -198,14 +198,21 @@ make_users_page(const Person& person)
 			(new PasswordWindow(BMessenger(window), self, true))->Show();
 			return B_OK;
 		};
-		Setting& tools = tab.Add(kCheck,
-			B_TRANSLATE("Allow command-line tools"), kAdvanced | kAdmin);
-		tools.standard = "off";
-		tools.get = [self]() { return on_off(tools_allowed(self)); };
-		// The gate wants the password again: that is a dialog, not a switch.
-		tools.blocked = []() {
-			return BString(B_TRANSLATE("Change it in Users"));
-		};
+		// The gate wants the password again, so it is a window, not a switch.
+		for (bool enable : {true, false}) {
+			Setting& tools = tab.Add(kButton,
+				B_TRANSLATE("Command-line tools"), kAdvanced | kAdmin);
+			tools.action = enable ? B_TRANSLATE("Allow" B_UTF8_ELLIPSIS)
+				: B_TRANSLATE("Turn off" B_UTF8_ELLIPSIS);
+			tools.visible = [self, enable]() {
+				return tools_allowed(self) != enable;
+			};
+			tools.press = [self, enable](SettingsWindow* window) -> status_t {
+				(new ToolsPasswordWindow(BMessenger(window), self,
+					enable))->Show();
+				return B_OK;
+			};
+		}
 	}
 
 	{

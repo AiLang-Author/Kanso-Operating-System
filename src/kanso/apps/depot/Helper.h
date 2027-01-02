@@ -31,6 +31,12 @@ int HelperApply(const char *user, const char *pass, const char *name,
 	bool update, const std::vector<int> &fds, HelperResult *out);
 // The helper's answer to HelperApply. 0 when it is one, -1 when it is not.
 int HelperApplyReply(const std::string &text, HelperResult *out);
+// What the service would say to a request for the system package, without a
+// password and without a change: installing the file, or going back to the
+// version before this one (pkg_fd -1).
+int HelperSystemPlan(const char *user, int pkg_fd, HelperResult *out);
+// Puts the version before this one back.
+int HelperSystemGoBack(const char *user, const char *pass, HelperResult *out);
 int HelperRemove(const char *user, const char *pass, const char *name,
 	HelperResult *out);
 

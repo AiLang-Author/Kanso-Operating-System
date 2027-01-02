@@ -34,6 +34,7 @@
 #include <TextControl.h>
 
 #include "Accounts.h"
+#include "AccountDialogs.h"
 #include "ListPane.h"
 #include "RowView.h"
 
@@ -143,6 +144,7 @@ SettingsWindow::SettingsWindow()
 	fPages.push_back(make_power_page());
 	fPages.push_back(make_users_page(fPerson));
 	fPages.push_back(make_time_page());
+	fPages.push_back(make_update_page(fPerson));
 
 	fSearch = new BTextControl("search", B_TRANSLATE("Search:"), "", NULL);
 	fSearch->SetModificationMessage(new BMessage(kMsgSearch));
@@ -330,6 +332,12 @@ SettingsWindow::MessageReceived(BMessage* message)
 			}
 			break;
 		}
+		case kMsgToolsApplied:
+			SetStatus(message->GetString("status", ""));
+			Reload();
+			break;
+		case kMsgToolsCancelled:
+			break;
 		case kMsgOpenTab:
 			OpenTab(message->GetString("tab", ""));
 			break;

@@ -83,11 +83,12 @@ way.
 - The system is one signed package, `kanso-system`. It holds only the files
   that changed since the quarterly release, so each fix includes the earlier
   ones of that quarter.
-- It is installed like any other package, with the App Store or `kpac`, and
-  needs the account's password. Restart to finish.
+- It is installed with System Update in Settings, or like any other package
+  with the App Store or `kpac`, and needs the account's password. Restart to
+  finish.
 - It has to carry the Kanso signature and be newer than what is installed.
-- The old files are kept in `/data/system/previous`. Removing `kanso-system`
-  goes back to them, once.
+- The old files are kept in `/data/system/previous`. "Go back" in
+  System Update, or removing `kanso-system`, goes back to them, once.
 - A power cut during an update leaves the old version or the new one. The
   package helper puts it right at the next start.
 - An update can retire a program of the image, as 2026.4.1 does with Pulse.

@@ -39,6 +39,7 @@
 
 static const uint32 kMsgDevices = 'abDv';
 static const uint32 kMsgLoad = 'abLd';
+static const uint32 kMsgUpdates = 'abUp';
 
 
 // A bar from empty to full, with the number in words next to it.
@@ -274,6 +275,8 @@ OverviewView::OverviewView()
 				B_UTF8_ELLIPSIS), new BMessage(kMsgDevices)))
 			.Add(new BButton("load", B_TRANSLATE("Open KansoTask"),
 				new BMessage(kMsgLoad)))
+			.Add(new BButton("updates", B_TRANSLATE("Check for updates"
+				B_UTF8_ELLIPSIS), new BMessage(kMsgUpdates)))
 			.AddGlue()
 			.End();
 }
@@ -285,6 +288,7 @@ OverviewView::AttachedToWindow()
 	BView::AttachedToWindow();
 	static_cast<BButton*>(FindView("devices"))->SetTarget(this);
 	static_cast<BButton*>(FindView("load"))->SetTarget(this);
+	static_cast<BButton*>(FindView("updates"))->SetTarget(this);
 	Pulse();
 }
 
@@ -295,10 +299,12 @@ OverviewView::MessageReceived(BMessage* message)
 	status_t status = B_OK;
 	switch (message->what) {
 		case kMsgDevices:
+		case kMsgUpdates:
 		{
 			// An argument opens the tab in a new window, the message in the
 			// one that is open.
-			const char* argument = "devices/all";
+			const char* argument = message->what == kMsgUpdates
+				? "update/system" : "devices/all";
 			const char* kSettings = "application/x-vnd.Kanso-Settings";
 			if (be_roster->IsRunning(kSettings)) {
 				BMessage open('opTb');

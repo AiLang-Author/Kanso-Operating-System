@@ -98,6 +98,7 @@ SettingsMenu()
 		{"power", B_TRANSLATE_MARK("Power"), R_MenuPowerPageIcon},
 		{"users", B_TRANSLATE_MARK("Users & Security"), R_MenuUsersIcon},
 		{"time", B_TRANSLATE_MARK("Language & Time"), R_MenuLanguageIcon},
+		{"update", B_TRANSLATE_MARK("System Update"), R_MenuUpdateIcon},
 	};
 
 	BMenu* menu = new BMenu(B_TRANSLATE("Settings"));

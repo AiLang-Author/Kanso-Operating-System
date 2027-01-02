@@ -11,9 +11,17 @@ kanso_port_program(Settings
 	RDEFS Settings.rdef
 )
 
+# System Update gets the system package the way the App Store gets an app.
+find_package(CURL REQUIRED)
+find_path(DEPOT_SOLV_INCLUDE NAMES solv/pool.h)
+find_library(DEPOT_SOLV_LIBRARY NAMES solv)
+
 foreach(_target kanso_port_Settings Settings)
 	if(TARGET ${_target})
+		target_link_libraries(${_target} PRIVATE CURL::libcurl
+			${DEPOT_SOLV_LIBRARY})
 		target_include_directories(${_target} PRIVATE
+			${KANSO_SOURCE_DIR}/apps/depot
 			${KANSO_SOURCE_DIR}/apps/devices
 			${KANSO_SOURCE_DIR}/apps/kansotask
 			${KANSO_SOURCE_DIR}/apps/networkstatus
@@ -21,6 +29,9 @@ foreach(_target kanso_port_Settings Settings)
 			${KANSO_SOURCE_DIR}/kits/bluetooth
 			${KANSO_SOURCE_DIR}/kits/network/libnetapi
 			${KANSO_SOURCE_DIR}/kits/print
+			${KANSO_SOURCE_DIR}/libs/libkpac
+			${KANSO_SOURCE_DIR}/libs/libkpac/include
+			${DEPOT_SOLV_INCLUDE}
 			${KANSO_SOURCE_DIR}/preferences/input
 			${KANSO_SOURCE_DIR}/preferences/keymap
 			${KANSO_SOURCE_DIR}/preferences/media
@@ -30,6 +41,10 @@ foreach(_target kanso_port_Settings Settings)
 			${HAIKU_SOURCE_DIR}/headers/private/input
 			${HAIKU_SOURCE_DIR}/headers/os/add-ons/input_server)
 		target_sources(${_target} PRIVATE
+			${KANSO_SOURCE_DIR}/apps/depot/Catalog.cpp
+			${KANSO_SOURCE_DIR}/apps/depot/Helper.cpp
+			${KANSO_SOURCE_DIR}/apps/depot/Http.cpp
+			${KANSO_SOURCE_DIR}/apps/depot/Inspect.cpp
 			${KANSO_SOURCE_DIR}/apps/devices/Device.cpp
 			${KANSO_SOURCE_DIR}/apps/devices/DevicesView.cpp
 			${KANSO_SOURCE_DIR}/apps/devices/PropertyList.cpp

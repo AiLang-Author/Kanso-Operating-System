@@ -333,6 +333,43 @@ HelperApply(const char *user, const char *pass, const char *name,
 }
 
 int
+HelperSystemPlan(const char *user, int pkg_fd, HelperResult *out)
+{
+	if (out == nullptr || !HelperAccepts(user, "-", nullptr))
+		return -1;
+	std::vector<int> fds;
+	if (pkg_fd >= 0)
+		fds.push_back(pkg_fd);
+	std::string text;
+	std::string request = std::string("PLAN ") + user + (pkg_fd >= 0
+		? "\nJOB install kanso-system\nFILES 1\n"
+		: "\nJOB remove kanso-system\nFILES 0\n");
+	if (Ask(request.c_str(), fds, &text, out) != 0)
+		return -1;
+	return HelperApplyReply(text, out);
+}
+
+int
+HelperSystemGoBack(const char *user, const char *pass, HelperResult *out)
+{
+	if (out == nullptr)
+		return -1;
+	if (!HelperAccepts(user, pass, nullptr)) {
+		out->line = "The name or password is not valid";
+		return -1;
+	}
+	char request[512];
+	int n = snprintf(request, sizeof(request),
+		"APPLY %s\nPASS %s\nJOB remove kanso-system\nFILES 0\n", user, pass);
+	int rc = -1;
+	std::string text;
+	if (n > 0 && (size_t)n < sizeof(request))
+		rc = Ask(request, std::vector<int>(), &text, out);
+	explicit_bzero(request, sizeof(request));
+	return rc != 0 ? -1 : HelperApplyReply(text, out);
+}
+
+int
 HelperRemove(const char *user, const char *pass, const char *name,
 	HelperResult *out)
 {

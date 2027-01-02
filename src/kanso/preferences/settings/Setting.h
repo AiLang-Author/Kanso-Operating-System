@@ -137,6 +137,7 @@ Page make_network_page();
 Page make_power_page();
 Page make_users_page(const Person& person);
 Page make_time_page();
+Page make_update_page(const Person& person);
 
 
 #endif	// KANSO_SETTINGS_SETTING_H
