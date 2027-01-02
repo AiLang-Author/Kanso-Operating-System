@@ -12,8 +12,10 @@ class BMessage;
 
 namespace kanso {
 
+// Waits five seconds. 2026.4 has this one: keep it for programs built then.
+status_t	SendToNetServer(BMessage& message, BMessage* reply);
 status_t	SendToNetServer(BMessage& message, BMessage* reply,
-				int timeoutSeconds = 5);
+				int timeoutSeconds);
 
 }
 

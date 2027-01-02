@@ -322,6 +322,8 @@ public:
 
 private:
 			void				SortList(BRowContainer* list, bool isVisible);
+	// Nothing here calls it. 2026.4 exports it, so it stays for the year.
+	static	int32				DeepSortThreadEntry(void* outlineView);
 			void				DeepSort();
 			void				SelectRange(BRow* start, BRow* end);
 			int32				CompareRows(BRow* row1, BRow* row2);
@@ -5183,6 +5185,14 @@ OutlineView::SortList(BRowContainer* list, bool isVisible)
 			InvalidateCachedPositions();
 		}
 	}
+}
+
+
+int32
+OutlineView::DeepSortThreadEntry(void* _outlineView)
+{
+	((OutlineView*)_outlineView)->DeepSort();
+	return 0;
 }
 
 

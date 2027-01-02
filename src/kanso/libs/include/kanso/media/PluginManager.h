@@ -43,6 +43,9 @@ public:
 									const media_codec_info& mci);
 			status_t			GetDecoderInfo(Decoder* decoder,
 									media_codec_info* _info);
+			// For programs built on 2026.4, where it was const.
+			status_t			GetDecoderInfo(Decoder* decoder,
+									media_codec_info* _info) const;
 			void				DestroyDecoder(Decoder* decoder);
 
 	// Writers and Encoders	

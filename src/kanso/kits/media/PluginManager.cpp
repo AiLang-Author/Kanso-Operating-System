@@ -407,6 +407,13 @@ PluginManager::GetDecoderInfo(Decoder* decoder, media_codec_info* _info)
 }
 
 
+status_t
+PluginManager::GetDecoderInfo(Decoder* decoder, media_codec_info* _info) const
+{
+	return const_cast<PluginManager*>(this)->GetDecoderInfo(decoder, _info);
+}
+
+
 void
 PluginManager::DestroyDecoder(Decoder* decoder)
 {

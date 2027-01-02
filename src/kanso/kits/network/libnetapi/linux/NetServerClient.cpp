@@ -82,6 +82,13 @@ SendOverService(BMessage& message, BMessage* reply, uid_t owner,
 
 
 status_t
+SendToNetServer(BMessage& message, BMessage* reply)
+{
+	return SendToNetServer(message, reply, 5);
+}
+
+
+status_t
 SendToNetServer(BMessage& message, BMessage* reply, int timeoutSeconds)
 {
 	// BMessenger looks the signature up through the registrar. Until that
