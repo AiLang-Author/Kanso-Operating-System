@@ -31,6 +31,9 @@ Function.DebugLog_Push {
 }
 
 FixedPool.Login {
+    "mice": Initialize=0, CanChange=True
+    "mice_room": Initialize=0, CanChange=True
+    "mice_tick": Initialize=0, CanChange=True
     "sw": Initialize=0, CanChange=True
     "sh": Initialize=0, CanChange=True
     "col_x": Initialize=0, CanChange=True
@@ -1951,22 +1954,46 @@ Function.Login_MarkPtr {
     }
 }
 
-Function.Login_OpenPointer {
+// Makes the table of mice hold at least top entries; open mice keep theirs.
+Function.Login_MiceRoom {
+    Input: top: Integer
     Body: {
-        // Every evdev node with a left button and REL_X or ABS_X.
-        // The window feeds the tablet. The PS/2 mouse is a later event
-        // node and does not see that motion. Opening only the highest
-        // node left the pointer stuck. The keyboard is not opened here.
+        IfCondition LessEqual(top, Login.mice_room) ThenBlock: { ReturnValue(0) }
+        room = Add(top, 32)
+        mice = Allocate(Multiply(room, 8))
+        MemorySet(mice, 0, Multiply(room, 8))
+        i = 0
+        WhileLoop LessThan(i, Login.mice_room) {
+            WRMEM_64(mice, Multiply(i, 8), RDMEM_64(Login.mice, Multiply(i, 8)))
+            i = Add(i, 1)
+        }
+        IfCondition GreaterThan(Login.mice_room, 0) ThenBlock: {
+            Deallocate(Login.mice, Multiply(Login.mice_room, 8))
+        }
+        Login.mice = mice
+        Login.mice_room = room
+        ReturnValue(0)
+    }
+}
+
+// Opens every evdev node with a left button and REL_X or ABS_X that is not
+// open yet. All of them: a PC can have more than one, and only one moves.
+// The table has fd + 1 for each node number, 0 for none.
+Function.Login_ScanPointer {
+    Body: {
+        top = Keys_Top()
+        Login_MiceRoom(top)
         path = Allocate(32)
         keybits = Allocate(96)
         relbits = Allocate(16)
         absbits = Allocate(16)
-        opened = 0
         dev = 0
-        top = Keys_Top()
         WhileLoop LessThan(dev, top) {
-            Keys_Path(dev, path)
-            fd = SystemCall(2, path, 2048, 0)
+            fd = -1
+            IfCondition EqualTo(RDMEM_64(Login.mice, Multiply(dev, 8)), 0) ThenBlock: {
+                Keys_Path(dev, path)
+                fd = SystemCall(2, path, 2048, 0)
+            }
             IfCondition GreaterEqual(fd, 0) ThenBlock: {
                 MemorySet(keybits, 0, 96)
                 SystemCall(16, fd, 2153792801, keybits)
@@ -1980,13 +2007,15 @@ Function.Login_OpenPointer {
                     SystemCall(16, fd, 2148549923, absbits)
                     IfCondition GreaterThan(BitwiseAnd(RDMEM_8(absbits, 0), 1), 0) ThenBlock: { is_ptr = 1 }
                 }
-                SystemCall(3, fd, 0, 0)
                 IfCondition EqualTo(is_ptr, 1) ThenBlock: {
-                    ofd = Evdev_OpenDevice(path, InputDevType.MOUSE)
-                    IfCondition GreaterEqual(ofd, 0) ThenBlock: {
-                        opened = Add(opened, 1)
-                        Login_MarkPtr(dev)
-                    }
+                    // EVIOCGRAB: the console must not see it.
+                    SystemCall(16, fd, 1074021776, 1)
+                    WRMEM_64(Login.mice, Multiply(dev, 8), Add(fd, 1))
+                    Login.ptr = 1
+                    Login_MarkPtr(dev)
+                }
+                IfCondition EqualTo(is_ptr, 0) ThenBlock: {
+                    SystemCall(3, fd, 0, 0)
                 }
             }
             dev = Add(dev, 1)
@@ -1995,17 +2024,71 @@ Function.Login_OpenPointer {
         Deallocate(relbits, 16)
         Deallocate(keybits, 96)
         Deallocate(path, 32)
-        IfCondition EqualTo(opened, 0) ThenBlock: {
-            Login_Mark("kanso-login: no pointer\n")
-            ReturnValue(0)
+        ReturnValue(0)
+    }
+}
+
+// Reads all that one mouse has to say. 1 when it was pulled out.
+Function.Login_ReadPointer {
+    Input: fd: Integer
+    Output: Integer
+    Body: {
+        ev = Allocate(24)
+        n = SystemCall(0, fd, ev, 24)
+        WhileLoop EqualTo(n, 24) {
+            Evdev_ProcessEvent(ev, 0)
+            n = SystemCall(0, fd, ev, 24)
         }
+        Deallocate(ev, 24)
+        IfCondition EqualTo(n, Subtract(0, 19)) ThenBlock: { ReturnValue(1) }
+        ReturnValue(0)
+    }
+}
+
+// Once for each picture. Looks for new mice about every 25th time.
+Function.Login_PollPointer {
+    Body: {
+        Login.mice_tick = Add(Login.mice_tick, 1)
+        IfCondition GreaterEqual(Login.mice_tick, 25) ThenBlock: {
+            Login.mice_tick = 0
+            Login_ScanPointer()
+        }
+        dev = 0
+        WhileLoop LessThan(dev, Login.mice_room) {
+            held = RDMEM_64(Login.mice, Multiply(dev, 8))
+            IfCondition GreaterThan(held, 0) ThenBlock: {
+                gone = Login_ReadPointer(Subtract(held, 1))
+                IfCondition EqualTo(gone, 1) ThenBlock: {
+                    SystemCall(3, Subtract(held, 1), 0, 0)
+                    WRMEM_64(Login.mice, Multiply(dev, 8), 0)
+                    // Its button will never be let go. That is not a click.
+                    MouseState.buttons = 0
+                    Login.arm = 0
+                    Login_Mark("kanso-login: pointer gone\n")
+                }
+            }
+            dev = Add(dev, 1)
+        }
+        Login.mx = MouseState.x
+        Login.my = MouseState.y
+        ReturnValue(0)
+    }
+}
+
+Function.Login_OpenPointer {
+    Body: {
         Evdev_SetMouseBounds(Subtract(Login.sw, 1), Subtract(Login.sh, 1))
-        Login.ptr = 1
         Login.mx = 64
         Login.my = 64
         MouseState.x = 64
         MouseState.y = 64
-        ReturnValue(opened)
+        // Keys_Poll looks for keyboards every 25th time too, so not together.
+        Login.mice_tick = 12
+        Login_ScanPointer()
+        IfCondition EqualTo(Login.ptr, 0) ThenBlock: {
+            Login_Mark("kanso-login: no pointer\n")
+        }
+        ReturnValue(0)
     }
 }
 
@@ -2166,11 +2249,7 @@ Function.Login_Edit {
             st = 0
             WhileLoop LessThan(st, 8) {
                 t0 = Rk_NowMs()
-                IfCondition EqualTo(Login.ptr, 1) ThenBlock: {
-                    Evdev_Poll()
-                    Login.mx = MouseState.x
-                    Login.my = MouseState.y
-                }
+                Login_PollPointer()
                 Keys_Poll(kbd)
                 dch = Keys_Take()
                 WhileLoop GreaterEqual(dch, 0) {
@@ -2180,12 +2259,8 @@ Function.Login_Edit {
                 Login_Pace(t0)
                 st = Add(st, 1)
             }
-            IfCondition EqualTo(Login.ptr, 1) ThenBlock: {
-                Evdev_Poll()
-                Login.mx = MouseState.x
-                Login.my = MouseState.y
-                Login.prev_btn = BitwiseAnd(MouseState.buttons, 1)
-            }
+            Login_PollPointer()
+            Login.prev_btn = BitwiseAnd(MouseState.buttons, 1)
             Login.arm = 0
             Login.settle = 0
             Login_Mark("kanso-login: settle done\n")
@@ -2196,10 +2271,8 @@ Function.Login_Edit {
             IfCondition EqualTo(paced, 0) ThenBlock: {
                 Login_Mark("kanso-login: pace-a\n")
             }
+            Login_PollPointer()
             IfCondition EqualTo(Login.ptr, 1) ThenBlock: {
-                Evdev_Poll()
-                Login.mx = MouseState.x
-                Login.my = MouseState.y
                 btn = BitwiseAnd(MouseState.buttons, 1)
                 IfCondition And(EqualTo(btn, 1), EqualTo(Login.prev_btn, 0)) ThenBlock: {
                     Login.arm = Login_Hit(Login.mx, Login.my)
