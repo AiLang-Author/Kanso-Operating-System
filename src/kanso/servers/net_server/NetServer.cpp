@@ -152,6 +152,15 @@ ReadActiveUid()
 }
 
 
+/* Gone after a reboot, as the addresses are. */
+static const char*
+AutoDevicesPath()
+{
+	const char* path = getenv("KANSO_NET_AUTO_FILE");
+	return path != NULL && path[0] != '\0' ? path : "/run/kanso/net-auto";
+}
+
+
 /* The one-time maintenance window. A non-empty regular file is enough.
    PID 1 deletes it before the network would otherwise come up again. */
 static bool
@@ -234,6 +243,7 @@ NetServer::NetServer()
 	fJoinBusy(false),
 	fJoinCancel(false)
 {
+	ReadAutoDevices();
 }
 
 
@@ -246,6 +256,45 @@ NetServer::~NetServer()
 	}
 	StopAllWirelessSupplicants();
 	StopAllDhcp();
+}
+
+
+/* After a restart of this server an address that it got from a DHCP server
+   looks like one set by hand. Without this list it would not be renewed,
+   and its name servers would be lost. */
+void
+NetServer::ReadAutoDevices()
+{
+	FILE* file = fopen(AutoDevicesPath(), "r");
+	if (file == NULL)
+		return;
+	char line[64];
+	while (fgets(line, sizeof(line), file) != NULL) {
+		line[strcspn(line, "\n")] = '\0';
+		if (line[0] != '\0' && strlen(line) < IF_NAMESIZE
+			&& strchr(line, '/') == NULL)
+			fAutoDevices.insert(line);
+	}
+	fclose(file);
+}
+
+
+void
+NetServer::SetAutoDevice(const char* name, bool automatic)
+{
+	bool changed = automatic ? fAutoDevices.insert(name).second
+		: fAutoDevices.erase(name) != 0;
+	if (!changed)
+		return;
+	FILE* file = fopen(AutoDevicesPath(), "w");
+	if (file != NULL) {
+		for (const std::string& device : fAutoDevices)
+			fprintf(file, "%s\n", device.c_str());
+	}
+	if (file == NULL || fclose(file) != 0) {
+		fprintf(stderr, "net_server: %s was not written: %s\n",
+			AutoDevicesPath(), strerror(errno));
+	}
 }
 
 
@@ -766,7 +815,7 @@ NetServer::SetInterface(BMessage& message, std::string& device)
 	status_t status = fSettings.AddInterface(settings);
 	if (status != B_OK)
 		return status;
-	fAutoDevices.erase(name);
+	SetAutoDevice(name, false);
 
 	BNetworkInterface interface(name);
 	if (interface.Exists()) {
@@ -873,12 +922,16 @@ NetServer::SetTime(BMessage& message)
 	/* Without the saved choice, saving would lose the part not named here. */
 	if (!state.known)
 		return B_IO_ERROR;
-	message.FindBool("sync", &state.choice.sync);
+	/* FindBool() would store "off" when it is not named. */
+	state.choice.sync = message.GetBool("sync", state.choice.sync);
 	if (message.HasString("server")) {
 		state.choice.servers.clear();
 		const char* server = NULL;
 		for (int32 i = 0; message.FindString("server", i, &server) == B_OK;
 				i++) {
+			/* A single empty name: back to the ones that come with Kanso. */
+			if (i == 0 && server[0] == '\0' && !message.HasString("server", 1))
+				break;
 			if (i == 10 || !kanso::ValidTimeServer(server))
 				return B_BAD_VALUE;
 			state.choice.servers.push_back(server);
@@ -1880,7 +1933,7 @@ NetServer::Consider(const char* name)
 				   address, and again for one this server configured. An
 				   address set by hand is left alone. */
 				start = true;
-				fAutoDevices.insert(name);
+				SetAutoDevice(name, true);
 			}
 		}
 	}

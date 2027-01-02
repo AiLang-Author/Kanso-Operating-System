@@ -50,6 +50,9 @@ private:
 			void				AcceptLoop();
 			void				Consider(const char* name);
 			void				EnsureLoopback();
+			void				ReadAutoDevices();
+			void				SetAutoDevice(const char* name,
+									bool automatic);
 			void				StartDhcp(const char* device);
 			void				StopDhcp(const char* device);
 			void				StopAllDhcp();

@@ -438,6 +438,7 @@ main(int argc, char** argv)
 	setenv("KANSO_WPA_CTRL_DIR", (sRoot + "/wpa").c_str(), 1);
 	setenv("KANSO_WPA_OLD_DIR", (sRoot + "/old").c_str(), 1);
 	setenv("KANSO_ACTIVE_UID_FILE", (sRoot + "/active").c_str(), 1);
+	setenv("KANSO_NET_AUTO_FILE", (sRoot + "/net-auto").c_str(), 1);
 	setenv("KANSO_SETTINGS_DIRECTORY", sRoot.c_str(), 1);
 	setenv("KANSO_NET_SERVER_CONFIGURE", "1", 1);
 	Write("jaild", "#!/bin/sh\n[ \"$1\" = --fence ] && echo . >> "
