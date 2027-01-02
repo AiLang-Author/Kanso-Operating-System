@@ -1527,6 +1527,16 @@ Function.FtK_XNameOf {
             MemoryCopy(dst, name, Add(n, 1))
             ReturnValue(Add(n, 1))
         }
+        // The length first: dst has room for 255 bytes and the zero.
+        o = FtKX.PREFIX_LEN
+        i = 0
+        WhileLoop LessThan(i, n) {
+            b = RDMEM_8(name, i)
+            IfCondition Or(EqualTo(b, 37), EqualTo(b, 47)) ThenBlock: { o = Add(o, 1) }
+            o = Add(o, 1)
+            i = Add(i, 1)
+        }
+        IfCondition GreaterThan(o, FtKX.NAME_MAX) ThenBlock: { ReturnValue(0) }
         MemoryCopy(dst, "user.kanso.", FtKX.PREFIX_LEN)
         o = FtKX.PREFIX_LEN
         i = 0
@@ -1545,7 +1555,6 @@ Function.FtK_XNameOf {
             o = Add(o, 1)
             i = Add(i, 1)
         }
-        IfCondition GreaterThan(o, FtKX.NAME_MAX) ThenBlock: { ReturnValue(0) }
         WRMEM_8(dst, o, 0)
         ReturnValue(Add(o, 1))
     }

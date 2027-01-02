@@ -528,6 +528,11 @@ Function.FileTree_Resolve {
                     pos = Add(pos, 1)
                     BreakLoop
                 }
+                // No name is longer than 255 bytes: such a path is no node.
+                IfCondition GreaterEqual(clen, 255) ThenBlock: {
+                    Deallocate(comp_buf, 256)
+                    ReturnValue(0)
+                }
                 WRMEM_8(comp_buf, clen, ch)
                 clen = Add(clen, 1)
                 pos = Add(pos, 1)
@@ -1090,6 +1095,13 @@ Function.FileTree_Delete {
         }
         IfCondition EqualTo(is_dir, 1) ThenBlock: {
             cr = FT_Text1(conn, "SELECT COUNT(*) AS cnt FROM files WHERE parent_id=$1", id_s)
+            // Not knowing is not empty.
+            IfCondition EqualTo(cr, 0) ThenBlock: {
+                FT_FreeStr(uuid)
+                FT_FreeStr(ftype)
+                FT_FreeStr(id_s)
+                ReturnValue(-1)
+            }
             IfCondition NotEqual(cr, 0) ThenBlock: {
                 crow = Array.Get(cr, 0)
                 cnt_str = Hash.Get(crow, "cnt")
@@ -1110,8 +1122,20 @@ Function.FileTree_Delete {
         }
 
         // Delete the PG row. Attributes go with ON DELETE CASCADE.
-        dr = FT_Text1(conn, "DELETE FROM files WHERE id=$1", id_s)
-        IfCondition NotEqual(dr, 0) ThenBlock: { PG_DestroyResult(dr) }
+        // The blob goes only when the row did: a file whose row stays keeps
+        // its bytes.
+        dr = FT_Text1(conn, "DELETE FROM files WHERE id=$1 RETURNING id", id_s)
+        gone = 0
+        IfCondition NotEqual(dr, 0) ThenBlock: {
+            gone = Array.Size(dr)
+            PG_DestroyResult(dr)
+        }
+        IfCondition EqualTo(gone, 0) ThenBlock: {
+            FT_FreeStr(uuid)
+            FT_FreeStr(ftype)
+            FT_FreeStr(id_s)
+            ReturnValue(-1)
+        }
 
         // Delete the blob from disk (if it has one)
         IfCondition NotEqual(uuid, 0) ThenBlock: {
@@ -1156,11 +1180,15 @@ Function.FileTree_Move {
         }
         parent_s = NumberToString(new_parent)
         id_s = NumberToString(file_id)
-        r = FT_Text3(conn, "UPDATE files SET parent_id=$1, name=$2 WHERE id=$3", parent_s, new_name, id_s)
+        // Never into itself or a folder inside it: that would cut the whole
+        // branch off the tree. One statement; no row back is a refusal.
+        r = FT_Text3(conn, "WITH RECURSIVE up AS (SELECT id, parent_id FROM files WHERE id=$1::bigint UNION SELECT p.id, p.parent_id FROM files p JOIN up ON p.id = up.parent_id) UPDATE files SET parent_id=$1::bigint, name=$2 WHERE id=$3::bigint AND NOT EXISTS (SELECT 1 FROM up WHERE up.id=$3::bigint) RETURNING id", parent_s, new_name, id_s)
         FT_FreeStr(parent_s)
         FT_FreeStr(id_s)
         IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(-1) }
+        moved = Array.Size(r)
         PG_DestroyResult(r)
+        IfCondition EqualTo(moved, 0) ThenBlock: { ReturnValue(-1) }
         ReturnValue(0)
     }
 }
@@ -1260,6 +1288,11 @@ Function.FileTree_ResolveMkdir {
                 IfCondition EqualTo(ch, 47) ThenBlock: {
                     pos = Add(pos, 1)
                     BreakLoop
+                }
+                // No name is longer than 255 bytes: such a path is no node.
+                IfCondition GreaterEqual(clen, 255) ThenBlock: {
+                    Deallocate(comp_buf, 256)
+                    ReturnValue(0)
                 }
                 WRMEM_8(comp_buf, clen, ch)
                 clen = Add(clen, 1)

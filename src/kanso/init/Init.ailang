@@ -1392,7 +1392,8 @@ Function.Init_Shutdown {
     }
 }
 
-// Drain zombies for up to ticks * 100 ms.
+// Wait for the children to end, up to ticks * 100 ms. Programs save and
+// close their files in this time. Done at once when none is left.
 Function.Init_ShutdownWait {
     Input: ticks: Integer
     Body: {
@@ -1402,9 +1403,10 @@ Function.Init_ShutdownWait {
             MemorySet(ws, 0, 8)
             pid = SystemCall(RkSys.SYS_WAIT4, -1, ws, RkConst.WNOHANG, 0)
             Deallocate(ws, 8)
-            IfCondition LessEqual(pid, 0) ThenBlock: {
-                i = ticks
-            } ElseBlock: {
+            // 0: children still run. Negative: there are none. Above 0: one
+            // was collected, and more may be ready.
+            IfCondition LessThan(pid, 0) ThenBlock: { i = ticks }
+            IfCondition EqualTo(pid, 0) ThenBlock: {
                 Rk_SleepMs(100)
                 i = Add(i, 1)
             }
@@ -1448,9 +1450,12 @@ Function.Init_AccountsRefresh {
             same = Rk_StrEq(key, InitRun.acct_key)
         }
         IfCondition EqualTo(same, 0) ThenBlock: {
-            Pw_Sync(conn)
-            Pw_PgIdent(conn)
-            InitRun.acct_key = key
+            okp = Pw_Sync(conn)
+            oki = Pw_PgIdent(conn)
+            // A failed write is tried again after the next account command.
+            IfCondition And(EqualTo(okp, 1), EqualTo(oki, 1)) ThenBlock: {
+                InitRun.acct_key = key
+            }
         }
         PG_Disconnect(conn)
     }

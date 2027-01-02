@@ -454,7 +454,7 @@ PY
         pass "one gate: the socket refuses another mount namespace"
     fi
     $T python3 -I - "${SOCKNAME#@}" <<'PY' || fail "socket links"
-import socket, sys
+import socket, sys, time
 name = b"\0" + sys.argv[1].encode()
 def ask(line, body=b""):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -476,7 +476,16 @@ d = int(r.split()[1])
 r = ask("SYMLINK %d 9 lnk" % d, b"hello.txt"); need(r.startswith("ID ") and r != "ID 0\n", "symlink: %r" % r)
 l = int(r.split()[1])
 r = ask("SYMLINK %d 12 docs" % d, b"../Documents"); need(r.startswith("ID ") and r != "ID 0\n", "symlink dir: %r" % r)
-need(ask("STAT %d" % l) == "STAT link 9 %d\n" % d, "stat link")
+# STAT kind size parent modified created: a new node carries the current
+# time, not 0, which a client shows as 1970.
+def need_dated(node, head, what):
+    r = ask("STAT %d" % node)
+    need(r.startswith(head), "%s: %r" % (what, r))
+    for t in r.split()[4:6]:
+        need(abs(int(t) - time.time()) < 600, "%s has the current time: %r" % (what, r))
+    need(len(r.split()) == 6, "%s has both times: %r" % (what, r))
+need_dated(l, "STAT link 9 %d " % d, "stat link")
+need_dated(d, "STAT dir ", "stat folder")
 need(("ENT link %d lnk\n" % l) in ask("LIST %d" % d), "list shows link")
 need(ask("WALK 0 %s/lnk" % desk) == "ID %d\n" % l, "walk stops at a last link")
 need(ask("WALK 1 %s/lnk" % desk) == "LINK %d hello.txt\n" % len(desk + "/lnk"), "walk follows a last link")
@@ -490,10 +499,71 @@ need(ask("SYMLINK %d 0 bad" % d) == "ERR\n", "empty target refused")
 need(ask("SYMLINK %d 3 bad" % d, b"a\0b") == "ERR\n", "NUL target refused")
 need(ask("WALK 2 /users") == "ERR\n", "walk follow is 0 or 1")
 need(ask("WALK 0 /users/" + "x" * 300) == "ID 0\n", "a long name is no node")
+# #28: RESOLVE and MKDIR walk by their own code. 255 bytes is a name, more is not.
+need(ask("RESOLVE /users/" + "x" * 300) == "ID 0\n", "resolve: a long name is no node")
+need(ask("RESOLVE /users/" + "x" * 3000 + "/y") == "ID 0\n", "resolve: a very long name is no node")
+# #32: a folder never goes into itself or a folder inside it.
+def mk(parent, n):
+    r = ask("MKDIR %d %s" % (parent, n)); need(r.startswith("ID ") and r != "ID 0\n", "mkdir %s: %r" % (n, r)); return int(r.split()[1])
+ma = mk(d, "loop-a"); mb = mk(ma, "loop-b"); mc = mk(mb, "loop-c")
+need(ask("RENAME %d %d loop-a" % (ma, ma)) == "ERR\n", "a folder into itself refused")
+need(ask("RENAME %d %d loop-a" % (ma, mc)) == "ERR\n", "a folder into its grandchild refused")
+need(ask("WALK 0 %s/loop-a/loop-b/loop-c" % desk) == "ID %d\n" % mc, "the tree is whole after the refusals")
+need(ask("RENAME %d %d loop-a2" % (ma, d)) == "OK\n", "a rename in place works")
+need(ask("RENAME %d %d loop-c" % (mc, d)) == "OK\n", "a move up works")
+need(ask("WALK 0 %s/loop-c" % desk) == "ID %d\n" % mc, "the moved folder is there")
+# #34: a folder with something in it is not deleted.
+need(ask("DELETE %d" % ma) == "ERR\n", "delete of a folder that is not empty refused")
+for n in (mc, mb, ma):
+    need(ask("DELETE %d" % n) == "OK\n", "delete of an empty folder")
 PY
     got=$($T readlink "$MNT/tester/Desktop/lnk") || fail "readlink in the mount"
     [ "$got" = "hello.txt" ] || fail "mount readlink: $got"
     pass "the socket shows, walks to, reads and makes links; the mount agrees"
+
+    tree_sql() { psql -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" -d kanso -qAtc "$1"; }
+    # #34: when the row stays, so do the bytes, and the answer is no.
+    echo "still here" | $T tee "$MNT/tester/Desktop/stays.txt" >/dev/null || fail "make stays.txt"
+    STAYS=$(tree_sql "SELECT id FROM files WHERE name = 'stays.txt'")
+    tree_sql "CREATE FUNCTION keep_it() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN IF OLD.id = $STAYS THEN RETURN NULL; END IF; RETURN OLD; END'; CREATE TRIGGER keep_it BEFORE DELETE ON files FOR EACH ROW EXECUTE FUNCTION keep_it()"
+    got=$($T python3 -I -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect("\0" + sys.argv[1]); s.sendall(("DELETE %s\n" % sys.argv[2]).encode()); print(s.recv(100).decode().strip())' "${SOCKNAME#@}" "$STAYS")
+    tree_sql "DROP TRIGGER keep_it ON files; DROP FUNCTION keep_it()"
+    [ "$got" = ERR ] || fail "delete that removed no row answered $got"
+    [ "$($T cat "$MNT/tester/Desktop/stays.txt")" = "still here" ] || fail "a failed delete took the file's bytes"
+    $T rm "$MNT/tester/Desktop/stays.txt" || fail "rm stays.txt"
+    pass "a delete that fails keeps the file's bytes"
+
+    # #27: a name that grows past 255 bytes is not listed; its neighbours are.
+    echo x | $T tee "$MNT/tester/Desktop/names.txt" >/dev/null || fail "make names.txt"
+    tree_sql "INSERT INTO file_attributes SELECT id, n, 1, 'v'::bytea FROM files, unnest(ARRAY[repeat('%', 250), repeat('/', 2000), 'a%b', repeat('n', 244)]) n WHERE files.name = 'names.txt'"
+    $T python3 -I -c 'import os, sys
+got = sorted(os.listxattr(sys.argv[1])); want = sorted(["user.kanso.a%%b", "user.kanso." + "n" * 244])
+sys.exit(0 if got == want else "listxattr: %r" % [g[:40] for g in got])' "$MNT/tester/Desktop/names.txt" || fail "long attribute names"
+    $T rm "$MNT/tester/Desktop/names.txt" || fail "rm names.txt"
+    pass "attribute names that do not fit are left out"
+
+    # A folder carries the time a name in it was made, renamed or removed,
+    # whoever did it; the mount shows that time too.
+    folder_sql() { psql -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" -d kanso -qAtc "$1"; }
+    DESK_ID=$(folder_sql "SELECT d.id FROM files d JOIN files u ON u.id = d.parent_id WHERE d.name = 'Desktop' AND u.name = 'tester'")
+    dated() { # <what> <command...>: the command gives the Desktop a new date
+        local what=$1 age; shift
+        folder_sql "UPDATE files SET modified_at = 1000 WHERE id = $DESK_ID"
+        "$@" || fail "folder date: $what failed"
+        age=$(folder_sql "SELECT abs(extract(epoch FROM now())::bigint - modified_at) FROM files WHERE id = $DESK_ID")
+        [ "$age" -lt 60 ] || fail "folder date after $what: $age seconds off"
+        age=$(( $(date +%s) - $($T stat -c %Y "$MNT/tester/Desktop") ))
+        [ "${age#-}" -lt 60 ] || fail "folder date in the mount after $what: $age seconds off"
+    }
+    dated "a new folder" $T mkdir "$MNT/tester/Desktop/dated"
+    dated "a new file" $T touch "$MNT/tester/Desktop/dated.txt"
+    dated "a rename" $T mv "$MNT/tester/Desktop/dated.txt" "$MNT/tester/Desktop/dated2.txt"
+    dated "a move out" $T mv "$MNT/tester/Desktop/dated2.txt" "$MNT/tester/Desktop/dated/"
+    dated "a move in" $T mv "$MNT/tester/Desktop/dated/dated2.txt" "$MNT/tester/Desktop/"
+    dated "a removed file" $T rm "$MNT/tester/Desktop/dated2.txt"
+    dated "a removed folder" $T rmdir "$MNT/tester/Desktop/dated"
+    pass "a folder's date follows its names"
 
     grep -q "applications 3" "$WORKDIR/sock.log" || { cat "$WORKDIR/sock.log" >&2; fail "application list load"; }
     $T python3 -I - "${SOCKNAME#@}" "$WORKDIR/apps" <<'PY' || fail "APPS"

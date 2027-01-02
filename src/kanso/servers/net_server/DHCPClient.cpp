@@ -671,7 +671,9 @@ DHCPClient::Negotiate(int socket)
 			state = STATE_SELECTING;
 
 		while (!fStop.load()) {
-			char buffer[2048];
+			// Zero is the padding option: what a short answer leaves out
+			// reads as nothing, not as what was on the stack.
+			char buffer[2048] = {};
 			ssize_t got = RecvDhcp(listener, buffer, sizeof(buffer),
 				timeoutUs);
 			if (got == B_INTERRUPTED)
