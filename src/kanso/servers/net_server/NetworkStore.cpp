@@ -15,6 +15,7 @@ namespace {
 
 const char* kApp = "wifi";
 const char* kSystem = "system";
+const char* kInterfaces = "interface";
 
 
 bool
@@ -306,6 +307,42 @@ SaveSeenNetworks(const char* adapter, const std::string& list)
 	std::string error;
 	return Said("the Wi-Fi networks in reach were not saved",
 		SystemSettings::SetWifiSeen(adapter, text, &error), error);
+}
+
+
+bool
+ReadInterfaceNodes(std::map<std::string, std::string>* nodes)
+{
+	const char* what = "the settings of the adapters cannot be read";
+	std::string error;
+	std::vector<std::string> names;
+	SettingsAnswer answer = SystemSettings::List(kSystem, kInterfaces, &names,
+		&error);
+	if (!Said(what, answer, error))
+		return false;
+	std::map<std::string, std::string> read;
+	for (const std::string& name : names) {
+		std::string value;
+		answer = SystemSettings::Get(kSystem, kInterfaces, name.c_str(), &value,
+			&error);
+		if (!Said(what, answer, error))
+			return false;
+		if (answer == SettingsAnswer::kValue)
+			read[name] = value;
+	}
+	nodes->swap(read);
+	return true;
+}
+
+
+bool
+SaveInterfaceNode(const char* device, const std::string& text)
+{
+	std::string error;
+	return Said("the settings of an adapter were not saved", text.empty()
+		? SystemSettings::Delete(kSystem, kInterfaces, device, &error)
+		: SystemSettings::Put(kSystem, kInterfaces, device, false, text,
+			&error), error);
 }
 
 } // namespace kanso

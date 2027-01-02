@@ -89,6 +89,8 @@ const static settings_template kInterfaceTemplate[] = {
 	{B_INT32_TYPE, "flags", NULL},
 	{B_INT32_TYPE, "metric", NULL},
 	{B_INT32_TYPE, "mtu", NULL},
+	{B_STRING_TYPE, "nameserver", NULL},
+	{B_STRING_TYPE, "domain", NULL},
 	{0, NULL, NULL}
 };
 

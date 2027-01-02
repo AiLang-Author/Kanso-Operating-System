@@ -21,6 +21,7 @@
 #include <NetworkSettings.h>
 #include <SupportDefs.h>
 
+#include "FenceRefresh.h"
 #include "WifiNetworks.h"
 #include "linux/NetworkSink.h"
 
@@ -57,6 +58,10 @@ private:
 									std::string& device);
 			status_t			ForgetInterface(const char* name,
 									std::string& device);
+			status_t			SetNameServers(BMessage& message);
+			bool				MayConfigure(uint32 what, uid_t from);
+			void				ReadInterfaces();
+			void				EnsureResolver(const char* device);
 			status_t			ConfigureResolver(BMessage& message);
 			void				AdoptResolver(const std::string& except);
 			status_t			WriteResolver();
@@ -102,6 +107,7 @@ private:
 			// Interfaces without settings that this server runs DHCP on.
 			std::set<std::string>
 								fAutoDevices;
+			FenceRefresh		fFence;
 			// What each interface said about name servers, first one first.
 			std::vector<std::pair<std::string, BMessage> >
 								fResolvers;
@@ -124,6 +130,7 @@ private:
 			time_t				fRulesRetry;
 			int					fRulesDelay;
 			bool				fImported;
+			bool				fInterfacesRead;
 
 			// A join waits up to 12 seconds, so it has a thread. One at a
 			// time.

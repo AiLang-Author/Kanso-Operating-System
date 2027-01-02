@@ -24,6 +24,7 @@
 #include <NetworkRoster.h>
 #include <NetworkSettings.h>
 #include <Roster.h>
+#include <StringList.h>
 #include <StringView.h>
 #include <TextControl.h>
 #include <Window.h>
@@ -113,6 +114,10 @@ struct Addresses {
 	// "Manual" was picked with no address in use to start from. Nothing is
 	// stored until there is one.
 	bool					waiting = false;
+	bool					manualDns = false;
+	BString					dns;		// with spaces between
+	BString					domain;
+	bool					dnsWaiting = false;
 };
 
 
@@ -629,13 +634,6 @@ show_in_deskbar(bool show)
 }
 
 
-static BString
-not_yet()
-{
-	return B_TRANSLATE("Not available yet");
-}
-
-
 /*!	The name servers in use. net_server writes this file. */
 static BString
 read_name_servers()
@@ -677,6 +675,8 @@ read_addresses(Addresses& state)
 	BString address;
 	BString mask;
 	BString gateway;
+	BString dns;
+	BString domain;
 	bool link = false;
 	if (!adapter.IsEmpty()) {
 		BNetworkInterface interface(adapter);
@@ -687,6 +687,11 @@ read_addresses(Addresses& state)
 		mode = "auto";
 		if (stored.GetInterface(adapter, message) == B_OK
 			&& !message.IsEmpty()) {
+			const char* server = NULL;
+			for (int32 i = 0; message.FindString("nameserver", i, &server)
+					== B_OK; i++)
+				dns << (i > 0 ? " " : "") << server;
+			domain = message.GetString("domain", "");
 			BNetworkInterfaceSettings settings(message);
 			if (!settings.IsAutoConfigure(AF_INET)) {
 				int32 index = settings.FindFirstAddress(AF_INET);
@@ -723,6 +728,12 @@ read_addresses(Addresses& state)
 		return;
 	state.servers = servers;
 	state.link = link;
+	if (!state.dnsWaiting || state.adapter != adapter) {
+		state.dnsWaiting = false;
+		state.manualDns = !dns.IsEmpty();
+		state.dns = dns;
+		state.domain = domain;
+	}
 	if (state.waiting && state.adapter == adapter)
 		return;
 	state.waiting = false;
@@ -790,7 +801,69 @@ store_addresses(const BString& adapter, const BString& mode,
 }
 
 
+/*!	The name servers of an adapter, for every account. Without any it uses
+	those of the network.
+*/
+static status_t
+store_name_servers(const BString& adapter, const BString& servers,
+	const BString& domain)
+{
+	BMessage message(kMsgSetNameServers);
+	message.AddString("device", adapter);
+	BString text(servers);
+	text.ReplaceSet(",;\t", " ");
+	BStringList list;
+	text.Split(" ", true, list);
+	for (int32 i = 0; i < list.CountStrings(); i++)
+		message.AddString("nameserver", list.StringAt(i));
+	BString name(domain);
+	name.Trim();
+	message.AddString("domain", list.IsEmpty() ? BString() : name);
+	BMessage reply;
+	return ask_net_server(message, reply);
+}
+
+
 typedef std::shared_ptr<Addresses> AddressesRef;
+
+
+static void
+add_dns_field(Tab& tab, const char* label, const AddressesRef& state,
+	BString Addresses::* field)
+{
+	Setting& setting = tab.Add(kText, label, kAdmin | kSlow);
+	setting.visible = [state]() {
+		std::lock_guard<std::mutex> guard(state->lock);
+		return state->manualDns;
+	};
+	setting.get = [state, field]() {
+		std::lock_guard<std::mutex> guard(state->lock);
+		return BString((*state).*field);
+	};
+	setting.set = [state, field](const BString& value) -> status_t {
+		BString adapter, dns, domain;
+		{
+			std::lock_guard<std::mutex> guard(state->lock);
+			adapter = state->adapter;
+			dns = field == &Addresses::dns ? value : state->dns;
+			domain = field == &Addresses::domain ? value : state->domain;
+		}
+		// An empty list would mean automatic. That is the choice above.
+		BString trimmed(dns);
+		trimmed.Trim();
+		if (trimmed.IsEmpty())
+			return B_BAD_VALUE;
+		status_t status = store_name_servers(adapter, dns, domain);
+		if (status == B_OK) {
+			std::lock_guard<std::mutex> guard(state->lock);
+			if (state->adapter == adapter) {
+				(*state).*field = value;
+				state->dnsWaiting = false;
+			}
+		}
+		return status;
+	};
+}
 
 
 static void
@@ -910,6 +983,7 @@ make_network_page()
 			std::lock_guard<std::mutex> guard(state->lock);
 			state->adapter = value;
 			state->waiting = false;
+			state->dnsWaiting = false;
 			return B_OK;
 		};
 
@@ -974,19 +1048,58 @@ make_network_page()
 		add_field(tab, B_TRANSLATE("Netmask"), state, &Addresses::mask);
 		add_field(tab, B_TRANSLATE("Gateway"), state, &Addresses::gateway);
 
-		Setting& dns = tab.Add(kPick, B_TRANSLATE("DNS"), kAdmin);
+		Setting& dns = tab.Add(kPick, B_TRANSLATE("DNS"), kAdmin | kSlow);
 		dns.choices = []() {
 			return choices_of({"auto", B_TRANSLATE("Automatic"),
 				"manual", B_TRANSLATE("Manual")});
 		};
-		dns.get = []() { return BString("auto"); };
-		dns.blocked = not_yet;
+		dns.get = [state]() {
+			std::lock_guard<std::mutex> guard(state->lock);
+			return BString(state->manualDns ? "manual" : "auto");
+		};
+		dns.set = [state](const BString& value) -> status_t {
+			bool manual = value == "manual";
+			BString adapter, servers;
+			{
+				std::lock_guard<std::mutex> guard(state->lock);
+				adapter = state->adapter;
+				// They start as the ones in use, so nothing breaks before
+				// the field is filled in.
+				if (manual)
+					servers = state->servers;
+			}
+			servers.ReplaceAll(",", "");
+			status_t status = B_OK;
+			if (!manual || !servers.IsEmpty())
+				status = store_name_servers(adapter, servers, "");
+			if (status == B_OK) {
+				std::lock_guard<std::mutex> guard(state->lock);
+				if (state->adapter == adapter) {
+					state->manualDns = manual;
+					state->dns = servers;
+					state->domain = "";
+					state->dnsWaiting = manual && servers.IsEmpty();
+				}
+			}
+			return status;
+		};
+		dns.standard = "auto";
+		add_dns_field(tab, B_TRANSLATE("DNS servers"), state, &Addresses::dns);
+		add_dns_field(tab, B_TRANSLATE("Search domain"), state,
+			&Addresses::domain);
 		Setting& servers = tab.Note("");
 		servers.get = [state]() {
 			std::lock_guard<std::mutex> guard(state->lock);
 			BString text(B_TRANSLATE("Name servers now:"));
 			text << " " << (state->servers.IsEmpty() ? B_TRANSLATE("none")
 				: state->servers.String());
+			if (state->manualDns) {
+				text << ". " << B_TRANSLATE("Up to three, with spaces "
+					"between.");
+			} else if (state->mode == "manual") {
+				text << ". " << B_TRANSLATE("With a manual address, set the "
+					"DNS servers too.");
+			}
 			return text;
 		};
 	}

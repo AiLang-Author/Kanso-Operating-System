@@ -6,6 +6,7 @@
 #ifndef KANSO_NETWORK_STORE_H
 #define KANSO_NETWORK_STORE_H
 
+#include <map>
 #include <sys/types.h>
 
 #include "WifiNetworks.h"
@@ -20,6 +21,11 @@ bool	SaveNetwork(const WifiNetwork& network);
 bool	ForgetNetwork(const WifiNetwork& network);
 bool	SaveLock(const NetworkLock& lock);
 bool	SaveShareNew(bool share);
+
+// The fixed settings of one interface, for every account. An empty text
+// deletes them.
+bool	ReadInterfaceNodes(std::map<std::string, std::string>* nodes);
+bool	SaveInterfaceNode(const char* device, const std::string& text);
 
 // The networks an adapter saw last, as wpa_supplicant lists them, for the time
 // until it has looked again. Saving replaces the whole list.

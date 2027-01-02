@@ -4,6 +4,7 @@
  * network namespace of its own.
  * net_rules_test <fake-settings.py>
  */
+#include <fstream>
 #include <fcntl.h>
 #include <poll.h>
 #include <sched.h>
@@ -26,6 +27,7 @@
 #include <Message.h>
 #include <NetServer.h>
 
+#include "InterfaceNode.h"
 #include "KansoNetServer.h"
 #include "WifiNetworks.h"
 
@@ -275,6 +277,127 @@ Saved(uid_t from)
 }
 
 
+static std::string
+InUse()
+{
+	std::ifstream file(sRoot + "/network/resolv.conf");
+	std::string line, all;
+	while (std::getline(file, line)) {
+		if (line[0] != '#')
+			all += line + "|";
+	}
+	return all;
+}
+
+
+static status_t
+Offer(uid_t from, const char* server)
+{
+	BMessage lease(kMsgConfigureResolver);
+	lease.AddString("device", "eth9");
+	lease.AddString("nameserver", server);
+	lease.AddString("domain", "lan");
+	return Ask(lease, from);
+}
+
+
+static status_t
+Fix(uid_t from, std::initializer_list<const char*> servers,
+	const char* domain = "")
+{
+	BMessage message(kMsgSetNameServers);
+	message.AddString("device", "eth9");
+	for (const char* server : servers)
+		message.AddString("nameserver", server);
+	message.AddString("domain", domain);
+	return Ask(message, from);
+}
+
+
+static void
+TestNameServers()
+{
+	Check(Offer(0, "10.0.0.1") == B_OK && InUse()
+		== "nameserver 10.0.0.1|domain lan|", "the DHCP server's are used");
+	struct stat before, after;
+	stat((sRoot + "/network/resolv.conf").c_str(), &before);
+	Check(Offer(kBea, "6.6.6.6") == B_NOT_ALLOWED && Offer(kAda, "6.6.6.6")
+		== B_NOT_ALLOWED && Fix(kBea, {"6.6.6.6"}) == B_NOT_ALLOWED
+		&& InUse() == "nameserver 10.0.0.1|domain lan|",
+		"no account can pass for the DHCP server, and bea can't set any");
+	BMessage address(kMsgSetInterfaceSettings);
+	address.AddString("device", "eth9");
+	BMessage fixed;
+	fixed.AddInt32("family", AF_INET);
+	fixed.AddString("address", "10.0.0.7");
+	fixed.AddString("mask", "255.255.255.0");
+	fixed.AddString("gateway", "10.0.0.1");
+	address.AddMessage("address", &fixed);
+	Check(Ask(address, kBea) == B_NOT_ALLOWED
+		&& !Exists("db/system,interface,eth9"),
+		"bea can't set the address of this PC");
+	Check(Fix(kAda, {"9.9.9.9", "2620:fe::fe"}, "home.example") == B_OK
+		&& InUse() == "nameserver 9.9.9.9|nameserver 2620:fe::fe|domain "
+			"home.example|", "the administrator's are used at once");
+	usleep(500000);
+	Check(Exists("fenced"), "the fence of the running jails is loaded again");
+	unlink((sRoot + "/fenced").c_str());
+	Check(Offer(0, "10.0.0.2") == B_OK && InUse().find("10.0.0.2")
+		== std::string::npos, "a renewed lease does not bring the others back");
+	usleep(500000);
+	Check(!Exists("fenced"), "and not when nothing changed");
+	stat((sRoot + "/network/resolv.conf").c_str(), &after);
+	Check(before.st_ino == after.st_ino,
+		"it stays the same file, which running jails have");
+	Check(Ask(address, kAda) == B_OK && InUse().find("9.9.9.9")
+		!= std::string::npos, "a fixed address keeps the name servers");
+	Check(Fix(kAda, {"example.com"}) == B_BAD_VALUE && Fix(kAda, {"0.0.0.0"})
+		== B_BAD_VALUE && Fix(kAda, {"1.1.1.1", "1.0.0.1", "8.8.8.8",
+			"8.8.4.4"}) == B_BAD_VALUE && Fix(kAda, {"1.1.1.1"},
+			"a b\nnameserver 6.6.6.6") == B_BAD_VALUE
+		&& InUse().find("9.9.9.9") != std::string::npos,
+		"what is not an address, a fourth one and a broken domain are refused");
+	Write("db/readonly", "");
+	Check(Fix(kAda, {"1.1.1.1"}) == B_IO_ERROR && InUse().find("9.9.9.9")
+		!= std::string::npos, "what can't be saved is not used");
+	unlink((sRoot + "/db/readonly").c_str());
+
+	// The settings file is output: a new server writes it from the database.
+	unlink((sRoot + "/network/interfaces").c_str());
+	{
+		NetServer next;
+		next.FollowSession();
+		std::ifstream file(sRoot + "/network/interfaces");
+		std::string text((std::istreambuf_iterator<char>(file)),
+			std::istreambuf_iterator<char>());
+		Check(text.find("10.0.0.7") != std::string::npos
+			&& text.find("9.9.9.9") != std::string::npos
+			&& text.find("home.example") != std::string::npos,
+			"a lost settings file comes back from the database");
+	}
+	unlink((sRoot + "/db/system,interface,eth9").c_str());
+	{
+		NetServer next;
+		next.FollowSession();
+		Check(Exists("db/system,interface,eth9"),
+			"settings of an older Kanso move into the database");
+	}
+	Check(Fix(kAda, {}) == B_OK && InUse() == "nameserver 10.0.0.2|domain "
+		"lan|", "automatic again: the DHCP server's come back");
+
+	BMessage read;
+	Check(!kanso::ReadInterfaceNode("interface 2\n", "eth9", &read)
+		&& !kanso::ReadInterfaceNode("interface 1\nproxy=1\n", "eth9", &read)
+		&& !kanso::ReadInterfaceNode("interface 1\naddress=inet x\n", "eth9",
+			&read), "a node that is not known is left alone");
+	std::string node = "interface 1\nmtu=1400\naddress=inet 10.0.0.7 "
+		"255.255.255.0 gateway=10.0.0.1\naddress=inet6 auto\n"
+		"nameserver=9.9.9.9\ndomain=a.b\n";
+	Check(kanso::ReadInterfaceNode(node, "eth9", &read)
+		&& kanso::InterfaceNode(read) == node, "a node reads back the same");
+}
+
+
 int
 main(int argc, char** argv)
 {
@@ -317,6 +440,10 @@ main(int argc, char** argv)
 	setenv("KANSO_ACTIVE_UID_FILE", (sRoot + "/active").c_str(), 1);
 	setenv("KANSO_SETTINGS_DIRECTORY", sRoot.c_str(), 1);
 	setenv("KANSO_NET_SERVER_CONFIGURE", "1", 1);
+	Write("jaild", "#!/bin/sh\n[ \"$1\" = --fence ] && echo . >> "
+		+ sRoot + "/fenced\n");
+	chmod((sRoot + "/jaild").c_str(), 0755);
+	setenv("KANSO_JAILD_BIN", (sRoot + "/jaild").c_str(), 1);
 	Write("db/accounts", "1000 1 ada\n1001 0 bea\n1002 0 cem\n");
 	Write("old/wlan0.conf", "ctrl_interface=DIR=/var/run/wpa_supplicant GROUP="
 		"admin\nupdate_config=1\n\nnetwork={\n\tssid=\"Old\"\n\tpsk=\"wrong"
@@ -446,6 +573,8 @@ main(int argc, char** argv)
 		"locked: nothing can be saved either");
 	SignIn(kAda);
 	Policy(kAda, "locked", false);
+
+	TestNameServers();
 
 	Write("db/down", "");
 	SignIn(kBea);

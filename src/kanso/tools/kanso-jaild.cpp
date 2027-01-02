@@ -659,6 +659,15 @@ BindProgram(const std::string& root, const std::string& binary)
 		MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV, nullptr) == 0;
 }
 
+// One file of the PC, read-only.
+bool
+BindFile(const char* source, const std::string& target)
+{
+	return mount(source, target.c_str(), nullptr, MS_BIND, nullptr) == 0
+		&& mount(nullptr, target.c_str(), nullptr, MS_BIND | MS_REMOUNT
+			| MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, nullptr) == 0;
+}
+
 // The jail's /etc: generated, plus the read-only pieces a program needs.
 bool
 BuildEtc(const std::string& root, const Account& account)
@@ -668,9 +677,6 @@ BuildEtc(const std::string& root, const Account& account)
 		return false;
 	std::string uid = std::to_string(account.uid);
 	std::string gid = std::to_string(account.gid);
-	std::string resolv;
-	if (!ReadText("/etc/resolv.conf", &resolv))
-		resolv.clear();
 	if (!WriteText(etc + "/passwd", account.name + ":x:" + uid + ":" + gid
 			+ "::/root:/bin/false\n", 0644)
 		|| !WriteText(etc + "/group", account.name + ":x:" + gid + ":\n", 0644)
@@ -679,7 +685,13 @@ BuildEtc(const std::string& root, const Account& account)
 		|| !WriteText(etc + "/hostname", "jail\n", 0644)
 		|| !WriteText(etc + "/nsswitch.conf",
 			"passwd: files\ngroup: files\nhosts: files dns\n", 0644)
-		|| !WriteText(etc + "/resolv.conf", resolv, 0644))
+		|| !WriteText(etc + "/resolv.conf", "", 0644))
+		return false;
+	// The PC's own file, read-only and not a copy: net_server changes it in
+	// place, and a program that runs for days must see the new servers.
+	struct stat resolv;
+	if (stat("/etc/resolv.conf", &resolv) == 0 && S_ISREG(resolv.st_mode)
+		&& !BindFile("/etc/resolv.conf", etc + "/resolv.conf"))
 		return false;
 	// Public OS identity. The store reads VERSION_ID from it.
 	std::string release;
@@ -1501,10 +1513,18 @@ AddVSCodeJail()
 }
 
 int
-main()
+main(int argc, char** argv)
 {
 	if (geteuid() != 0) {
 		Log("must run as root");
+		return 1;
+	}
+	// net_server asks for this when the network or its DNS servers changed.
+	if (argc == 2 && strcmp(argv[1], "--fence") == 0) {
+		std::string why;
+		if (kanso::jail::FenceLoad(&why))
+			return 0;
+		Log("fence: %s", why.c_str());
 		return 1;
 	}
 	AddVSCodeJail();

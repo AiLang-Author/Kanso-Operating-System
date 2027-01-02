@@ -3,6 +3,8 @@ add_library(kanso_net_server STATIC
 	AutoconfigLooper.cpp
 	DHCPClient.cpp
 	NetServer.cpp
+	FenceRefresh.cpp
+	InterfaceNode.cpp
 	NetworkStore.cpp
 	Supplicant.cpp
 	WifiNetworks.cpp

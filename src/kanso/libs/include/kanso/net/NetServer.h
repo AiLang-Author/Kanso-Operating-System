@@ -23,6 +23,9 @@
 #define kMsgAutoJoinNetwork			'AJnw'
 #define kMsgIsServiceRunning		'IRsv'
 #define kMsgSetInterfaceSettings	'SIif'
+/* device, nameserver (up to 3, none: automatic), domain (may be missing).
+   For the administrator. kMsgSetInterfaceSettings leaves these alone. */
+#define kMsgSetNameServers			'SNif'
 /* "device" and "command", one of SCAN, SCAN_RESULTS and STATUS. Answers with
    "reply". The Wi-Fi program itself talks to root only. */
 #define kMsgQueryWireless			'QWnw'

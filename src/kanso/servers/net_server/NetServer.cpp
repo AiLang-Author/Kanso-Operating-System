@@ -1,3 +1,4 @@
+#include "InterfaceNode.h"
 #include "KansoNetServer.h"
 
 #include <errno.h>
@@ -229,6 +230,7 @@ NetServer::NetServer()
 	fRulesRetry(0),
 	fRulesDelay(2),
 	fImported(false),
+	fInterfacesRead(false),
 	fJoinBusy(false),
 	fJoinCancel(false)
 {
@@ -458,8 +460,10 @@ NetServer::Deliver(const BMessage& event)
 	/* Address and route changes arrive as B_NETWORK_INTERFACE_CHANGED with
 	   an "event" string. Consider() makes such changes itself, so they
 	   are not a reason to consider the interface again. */
-	if (event.HasString("event"))
+	if (event.HasString("event")) {
+		fFence.Ask();
 		return;
+	}
 	if (opcode == B_NETWORK_INTERFACE_ADDED
 		|| opcode == B_NETWORK_INTERFACE_CHANGED
 		|| opcode == B_NETWORK_DEVICE_LINK_CHANGED) {
@@ -727,14 +731,22 @@ NetServer::SetInterface(BMessage& message, std::string& device)
 	if (Leaf(raw, name, sizeof(name)) == NULL)
 		return B_BAD_VALUE;
 
-	StopDhcp(name);
-
-	std::lock_guard<std::recursive_mutex> guard(fLock);
-	if (!message.HasMessage("address"))
-		return ForgetInterface(name, device);
-
 	BMessage settings(message);
 	settings.what = 0;
+	{
+		/* They have a message of their own. */
+		std::lock_guard<std::recursive_mutex> guard(fLock);
+		BMessage stored;
+		fSettings.GetInterface(name, stored);
+		kanso::SetDns(settings, kanso::DnsOf(stored));
+	}
+	if (!message.HasMessage("address")) {
+		if (!kanso::SaveInterfaceNode(name, ""))
+			return B_IO_ERROR;
+		StopDhcp(name);
+		std::lock_guard<std::recursive_mutex> guard(fLock);
+		return ForgetInterface(name, device);
+	}
 	if (!NamesFamily(settings, AF_INET)) {
 		/* An interface without settings runs DHCP. Settings that name
 		   only IPv6 keep that for IPv4. */
@@ -743,6 +755,14 @@ NetServer::SetInterface(BMessage& message, std::string& device)
 		dhcp.AddBool("auto_config", true);
 		settings.AddMessage("address", &dhcp);
 	}
+	/* What could not be saved is not applied: it would be gone after the next
+	   start. */
+	settings.SetString("device", name);
+	if (!kanso::SaveInterfaceNode(name, kanso::InterfaceNode(settings)))
+		return B_IO_ERROR;
+	StopDhcp(name);
+
+	std::lock_guard<std::recursive_mutex> guard(fLock);
 	status_t status = fSettings.AddInterface(settings);
 	if (status != B_OK)
 		return status;
@@ -783,6 +803,115 @@ NetServer::ForgetInterface(const char* name, std::string& device)
 	}
 	device = name;
 	return B_OK;
+}
+
+
+/* The name servers of one interface, for every network it is on. */
+status_t
+NetServer::SetNameServers(BMessage& message)
+{
+	const char* raw = NULL;
+	char name[IF_NAMESIZE];
+	if (message.FindString("device", &raw) != B_OK
+		|| Leaf(raw, name, sizeof(name)) == NULL)
+		return B_BAD_VALUE;
+
+	kanso::FixedDns dns;
+	const char* text = NULL;
+	for (int32 i = 0; message.FindString("nameserver", i, &text) == B_OK; i++) {
+		if (i == 3 || !kanso::ValidNameServer(text))
+			return B_BAD_VALUE;
+		dns.servers.push_back(text);
+	}
+	if (message.FindString("domain", &text) == B_OK)
+		dns.domain = text;
+	if (!kanso::ValidDomain(dns.domain)
+		|| (dns.servers.empty() && !dns.domain.empty()))
+		return B_BAD_VALUE;
+
+	BMessage settings;
+	{
+		std::lock_guard<std::recursive_mutex> guard(fLock);
+		fSettings.GetInterface(name, settings);
+	}
+	settings.SetString("device", name);
+	if (!settings.HasMessage("address")) {
+		BMessage dhcp;
+		dhcp.AddInt32("family", AF_INET);
+		dhcp.AddBool("auto_config", true);
+		settings.AddMessage("address", &dhcp);
+	}
+	kanso::SetDns(settings, dns);
+	if (!kanso::SaveInterfaceNode(name, kanso::InterfaceNode(settings)))
+		return B_IO_ERROR;
+
+	std::lock_guard<std::recursive_mutex> guard(fLock);
+	status_t status = fSettings.AddInterface(settings);
+	if (status != B_OK)
+		return status;
+	if (BNetworkInterface(name).HasLink())
+		EnsureResolver(name);
+	return WriteResolver();
+}
+
+
+/* An interface that is up with name servers set by hand needs none from a
+   DHCP server to be asked. */
+void
+NetServer::EnsureResolver(const char* device)
+{
+	for (size_t i = 0; i < fResolvers.size(); i++) {
+		if (fResolvers[i].first == device)
+			return;
+	}
+	BMessage stored;
+	if (fSettings.GetInterface(device, stored) != B_OK
+		|| kanso::DnsOf(stored).servers.empty())
+		return;
+	BMessage none(kMsgConfigureResolver);
+	none.AddString("device", device);
+	ConfigureResolver(none);
+}
+
+
+/* The database has the truth about fixed addresses and name servers. The
+   settings file is what programs read, and what is there from before. */
+void
+NetServer::ReadInterfaces()
+{
+	std::map<std::string, std::string> nodes;
+	if (!kanso::ReadInterfaceNodes(&nodes))
+		return;
+	std::map<std::string, std::string> import;
+	{
+		std::lock_guard<std::recursive_mutex> guard(fLock);
+		uint32 cookie = 0;
+		BMessage settings;
+		while (fSettings.GetNextInterface(cookie, settings) == B_OK) {
+			const char* name = NULL;
+			if (settings.FindString("device", &name) == B_OK
+				&& nodes.count(name) == 0)
+				import[name] = kanso::InterfaceNode(settings);
+		}
+		for (const auto& node : nodes) {
+			BMessage saved;
+			BMessage inFile;
+			if (!kanso::ReadInterfaceNode(node.second, node.first.c_str(),
+					&saved)) {
+				fprintf(stderr, "net_server: the saved settings of %s cannot "
+					"be read\n", node.first.c_str());
+				continue;
+			}
+			if (fSettings.GetInterface(node.first.c_str(), inFile) != B_OK
+				|| kanso::InterfaceNode(inFile) != node.second)
+				fSettings.AddInterface(saved);
+		}
+		WriteResolver();
+	}
+	bool all = true;
+	for (const auto& one : import)
+		all = kanso::SaveInterfaceNode(one.first.c_str(), one.second) && all;
+	fInterfacesRead = all;
 }
 
 
@@ -898,25 +1027,52 @@ NetServer::WriteResolver()
 		fclose(existing);
 	}
 
-	FILE* file = fopen(path.c_str(), "w");
+	std::string text = kept + "# Dynamic DNS entries\n";
+	/* Those of one interface: the first that has any, as with the default
+	   route. What was set by hand counts, whatever the DHCP server says. */
+	for (size_t k = 0; k < fResolvers.size(); k++) {
+		BMessage stored;
+		fSettings.GetInterface(fResolvers[k].first.c_str(), stored);
+		kanso::FixedDns dns = kanso::DnsOf(stored);
+		const BMessage& offered = fResolvers[k].second;
+		const char* value = NULL;
+		if (dns.servers.empty()) {
+			for (int32 n = 0; offered.FindString("nameserver", n, &value)
+					== B_OK; n++)
+				dns.servers.push_back(value);
+		}
+		if (dns.servers.empty())
+			continue;
+		if (dns.domain.empty() && offered.FindString("domain", &value) == B_OK)
+			dns.domain = value;
+		for (const std::string& server : dns.servers)
+			text += "nameserver " + server + "\n";
+		if (!dns.domain.empty())
+			text += "domain " + dns.domain + "\n";
+		break;
+	}
+
+	std::string before;
+	FILE* file = fopen(path.c_str(), "r");
+	if (file != NULL) {
+		char buffer[1024];
+		size_t got;
+		while ((got = fread(buffer, 1, sizeof(buffer), file)) > 0)
+			before.append(buffer, got);
+		fclose(file);
+	}
+	if (before == text)
+		return B_OK;
+	/* In place: a running jail has this very file, and a new one of the same
+	   name would not reach it. */
+	file = fopen(path.c_str(), "w");
 	if (file == NULL)
 		return B_FROM_POSIX_ERROR(errno);
-	fputs(kept.c_str(), file);
-	fputs("# Dynamic DNS entries\n", file);
-	/* Those of one interface: the first, as with the default route. */
-	if (!fResolvers.empty()) {
-		const BMessage& message = fResolvers[0].second;
-		const char* nameserver = NULL;
-		for (int32 i = 0; message.FindString("nameserver", i, &nameserver)
-				== B_OK; i++) {
-			fprintf(file, "nameserver %s\n", nameserver);
-		}
-		const char* domain = NULL;
-		if (message.FindString("domain", &domain) == B_OK)
-			fprintf(file, "domain %s\n", domain);
-	}
-	fclose(file);
-	return B_OK;
+	fputs(text.c_str(), file);
+	bool wrote = ferror(file) == 0;
+	wrote = fclose(file) == 0 && wrote;
+	fFence.Ask();
+	return wrote ? B_OK : B_IO_ERROR;
 }
 
 
@@ -1397,6 +1553,8 @@ NetServer::ReadRules(uid_t uid)
 	}
 	fRulesRetry = 0;
 	fRulesDelay = 2;
+	if (!fInterfacesRead)
+		ReadInterfaces();
 	ApplyRules(true);
 	return true;
 }
@@ -1661,6 +1819,8 @@ NetServer::Consider(const char* name)
 				}
 				bool disabled = false;
 				settings.FindBool("disabled", &disabled);
+				if (!disabled && interface.HasLink())
+					EnsureResolver(name);
 				if (!disabled && wantDhcp && interface.HasLink())
 					start = true;
 				else
@@ -1700,6 +1860,23 @@ NetServer::Consider(const char* name)
 }
 
 
+/* Addresses and name servers are the PC's. An account that could change them
+   could send everybody's traffic where it likes. */
+bool
+NetServer::MayConfigure(uint32 what, uid_t from)
+{
+	if (from == 0)
+		return true;
+	if (what == kMsgConfigureResolver || what == kMsgAutoConfigureFailed)
+		return false;
+	if (what != kMsgConfigureInterface && what != kMsgSetInterfaceSettings
+		&& what != kMsgSetNameServers)
+		return true;
+	kanso::NetworkRules rules;
+	return RulesFor(from, &rules) && rules.Admin();
+}
+
+
 status_t
 NetServer::Handle(BMessage& message, BMessage* reply, uid_t from)
 {
@@ -1729,6 +1906,11 @@ NetServer::Handle(BMessage& message, BMessage* reply, uid_t from)
 		return B_NOT_ALLOWED;
 	}
 
+	if (!MayConfigure(message.what, from)) {
+		reply->AddInt32("status", B_NOT_ALLOWED);
+		return B_NOT_ALLOWED;
+	}
+
 	switch (message.what) {
 		case kMsgConfigureInterface:
 		{
@@ -1739,6 +1921,10 @@ NetServer::Handle(BMessage& message, BMessage* reply, uid_t from)
 
 		case kMsgSetInterfaceSettings:
 			status = SetInterface(message, changed);
+			break;
+
+		case kMsgSetNameServers:
+			status = SetNameServers(message);
 			break;
 
 		case kMsgAutoConfigureFailed:
