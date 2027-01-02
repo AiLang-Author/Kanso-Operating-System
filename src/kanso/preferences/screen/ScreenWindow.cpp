@@ -17,6 +17,7 @@
 
 #include "ScreenWindow.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <strings.h>
@@ -485,24 +486,16 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
 	layoutGroup->GroupLayout()->SetInsets(B_USE_SMALL_SPACING);
 	layoutGroup->AddChild(fLayoutView);
 
-	BPopUpMenu* sizeMenu = new BPopUpMenu("size");
-	const int32 kSizes[] = {75, 100, 125, 150, 200};
-	for (int32 percent : kSizes) {
-		BString label;
-		if (percent == 100)
-			label = B_TRANSLATE("Same as on the others");
-		else
-			label.SetToFormat("%d%%", (int)percent);
-		BMessage* message = new BMessage(kMsgMonitorSize);
-		message->AddFloat("size", percent / 100.0f);
-		sizeMenu->AddItem(new BMenuItem(label, message));
-	}
-	fSizeField = new BMenuField("size", "", sizeMenu);
-	BGroupView* sizeGroup = new BGroupView(B_HORIZONTAL);
-	sizeGroup->AddChild(fSizeField);
-	sizeGroup->GroupLayout()->AddItem(BSpaceLayoutItem::CreateGlue());
-	layoutGroup->AddChild(sizeGroup);
-	_UpdateSizeField();
+	fZoomSlider = new BSlider("zoom", "", new BMessage(kMsgMonitorZoom),
+		50 / kZoomStep, 200 / kZoomStep, B_HORIZONTAL);
+	fZoomSlider->SetModificationMessage(new BMessage(kMsgMonitorZooming));
+	fZoomSlider->SetLimitLabels("50%", "200%");
+	fZoomSlider->SetHashMarks(B_HASH_MARKS_BOTTOM);
+	fZoomSlider->SetHashMarkCount(7);
+		// every 25%
+	fZoomSlider->SetToolTip(B_TRANSLATE("At 100% the picture is sharpest"));
+	layoutGroup->AddChild(fZoomSlider);
+	_UpdateZoomSlider();
 	fLayoutBox->AddChild(layoutGroup);
 
 	BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_DEFAULT_SPACING)
@@ -877,23 +870,27 @@ ScreenWindow::_UpdateWorkspaceButtons()
 }
 
 
-/*!	The menu is about the monitor that is selected in the picture. */
+/*!	The slider is about the monitor that is selected in the picture. */
 void
-ScreenWindow::_UpdateSizeField()
+ScreenWindow::_UpdateZoomSlider()
 {
-	BString label(B_TRANSLATE("Text and icons on monitor %number%:"));
+	fZoomSlider->SetValue(
+		(int32)roundf(fLayoutView->SelectedZoom() * 100 / kZoomStep));
+	_UpdateZoomLabel();
+}
+
+
+void
+ScreenWindow::_UpdateZoomLabel()
+{
+	BString label(B_TRANSLATE("Zoom on monitor %number%: %percent%%"));
 	BString number;
 	number << fLayoutView->Selected() + 1;
 	label.ReplaceFirst("%number%", number);
-	fSizeField->SetLabel(label);
-
-	BMenu* menu = fSizeField->Menu();
-	for (int32 i = 0; i < menu->CountItems(); i++) {
-		BMenuItem* item = menu->ItemAt(i);
-		float size;
-		if (item->Message()->FindFloat("size", &size) == B_OK)
-			item->SetMarked(size == fLayoutView->SelectedSize());
-	}
+	number = "";
+	number << fZoomSlider->Value() * kZoomStep;
+	label.ReplaceFirst("%percent%", number);
+	fZoomSlider->SetLabel(label);
 }
 
 
@@ -907,7 +904,7 @@ ScreenWindow::ScreenChanged(BRect frame, color_space mode)
 			(frame.Height() - Frame().Height()) / 2);
 	}
 	fLayoutView->Update();
-	_UpdateSizeField();
+	_UpdateZoomSlider();
 	// a monitor may have come or gone
 	bool several = fLayoutView->CountMonitors() > 1;
 	if (several && fLayoutBox->IsHidden(fLayoutBox))
@@ -1107,7 +1104,7 @@ ScreenWindow::MessageReceived(BMessage* message)
 				fOriginalWorkspacesRows);
 			_UpdateWorkspaceButtons();
 			fLayoutView->Revert();
-			_UpdateSizeField();
+			_UpdateZoomSlider();
 
 			fScreenMode.Revert();
 
@@ -1138,19 +1135,21 @@ ScreenWindow::MessageReceived(BMessage* message)
 			break;
 
 		case kMsgMonitorSelected:
-			_UpdateSizeField();
+			_UpdateZoomSlider();
 			break;
 
-		case kMsgMonitorSize:
-		{
-			float size;
-			if (message->FindFloat("size", &size) == B_OK) {
-				fLayoutView->SetSelectedSize(size);
-				_UpdateSizeField();
-				_CheckApplyEnabled();
-			}
+		case kMsgMonitorZooming:
+			_UpdateZoomLabel();
 			break;
-		}
+
+		case kMsgMonitorZoom:
+			// Only when it is let go: it gives every window on that monitor
+			// another screen.
+			fLayoutView->SetSelectedZoom(
+				fZoomSlider->Value() * kZoomStep / 100.0f);
+			_UpdateZoomSlider();
+			_CheckApplyEnabled();
+			break;
 
 		case SLIDER_BRIGHTNESS_MSG:
 		{

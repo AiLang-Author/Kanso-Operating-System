@@ -79,9 +79,9 @@ public:
 			bool				MonitorPlace(const char* id,
 									BPoint& where) const;
 			void				SetMonitorPlace(const char* id, BPoint where);
-			// Larger text and icons than on the other monitors, 1 for no.
-			float				MonitorSize(const char* id) const;
-			void				SetMonitorSize(const char* id, float size);
+			// How much larger everything is than at the monitor's own pixels.
+			float				MonitorZoom(const char* id) const;
+			void				SetMonitorZoom(const char* id, float zoom);
 
 			void				SetUIColor(color_which which,
 									const rgb_color color,

@@ -42,7 +42,11 @@ static const uint32 kMsgWorkspaceColumnsChanged = 'wscc';
 static const uint32 kMsgWorkspaceRowsChanged = 'wsrc';
 static const uint32 kMsgMonitorLayoutChanged = 'mlch';
 static const uint32 kMsgMonitorSelected = 'msel';
-static const uint32 kMsgMonitorSize = 'msiz';
+static const uint32 kMsgMonitorZoom = 'mzom';
+static const uint32 kMsgMonitorZooming = 'mzmg';
+
+// The zoom slider moves in steps of this many percent.
+static const int32 kZoomStep = 5;
 
 // Constants
 extern const char* kBackgroundsSignature;

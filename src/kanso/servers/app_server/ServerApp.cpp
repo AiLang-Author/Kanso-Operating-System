@@ -1043,7 +1043,7 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 				fLink.Attach<BRect>(places[i].frame);
 				fLink.Attach<int32>(places[i].width);
 				fLink.Attach<int32>(places[i].height);
-				fLink.Attach<float>(places[i].size);
+				fLink.Attach<float>(places[i].zoom);
 			}
 			fLink.Flush();
 			break;
@@ -1066,9 +1066,9 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 				if (status == B_OK)
 					status = link.Read<BPoint>(&where);
 				if (status == B_OK)
-					status = link.Read<float>(&places[i].size);
-				if (status == B_OK && !(places[i].size >= 0.5f
-						&& places[i].size <= 2))
+					status = link.Read<float>(&places[i].zoom);
+				if (status == B_OK && !(places[i].zoom >= 0.5f
+						&& places[i].zoom <= 2))
 					status = B_BAD_VALUE;
 				// also turns away what is not a number
 				if (status == B_OK && !(fabsf(where.x) <= 1000000

@@ -702,26 +702,31 @@ DesktopSettingsPrivate::SetMonitorPlace(const char* id, BPoint where)
 
 
 float
-DesktopSettingsPrivate::MonitorSize(const char* id) const
+DesktopSettingsPrivate::MonitorZoom(const char* id) const
 {
-	BString name("size:");
+	BString name("zoom:");
 	name << id;
-	float size;
-	if (fMonitorPlaces.FindFloat(name, &size) != B_OK || !(size >= 0.5f)
-		|| !(size <= 2))
+	float zoom;
+	if (fMonitorPlaces.FindFloat(name, &zoom) != B_OK || !(zoom >= 0.5f)
+		|| !(zoom <= 2))
 		return 1;
-	return size;
+	return zoom;
 }
 
 
 void
-DesktopSettingsPrivate::SetMonitorSize(const char* id, float size)
+DesktopSettingsPrivate::SetMonitorZoom(const char* id, float zoom)
 {
-	BString name("size:");
+	BString name("zoom:");
 	name << id;
 	fMonitorPlaces.RemoveName(name);
-	if (size != 1)
-		fMonitorPlaces.AddFloat(name, size);
+	if (zoom != 1)
+		fMonitorPlaces.AddFloat(name, zoom);
+
+	// 2026.4.4 kept a size here that was relative to the other monitors.
+	BString old("size:");
+	old << id;
+	fMonitorPlaces.RemoveName(old);
 }
 
 

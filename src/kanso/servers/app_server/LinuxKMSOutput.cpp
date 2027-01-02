@@ -147,19 +147,6 @@ LinuxKMSOutput::GetMonitorName(BString& id, BString& label)
 }
 
 
-bool
-LinuxKMSOutput::GetPhysicalSize(float& width, float& height)
-{
-	int w;
-	int h;
-	if (fDevice == NULL || !fDevice->OutputSize(fIndex, &w, &h))
-		return false;
-	width = w;
-	height = h;
-	return true;
-}
-
-
 status_t
 LinuxKMSOutput::SetViewScale(float scale)
 {

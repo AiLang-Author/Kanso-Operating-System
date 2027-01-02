@@ -39,7 +39,6 @@ public:
 	virtual	void				GetMode(display_mode* mode);
 	virtual	status_t			GetDeviceInfo(accelerant_device_info* info);
 	virtual	bool				GetMonitorName(BString& id, BString& label);
-	virtual	bool				GetPhysicalSize(float& width, float& height);
 	virtual	status_t			SetViewScale(float scale);
 	virtual	bool				IsMonitorConnected();
 	virtual	status_t			MonitorPluggedIn();

@@ -307,10 +307,10 @@ public:
 		BString					id;
 		BString					label;
 		BRect					frame;
-		// what the monitor shows, and MonitorSize() of the settings
+		// what the monitor shows, and MonitorZoom() of the settings
 		int32					width;
 		int32					height;
-		float					size;
+		float					zoom;
 	};
 	static	const int32			kMaxSurfaces = 8;
 
@@ -373,7 +373,7 @@ private:
 			int32				_ResolveWorkspace(int32 workspace,
 									int32& id) const;
 			void				_RemoveSurface(int32 index);
-			uint32				_MatchSizes();
+			uint32				_ApplyZoom();
 			void				_LayOutSurfaces();
 			void				_LoadSurface(int32 index);
 			int32				_SurfaceShowing(int32 workspace) const;
@@ -486,9 +486,6 @@ private:
 			BPoint				fPointerPosition;
 			// A mouse moves it. A tablet or a touch screen says where it is.
 			bool				fPointerIsRelative;
-			// Pixels per inch of the monitor that is not scaled. It stays when
-			// monitors come and go, since programs keep their font size.
-			float				fReferenceDensity;
 			// the surface that is about to go, or -1
 			int32				fLeavingSurface;
 

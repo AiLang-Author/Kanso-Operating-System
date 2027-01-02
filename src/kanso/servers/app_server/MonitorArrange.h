@@ -140,57 +140,22 @@ arrange_monitors(MonitorRect* monitors, int count, int last = -1,
 }
 
 
-/*!	Pixels per inch, or 0 when the monitor does not say or cannot be right.
-	Projectors and some televisions report their shape instead of a size.
+/*!	How much larger than its pixels the desktop on a monitor is at the user's
+	\a zoom. Without zoom every monitor keeps its own pixels, which is the only
+	sharp picture. So do a few percent of zoom that nobody would see. Settings
+	must still fit at the largest zoom, to be able to change it back.
 */
 inline float
-monitor_density(int32_t width, int32_t height, float widthMM, float heightMM)
+monitor_scale(float zoom, int32_t width, int32_t height)
 {
-	if (widthMM < 100 || heightMM < 60 || (widthMM == 160
-			&& (heightMM == 90 || heightMM == 100)))
-		return 0;
-	float across = width * 25.4f / widthMM;
-	float down = height * 25.4f / heightMM;
-	if (across < 40 || across > 400 || across > down * 1.3f
-		|| down > across * 1.3f)
-		return 0;
-	return (across + down) / 2;
-}
-
-
-/*!	How much larger the desktop on each monitor has to be than its pixels, so
-	that text and icons have one size on all of them. A monitor as dense as
-	\a reference keeps its pixels, and so does one of unknown density. When
-	\a reference is 0 it becomes the density of the densest monitor.
-	\a sizes is what the user wants on top, 1 for the same as on the others. It
-	changes that monitor only.
-*/
-inline void
-monitor_scales(const float* densities, const float* sizes, int32_t count,
-	float& reference, float* scales)
-{
-	const float kLeast = 0.5f;
-	const float kMost = 2.5f;
-	const float kSame = 1.1f;
-	const float kNearOne = 1.05f;
-
-	if (reference == 0) {
-		for (int32_t i = 0; i < count; i++)
-			reference = std::max(reference, densities[i]);
+	if (zoom < 1.03f && zoom > 0.97f)
+		return 1;
+	float scale = 1 / zoom;
+	if (scale < 1) {
+		float least = std::max(800.0f / width, 600.0f / height);
+		scale = std::min(std::max(scale, least), 1.0f);
 	}
-
-	for (int32_t i = 0; i < count; i++) {
-		float scale = densities[i] > 0 && reference > 0
-			? reference / densities[i] : 1;
-		// Too little to see, but it would cost sharpness.
-		if (scale < kSame && scale > 1 / kSame)
-			scale = 1;
-		scale /= sizes[i];
-		// The user's size can undo the scaling, all but a few pixels.
-		if (scale < kNearOne && scale > 1 / kNearOne)
-			scale = 1;
-		scales[i] = std::min(std::max(scale, kLeast), kMost);
-	}
+	return scale;
 }
 
 

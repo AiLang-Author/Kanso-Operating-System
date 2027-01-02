@@ -71,10 +71,11 @@ private:
 			BStringView*	fDeviceInfo;
 			MonitorView*	fMonitorView;
 			LayoutView*		fLayoutView;
-			BMenuField*		fSizeField;
+			BSlider*		fZoomSlider;
 			BBox*			fLayoutBox;
 			int32			fShownWorkspace;
-			void			_UpdateSizeField();
+			void			_UpdateZoomSlider();
+			void			_UpdateZoomLabel();
 			BMenuItem*		fAllWorkspacesItem;
 
 			BSpinner*		fColumnsControl;

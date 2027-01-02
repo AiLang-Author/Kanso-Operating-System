@@ -579,19 +579,6 @@ bool DRMDevice::OutputName(int index, char* id, size_t idSize, char* label,
 	return true;
 }
 
-bool DRMDevice::OutputSize(int index, int* width, int* height) const {
-	if (fd_ < 0 || index < -1 || index >= otherCount_)
-		return false;
-	drmModeConnector* conn = drmModeGetConnectorCurrent(fd_,
-		index < 0 ? connId_ : other_[index].conn);
-	if (conn == nullptr)
-		return false;
-	*width = (int)conn->mmWidth;
-	*height = (int)conn->mmHeight;
-	drmModeFreeConnector(conn);
-	return *width > 0 && *height > 0;
-}
-
 bool DRMDevice::OtherMode(int index, DRMDisplayMode* out) const {
 	if (index < 0 || index >= otherCount_ || out == nullptr)
 		return false;

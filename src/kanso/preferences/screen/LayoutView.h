@@ -30,9 +30,9 @@ public:
 			int32				CountMonitors() const { return fCount; }
 
 			// Of the selected monitor: 1 is as large as on the others.
-			float				SelectedSize() const
-									{ return fSizes[fSelected]; }
-			void				SetSelectedSize(float size);
+			float				SelectedZoom() const
+									{ return fZooms[fSelected]; }
+			void				SetSelectedZoom(float zoom);
 			int32				Selected() const { return fSelected; }
 
 			bool				IsChanged() const;
@@ -51,8 +51,8 @@ private:
 			MonitorRect			fRects[kMaxCount];
 			MonitorRect			fOriginal[kMaxCount];
 			int32				fPixels[kMaxCount][2];
-			float				fSizes[kMaxCount];
-			float				fOriginalSizes[kMaxCount];
+			float				fZooms[kMaxCount];
+			float				fOriginalZooms[kMaxCount];
 			int32				fSelected;
 			bool				fHasOriginal;
 			BString				fOriginalIds;

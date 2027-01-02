@@ -70,8 +70,6 @@ public:
 	// index -1 is this device's own output.
 	bool OutputName(int index, char* id, size_t idSize, char* label,
 		size_t labelSize) const;
-	// In millimeters. False when the monitor does not say. index as above.
-	bool OutputSize(int index, int* width, int* height) const;
 	// Asks the monitor, which takes a while. index as above.
 	bool OutputConnected(int index) const;
 	// Light outputs that got a monitor after LightOthers. The ones that are

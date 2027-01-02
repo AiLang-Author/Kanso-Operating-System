@@ -549,7 +549,6 @@ Desktop::Desktop(uid_t userID, const char* targetScreen)
 	fPointerSurface(0),
 	fCursorVisible(true),
 	fPointerIsRelative(false),
-	fReferenceDensity(0),
 	fLeavingSurface(-1),
 	fAllWindows(kAllWindowList),
 	fSubsetWindows(kSubsetList),
@@ -659,7 +658,7 @@ Desktop::Init()
 	HWInterface()->SetDPMSMode(B_DPMS_ON);
 
 	_InitSurfaces();
-	_MatchSizes();
+	_ApplyZoom();
 	debug_printf("app_server: desktop is %scomposited\n",
 		fCompositor != NULL ? "" : "not ");
 
@@ -694,12 +693,6 @@ Desktop::Init()
 		}
 		gScreenManager->Unlock();
 
-		// The densest monitor sets the size. Text must not get too small on
-		// the others.
-		for (int32 i = 0; i < fSurfaceCount; i++) {
-			float scale = fSurfaces[i].screen->HWInterface()->ViewScale();
-			factor = max_c(factor, roundf(scale * 4) / 4);
-		}
 		fontSize *= factor;
 
 		// modify settings without saving them
@@ -1025,10 +1018,7 @@ Desktop::SetScreenMode(int32 workspace, int32 id, const display_mode& mode,
 		StoreWorkspaceConfiguration(workspace);
 	}
 
-	// Another mode has larger or smaller pixels, and that is what it is for.
-	if (showing)
-		fReferenceDensity = 0;
-	uint32 changed = showing ? _MatchSizes() : 0;
+	uint32 changed = showing ? _ApplyZoom() : 0;
 	_ScreenChanged(screen);
 	for (int32 i = 0; i < fSurfaceCount; i++) {
 		if ((changed & (1 << i)) != 0 && fSurfaces[i].screen != screen)
@@ -4457,7 +4447,7 @@ Desktop::MonitorsChanged()
 		screen->HWInterface()->SetCursorVisible(false);
 	}
 
-	_MatchSizes();
+	_ApplyZoom();
 	for (Window* window = fAllWindows.FirstWindow(); window != NULL;
 			window = window->NextWindow(kAllWindowList)) {
 		_MoveBetweenSurfaces(window);
@@ -4479,53 +4469,33 @@ Desktop::MonitorsChanged()
 }
 
 
-/*!	Gives each monitor a desktop that makes text and icons as large as on the
-	others. Returns a bit for each surface that changed: unless the desktop is
-	just starting, those need _ScreenChanged().
+/*!	Gives each monitor a desktop as large as its own pixels, or as the user's
+	zoom makes it. Returns a bit for each surface that changed: unless the
+	desktop is just starting, those need _ScreenChanged().
 */
 uint32
-Desktop::_MatchSizes()
+Desktop::_ApplyZoom()
 {
-	float densities[kMaxSurfaces];
-	float sizes[kMaxSurfaces];
-	float scales[kMaxSurfaces];
-	for (int32 i = 0; i < fSurfaceCount; i++) {
-		::HWInterface* interface = fSurfaces[i].screen->HWInterface();
-		display_mode mode;
-		interface->GetMode(&mode);
-		float width;
-		float height;
-		densities[i] = interface->GetPhysicalSize(width, height)
-			? BPrivate::monitor_density(mode.virtual_width,
-				mode.virtual_height, width, height) : 0;
-		// It only says how this one compares to the others.
-		sizes[i] = fSurfaceCount > 1
-			? fSettings->MonitorSize(fSurfaces[i].id) : 1;
-	}
-	BPrivate::monitor_scales(densities, sizes, fSurfaceCount,
-		fReferenceDensity, scales);
-
 	uint32 changed = 0;
 	for (int32 i = 0; i < fSurfaceCount; i++) {
 		::HWInterface* interface = fSurfaces[i].screen->HWInterface();
-		// Settings must still fit, to be able to change it back.
 		display_mode mode;
 		interface->GetMode(&mode);
-		if (scales[i] < 1) {
-			float least = max_c(800.0f / mode.virtual_width,
-				600.0f / mode.virtual_height);
-			scales[i] = min_c(max_c(scales[i], least), 1.0f);
-		}
-		if (fabsf(interface->ViewScale() - scales[i]) < 0.005f)
+		// Settings has no zoom for a single monitor, so it must not have one.
+		float zoom = fSurfaceCount > 1
+			? fSettings->MonitorZoom(fSurfaces[i].id) : 1;
+		float scale = BPrivate::monitor_scale(zoom, mode.virtual_width,
+			mode.virtual_height);
+		if (fabsf(interface->ViewScale() - scale) < 0.005f)
 			continue;
 		AutoWriteLocker _(fScreenLock);
 		if (!interface->LockExclusiveAccess())
 			continue;
-		status_t status = interface->SetViewScale(scales[i]);
+		status_t status = interface->SetViewScale(scale);
 		interface->UnlockExclusiveAccess();
 		if (status != B_OK) {
 			debug_printf("app_server: %s: no scaling by %g: %s\n",
-				fSurfaces[i].id.String(), scales[i], strerror(status));
+				fSurfaces[i].id.String(), scale, strerror(status));
 			continue;
 		}
 		changed |= 1 << i;
@@ -4533,8 +4503,8 @@ Desktop::_MatchSizes()
 		fSurfaces[i].screenRegion.Set(frame);
 		if (i == fSurface)
 			fScreenRegion.Set(frame);
-		debug_printf("app_server: %s: %g pixels per inch, desktop %dx%d\n",
-			fSurfaces[i].id.String(), densities[i],
+		debug_printf("app_server: %s: zoom %g, desktop %dx%d\n",
+			fSurfaces[i].id.String(), zoom,
 			(int)frame.IntegerWidth() + 1, (int)frame.IntegerHeight() + 1);
 	}
 	if (changed != 0)
@@ -4601,7 +4571,7 @@ Desktop::GetMonitorLayout(MonitorPlace* places)
 		fSurfaces[i].screen->GetMode(mode);
 		places[i].width = mode.virtual_width;
 		places[i].height = mode.virtual_height;
-		places[i].size = fSettings->MonitorSize(fSurfaces[i].id);
+		places[i].zoom = fSettings->MonitorZoom(fSurfaces[i].id);
 	}
 	return fSurfaceCount;
 }
@@ -4624,10 +4594,10 @@ Desktop::SetMonitorLayout(const MonitorPlace* places, int32 count)
 	BRect before[kMaxSurfaces];
 	for (int32 i = 0; i < count; i++) {
 		before[i] = fSurfaces[i].screen->Frame();
-		fSettings->SetMonitorSize(fSurfaces[i].id, places[i].size);
+		fSettings->SetMonitorZoom(fSurfaces[i].id, places[i].zoom);
 	}
 	_SuspendDirectFrameBufferAccess();
-	uint32 changed = _MatchSizes();
+	uint32 changed = _ApplyZoom();
 
 	// Make room for the one that grew most. The gaps close by themselves.
 	float growth = 1;

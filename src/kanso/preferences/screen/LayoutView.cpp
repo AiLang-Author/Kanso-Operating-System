@@ -36,7 +36,7 @@ LayoutView::LayoutView(const char* name)
 	fDragged(-1)
 {
 	for (int32 i = 0; i < kMaxCount; i++)
-		fSizes[i] = 1;
+		fZooms[i] = 1;
 	SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
 	SetLowUIColor(B_PANEL_BACKGROUND_COLOR);
 	Update();
@@ -65,7 +65,7 @@ LayoutView::Update()
 			|| link.Read<BRect>(&frame) != B_OK
 			|| link.Read<int32>(&fPixels[i][0]) != B_OK
 			|| link.Read<int32>(&fPixels[i][1]) != B_OK
-			|| link.Read<float>(&fSizes[i]) != B_OK)
+			|| link.Read<float>(&fZooms[i]) != B_OK)
 			return;
 		fRects[i].x = (int32)frame.left;
 		fRects[i].y = (int32)frame.top;
@@ -85,7 +85,7 @@ LayoutView::Update()
 
 	if (!fHasOriginal) {
 		memcpy(fOriginal, fRects, sizeof(fOriginal));
-		memcpy(fOriginalSizes, fSizes, sizeof(fOriginalSizes));
+		memcpy(fOriginalZooms, fZooms, sizeof(fOriginalZooms));
 		fHasOriginal = true;
 	}
 	Invalidate();
@@ -97,7 +97,7 @@ LayoutView::IsChanged() const
 {
 	for (int32 i = 0; i < fCount; i++) {
 		if (fRects[i].x != fOriginal[i].x || fRects[i].y != fOriginal[i].y
-			|| fSizes[i] != fOriginalSizes[i])
+			|| fZooms[i] != fOriginalZooms[i])
 			return true;
 	}
 	return false;
@@ -112,7 +112,7 @@ LayoutView::Revert()
 	for (int32 i = 0; i < fCount; i++) {
 		fRects[i].x = fOriginal[i].x;
 		fRects[i].y = fOriginal[i].y;
-		fSizes[i] = fOriginalSizes[i];
+		fZooms[i] = fOriginalZooms[i];
 	}
 	_Apply();
 	// The places were for the old sizes, and app_server made room.
@@ -126,11 +126,11 @@ LayoutView::Revert()
 
 
 void
-LayoutView::SetSelectedSize(float size)
+LayoutView::SetSelectedZoom(float zoom)
 {
-	if (fCount == 0 || fSizes[fSelected] == size)
+	if (fCount == 0 || fZooms[fSelected] == zoom)
 		return;
-	fSizes[fSelected] = size;
+	fZooms[fSelected] = zoom;
 	_Apply();
 }
 
@@ -144,7 +144,7 @@ LayoutView::_Apply()
 	for (int32 i = 0; i < fCount; i++) {
 		link.AttachString(fIds[i].String());
 		link.Attach<BPoint>(BPoint(fRects[i].x, fRects[i].y));
-		link.Attach<float>(fSizes[i]);
+		link.Attach<float>(fZooms[i]);
 	}
 	status_t status;
 	link.FlushWithReply(status);

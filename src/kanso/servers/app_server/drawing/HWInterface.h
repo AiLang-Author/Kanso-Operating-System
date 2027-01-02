@@ -85,9 +85,6 @@ public:
 	// What the monitor is called in settings, and what people see.
 	virtual	bool				GetMonitorName(BString& id, BString& label)
 									{ return false; }
-	// The size of the picture area. False when the monitor does not say.
-	virtual	bool				GetPhysicalSize(float& width, float& height)
-									{ return false; }
 
 	// The desktop on this monitor can be larger than what the monitor shows
 	// pixel by pixel. Text and icons get smaller by that factor. Needs the

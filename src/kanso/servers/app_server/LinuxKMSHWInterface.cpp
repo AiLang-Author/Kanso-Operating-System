@@ -476,19 +476,6 @@ LinuxKMSHWInterface::GetMonitorName(BString& id, BString& label)
 }
 
 
-bool
-LinuxKMSHWInterface::GetPhysicalSize(float& width, float& height)
-{
-	int w;
-	int h;
-	if (!fDevice.OutputSize(-1, &w, &h))
-		return false;
-	width = w;
-	height = h;
-	return true;
-}
-
-
 status_t
 LinuxKMSHWInterface::SetViewScale(float scale)
 {
