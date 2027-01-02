@@ -425,8 +425,8 @@ import os, sys
 os.setxattr(sys.argv[1], "user.kanso.BEOS:APP_SIG", b"SMIMapplication/x-vnd.Test-Alpha\0")
 os.setxattr(sys.argv[1], "user.kanso.BEOS:ICON", b"NCIVncif\x00\x01\x02\t\n\xff")
 PY
-    printf 'Productivity\tAlpha\t%s\nProductivity\tBeta\t%s\nPreferences\tAlpha prefs\t%s\n' \
-        "$WORKDIR/apps/alpha" "$WORKDIR/apps/beta" "$WORKDIR/apps/alpha" >"$WORKDIR/applications.tab"
+    printf 'Productivity\tAlpha\t%s\nProductivity\tBeta\t%s\nPreferences\tAlpha prefs\t%s\nDemos\tRemoved\t%s\n' \
+        "$WORKDIR/apps/alpha" "$WORKDIR/apps/beta" "$WORKDIR/apps/alpha" "$WORKDIR/apps/removed" >"$WORKDIR/applications.tab"
     psql -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" -d kanso -qAtc \
         "INSERT INTO applications (section, name, path, origin) VALUES ('Productivity', 'Zed', '/opt/zed', 'zedpkg'), ('Demos', 'Stale', '/gone', 'system')" \
         || fail "application rows"

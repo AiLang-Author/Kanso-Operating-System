@@ -168,6 +168,11 @@ Function.AppList_Load {
                 }
                 at = Add(at, 1)
             }
+            // A system update brings the whole list again, with the programs
+            // the owner removed. Those have no file.
+            IfCondition NotEqual(f2, 0) ThenBlock: {
+                IfCondition LessThan(SystemCall(RkSys.SYS_ACCESS, f2, 0, 0), 0) ThenBlock: { f2 = 0 }
+            }
             IfCondition NotEqual(f2, 0) ThenBlock: {
                 AppList_Attr(f2, "BEOS:APP_SIG", sig)
                 n = AppList_Attr(f2, "BEOS:ICON", icon)
