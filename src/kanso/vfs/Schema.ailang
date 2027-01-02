@@ -227,7 +227,7 @@ Function.VFS_Schema_Bootstrap {
         PrintMessage("[SCHEMA]   sessions table OK\n")
 
         // settings_nodes replaced the settings table. The boot schema copies
-        // setup_complete and net_once, then drops the old table. This
+        // setup_complete and net_once, and leaves an old table alone. This
         // bootstrap does not create it.
 
         // =====================================================================

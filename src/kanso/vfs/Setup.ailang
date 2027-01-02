@@ -422,11 +422,11 @@ Function.Setup_Finish {
         }
         PG_DestroyResult(back)
         IfCondition EqualTo(same, 0) ThenBlock: { ReturnValue(0) }
-        // An old row that still says false would keep the old table, and the
-        // settings helper refuses to work while the two differ.
+        // A 2026 release, after going back to it, reads the old row. One
+        // that says false would start its first-run setup again.
         old = Setup_HasTable(conn, "settings")
         IfCondition EqualTo(old, 1) ThenBlock: {
-            Setup_Exec1(conn, "DELETE FROM settings WHERE app_id = $1 AND key = 'setup_complete'", "system")
+            Setup_Exec1(conn, "UPDATE settings SET value = 'true' WHERE app_id = $1 AND key = 'setup_complete'", "system")
         }
         ReturnValue(1)
     }
