@@ -208,7 +208,10 @@ ServerWindow::~ServerWindow()
 
 	BPrivate::gDefaultTokens.RemoveToken(fServerToken);
 
-	if (!fWindow->IsOffscreenWindow()) {
+	if (!fWindow.IsSet()) {
+		// Init() failed before there was a window, such as when the message
+		// port could not be created.
+	} else if (!fWindow->IsOffscreenWindow()) {
 		fWindowAddedToDesktop = false;
 		fDesktop->RemoveWindow(fWindow.Get());
 	} else {
