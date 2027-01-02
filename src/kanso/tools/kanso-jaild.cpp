@@ -794,6 +794,13 @@ BuildRoot(const Plan& plan, std::string* failed)
 		if (!BindDir(dir, root + dir, true, true))
 			return false;
 	}
+	// The App Store plans installs against the system's version. Without
+	// this file it takes 2026.4 and refuses what needs a later update.
+	constexpr char kBaseProvides[] = "/usr/share/kanso/base-provides";
+	std::string base;
+	if (plan.row.id == "depot" && ReadText(kBaseProvides, &base)
+		&& !WriteText(root + kBaseProvides, base, 0444))
+		return false;
 	*failed = "/etc";
 	if (!BuildEtc(root, plan.account))
 		return false;
