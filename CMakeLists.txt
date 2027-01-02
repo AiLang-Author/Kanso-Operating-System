@@ -219,11 +219,12 @@ if(KANSO_BUILD_KITS)
                 "${CMAKE_BINARY_DIR}/ports/${_kanso_port_name}")
         endforeach()
     endif()
-    # Settings took over deskbar, input, locale, network, printers, time,
-    # tracker and users. It still compiles files from some of those folders.
+    # Settings took over deskbar, input, locale, network, printers, time and
+    # tracker, and the accounts of users. It still compiles files from some of
+    # those folders. users is the first-run setup of a new PC.
     set(KANSO_TIER1_PREFS
         appearance backgrounds datatranslations filetypes keymap media
-        notifications screen settings shortcuts sounds bluetooth joystick)
+        notifications screen settings shortcuts sounds bluetooth joystick users)
     foreach(pref IN LISTS KANSO_TIER1_PREFS)
         add_subdirectory(src/kanso/preferences/${pref})
     endforeach()

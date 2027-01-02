@@ -3,6 +3,8 @@
 #include "Accounts.h"
 #include "UsersWindow.h"
 
+#include <Roster.h>
+
 #include <cstdlib>
 #include <cstring>
 #include <unistd.h>
@@ -34,15 +36,16 @@ Users::ReadyToRun()
 		return;
 	}
 
-	account_mode mode = kAccountOffline;
-	if (status.ok && status.admin && !status.setup)
-		mode = kAccountSetup;
-	else if (status.ok && status.admin)
-		mode = kAccountAdmin;
-	else if (status.ok)
-		mode = kAccountSelf;
+	// Settings has the accounts. This program is only the window that replaces
+	// the factory password on a new PC.
+	if (!status.ok || status.setup || !status.admin) {
+		const char* tab = "users";
+		be_roster->Launch("application/x-vnd.Kanso-Settings", 1, &tab);
+		PostMessage(B_QUIT_REQUESTED);
+		return;
+	}
 
-	UsersWindow* window = new UsersWindow(mode, status.name.c_str());
+	UsersWindow* window = new UsersWindow(kAccountSetup, status.name.c_str());
 	window->Show();
 }
 

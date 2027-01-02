@@ -183,6 +183,9 @@ hidden Settings
 hidden Shortcuts
 hidden Sounds
 
+# The first-run setup. Init starts it.
+skip Users
+
 # Store apps that used to be under Preferences.
 # Universal Scroller installs its binary as Preferences.
 utilities KeyCursor

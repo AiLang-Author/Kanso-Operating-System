@@ -166,8 +166,7 @@ Function.Schema_Bootstrap {
         Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('notification_server', 'Notifications', '/usr/bin/notification_server', true, 'always', 'app_server,registrar', '@session', 52, true, '') ON CONFLICT (name) DO UPDATE SET display_name = EXCLUDED.display_name, binary_path = EXCLUDED.binary_path, autostart = EXCLUDED.autostart, restart_policy = EXCLUDED.restart_policy, depends_on = EXCLUDED.depends_on, run_as = EXCLUDED.run_as, priority = EXCLUDED.priority, env_vars = EXCLUDED.env_vars")
         Schema_Exec(conn, "INSERT INTO services (name, display_name, binary_path, autostart, restart_policy, depends_on, run_as, priority, enabled, env_vars) VALUES ('first_login', 'First login', '/usr/lib/kanso/kanso-first-login', true, 'never', 'app_server,registrar', '@session', 60, true, '') ON CONFLICT (name) DO UPDATE SET display_name = EXCLUDED.display_name, binary_path = EXCLUDED.binary_path, autostart = EXCLUDED.autostart, restart_policy = EXCLUDED.restart_policy, depends_on = EXCLUDED.depends_on, run_as = EXCLUDED.run_as, priority = EXCLUDED.priority, env_vars = EXCLUDED.env_vars")
         // Accounts window. KANSO_ACCOUNTS_AUTO opens the first-run form when
-        // setup_complete is still false. A later launch from the desk has
-        // no such variable, so the same binary is the account window.
+        // setup_complete is still false. Accounts are in Settings.
         // It waits for the registrar too: restart is never, so a launch
         // before the roster listens fails BApplication and the form never
         // shows.
