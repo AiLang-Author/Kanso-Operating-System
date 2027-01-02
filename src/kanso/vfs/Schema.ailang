@@ -154,6 +154,20 @@ Function.VFS_Schema_Bootstrap {
         r = PG_Query(conn, "UPDATE files f SET modified_at = COALESCE((SELECT MAX(c.modified_at) FROM files c WHERE c.parent_id = f.id AND c.modified_at > 0), EXTRACT(EPOCH FROM NOW())::bigint) WHERE COALESCE(f.modified_at, 0) = 0 AND COALESCE(f.blob_uuid, '') = ''")
         VFS_Schema_Note(r)
 
+        // A folder is modified when a name in it is made, removed or renamed.
+        // One trigger covers every writer: the mount, the socket and kpac.
+        // SKIP LOCKED: PID 1 must never wait for a package's transaction; the
+        // writer that holds the folder's row dates it. Definer: an account
+        // that may add a name has the folder dated whatever its own rights.
+        r = PG_Query(conn, "CREATE OR REPLACE FUNCTION vfs_date_folder() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$ DECLARE old_p bigint; new_p bigint; t bigint := EXTRACT(EPOCH FROM clock_timestamp())::bigint; BEGIN IF TG_OP <> 'INSERT' THEN old_p := OLD.parent_id; END IF; IF TG_OP <> 'DELETE' THEN new_p := NEW.parent_id; END IF; IF TG_OP = 'UPDATE' AND old_p IS NOT DISTINCT FROM new_p AND OLD.name = NEW.name THEN RETURN NULL; END IF; UPDATE public.files SET modified_at = t WHERE id IN (SELECT id FROM public.files WHERE id IN (old_p, new_p) AND modified_at IS DISTINCT FROM t FOR UPDATE SKIP LOCKED); RETURN NULL; END $fn$")
+        VFS_Schema_Note(r)
+        r = PG_Query(conn, "REVOKE ALL ON FUNCTION vfs_date_folder() FROM PUBLIC")
+        VFS_Schema_Note(r)
+        r = PG_Query(conn, "DROP TRIGGER IF EXISTS trg_date_folder ON files")
+        VFS_Schema_Note(r)
+        r = PG_Query(conn, "CREATE TRIGGER trg_date_folder AFTER INSERT OR DELETE OR UPDATE OF parent_id, name ON files FOR EACH ROW EXECUTE FUNCTION vfs_date_folder()")
+        VFS_Schema_Note(r)
+
         r = PG_Query(conn, "CREATE INDEX IF NOT EXISTS idx_files_parent_name ON files(parent_id, name)")
         VFS_Schema_Note(r)
         r = PG_Query(conn, "CREATE INDEX IF NOT EXISTS idx_files_blob ON files(blob_uuid)")

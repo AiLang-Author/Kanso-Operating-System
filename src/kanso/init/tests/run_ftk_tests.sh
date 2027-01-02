@@ -543,6 +543,28 @@ sys.exit(0 if got == want else "listxattr: %r" % [g[:40] for g in got])' "$MNT/t
     $T rm "$MNT/tester/Desktop/names.txt" || fail "rm names.txt"
     pass "attribute names that do not fit are left out"
 
+    # A folder carries the time a name in it was made, renamed or removed,
+    # whoever did it; the mount shows that time too.
+    folder_sql() { psql -h 127.0.0.1 -p "$PORT" -U "$USER_NAME" -d kanso -qAtc "$1"; }
+    DESK_ID=$(folder_sql "SELECT d.id FROM files d JOIN files u ON u.id = d.parent_id WHERE d.name = 'Desktop' AND u.name = 'tester'")
+    dated() { # <what> <command...>: the command gives the Desktop a new date
+        local what=$1 age; shift
+        folder_sql "UPDATE files SET modified_at = 1000 WHERE id = $DESK_ID"
+        "$@" || fail "folder date: $what failed"
+        age=$(folder_sql "SELECT abs(extract(epoch FROM now())::bigint - modified_at) FROM files WHERE id = $DESK_ID")
+        [ "$age" -lt 60 ] || fail "folder date after $what: $age seconds off"
+        age=$(( $(date +%s) - $($T stat -c %Y "$MNT/tester/Desktop") ))
+        [ "${age#-}" -lt 60 ] || fail "folder date in the mount after $what: $age seconds off"
+    }
+    dated "a new folder" $T mkdir "$MNT/tester/Desktop/dated"
+    dated "a new file" $T touch "$MNT/tester/Desktop/dated.txt"
+    dated "a rename" $T mv "$MNT/tester/Desktop/dated.txt" "$MNT/tester/Desktop/dated2.txt"
+    dated "a move out" $T mv "$MNT/tester/Desktop/dated2.txt" "$MNT/tester/Desktop/dated/"
+    dated "a move in" $T mv "$MNT/tester/Desktop/dated/dated2.txt" "$MNT/tester/Desktop/"
+    dated "a removed file" $T rm "$MNT/tester/Desktop/dated2.txt"
+    dated "a removed folder" $T rmdir "$MNT/tester/Desktop/dated"
+    pass "a folder's date follows its names"
+
     grep -q "applications 3" "$WORKDIR/sock.log" || { cat "$WORKDIR/sock.log" >&2; fail "application list load"; }
     $T python3 -I - "${SOCKNAME#@}" "$WORKDIR/apps" <<'PY' || fail "APPS"
 import socket, sys
