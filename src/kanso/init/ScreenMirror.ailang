@@ -1,0 +1,340 @@
+// ScreenMirror.ailang
+// The boot picture and the login picture on every monitor.
+//
+// The picture is drawn once, for /dev/fb0. This module copies it to
+// /dev/fb1 and up: the fbdev helper makes one framebuffer for each GPU
+// with a monitor. Several monitors on one GPU share its framebuffer, and
+// the kernel shows that one on all of them.
+//
+// A screen the picture fits on gets it at the largest whole-number scale,
+// so text stays sharp. A smaller screen gets it shrunk to fit. The rest of
+// the screen takes the color of the picture's top left pixel.
+//
+// A screen that does not open is skipped. Nothing here stops a boot.
+// Copyright © 2026 Sean Collins, 2 Paws Machine and Engineering. All rights reserved. SCSL.
+
+LibraryImport.Arena
+LibraryImport.Display.Render.DSurface
+
+FixedPool.Mirror {
+    "table": Initialize=0, CanChange=True
+    "row":   Initialize=0, CanChange=True
+    "sw":    Initialize=0, CanChange=True
+    "sh":    Initialize=0, CanChange=True
+}
+
+// One record per framebuffer, 80 bytes:
+//   0 pixels (0: not open), 8 fd, 16 width, 24 height, 32 bytes per line,
+//   40 picture x, 48 picture y, 56 picture width, 64 picture height
+FixedPool.MirrorConst {
+    "FIRST": Initialize=1
+    "LAST":  Initialize=7
+    "REC":   Initialize=80
+}
+
+Function.Mirror_Rec {
+    Input: n: Integer
+    Output: Address
+    Body: {
+        ReturnValue(Add(Mirror.table, Multiply(n, MirrorConst.REC)))
+    }
+}
+
+// Where a sw x sh picture goes on this screen.
+Function.Mirror_Place {
+    Input: rec: Address
+    Input: sw: Integer
+    Input: sh: Integer
+    Body: {
+        w = RDMEM_64(rec, 16)
+        h = RDMEM_64(rec, 24)
+        pw = w
+        ph = h
+        kx = Divide(w, sw)
+        ky = Divide(h, sh)
+        k = kx
+        IfCondition LessThan(ky, k) ThenBlock: { k = ky }
+        IfCondition GreaterThan(k, 0) ThenBlock: {
+            pw = Multiply(sw, k)
+            ph = Multiply(sh, k)
+        }
+        IfCondition EqualTo(k, 0) ThenBlock: {
+            // Too small for the picture: the tighter side decides.
+            wide = Multiply(w, sh)
+            tall = Multiply(h, sw)
+            IfCondition LessThan(wide, tall) ThenBlock: { ph = Divide(wide, sw) }
+            IfCondition GreaterThan(wide, tall) ThenBlock: { pw = Divide(tall, sh) }
+            IfCondition LessThan(pw, 1) ThenBlock: { pw = 1 }
+            IfCondition LessThan(ph, 1) ThenBlock: { ph = 1 }
+        }
+        WRMEM_64(rec, 40, Divide(Subtract(w, pw), 2))
+        WRMEM_64(rec, 48, Divide(Subtract(h, ph), 2))
+        WRMEM_64(rec, 56, pw)
+        WRMEM_64(rec, 64, ph)
+    }
+}
+
+// Open /dev/fbN into its record. Only 32-bit framebuffers are used.
+Function.Mirror_Open {
+    Input: n: Integer
+    Body: {
+        rec = Mirror_Rec(n)
+        IfCondition NotEqual(RDMEM_64(rec, 0), 0) ThenBlock: { ReturnValue(0) }
+        path = Allocate(16)
+        MemorySet(path, 0, 16)
+        MemoryCopy(path, "/dev/fb", 7)
+        WRMEM_8(path, 7, Add(48, n))
+        // O_RDWR | O_CLOEXEC
+        fd = SystemCall(2, path, 524290, 0)
+        Deallocate(path, 16)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        var = Allocate(160)
+        fix = Allocate(80)
+        MemorySet(var, 0, 160)
+        MemorySet(fix, 0, 80)
+        rc = SystemCall(16, fd, 17920, var)
+        rc2 = SystemCall(16, fd, 17922, fix)
+        w = RDMEM_32(var, 0)
+        h = RDMEM_32(var, 4)
+        bpp = RDMEM_32(var, 24)
+        pitch = RDMEM_32(fix, 48)
+        ok = 1
+        IfCondition Or(LessThan(rc, 0), LessThan(rc2, 0)) ThenBlock: { ok = 0 }
+        IfCondition Or(NotEqual(bpp, 32), LessThan(pitch, Multiply(w, 4))) ThenBlock: { ok = 0 }
+        IfCondition Or(LessThan(w, 1), LessThan(h, 1)) ThenBlock: { ok = 0 }
+        IfCondition Or(GreaterThan(w, 16384), GreaterThan(h, 16384)) ThenBlock: { ok = 0 }
+        bits = -1
+        IfCondition EqualTo(ok, 1) ThenBlock: {
+            // PROT_READ | PROT_WRITE, MAP_SHARED
+            bits = SystemCall(9, 0, Multiply(pitch, h), 3, 1, fd, 0)
+        }
+        IfCondition LessThan(bits, 0) ThenBlock: {
+            ok = 0
+        }
+        IfCondition EqualTo(ok, 1) ThenBlock: {
+            // FBIOPUT_VSCREENINFO with FB_ACTIVATE_FORCE puts this
+            // framebuffer on the screen, also after a desktop had it.
+            WRMEM_32(var, 84, 128)
+            SystemCall(16, fd, 17921, var)
+            WRMEM_64(rec, 8, fd)
+            WRMEM_64(rec, 16, w)
+            WRMEM_64(rec, 24, h)
+            WRMEM_64(rec, 32, pitch)
+            WRMEM_64(rec, 0, bits)
+            PrintMessage("[SCREEN] also on fb")
+            PrintNumber(n)
+            PrintMessage(" ")
+            PrintNumber(w)
+            PrintMessage("x")
+            PrintNumber(h)
+            PrintMessage("\n")
+        }
+        IfCondition EqualTo(ok, 0) ThenBlock: { SystemCall(3, fd, 0, 0) }
+        Deallocate(fix, 80)
+        Deallocate(var, 160)
+    }
+}
+
+// Look for framebuffers that are not open yet.
+Function.Mirror_Scan {
+    Body: {
+        IfCondition EqualTo(Mirror.table, 0) ThenBlock: {
+            size = Multiply(Add(MirrorConst.LAST, 1), MirrorConst.REC)
+            Mirror.table = Allocate(size)
+            MemorySet(Mirror.table, 0, size)
+            // One line of the widest screen Mirror_Open takes.
+            Mirror.row = Allocate(65536)
+        }
+        n = MirrorConst.FIRST
+        WhileLoop LessEqual(n, MirrorConst.LAST) {
+            Mirror_Open(n)
+            n = Add(n, 1)
+        }
+    }
+}
+
+// Fill count pixels at dst with color.
+Function.Mirror_Fill {
+    Input: dst: Address
+    Input: count: Integer
+    Input: color: Integer
+    Body: {
+        x = 0
+        WhileLoop LessThan(x, count) {
+            WRMEM_32(dst, Multiply(x, 4), color)
+            x = Add(x, 1)
+        }
+    }
+}
+
+// The screen around the picture.
+Function.Mirror_Border {
+    Input: rec: Address
+    Input: color: Integer
+    Body: {
+        bits = RDMEM_64(rec, 0)
+        w = RDMEM_64(rec, 16)
+        h = RDMEM_64(rec, 24)
+        pitch = RDMEM_64(rec, 32)
+        px = RDMEM_64(rec, 40)
+        py = RDMEM_64(rec, 48)
+        right = Add(px, RDMEM_64(rec, 56))
+        bottom = Add(py, RDMEM_64(rec, 64))
+        Mirror_Fill(Mirror.row, w, color)
+        y = 0
+        WhileLoop LessThan(y, h) {
+            line = Add(bits, Multiply(y, pitch))
+            inside = 0
+            IfCondition And(GreaterEqual(y, py), LessThan(y, bottom)) ThenBlock: { inside = 1 }
+            IfCondition EqualTo(inside, 0) ThenBlock: {
+                MemoryCopy(line, Mirror.row, Multiply(w, 4))
+            }
+            IfCondition EqualTo(inside, 1) ThenBlock: {
+                IfCondition GreaterThan(px, 0) ThenBlock: {
+                    MemoryCopy(line, Mirror.row, Multiply(px, 4))
+                }
+                IfCondition LessThan(right, w) ThenBlock: {
+                    MemoryCopy(Add(line, Multiply(right, 4)), Mirror.row, Multiply(Subtract(w, right), 4))
+                }
+            }
+            y = Add(y, 1)
+        }
+    }
+}
+
+// The mean of two pixels, channel by channel.
+Function.Mirror_Mean {
+    Input: a: Integer
+    Input: b: Integer
+    Output: Integer
+    Body: {
+        // (a & b) + ((a ^ b) >> 1), with each channel's low bit cleared
+        // so that no bit moves into the channel below.
+        both = BitwiseAnd(a, b)
+        diff = Subtract(BitwiseOr(a, b), both)
+        ReturnValue(Add(both, Divide(BitwiseAnd(diff, 16711422), 2)))
+    }
+}
+
+// Copy the part of the picture that x0,y0 to x1,y1 (not included) covers.
+Function.Mirror_Copy {
+    Input: rec: Address
+    Input: surf: Integer
+    Input: x0: Integer
+    Input: y0: Integer
+    Input: x1: Integer
+    Input: y1: Integer
+    Body: {
+        sw = Mirror.sw
+        sh = Mirror.sh
+        src = Surface_GetData(surf)
+        spitch = Surface_GetPitch(surf)
+        pw = RDMEM_64(rec, 56)
+        ph = RDMEM_64(rec, 64)
+        pitch = RDMEM_64(rec, 32)
+        origin = Add(RDMEM_64(rec, 0), Add(Multiply(RDMEM_64(rec, 48), pitch), Multiply(RDMEM_64(rec, 40), 4)))
+        shrink = LessThan(pw, sw)
+        // The same rectangle on the screen, rounded outward. A shrunk
+        // pixel also reads its right and lower neighbour.
+        dx0 = Divide(Multiply(x0, pw), sw)
+        dy0 = Divide(Multiply(y0, ph), sh)
+        dx1 = Divide(Subtract(Add(Multiply(x1, pw), sw), 1), sw)
+        dy1 = Divide(Subtract(Add(Multiply(y1, ph), sh), 1), sh)
+        IfCondition EqualTo(shrink, 1) ThenBlock: {
+            dx0 = Subtract(dx0, 1)
+            dy0 = Subtract(dy0, 1)
+            IfCondition LessThan(dx0, 0) ThenBlock: { dx0 = 0 }
+            IfCondition LessThan(dy0, 0) ThenBlock: { dy0 = 0 }
+        }
+        IfCondition GreaterThan(dx1, pw) ThenBlock: { dx1 = pw }
+        IfCondition GreaterThan(dy1, ph) ThenBlock: { dy1 = ph }
+        count = Subtract(dx1, dx0)
+        IfCondition LessThan(count, 1) ThenBlock: { ReturnValue(0) }
+        row = Mirror.row
+        last = -1
+        y = dy0
+        WhileLoop LessThan(y, dy1) {
+            sy = Divide(Multiply(y, sh), ph)
+            line = Add(src, Multiply(sy, spitch))
+            IfCondition EqualTo(pw, sw) ThenBlock: {
+                row = Add(line, Multiply(dx0, 4))
+            }
+            IfCondition And(NotEqual(pw, sw), NotEqual(sy, last)) ThenBlock: {
+                IfCondition EqualTo(shrink, 0) ThenBlock: {
+                    x = dx0
+                    WhileLoop LessThan(x, dx1) {
+                        sx = Divide(Multiply(x, sw), pw)
+                        WRMEM_32(row, Multiply(Subtract(x, dx0), 4), RDMEM_32(line, Multiply(sx, 4)))
+                        x = Add(x, 1)
+                    }
+                }
+                IfCondition EqualTo(shrink, 1) ThenBlock: {
+                    below = line
+                    IfCondition LessThan(Add(sy, 1), sh) ThenBlock: { below = Add(line, spitch) }
+                    x = dx0
+                    WhileLoop LessThan(x, dx1) {
+                        sx = Divide(Multiply(x, sw), pw)
+                        sr = Add(sx, 1)
+                        IfCondition GreaterEqual(sr, sw) ThenBlock: { sr = sx }
+                        top = Mirror_Mean(RDMEM_32(line, Multiply(sx, 4)), RDMEM_32(line, Multiply(sr, 4)))
+                        low = Mirror_Mean(RDMEM_32(below, Multiply(sx, 4)), RDMEM_32(below, Multiply(sr, 4)))
+                        WRMEM_32(row, Multiply(Subtract(x, dx0), 4), Mirror_Mean(top, low))
+                        x = Add(x, 1)
+                    }
+                }
+                last = sy
+            }
+            MemoryCopy(Add(Add(origin, Multiply(y, pitch)), Multiply(dx0, 4)), row, Multiply(count, 4))
+            y = Add(y, 1)
+        }
+    }
+}
+
+// The whole picture, on every other screen. Looks for new screens first.
+Function.Mirror_Present {
+    Input: surf: Integer
+    Body: {
+        IfCondition EqualTo(surf, 0) ThenBlock: { ReturnValue(0) }
+        Mirror_Scan()
+        Mirror.sw = Surface_GetWidth(surf)
+        Mirror.sh = Surface_GetHeight(surf)
+        color = RDMEM_32(Surface_GetData(surf), 0)
+        n = MirrorConst.FIRST
+        WhileLoop LessEqual(n, MirrorConst.LAST) {
+            rec = Mirror_Rec(n)
+            IfCondition NotEqual(RDMEM_64(rec, 0), 0) ThenBlock: {
+                Mirror_Place(rec, Mirror.sw, Mirror.sh)
+                Mirror_Border(rec, color)
+                Mirror_Copy(rec, surf, 0, 0, Mirror.sw, Mirror.sh)
+            }
+            n = Add(n, 1)
+        }
+    }
+}
+
+// One changed rectangle of the picture last shown with Mirror_Present.
+Function.Mirror_Rect {
+    Input: surf: Integer
+    Input: x: Integer
+    Input: y: Integer
+    Input: w: Integer
+    Input: h: Integer
+    Body: {
+        IfCondition Or(EqualTo(surf, 0), EqualTo(Mirror.sw, 0)) ThenBlock: { ReturnValue(0) }
+        x1 = Add(x, w)
+        y1 = Add(y, h)
+        IfCondition LessThan(x, 0) ThenBlock: { x = 0 }
+        IfCondition LessThan(y, 0) ThenBlock: { y = 0 }
+        IfCondition GreaterThan(x1, Mirror.sw) ThenBlock: { x1 = Mirror.sw }
+        IfCondition GreaterThan(y1, Mirror.sh) ThenBlock: { y1 = Mirror.sh }
+        IfCondition Or(GreaterEqual(x, x1), GreaterEqual(y, y1)) ThenBlock: { ReturnValue(0) }
+        n = MirrorConst.FIRST
+        WhileLoop LessEqual(n, MirrorConst.LAST) {
+            rec = Mirror_Rec(n)
+            IfCondition NotEqual(RDMEM_64(rec, 0), 0) ThenBlock: {
+                Mirror_Copy(rec, surf, x, y, x1, y1)
+            }
+            n = Add(n, 1)
+        }
+    }
+}

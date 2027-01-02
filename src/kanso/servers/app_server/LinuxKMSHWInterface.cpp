@@ -1,6 +1,7 @@
 #include "LinuxKMSHWInterface.h"
 
 #include "KansoDesktopStream.h"
+#include "LinuxKMSOutput.h"
 #include "RenderingBuffer.h"
 
 #include "../../libs/hw/DRMPick.h"
@@ -12,6 +13,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <poll.h>
 #include <time.h>
 #include <unistd.h>
@@ -25,7 +27,18 @@ const uint32 kDrmPhsync = 1u << 0;
 const uint32 kDrmPvsync = 1u << 2;
 const uint32 kDrmInterlace = 1u << 4;
 
-void FillTiming(display_mode* mode, const kanso::DRMDisplayMode& src)
+const char* DRMSysfs()
+{
+	const char* path = getenv("KANSO_DRM_SYSFS");
+	return path != NULL && path[0] != '\0' ? path : "/sys/class/drm";
+}
+
+}  // namespace
+
+
+void
+LinuxKMSHWInterface::FillTiming(display_mode* mode,
+	const kanso::DRMDisplayMode& src)
 {
 	memset(mode, 0, sizeof(*mode));
 	mode->timing.pixel_clock = src.clock_khz;
@@ -49,8 +62,6 @@ void FillTiming(display_mode* mode, const kanso::DRMDisplayMode& src)
 	mode->virtual_width = src.h_display;
 	mode->virtual_height = src.v_display;
 }
-
-}  // namespace
 
 
 class LinuxKMSHWInterface::ExternalBuffer : public RenderingBuffer {
@@ -93,9 +104,14 @@ private:
 
 LinuxKMSHWInterface::LinuxKMSHWInterface()
 	:
+	fPrimary(NULL),
+	fCardNumber(-1),
 	fFront(NULL),
 	fBack(NULL),
 	fBackBits(NULL),
+	fBackWidth(0),
+	fBackHeight(0),
+	fBackStride(0),
 	fInitStatus(B_NO_INIT),
 	fFlipThread(-1),
 	fWakeRead(-1),
@@ -105,12 +121,30 @@ LinuxKMSHWInterface::LinuxKMSHWInterface()
 	fReleased(false)
 {
 	memset(&fMode, 0, sizeof(fMode));
+	memset(fCards, 0, sizeof(fCards));
+	memset(fOutputs, 0, sizeof(fOutputs));
 	pthread_mutex_init(&fPresentLock, NULL);
+}
+
+
+LinuxKMSHWInterface::LinuxKMSHWInterface(LinuxKMSHWInterface* primary,
+	int card)
+	:
+	LinuxKMSHWInterface()
+{
+	fPrimary = primary;
+	fCardNumber = card;
 }
 
 
 LinuxKMSHWInterface::~LinuxKMSHWInterface()
 {
+	if (fPrimary != NULL) {
+		for (int i = 0; i < kMaxOthers; i++) {
+			if (fPrimary->fCards[i] == this)
+				fPrimary->fCards[i] = NULL;
+		}
+	}
 	Shutdown();
 	pthread_mutex_destroy(&fPresentLock);
 }
@@ -133,13 +167,77 @@ LinuxKMSHWInterface::AllocateBack()
 	int stride = fDevice.Stride();
 	if (width <= 0 || height <= 0 || stride < width * 4)
 		return false;
+	if (fViewScale != 1) {
+		width = (int)roundf(width * fViewScale);
+		height = (int)roundf(height * fViewScale);
+		stride = width * 4;
+	}
 	size_t bytes = (size_t)stride * (size_t)height;
 	void* bits = calloc(1, bytes);
 	if (bits == NULL)
 		return false;
 	free(fBackBits);
 	fBackBits = bits;
+	fBackWidth = width;
+	fBackHeight = height;
+	fBackStride = stride;
 	return true;
+}
+
+
+void
+LinuxKMSHWInterface::CreateOtherScreens(BObjectList<HWInterface>& list)
+{
+	if (fInitStatus != B_OK)
+		return;
+	// The first time nothing is lit yet.
+	pthread_mutex_lock(&fPresentLock);
+	int count = fDevice.LightNew(0);
+	pthread_mutex_unlock(&fPresentLock);
+	for (int i = 0; i < count && i < kMaxOthers; i++) {
+		if (fOutputs[i] != NULL)
+			continue;
+		LinuxKMSOutput* output
+			= new(std::nothrow) LinuxKMSOutput(this, &fDevice, i);
+		if (output == NULL || !list.AddItem(output)) {
+			delete output;
+			continue;
+		}
+		fOutputs[i] = output;
+	}
+	if (fPrimary != NULL)
+		return;
+
+	for (int card = 0; card < 32; card++) {
+		int next = kMaxOthers;
+		bool known = card == fCardNumber;
+		for (int i = kMaxOthers - 1; i >= 0; i--) {
+			if (fCards[i] == NULL)
+				next = i;
+			else
+				known |= fCards[i]->fCardNumber == card;
+		}
+		if (known || next == kMaxOthers
+			|| !kanso::DRMCardConnected(DRMSysfs(), card))
+			continue;
+		LinuxKMSHWInterface* other
+			= new(std::nothrow) LinuxKMSHWInterface(this, card);
+		if (other == NULL || !list.AddItem(other)) {
+			delete other;
+			continue;
+		}
+		fCards[next] = other;
+	}
+}
+
+
+void
+LinuxKMSHWInterface::ForgetOutput(LinuxKMSOutput* output)
+{
+	for (int i = 0; i < kMaxOthers; i++) {
+		if (fOutputs[i] == output)
+			fOutputs[i] = NULL;
+	}
 }
 
 
@@ -170,7 +268,7 @@ LinuxKMSHWInterface::AdoptBuffers()
 	if (fFront == NULL || fBack == NULL)
 		return;
 
-	fBack->Set(fBackBits, fDevice.Width(), fDevice.Height(), fDevice.Stride());
+	fBack->Set(fBackBits, fBackWidth, fBackHeight, fBackStride);
 	PointFront();
 	kanso::DRMDisplayMode mode;
 	if (fDevice.CurrentMode(&mode))
@@ -184,28 +282,34 @@ LinuxKMSHWInterface::Initialize()
 	if (fInitStatus == B_OK)
 		return B_OK;
 
-	const char* drmSys = getenv("KANSO_DRM_SYSFS");
-	if (drmSys == NULL || drmSys[0] == '\0')
-		drmSys = "/sys/class/drm";
-	const char* fbDevice = getenv("KANSO_FB_DEVICE");
-	if (fbDevice == NULL || fbDevice[0] == '\0')
-		fbDevice = "/sys/class/graphics/fb0/device";
+	char path[64];
+	int rc = 0;
+	if (fPrimary != NULL) {
+		snprintf(path, sizeof(path), "/dev/dri/card%d", fCardNumber);
+	} else {
+		const char* fbDevice = getenv("KANSO_FB_DEVICE");
+		if (fbDevice == NULL || fbDevice[0] == '\0')
+			fbDevice = "/sys/class/graphics/fb0/device";
+		kanso::DRMCardChoice choice;
+		rc = kanso::PickDRMCard(DRMSysfs(), fbDevice, &choice);
+		if (rc != 0)
+			return Fail(rc, "pick");
+		strlcpy(path, choice.path, sizeof(path));
+		fCardNumber = choice.index;
+	}
 
-	kanso::DRMCardChoice choice;
-	int rc = kanso::PickDRMCard(drmSys, fbDevice, &choice);
-	if (rc != 0)
-		return Fail(rc, "pick");
-
-	rc = fDevice.Open(choice.path);
+	rc = fDevice.Open(path);
 	if (rc != 0) {
-		fprintf(stderr, "kms: open %s: %s\n", choice.path, strerror(-rc));
+		fprintf(stderr, "kms: open %s: %s\n", path, strerror(-rc));
 		Shutdown();
 		return rc;
 	}
 
-	rc = fConsole.Activate();
-	if (rc != 0)
-		return Fail(rc, "console");
+	if (fPrimary == NULL) {
+		rc = fConsole.Activate();
+		if (rc != 0)
+			return Fail(rc, "console");
+	}
 
 	rc = fDevice.SetMaster();
 	if (rc != 0)
@@ -231,11 +335,13 @@ LinuxKMSHWInterface::Initialize()
 	fPending.MakeEmpty();
 	// The lock screen runs on another VT. Hand the screen over when the
 	// kernel asks instead of drawing over it.
-	int switchFd = fConsole.TakeSwitching();
-	if (switchFd >= 0)
-		fSwitchRead = switchFd;
-	else
-		fprintf(stderr, "kms: vt switching: %s\n", strerror(-switchFd));
+	if (fPrimary == NULL) {
+		int switchFd = fConsole.TakeSwitching();
+		if (switchFd >= 0)
+			fSwitchRead = switchFd;
+		else
+			fprintf(stderr, "kms: vt switching: %s\n", strerror(-switchFd));
+	}
 	// A flip can complete after the last CopyBackToFront of a burst. The
 	// watch thread publishes fPending when that event arrives.
 	status_t watch = StartFlipThread();
@@ -259,8 +365,17 @@ LinuxKMSHWInterface::Shutdown()
 	pthread_mutex_lock(&fPresentLock);
 	// Drop the card first. Last close hands the CRTC back to the fbdev
 	// helper, and only then is the VT returned to text.
+	for (int i = 0; i < kMaxOthers; i++) {
+		if (fOutputs[i] != NULL)
+			fOutputs[i]->Detach();
+		if (fCards[i] != NULL)
+			fCards[i]->fPrimary = NULL;
+		fOutputs[i] = NULL;
+		fCards[i] = NULL;
+	}
 	fDevice.Close();
-	fConsole.Restore();
+	if (fPrimary == NULL)
+		fConsole.Restore();
 	fSwitchRead = -1;
 	fReleased = false;
 	delete fFront;
@@ -344,6 +459,110 @@ LinuxKMSHWInterface::GetMode(display_mode* mode)
 	if (mode == NULL)
 		return;
 	*mode = fMode;
+}
+
+
+bool
+LinuxKMSHWInterface::GetMonitorName(BString& id, BString& label)
+{
+	char idText[64];
+	char labelText[64];
+	if (!fDevice.OutputName(-1, idText, sizeof(idText), labelText,
+			sizeof(labelText)))
+		return false;
+	id = idText;
+	label = labelText;
+	return true;
+}
+
+
+bool
+LinuxKMSHWInterface::GetPhysicalSize(float& width, float& height)
+{
+	int w;
+	int h;
+	if (!fDevice.OutputSize(-1, &w, &h))
+		return false;
+	width = w;
+	height = h;
+	return true;
+}
+
+
+status_t
+LinuxKMSHWInterface::SetViewScale(float scale)
+{
+	if (fInitStatus != B_OK)
+		return fInitStatus;
+	pthread_mutex_lock(&fPresentLock);
+	float previous = fViewScale;
+	fViewScale = scale;
+	bool allocated = AllocateBack();
+	if (allocated) {
+		fPrev.MakeEmpty();
+		fPending.MakeEmpty();
+		AdoptBuffers();
+	} else
+		fViewScale = previous;
+	pthread_mutex_unlock(&fPresentLock);
+	if (!allocated)
+		return B_NO_MEMORY;
+	_NotifyFrameBufferChanged();
+	return B_OK;
+}
+
+
+bool
+LinuxKMSHWInterface::IsMonitorConnected()
+{
+	return fInitStatus == B_OK && fDevice.OutputConnected(-1);
+}
+
+
+status_t
+LinuxKMSHWInterface::MonitorPluggedIn()
+{
+	if (fInitStatus != B_OK)
+		return fInitStatus;
+
+	// It may be another monitor than before.
+	fDevice.RefreshModes();
+	kanso::DRMDisplayMode mode;
+	bool known = false;
+	for (int i = 0; i < fDevice.ModeCount(); i++) {
+		known |= fDevice.ModeAt(i, &mode)
+			&& mode.h_display == fMode.timing.h_display
+			&& mode.v_display == fMode.timing.v_display
+			&& mode.clock_khz == fMode.timing.pixel_clock;
+	}
+	display_mode preferred;
+	if (!known && GetPreferredMode(&preferred) == B_OK)
+		return SetMode(preferred);
+
+	pthread_mutex_lock(&fPresentLock);
+	int rc = fDevice.Reclaim();
+	pthread_mutex_unlock(&fPresentLock);
+	return rc;
+}
+
+
+bool
+LinuxKMSHWInterface::CanChangeMonitors()
+{
+	pthread_mutex_lock(&fPresentLock);
+	bool can = fInitStatus == B_OK && !fReleased;
+	pthread_mutex_unlock(&fPresentLock);
+	return can;
+}
+
+
+status_t
+LinuxKMSHWInterface::RelightOutput(int index)
+{
+	pthread_mutex_lock(&fPresentLock);
+	int rc = fReleased ? -EPERM : fDevice.RelightOther(index, 0);
+	pthread_mutex_unlock(&fPresentLock);
+	return rc;
 }
 
 
@@ -493,6 +712,10 @@ LinuxKMSHWInterface::SetDPMSMode(uint32 state)
 {
 	if (fInitStatus != B_OK)
 		return fInitStatus;
+	for (int i = 0; i < kMaxOthers; i++) {
+		if (fCards[i] != NULL)
+			fCards[i]->SetDPMSMode(state);
+	}
 	int rc = fDevice.SetDPMS(state);
 	if (rc == 0)
 		return B_OK;
@@ -600,6 +823,7 @@ LinuxKMSHWInterface::Present(const BRegion& neu)
 	if (status != B_OK)
 		return status;
 
+	box = _FrontFrame(box & (BRect)fBack->Bounds());
 	int rc = fDevice.Publish((int)box.left, (int)box.top, (int)box.right,
 		(int)box.bottom);
 	if (rc == -EBUSY) {
@@ -628,13 +852,16 @@ LinuxKMSHWInterface::RepaintAfterResume()
 {
 	if (fReleased || fDevice.ScanningImported())
 		return;
-	int width = fDevice.Width();
-	int height = fDevice.Height();
-	if (width <= 0 || height <= 0)
+	if (fBack == NULL || fBack->InitCheck() != B_OK)
 		return;
 
+	for (int i = 0; i < kMaxOthers; i++) {
+		if (fOutputs[i] != NULL)
+			fOutputs[i]->Repaint();
+	}
+
 	BRegion all;
-	all.Include(BRect(0, 0, width - 1, height - 1));
+	all.Include((BRect)fBack->Bounds());
 	fPrev.MakeEmpty();
 	fPending.MakeEmpty();
 	if (Present(all) != B_OK)
@@ -864,16 +1091,55 @@ LinuxKMSHWInterface::HandleSwitch()
 
 
 void
+LinuxKMSHWInterface::ReleaseCard()
+{
+	if (!LockExclusiveAccess())
+		return;
+	pthread_mutex_lock(&fPresentLock);
+	fReleased = true;
+	for (int i = 0; i < kMaxOthers; i++) {
+		if (fOutputs[i] != NULL)
+			fOutputs[i]->SetReleased(true);
+	}
+	int rc = fDevice.DropMaster();
+	if (rc != 0)
+		fprintf(stderr, "kms: card%d: drop master: %s\n", fCardNumber,
+			strerror(-rc));
+	pthread_mutex_unlock(&fPresentLock);
+	UnlockExclusiveAccess();
+}
+
+
+void
+LinuxKMSHWInterface::ReclaimCard()
+{
+	if (!LockExclusiveAccess())
+		return;
+	pthread_mutex_lock(&fPresentLock);
+	int rc = fDevice.SetMaster();
+	if (rc == 0)
+		rc = fDevice.Reclaim();
+	if (rc != 0)
+		fprintf(stderr, "kms: card%d: reclaim: %s\n", fCardNumber,
+			strerror(-rc));
+	fReleased = false;
+	for (int i = 0; i < kMaxOthers; i++) {
+		if (fOutputs[i] != NULL)
+			fOutputs[i]->SetReleased(false);
+	}
+	RepaintAfterResume();
+	pthread_mutex_unlock(&fPresentLock);
+	UnlockExclusiveAccess();
+}
+
+
+void
 LinuxKMSHWInterface::ReleaseDisplay()
 {
-	if (LockExclusiveAccess()) {
-		pthread_mutex_lock(&fPresentLock);
-		fReleased = true;
-		int rc = fDevice.DropMaster();
-		if (rc != 0)
-			fprintf(stderr, "kms: drop master: %s\n", strerror(-rc));
-		pthread_mutex_unlock(&fPresentLock);
-		UnlockExclusiveAccess();
+	ReleaseCard();
+	for (int i = 0; i < kMaxOthers; i++) {
+		if (fCards[i] != NULL)
+			fCards[i]->ReleaseCard();
 	}
 	// Refusing would leave the switch pending and the lock screen behind
 	// the desktop, so always let it go.
@@ -886,21 +1152,16 @@ LinuxKMSHWInterface::ReleaseDisplay()
 void
 LinuxKMSHWInterface::ReclaimDisplay()
 {
-	if (LockExclusiveAccess()) {
-		pthread_mutex_lock(&fPresentLock);
-		int rc = fDevice.SetMaster();
-		if (rc == 0)
-			rc = fDevice.Reclaim();
-		if (rc != 0)
-			fprintf(stderr, "kms: reclaim: %s\n", strerror(-rc));
-		fReleased = false;
-		RepaintAfterResume();
-		pthread_mutex_unlock(&fPresentLock);
-		UnlockExclusiveAccess();
+	ReclaimCard();
+	for (int i = 0; i < kMaxOthers; i++) {
+		if (fCards[i] != NULL)
+			fCards[i]->ReclaimCard();
 	}
 	int rc = fConsole.AckAcquire();
 	if (rc != 0)
 		fprintf(stderr, "kms: vt acquire: %s\n", strerror(-rc));
+	// Nobody looked while the other console had the screen.
+	_NotifyMonitorsChanged();
 }
 
 

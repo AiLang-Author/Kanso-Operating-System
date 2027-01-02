@@ -179,6 +179,7 @@ class InputServer : public BApplication {
 		static KeymapMethod gKeymapMethod;
 
 		BRect& ScreenFrame() { return fFrame; }
+		void UpdateScreen();
 
 	private:
 		typedef BApplication _inherited;

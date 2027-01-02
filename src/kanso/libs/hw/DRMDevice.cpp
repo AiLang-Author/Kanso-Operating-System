@@ -129,11 +129,13 @@ DRMDevice::DRMDevice()
 	dirtyUnsupported_(false),
 	dirtyInvalidLogged_(false),
 	flipLogged_(false),
+	otherCount_(0),
 	crtcIdCount_(0) {
 	pthread_mutex_init(&flipLock_, nullptr);
 	std::memset(driver_, 0, sizeof(driver_));
 	std::memset(buf_, 0, sizeof(buf_));
 	std::memset(import_, 0, sizeof(import_));
+	std::memset(other_, 0, sizeof(other_));
 	std::memset(crtcIds_, 0, sizeof(crtcIds_));
 	std::memset(&current_, 0, sizeof(current_));
 	std::memset(modes_, 0, sizeof(modes_));
@@ -170,6 +172,7 @@ void DRMDevice::Close() {
 		return;
 	DrainFlip(200);
 	ReleaseImports();
+	DestroyOthers();
 	DestroyBuffers();
 	if (master_) {
 		drmDropMaster(fd_);
@@ -242,64 +245,68 @@ int DRMDevice::Reclaim() {
 	drmModeModeInfo info = ToInfo(current_);
 	uint32_t conn = connId_;
 	int rc = drmModeSetCrtc(fd_, crtcId_, fb, 0, 0, &conn, 1, &info);
-	if (rc != 0)
-		return ErrnoOf(rc);
-	return 0;
+	int err = rc != 0 ? ErrnoOf(rc) : 0;
+	// The lock picture had these outputs too.
+	for (int i = 0; i < otherCount_; i++)
+		ShowOther(other_[i]);
+	return err;
+}
+
+void DRMDevice::DestroyBuffer(Buf* buf) {
+	if (buf->map != nullptr && buf->map != MAP_FAILED)
+		munmap(buf->map, (size_t)buf->size);
+	if (fd_ >= 0 && buf->fb != 0)
+		drmModeRmFB(fd_, buf->fb);
+	if (fd_ >= 0 && buf->handle != 0)
+		drmModeDestroyDumbBuffer(fd_, buf->handle);
+	std::memset(buf, 0, sizeof(*buf));
 }
 
 void DRMDevice::DestroyBuffers() {
-	for (int i = 0; i < 2; i++) {
-		if (buf_[i].map != nullptr && buf_[i].map != MAP_FAILED) {
-			munmap(buf_[i].map, (size_t)buf_[i].size);
-			buf_[i].map = nullptr;
-		}
-		if (fd_ >= 0 && buf_[i].fb != 0) {
-			drmModeRmFB(fd_, buf_[i].fb);
-			buf_[i].fb = 0;
-		}
-		if (fd_ >= 0 && buf_[i].handle != 0) {
-			drmModeDestroyDumbBuffer(fd_, buf_[i].handle);
-			buf_[i].handle = 0;
-		}
-		buf_[i].pitch = 0;
-		buf_[i].size = 0;
-	}
+	for (int i = 0; i < 2; i++)
+		DestroyBuffer(&buf_[i]);
+}
+
+// On failure the caller destroys what out already holds.
+int DRMDevice::CreateBuffer(uint32_t width, uint32_t height, Buf* out) {
+	uint32_t handle = 0;
+	uint32_t pitch = 0;
+	uint64_t size = 0;
+	int rc = drmModeCreateDumbBuffer(fd_, width, height, 32, 0, &handle,
+		&pitch, &size);
+	if (rc != 0)
+		return ErrnoOf(rc);
+	out->handle = handle;
+	out->pitch = pitch;
+	out->size = size;
+	uint32_t handles[4] = { handle, 0, 0, 0 };
+	uint32_t pitches[4] = { pitch, 0, 0, 0 };
+	uint32_t offsets[4] = { 0, 0, 0, 0 };
+	uint32_t fb = 0;
+	rc = drmModeAddFB2(fd_, width, height, DRM_FORMAT_XRGB8888, handles,
+		pitches, offsets, &fb, 0);
+	if (rc != 0)
+		return ErrnoOf(rc);
+	out->fb = fb;
+	uint64_t mapOff = 0;
+	rc = drmModeMapDumbBuffer(fd_, handle, &mapOff);
+	if (rc != 0)
+		return ErrnoOf(rc);
+	void* map = mmap(nullptr, (size_t)size, PROT_READ | PROT_WRITE,
+		MAP_SHARED, fd_, (off_t)mapOff);
+	if (map == MAP_FAILED)
+		return -errno;
+	out->map = map;
+	std::memset(map, 0, (size_t)size);
+	return 0;
 }
 
 int DRMDevice::CreateBuffers(uint32_t width, uint32_t height) {
 	DestroyBuffers();
 	for (int i = 0; i < 2; i++) {
-		uint32_t handle = 0;
-		uint32_t pitch = 0;
-		uint64_t size = 0;
-		int rc = drmModeCreateDumbBuffer(fd_, width, height, 32, 0, &handle,
-			&pitch, &size);
+		int rc = CreateBuffer(width, height, &buf_[i]);
 		if (rc != 0)
-			return ErrnoOf(rc);
-		buf_[i].handle = handle;
-		buf_[i].pitch = pitch;
-		buf_[i].size = size;
-		uint32_t handles[4] = { handle, 0, 0, 0 };
-		uint32_t pitches[4] = { pitch, 0, 0, 0 };
-		uint32_t offsets[4] = { 0, 0, 0, 0 };
-		uint32_t fb = 0;
-		rc = drmModeAddFB2(fd_, width, height, DRM_FORMAT_XRGB8888, handles,
-			pitches, offsets, &fb, 0);
-		if (rc != 0)
-			return ErrnoOf(rc);
-		buf_[i].fb = fb;
-		uint64_t mapOff = 0;
-		rc = drmModeMapDumbBuffer(fd_, handle, &mapOff);
-		if (rc != 0)
-			return ErrnoOf(rc);
-		void* map = mmap(nullptr, (size_t)size, PROT_READ | PROT_WRITE,
-			MAP_SHARED, fd_, (off_t)mapOff);
-		if (map == MAP_FAILED) {
-			buf_[i].map = nullptr;
-			return -errno;
-		}
-		buf_[i].map = map;
-		std::memset(map, 0, (size_t)size);
+			return rc;
 	}
 	if (buf_[0].pitch != buf_[1].pitch || buf_[0].pitch == 0)
 		return -EINVAL;
@@ -309,6 +316,329 @@ int DRMDevice::CreateBuffers(uint32_t width, uint32_t height) {
 	displayed_ = 0;
 	target_ = 1;
 	return 0;
+}
+
+void DRMDevice::FillBuffer(const Buf& buf, int width, int height,
+	uint32_t color) {
+	if (buf.map == nullptr)
+		return;
+	for (int y = 0; y < height; y++) {
+		uint32_t* row = reinterpret_cast<uint32_t*>(
+			static_cast<uint8_t*>(buf.map) + (size_t)y * buf.pitch);
+		for (int x = 0; x < width; x++)
+			row[x] = color;
+	}
+	// virtio-gpu shows new pixels only after this. A driver without the
+	// call scans the buffer out directly.
+	drmModeClip clip;
+	clip.x1 = 0;
+	clip.y1 = 0;
+	clip.x2 = (unsigned short)width;
+	clip.y2 = (unsigned short)height;
+	drmModeDirtyFB(fd_, buf.fb, &clip, 1);
+}
+
+int DRMDevice::ShowOther(const Other& other) {
+	drmModeModeInfo info = ToInfo(other.mode);
+	uint32_t conn = other.conn;
+	int rc = drmModeSetCrtc(fd_, other.crtc, other.buf.fb, 0, 0, &conn, 1,
+		&info);
+	return rc != 0 ? ErrnoOf(rc) : 0;
+}
+
+int DRMDevice::LightOthers(uint32_t color) {
+	if (fd_ < 0 || !master_ || crtcId_ == 0)
+		return 0;
+	DestroyOthers();
+	return LightNew(color);
+}
+
+bool DRMDevice::OutputConnected(int index) const {
+	if (fd_ < 0 || index < -1 || index >= otherCount_)
+		return false;
+	drmModeConnector* conn = drmModeGetConnector(fd_,
+		index < 0 ? connId_ : other_[index].conn);
+	if (conn == nullptr)
+		return false;
+	bool connected = conn->connection == DRM_MODE_CONNECTED
+		&& conn->count_modes > 0;
+	drmModeFreeConnector(conn);
+	return connected;
+}
+
+int DRMDevice::RelightOther(int index, uint32_t color) {
+	if (fd_ < 0 || index < 0 || index >= otherCount_)
+		return -EINVAL;
+	if (!master_)
+		return -EPERM;
+	Other& other = other_[index];
+	drmModeConnector* conn = drmModeGetConnector(fd_, other.conn);
+	if (conn == nullptr)
+		return -ENODEV;
+	if (conn->connection != DRM_MODE_CONNECTED || conn->count_modes <= 0) {
+		drmModeFreeConnector(conn);
+		return -ENODEV;
+	}
+	// the mode it had, if this monitor can do that
+	int pick = -1;
+	int pref = 0;
+	for (int m = conn->count_modes - 1; m >= 0; m--) {
+		DRMDisplayMode mode = FromInfo(conn->modes[m]);
+		if (mode.h_display == other.mode.h_display
+			&& mode.v_display == other.mode.v_display
+			&& mode.clock_khz == other.mode.clock_khz)
+			pick = m;
+		if (conn->modes[m].type & DRM_MODE_TYPE_PREFERRED)
+			pref = m;
+	}
+	Other next = other;
+	next.mode = FromInfo(conn->modes[pick >= 0 ? pick : pref]);
+	drmModeFreeConnector(conn);
+
+	std::memset(&next.buf, 0, sizeof(next.buf));
+	int rc = CreateBuffer(next.mode.h_display, next.mode.v_display, &next.buf);
+	if (rc == 0) {
+		FillBuffer(next.buf, next.mode.h_display, next.mode.v_display, color);
+		rc = ShowOther(next);
+	}
+	if (rc != 0) {
+		DestroyBuffer(&next.buf);
+		return rc;
+	}
+	DestroyBuffer(&other.buf);
+	other = next;
+	return 0;
+}
+
+void DRMDevice::RefreshModes() {
+	drmModeConnector* conn = fd_ >= 0 ? drmModeGetConnector(fd_, connId_)
+		: nullptr;
+	if (conn == nullptr)
+		return;
+	if (conn->count_modes > 0) {
+		modeCount_ = 0;
+		const int room = (int)(sizeof(modes_) / sizeof(modes_[0]));
+		for (int m = 0; m < conn->count_modes && modeCount_ < room; m++)
+			modes_[modeCount_++] = FromInfo(conn->modes[m]);
+	}
+	drmModeFreeConnector(conn);
+}
+
+int DRMDevice::LightNew(uint32_t color) {
+	if (fd_ < 0 || !master_ || crtcId_ == 0)
+		return otherCount_;
+	drmModeRes* res = drmModeGetResources(fd_);
+	if (res == nullptr)
+		return otherCount_;
+	for (int i = 0; i < res->count_connectors && otherCount_ < kOtherCount;
+			i++) {
+		bool known = res->connectors[i] == connId_;
+		for (int o = 0; o < otherCount_; o++)
+			known |= other_[o].conn == res->connectors[i];
+		if (known)
+			continue;
+		drmModeConnector* conn = drmModeGetConnector(fd_, res->connectors[i]);
+		if (conn == nullptr)
+			continue;
+		if (conn->connection != DRM_MODE_CONNECTED || conn->count_modes <= 0) {
+			drmModeFreeConnector(conn);
+			continue;
+		}
+		int pref = 0;
+		for (int m = 0; m < conn->count_modes; m++) {
+			if (conn->modes[m].type & DRM_MODE_TYPE_PREFERRED) {
+				pref = m;
+				break;
+			}
+		}
+		DRMDisplayMode mode = FromInfo(conn->modes[pref]);
+		// The mode it is running now wins, as it does in Modeset.
+		drmModeEncoder* now = conn->encoder_id != 0
+			? drmModeGetEncoder(fd_, conn->encoder_id) : nullptr;
+		if (now != nullptr && now->crtc_id != 0) {
+			drmModeCrtc* running = drmModeGetCrtc(fd_, now->crtc_id);
+			if (running != nullptr && running->mode_valid)
+				mode = FromInfo(running->mode);
+			drmModeFreeCrtc(running);
+		}
+		drmModeFreeEncoder(now);
+		// A CRTC that one of its encoders can drive and no output here has.
+		uint32_t crtc = 0;
+		for (int e = 0; e < conn->count_encoders && crtc == 0; e++) {
+			drmModeEncoder* enc = drmModeGetEncoder(fd_, conn->encoders[e]);
+			if (enc == nullptr)
+				continue;
+			for (int c = 0; c < crtcIdCount_ && crtc == 0; c++) {
+				if ((enc->possible_crtcs & (1u << c)) == 0
+					|| crtcIds_[c] == crtcId_)
+					continue;
+				bool taken = false;
+				for (int o = 0; o < otherCount_; o++)
+					taken |= other_[o].crtc == crtcIds_[c];
+				if (!taken)
+					crtc = crtcIds_[c];
+			}
+			drmModeFreeEncoder(enc);
+		}
+		Other other;
+		std::memset(&other, 0, sizeof(other));
+		other.conn = conn->connector_id;
+		other.crtc = crtc;
+		other.mode = mode;
+		uint32_t caps = 0;
+		uint32_t dpms = 0;
+		ReadConnectorDpms(fd_, conn, &other.dpmsProp, &caps, &dpms);
+		drmModeFreeConnector(conn);
+
+		int rc = crtc == 0 ? -ENOSPC
+			: CreateBuffer(other.mode.h_display, other.mode.v_display,
+				&other.buf);
+		if (rc == 0)
+			rc = ShowOther(other);
+		if (rc != 0) {
+			std::fprintf(stderr, "kms: output %u: %s\n", other.conn,
+				std::strerror(-rc));
+			DestroyBuffer(&other.buf);
+			continue;
+		}
+		FillBuffer(other.buf, other.mode.h_display, other.mode.v_display,
+			color);
+		std::fprintf(stderr, "kms: output %u: %ux%u\n", other.conn,
+			other.mode.h_display, other.mode.v_display);
+		other_[otherCount_++] = other;
+	}
+	drmModeFreeResources(res);
+	return otherCount_;
+}
+
+void DRMDevice::FillOthers(uint32_t color) {
+	for (int i = 0; i < otherCount_; i++) {
+		FillBuffer(other_[i].buf, other_[i].mode.h_display,
+			other_[i].mode.v_display, color);
+	}
+}
+
+bool DRMDevice::OutputName(int index, char* id, size_t idSize, char* label,
+	size_t labelSize) const {
+	if (fd_ < 0 || index < -1 || index >= otherCount_)
+		return false;
+	drmModeConnector* conn = drmModeGetConnectorCurrent(fd_,
+		index < 0 ? connId_ : other_[index].conn);
+	if (conn == nullptr)
+		return false;
+	const char* type = drmModeGetConnectorTypeName(conn->connector_type);
+	std::snprintf(id, idSize, "%s-%u", type != nullptr ? type : "Output",
+		conn->connector_type_id);
+	std::snprintf(label, labelSize, "%s", id);
+
+	for (int i = 0; i < conn->count_props; i++) {
+		drmModePropertyRes* prop = drmModeGetProperty(fd_, conn->props[i]);
+		if (prop == nullptr)
+			continue;
+		bool found = std::strcmp(prop->name, "EDID") == 0;
+		drmModeFreeProperty(prop);
+		if (!found)
+			continue;
+
+		drmModePropertyBlobRes* blob = conn->prop_values[i] != 0
+			? drmModeGetPropertyBlob(fd_, (uint32_t)conn->prop_values[i])
+			: nullptr;
+		if (blob != nullptr && blob->length >= 128) {
+			const unsigned char* e = (const unsigned char*)blob->data;
+			unsigned make = (e[8] << 8) | e[9];
+			unsigned long serial = e[12] | (e[13] << 8) | (e[14] << 16)
+				| ((unsigned long)e[15] << 24);
+			char maker[4] = {(char)('@' + ((make >> 10) & 31)),
+				(char)('@' + ((make >> 5) & 31)), (char)('@' + (make & 31)),
+				0};
+			std::snprintf(id, idSize, "%s-%04x-%08lx", maker,
+				e[10] | (e[11] << 8), serial);
+			for (int at = 54; at <= 108; at += 18) {
+				// descriptor 0xfc is the name, ended by a line feed
+				if (e[at] != 0 || e[at + 1] != 0 || e[at + 3] != 0xfc)
+					continue;
+				char name[14];
+				int length = 0;
+				while (length < 13 && e[at + 5 + length] >= 0x20
+					&& e[at + 5 + length] < 0x7f) {
+					name[length] = (char)e[at + 5 + length];
+					length++;
+				}
+				while (length > 0 && name[length - 1] == ' ')
+					length--;
+				name[length] = 0;
+				if (length > 0)
+					std::snprintf(label, labelSize, "%s", name);
+			}
+		}
+		if (blob != nullptr)
+			drmModeFreePropertyBlob(blob);
+		break;
+	}
+	drmModeFreeConnector(conn);
+	return true;
+}
+
+bool DRMDevice::OutputSize(int index, int* width, int* height) const {
+	if (fd_ < 0 || index < -1 || index >= otherCount_)
+		return false;
+	drmModeConnector* conn = drmModeGetConnectorCurrent(fd_,
+		index < 0 ? connId_ : other_[index].conn);
+	if (conn == nullptr)
+		return false;
+	*width = (int)conn->mmWidth;
+	*height = (int)conn->mmHeight;
+	drmModeFreeConnector(conn);
+	return *width > 0 && *height > 0;
+}
+
+bool DRMDevice::OtherMode(int index, DRMDisplayMode* out) const {
+	if (index < 0 || index >= otherCount_ || out == nullptr)
+		return false;
+	*out = other_[index].mode;
+	return true;
+}
+
+void* DRMDevice::OtherPixels(int index) const {
+	return index >= 0 && index < otherCount_ ? other_[index].buf.map : nullptr;
+}
+
+int DRMDevice::OtherStride(int index) const {
+	return index >= 0 && index < otherCount_
+		? (int)other_[index].buf.pitch : 0;
+}
+
+void DRMDevice::PublishOther(int index, int x, int y, int right, int bottom) {
+	if (fd_ < 0 || index < 0 || index >= otherCount_)
+		return;
+	const Other& other = other_[index];
+	if (x < 0)
+		x = 0;
+	if (y < 0)
+		y = 0;
+	if (right >= other.mode.h_display)
+		right = other.mode.h_display - 1;
+	if (bottom >= other.mode.v_display)
+		bottom = other.mode.v_display - 1;
+	if (x > right || y > bottom)
+		return;
+	drmModeClip clip;
+	clip.x1 = (unsigned short)x;
+	clip.y1 = (unsigned short)y;
+	clip.x2 = (unsigned short)(right + 1);
+	clip.y2 = (unsigned short)(bottom + 1);
+	drmModeDirtyFB(fd_, other.buf.fb, &clip, 1);
+}
+
+void DRMDevice::FillOwn(uint32_t color) {
+	for (int i = 0; i < 2; i++)
+		FillBuffer(buf_[i], width_, height_, color);
+}
+
+void DRMDevice::DestroyOthers() {
+	for (int i = 0; i < otherCount_; i++)
+		DestroyBuffer(&other_[i].buf);
+	otherCount_ = 0;
 }
 
 int DRMDevice::ApplyMode(const DRMDisplayMode& mode, bool probeFlip) {
@@ -739,6 +1069,12 @@ int DRMDevice::SetDPMS(uint32_t kansoBits) {
 		value = DRM_MODE_DPMS_SUSPEND;
 	else if (kansoBits & kDpmsStandBy)
 		value = DRM_MODE_DPMS_STANDBY;
+	for (int i = 0; i < otherCount_; i++) {
+		if (other_[i].dpmsProp != 0) {
+			drmModeConnectorSetProperty(fd_, other_[i].conn,
+				other_[i].dpmsProp, value);
+		}
+	}
 	int rc = drmModeConnectorSetProperty(fd_, connId_, dpmsProp_, value);
 	if (rc != 0)
 		return ErrnoOf(rc);

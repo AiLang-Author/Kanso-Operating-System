@@ -57,6 +57,8 @@ class Window;
 class WorkspacesView;
 struct server_read_only_memory;
 
+class Screen;
+
 namespace BPrivate {
 	class LinkSender;
 };
@@ -132,6 +134,7 @@ public:
 			status_t			GetScreenFrame(int32 workspace, int32 id,
 									BRect& frame);
 			void				RevertScreenModes(uint32 workspaces);
+			bool				IsValidScreen(int32 id);
 
 			status_t			SetBrightness(int32 id, float brightness);
 
@@ -142,10 +145,25 @@ public:
 
 			const ::VirtualScreen& VirtualScreen() const
 									{ return fVirtualScreen; }
-			DrawingEngine*		GetDrawingEngine() const
-									{ return fVirtualScreen.DrawingEngine(); }
+			// The first monitor's. Display settings belong to it.
 			::HWInterface*		HWInterface() const
 									{ return fVirtualScreen.HWInterface(); }
+			// Those of the surface being worked on. The window lock must be
+			// held.
+			DrawingEngine*		GetDrawingEngine() const;
+			::HWInterface*		SurfaceHWInterface() const;
+
+	// Surfaces: one per monitor, each showing a workspace of its own
+
+			// Turns a position in the monitor layout into one on a monitor,
+			// and makes that monitor's surface the current one. Returns
+			// whether layoutWhere had to be changed. Only for the event
+			// dispatcher.
+			void				MovePointer(BPoint layoutWhere,
+									BPoint& where, const BMessage* event);
+			void				SetCursorVisible(bool visible);
+			void				ObscureCursor();
+			bool				IsOnSurface(const Window* window) const;
 
 			void				RebuildAndRedrawAfterWindowChange(
 									Window* window, BRegion& dirty);
@@ -156,6 +174,7 @@ public:
 	virtual	void				ScreenRemoved(Screen* screen) {}
 	virtual	void				ScreenAdded(Screen* screen) {}
 	virtual	void				ScreenChanged(Screen* screen);
+	virtual	void				MonitorsChanged();
 	virtual	bool				ReleaseScreen(Screen* screen) { return false; }
 
 	// Workspace methods
@@ -166,6 +185,8 @@ public:
 									bool moveFocusWindow = false);
 			int32				CurrentWorkspace()
 									{ return fCurrentWorkspace; }
+			bool				IsWorkspaceShowing(int32 index) const
+									{ return _SurfaceShowing(index) >= 0; }
 			Workspace::Private&	WorkspaceAt(int32 index)
 									{ return fWorkspaces[index]; }
 			status_t			SetWorkspacesLayout(int32 columns, int32 rows);
@@ -282,7 +303,93 @@ public:
 									{ return fCompositor; }
 			rgb_color			CurrentBackgroundColor();
 
+	struct MonitorPlace {
+		BString					id;
+		BString					label;
+		BRect					frame;
+		// what the monitor shows, and MonitorSize() of the settings
+		int32					width;
+		int32					height;
+		float					size;
+	};
+	static	const int32			kMaxSurfaces = 8;
+
+			// what a program calls the screen its window is on
+			int32				ScreenIDFor(const ::Screen* screen) const;
+
+			int32				GetMonitorLayout(MonitorPlace* places);
+			status_t			SetMonitorLayout(const MonitorPlace* places,
+									int32 count);
+
 private:
+	// One monitor. Its coordinates start at 0,0, and origin is its place in
+	// the layout, which only the pointer uses.
+	struct Surface {
+		::Screen*				screen;
+		int32					workspace;
+		BPoint					origin;
+		BString					id;
+		BString					label;
+		BRegion					screenRegion;
+		BRegion					backgroundRegion;
+		Window*					front;
+		Window*					back;
+		Compositor*				compositor;
+	};
+
+	// Works on another surface until Restore() or the end of the block. All
+	// windows must be locked for that long.
+	class SurfaceScope {
+	public:
+		SurfaceScope(Desktop* desktop, int32 surface)
+			:
+			fDesktop(desktop),
+			fPrevious(desktop->fSurface)
+		{
+			if (surface >= 0)
+				desktop->_LoadSurface(surface);
+		}
+
+		~SurfaceScope()
+		{
+			Restore();
+		}
+
+		void Restore()
+		{
+			if (fPrevious >= 0)
+				fDesktop->_LoadSurface(fPrevious);
+			fPrevious = -1;
+		}
+
+	private:
+		Desktop*				fDesktop;
+		int32					fPrevious;
+	};
+	friend class SurfaceScope;
+
+			void				_InitSurfaces();
+			bool				_AddSurface(::Screen* screen);
+			int32				_ResolveWorkspace(int32 workspace,
+									int32& id) const;
+			void				_RemoveSurface(int32 index);
+			uint32				_MatchSizes();
+			void				_LayOutSurfaces();
+			void				_LoadSurface(int32 index);
+			int32				_SurfaceShowing(int32 workspace) const;
+			int32				_SurfaceFor(const Window* window) const;
+			int32				_SurfaceOf(const Window* window) const;
+			int32				_SurfaceOf(const ::Screen* screen) const;
+			void				_PlaceOnSurface(Window* window,
+									int32 surface);
+			void				_MoveBetweenSurfaces(Window* window);
+			void				_KeepReachable(Window* window);
+			void				_TellScreenChanged(Window* window);
+			void				_SetPointerSurface(int32 index, BPoint where);
+			void				_WarpPointer(int32 surface);
+			void				_DragToSurface(Window* window, int32 surface,
+									BPoint from, BPoint to);
+
 			WindowList&			_Windows(int32 index);
 
 			void				_FlushPendingColors();
@@ -363,8 +470,27 @@ private:
 			MultiLocker			fScreenLock;
 			BLocker				fDirectScreenLock;
 			team_id				fDirectScreenTeam;
-			int32				fCurrentWorkspace;
 			int32				fPreviousWorkspace;
+
+			Surface				fSurfaces[kMaxSurfaces];
+			int32				fSurfaceCount;
+			// The surface that fCurrentWorkspace, fScreenRegion,
+			// fBackgroundRegion, fFront, fBack and fCompositor belong to. It
+			// is the one under the pointer whenever no thread has all
+			// windows locked.
+			int32				fSurface;
+			int32				fCurrentWorkspace;
+			int32				fPointerSurface;
+			bool				fCursorVisible;
+			// in the monitor layout
+			BPoint				fPointerPosition;
+			// A mouse moves it. A tablet or a touch screen says where it is.
+			bool				fPointerIsRelative;
+			// Pixels per inch of the monitor that is not scaled. It stays when
+			// monitors come and go, since programs keep their font size.
+			float				fReferenceDensity;
+			// the surface that is about to go, or -1
+			int32				fLeavingSurface;
 
 			WindowList			fAllWindows;
 			WindowList			fSubsetWindows;

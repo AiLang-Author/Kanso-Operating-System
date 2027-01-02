@@ -227,10 +227,7 @@ Screen::SetFrame(const BRect& rect)
 BRect
 Screen::Frame() const
 {
-	display_mode mode;
-	fHWInterface->GetMode(&mode);
-
-	return BRect(0, 0, mode.virtual_width - 1, mode.virtual_height - 1);
+	return fHWInterface->ViewFrame();
 }
 
 

@@ -83,6 +83,10 @@ struct DefaultWindowBehaviour::State {
 	{
 	}
 
+	virtual void Jumped(BPoint offset)
+	{
+	}
+
 protected:
 	DefaultWindowBehaviour&	fBehavior;
 	Window*					fWindow;
@@ -186,6 +190,11 @@ struct DefaultWindowBehaviour::MouseTrackingState : State {
 		fLastMousePosition += delta;
 	}
 
+	virtual void Jumped(BPoint offset)
+	{
+		fLastMousePosition += offset;
+	}
+
 	virtual void MouseMovedAction(BPoint& delta, bigtime_t now)
 	{
 	}
@@ -217,6 +226,16 @@ struct DefaultWindowBehaviour::DragState : MouseTrackingState {
 		MouseTrackingState(behavior, where, activateOnMouseUp,
 			minimizeCheckOnMouseUp)
 	{
+	}
+
+	virtual void EnterState(State* previousState)
+	{
+		fBehavior.fIsDragging = true;
+	}
+
+	virtual void ExitState(State* nextState)
+	{
+		fBehavior.fIsDragging = false;
 	}
 
 	virtual bool MouseDown(BMessage* message, BPoint where, bool& _unhandled)
@@ -731,6 +750,14 @@ DefaultWindowBehaviour::DefaultWindowBehaviour(Window* window)
 
 DefaultWindowBehaviour::~DefaultWindowBehaviour()
 {
+}
+
+
+void
+DefaultWindowBehaviour::Jumped(BPoint offset)
+{
+	if (fState.IsSet())
+		fState->Jumped(offset);
 }
 
 

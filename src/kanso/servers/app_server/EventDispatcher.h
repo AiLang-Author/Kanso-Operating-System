@@ -88,7 +88,9 @@ class EventDispatcher : public BLocker {
 		bigtime_t IdleTime();
 
 		bool HasCursorThread();
-		void SetHWInterface(HWInterface* interface);
+		void SetHWInterface(HWInterface* interface,
+							HWInterface* dragFrom = NULL);
+		void UpdateScreenBounds(BRect bounds);
 
 		void SetDragMessage(BMessage& message, ServerBitmap* bitmap,
 				const BPoint& offsetFromCursor);

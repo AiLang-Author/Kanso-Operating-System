@@ -494,6 +494,14 @@ InputServer::_OnScreen(int width, int height, void* user)
 
 
 void
+InputServer::UpdateScreen()
+{
+	if (fInputLink != NULL)
+		fInputLink->UpdateScreen();
+}
+
+
+void
 InputServer::_NoteScreen(int width, int height)
 {
 	if (width < 1)

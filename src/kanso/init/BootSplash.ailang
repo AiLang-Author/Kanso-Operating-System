@@ -13,6 +13,7 @@ LibraryImport.Display.Render.Fonts
 LibraryImport.Display.Render.VIF
 
 Import.Util
+Import.ScreenMirror
 
 Function.DebugLog_Push {
     Input: tag: Address
@@ -32,6 +33,7 @@ FixedPool.Boot {
     "in": Initialize=0, CanChange=True
     "isz": Initialize=0, CanChange=True
     "igap": Initialize=0, CanChange=True
+    "fw": Initialize=0, CanChange=True
 }
 
 Function.Boot_Quiet {
@@ -111,6 +113,35 @@ Function.Boot_Firmware {
             IfCondition EqualTo(c1, 69) ThenBlock: { ReturnValue(1) }
         }
         ReturnValue(0)
+    }
+}
+
+// A GPU driver can load while the picture is up. It takes the screen from
+// the firmware framebuffer, and this program would go on drawing where
+// nobody looks. Start again on the new framebuffer, with lit icons on.
+Function.Boot_Follow {
+    Input: lit: Integer
+    Input: ms: Integer
+    Body: {
+        IfCondition EqualTo(Boot.fw, 0) ThenBlock: { ReturnValue(0) }
+        still = Boot_Firmware()
+        IfCondition EqualTo(still, 1) ThenBlock: { ReturnValue(0) }
+        // Between the two framebuffers there is no fb0.
+        fd = SystemCall(2, "/dev/fb0", 524290, 0)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        SystemCall(3, fd, 0, 0)
+        PrintMessage("[BOOT] splash: the GPU took over, starting again on it\n")
+        path = "/usr/lib/kanso/kanso-bootsplash"
+        argv = Allocate(16)
+        MemorySet(argv, 0, 16)
+        WRMEM_64(argv, 0, path)
+        envp = Allocate(24)
+        MemorySet(envp, 0, 24)
+        WRMEM_64(envp, 0, StringConcat("KANSO_BOOT_LIT=", NumberToString(lit)))
+        WRMEM_64(envp, 8, StringConcat("KANSO_BOOT_HOLD=", NumberToString(ms)))
+        // execve. It returns only when it failed; then this run goes on.
+        SystemCall(59, path, argv, envp)
+        Boot.fw = 0
     }
 }
 
@@ -243,6 +274,17 @@ Function.Boot_TakeConsole {
             SystemCall(16, tty_fd, 19258, 1)
             SystemCall(3, tty_fd, 0, 0)
         }
+        // With no console on it, a GPU driver's framebuffer is not on the
+        // screen yet. FBIOPUT_VSCREENINFO with FB_ACTIVATE_FORCE puts it
+        // there.
+        var = Allocate(160)
+        MemorySet(var, 0, 160)
+        rc = SystemCall(16, FB.fd, 17920, var)
+        IfCondition GreaterEqual(rc, 0) ThenBlock: {
+            WRMEM_32(var, 84, 128)
+            SystemCall(16, FB.fd, 17921, var)
+        }
+        Deallocate(var, 160)
         MemorySet(FB.fb_ptr, 0, FB.size)
         IfCondition EqualTo(FB.double_buffered, 1) ThenBlock: {
             MemorySet(FB.back_buffer, 0, FB.size)
@@ -255,9 +297,11 @@ Function.Boot_Present {
     Body: {
         IfCondition EqualTo(FB.bpp, 32) ThenBlock: {
             RenderFB_Flush(surf)
-            ReturnValue(0)
         }
-        Boot_PresentPacked(surf)
+        IfCondition NotEqual(FB.bpp, 32) ThenBlock: {
+            Boot_PresentPacked(surf)
+        }
+        Mirror_Present(surf)
     }
 }
 
@@ -477,9 +521,10 @@ Function.Boot_Stages {
             Boot_Present(glass)
             ReturnValue(0)
         }
-        nlit = 0
+        nlit = Rk_EnvInt("KANSO_BOOT_LIT", 0)
         more = 1
         WhileLoop EqualTo(more, 1) {
+            Boot_Follow(nlit, ms)
             Surface_BlitOpaque(live, pic, 0, 0)
             Boot_BlitIcons(live, nlit)
             Surface_BlitOpaque(glass, live, Boot.ox, Boot.oy)
@@ -690,6 +735,7 @@ SubRoutine.Main {
         Boot_FitTo(Boot.rw, Boot.rh)
     }
     IfCondition EqualTo(headless, 0) ThenBlock: {
+        Boot.fw = Boot_Firmware()
         ok = RenderFB_InitDouble()
         IfCondition EqualTo(ok, 0) ThenBlock: {
             PrintMessage("[BOOT] splash: no framebuffer\n")
@@ -737,7 +783,10 @@ SubRoutine.Main {
         SystemCall(60, 0)
     }
     glass = Surface_Create(SurfaceFormat.PIXEL_32, FB_GetWidth(), FB_GetHeight())
-    Draw_Pix_FillRect(glass, 0, 0, FB_GetWidth(), FB_GetHeight(), 0)
+    // Around the picture goes the color of its corner.
+    back = 0
+    IfCondition NotEqual(pic, 0) ThenBlock: { back = RDMEM_32(Surface_GetData(pic), 0) }
+    Draw_Pix_FillRect(glass, 0, 0, FB_GetWidth(), FB_GetHeight(), back)
     IfCondition NotEqual(pic, 0) ThenBlock: {
         Surface_BlitOpaque(glass, pic, Boot.ox, Boot.oy)
     }

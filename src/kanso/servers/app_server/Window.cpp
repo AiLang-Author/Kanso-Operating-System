@@ -1174,6 +1174,14 @@ Window::IsDragging() const
 }
 
 
+void
+Window::Jumped(BPoint offset)
+{
+	if (fWindowBehaviour.IsSet())
+		fWindowBehaviour->Jumped(offset);
+}
+
+
 bool
 Window::IsResizing() const
 {

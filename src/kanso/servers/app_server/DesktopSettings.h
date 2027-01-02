@@ -32,6 +32,7 @@ enum {
 	kAppearanceSettings	= 0x04,
 	kMouseSettings		= 0x08,
 	kDraggerSettings	= 0x10,
+	kMonitorSettings	= 0x20,
 };
 
 

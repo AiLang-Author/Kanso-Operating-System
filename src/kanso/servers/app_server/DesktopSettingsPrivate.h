@@ -74,6 +74,15 @@ public:
 									BMessage& message);
 			const BMessage*		WorkspacesMessage(int32 index) const;
 
+			// The place of a monitor's top left corner. Monitors that are
+			// not connected right now are kept.
+			bool				MonitorPlace(const char* id,
+									BPoint& where) const;
+			void				SetMonitorPlace(const char* id, BPoint where);
+			// Larger text and icons than on the other monitors, 1 for no.
+			float				MonitorSize(const char* id) const;
+			void				SetMonitorSize(const char* id, float size);
+
 			void				SetUIColor(color_which which,
 									const rgb_color color,
 									bool* changed = NULL);
@@ -119,6 +128,7 @@ private:
 			int32				fWorkspacesColumns;
 			int32				fWorkspacesRows;
 			BMessage			fWorkspaceMessages[kMaxWorkspaces];
+			BMessage			fMonitorPlaces;
 			BString				fControlLook;
 
 			server_read_only_memory& fShared;
