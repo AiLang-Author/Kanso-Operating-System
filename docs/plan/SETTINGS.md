@@ -94,6 +94,34 @@ Code lives in one place per side: `fs/settings_node.cpp` in libkanso
 (buffer, flatten, unflatten) and `FileTreeSettings.ailang` in Init
 (the four operations). One function per operation.
 
+## Wi-Fi networks
+
+net_server alone reads and writes them, through `kanso-settings`. Programs
+ask net_server. It knows which account asks and which one is at the screen.
+
+- `<account>/wifi/<name in hex>`: one secret node per saved network, with
+  the password, whether other accounts may use it, and when it was last
+  chosen. The network chosen last is tried first.
+- `system/wifi/share_new`: are the administrator's new networks shared?
+- `system/wifi/lock`: may other accounts only use what the administrator
+  shares, and which plugged-in adapters are approved?
+- The table `wifi_seen`: the networks each adapter saw last, one row per
+  station, with name, channel, signal and security. Every full look
+  replaces the list. Only the system role reads it.
+
+wpa_supplicant gets its networks in `/run/kanso/wpa`, in memory, for root
+only, and never writes them. At a change of account it stops before
+anything else, so the next account is never on the last one's network. The
+new one looks at the channels from `wifi_seen` first and connects in about
+a second. The full look at every channel follows in the background, and a
+join cancels it.
+
+Files of an older Kanso in `/etc/wpa_supplicant` move to the administrator,
+shared, at the first start.
+
+Known limits: another access point with the same name and password counts
+as the same network. An open network can be imitated by anybody.
+
 ## Apps that are not Kanso apps
 
 Firefox, MailHound and command-line tools write their own config

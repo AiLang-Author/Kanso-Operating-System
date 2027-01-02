@@ -54,6 +54,8 @@ public:
 
 protected:
 			BButton*			AddButton(const char* label, uint32 what);
+			// A control of its own line under the list.
+			void				AddBelow(BView* view);
 			void				SetEntries(const std::vector<Entry>& entries,
 									const char* whenEmpty);
 			const Entry*		Selected() const;
@@ -63,6 +65,7 @@ protected:
 
 private:
 			BListView*			fList;
+			BGroupView*			fListColumn;
 			BGroupView*			fButtonColumn;
 			std::vector<BButton*>	fButtons;
 			std::vector<Entry>	fEntries;

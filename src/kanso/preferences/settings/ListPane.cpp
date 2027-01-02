@@ -152,7 +152,11 @@ ListPane::ListPane(SettingsWindow* window)
 	scroll->SetExplicitMinSize(BSize(em * 24, em * 11));
 	fButtonColumn = new BGroupView(B_VERTICAL, B_USE_SMALL_SPACING);
 	fButtonColumn->GroupLayout()->AddItem(BSpaceLayoutItem::CreateGlue());
-	GroupLayout()->AddView(scroll, 1);
+	fListColumn = new BGroupView(B_VERTICAL, B_USE_SMALL_SPACING);
+	// A line of text under the list must not hold back its width.
+	fListColumn->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNLIMITED));
+	fListColumn->GroupLayout()->AddView(scroll, 1);
+	GroupLayout()->AddView(fListColumn, 1);
 	GroupLayout()->AddView(fButtonColumn, 0);
 }
 
@@ -187,6 +191,13 @@ ListPane::AddButton(const char* label, uint32 what)
 	fButtonColumn->GroupLayout()->AddView(fButtons.size(), button);
 	fButtons.push_back(button);
 	return button;
+}
+
+
+void
+ListPane::AddBelow(BView* view)
+{
+	fListColumn->GroupLayout()->AddView(view, 0);
 }
 
 

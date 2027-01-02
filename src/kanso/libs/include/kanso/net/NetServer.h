@@ -23,6 +23,16 @@
 #define kMsgAutoJoinNetwork			'AJnw'
 #define kMsgIsServiceRunning		'IRsv'
 #define kMsgSetInterfaceSettings	'SIif'
+/* "device" and "command", one of SCAN, SCAN_RESULTS and STATUS. Answers with
+   "reply". The Wi-Fi program itself talks to root only. */
+#define kMsgQueryWireless			'QWnw'
+/* Who may use which network. The reply has the bools "known", "admin",
+   "locked", "share_new" and "may_join", and one "waiting" per adapter that
+   the administrator has not approved. */
+#define kMsgGetNetworkPolicy		'GPpy'
+/* The administrator's: "network" with "shared", "share_new", "locked", or
+   "approve" for every adapter that is plugged in now. */
+#define kMsgSetNetworkPolicy		'SPpy'
 
 
 #endif	// _NET_SERVER_H

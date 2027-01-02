@@ -19,6 +19,7 @@ foreach(_target kanso_port_Settings Settings)
 			${KANSO_SOURCE_DIR}/apps/networkstatus
 			${KANSO_SOURCE_DIR}/bin/desklink
 			${KANSO_SOURCE_DIR}/kits/bluetooth
+			${KANSO_SOURCE_DIR}/kits/network/libnetapi
 			${KANSO_SOURCE_DIR}/kits/print
 			${KANSO_SOURCE_DIR}/preferences/input
 			${KANSO_SOURCE_DIR}/preferences/keymap

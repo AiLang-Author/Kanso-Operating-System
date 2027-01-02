@@ -6,6 +6,7 @@
 #include <Button.h>
 #include <Catalog.h>
 #include <LayoutBuilder.h>
+#include <NetworkRoster.h>
 #include <OS.h>
 #include <String.h>
 #include <StringView.h>
@@ -109,6 +110,11 @@ ShowFailure(const char* name, status_t status)
 	BString text;
 	if (status == B_PERMISSION_DENIED)
 		text = B_TRANSLATE("The password was not accepted.");
+	else if (status == B_NOT_ALLOWED) {
+		text = B_TRANSLATE("The administrator chose the networks for this "
+			"PC.");
+	} else if (status == B_BUSY)
+		text = B_TRANSLATE("The PC is still connecting to another network.");
 	else if (status == B_TIMED_OUT)
 		text = B_TRANSLATE("Could not join the network.");
 	else {
@@ -119,6 +125,21 @@ ShowFailure(const char* name, status_t status)
 		B_TRANSLATE("OK"), NULL, NULL, B_WIDTH_AS_USUAL, B_STOP_ALERT);
 	alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
 	alert->Go(NULL);
+}
+
+// Saved by this account, or shared by the administrator.
+bool
+IsSaved(const char* name)
+{
+	BNetworkRoster& roster = BNetworkRoster::Default();
+	wireless_network network;
+	uint32 cookie = 0;
+	while (roster.GetNextPersistentNetwork(&cookie, network) == B_OK) {
+		if (strncmp(network.name, name, sizeof(network.name)) == 0)
+			return true;
+		cookie++;
+	}
+	return false;
 }
 
 } // namespace
@@ -133,6 +154,17 @@ JoinWirelessFromMenu(const char* device, const char* name,
 		return B_BAD_VALUE;
 
 	BNetworkDevice wireless(device);
+	// The password of a saved network is asked for only when it is no longer
+	// the right one.
+	if (IsSaved(name)) {
+		status_t status = wireless.JoinNetwork(name, NULL);
+		if (status != B_PERMISSION_DENIED) {
+			if (status != B_OK)
+				ShowFailure(name, status);
+			return status;
+		}
+	}
+
 	wireless_network network;
 	const char* password = NULL;
 	BString owned;

@@ -19,7 +19,8 @@
 namespace kanso {
 
 static status_t
-SendOverService(BMessage& message, BMessage* reply, uid_t owner)
+SendOverService(BMessage& message, BMessage* reply, uid_t owner,
+	int timeoutSeconds)
 {
 	sockaddr_un address;
 	socklen_t length = kanso_net_server_address(&address, owner);
@@ -61,7 +62,7 @@ SendOverService(BMessage& message, BMessage* reply, uid_t owner)
 	}
 
 	timeval timeout;
-	timeout.tv_sec = 5;
+	timeout.tv_sec = timeoutSeconds;
 	timeout.tv_usec = 0;
 	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 
@@ -81,7 +82,7 @@ SendOverService(BMessage& message, BMessage* reply, uid_t owner)
 
 
 status_t
-SendToNetServer(BMessage& message, BMessage* reply)
+SendToNetServer(BMessage& message, BMessage* reply, int timeoutSeconds)
 {
 	// BMessenger looks the signature up through the registrar. Until that
 	// exists, be_roster is null and the constructor would dereference it.
@@ -97,9 +98,10 @@ SendToNetServer(BMessage& message, BMessage* reply)
 	}
 	/* A net_server of this user's own comes first: tests and dev setups
 	   run one. The system net_server runs as root, one per machine. */
-	status_t status = SendOverService(message, reply, getuid());
+	status_t status = SendOverService(message, reply, getuid(),
+		timeoutSeconds);
 	if (status == B_NAME_NOT_FOUND && getuid() != 0)
-		status = SendOverService(message, reply, 0);
+		status = SendOverService(message, reply, 0, timeoutSeconds);
 	return status;
 }
 

@@ -374,4 +374,41 @@ SystemSettings::List(const char* owner, const char* app,
 	return Call(request, NULL, names, error);
 }
 
+
+SettingsAnswer
+SystemSettings::WifiSeen(const char* adapter, std::vector<std::string>* lines,
+	std::string* error)
+{
+	if (!Token(adapter) || lines == NULL) {
+		SetError(error, "bad request");
+		return SettingsAnswer::kError;
+	}
+	return Call(std::string("wifi-seen\n") + adapter + "\n", NULL, lines,
+		error);
+}
+
+
+SettingsAnswer
+SystemSettings::SetWifiSeen(const char* adapter, const std::string& lines,
+	std::string* error)
+{
+	if (!Token(adapter) || lines.size() > kMaxValue) {
+		SetError(error, "bad request");
+		return SettingsAnswer::kError;
+	}
+	return Call(std::string("wifi-saw\n") + adapter + "\n"
+		+ std::to_string(lines.size()) + "\n" + lines, NULL, NULL, error);
+}
+
+
+SettingsAnswer
+SystemSettings::Accounts(std::vector<std::string>* lines, std::string* error)
+{
+	if (lines == NULL) {
+		SetError(error, "bad request");
+		return SettingsAnswer::kError;
+	}
+	return Call("accounts\n", NULL, lines, error);
+}
+
 }  // namespace kanso

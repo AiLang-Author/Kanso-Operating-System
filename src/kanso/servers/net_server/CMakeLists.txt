@@ -3,7 +3,10 @@ add_library(kanso_net_server STATIC
 	AutoconfigLooper.cpp
 	DHCPClient.cpp
 	NetServer.cpp
+	NetworkStore.cpp
 	Supplicant.cpp
+	WifiNetworks.cpp
+	${KANSO_SOURCE_DIR}/tools/SystemSettings.cpp
 )
 target_include_directories(kanso_net_server PUBLIC
 	${CMAKE_CURRENT_SOURCE_DIR}
@@ -25,4 +28,24 @@ if(KANSO_LINK_PROGRAMS)
 	)
 	target_compile_features(net_server PRIVATE cxx_std_17)
 	kanso_add_resources(net_server net_server.rdef)
+endif()
+
+if(KANSO_BUILD_TESTS)
+	add_executable(wifi_networks_test tests/wifi_networks_test.cpp
+		WifiNetworks.cpp)
+	target_include_directories(wifi_networks_test PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR})
+	target_compile_features(wifi_networks_test PRIVATE cxx_std_17)
+	add_test(NAME wifi_networks COMMAND wifi_networks_test)
+
+	if(KANSO_LINK_PROGRAMS)
+		add_executable(net_rules_test tests/net_rules_test.cpp)
+		target_include_directories(net_rules_test PRIVATE
+			${CMAKE_CURRENT_SOURCE_DIR}
+			${KANSO_SOURCE_DIR}/libs/include/flat)
+		target_compile_features(net_rules_test PRIVATE cxx_std_17)
+		target_link_libraries(net_rules_test PRIVATE kanso_net_server)
+		add_test(NAME net_rules COMMAND net_rules_test
+			${CMAKE_CURRENT_SOURCE_DIR}/tests/fake-settings.py)
+	endif()
 endif()

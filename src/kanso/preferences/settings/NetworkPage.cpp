@@ -5,6 +5,8 @@
 
 
 #include <algorithm>
+#include <functional>
+#include <map>
 #include <mutex>
 #include <net/if.h>
 #include <stdio.h>
@@ -15,6 +17,8 @@
 #include <CheckBox.h>
 #include <Deskbar.h>
 #include <LayoutBuilder.h>
+#include <Message.h>
+#include <NetServer.h>
 #include <NetworkDevice.h>
 #include <NetworkInterface.h>
 #include <NetworkRoster.h>
@@ -28,6 +32,7 @@
 #include "Setting.h"
 #include "SettingsWindow.h"
 #include "WifiJoin.h"
+#include "linux/NetServerClient.h"
 
 
 #undef B_TRANSLATION_CONTEXT
@@ -39,6 +44,8 @@ using namespace BNetworkKit;
 
 static const uint32 kMsgConnect = 'conn';
 static const uint32 kMsgDisconnect = 'disc';
+static const uint32 kMsgForget = 'frgt';
+static const uint32 kMsgShare = 'shar';
 static const uint32 kMsgHidden = 'hidn';
 static const uint32 kMsgShowPassword = 'shpw';
 
@@ -61,10 +68,31 @@ struct Network {
 };
 
 
+// A network that connects without a question.
+struct Saved {
+	bool	own = false;		// or the administrator's
+	bool	shared = false;
+};
+
+
+// Who may use which network, as net_server sees it. Its words count: this
+// page only shows them.
+struct Policy {
+	bool	known = false;
+	bool	admin = false;
+	bool	locked = false;
+	bool	shareNew = true;
+	bool	mayJoin = false;
+	int		waiting = 0;		// adapters the administrator has not approved
+};
+
+
 struct WifiState {
 	BString					device;
 	BString					connected;
 	std::vector<Network>	networks;
+	std::map<BString, Saved> saved;
+	Policy					policy;
 	bool					read = false;
 	bigtime_t				lastScan = 0;	// the loader thread's alone
 };
@@ -86,6 +114,68 @@ struct Addresses {
 	// stored until there is one.
 	bool					waiting = false;
 };
+
+
+static status_t
+ask_net_server(BMessage& message, BMessage& reply)
+{
+	status_t status = kanso::SendToNetServer(message, &reply);
+	if (status == B_OK && reply.FindInt32("status", &status) != B_OK)
+		status = B_ERROR;
+	return status;
+}
+
+
+static Policy
+read_policy()
+{
+	Policy policy;
+	BMessage message(kMsgGetNetworkPolicy);
+	BMessage reply;
+	if (ask_net_server(message, reply) != B_OK)
+		return policy;
+	policy.known = reply.GetBool("known", false);
+	policy.admin = reply.GetBool("admin", false);
+	policy.locked = reply.GetBool("locked", true);
+	policy.shareNew = reply.GetBool("share_new", true);
+	policy.mayJoin = reply.GetBool("may_join", false);
+	while (reply.HasString("waiting", policy.waiting))
+		policy.waiting++;
+	return policy;
+}
+
+
+static status_t
+set_policy(const char* field, bool on, const char* network = NULL)
+{
+	BMessage message(kMsgSetNetworkPolicy);
+	message.AddBool(field, on);
+	if (network != NULL)
+		message.AddString("network", network);
+	BMessage reply;
+	return ask_net_server(message, reply);
+}
+
+
+static std::map<BString, Saved>
+read_saved()
+{
+	std::map<BString, Saved> all;
+	for (int32 index = 0;; index++) {
+		BMessage message(kMsgGetPersistentNetwork);
+		message.AddInt32("index", index);
+		BMessage reply;
+		BMessage network;
+		if (ask_net_server(message, reply) != B_OK
+			|| reply.FindMessage("network", &network) != B_OK) {
+			return all;
+		}
+		Saved saved;
+		saved.own = network.GetBool("own", false);
+		saved.shared = network.GetBool("shared", false);
+		all[network.GetString("name", "")] = saved;
+	}
+}
 
 
 static std::vector<Adapter>
@@ -179,6 +269,8 @@ read_wifi(bigtime_t lastScan)
 	if (state.device.IsEmpty())
 		return state;
 
+	state.policy = read_policy();
+	state.saved = read_saved();
 	BNetworkDevice device(state.device);
 	if (system_time() - lastScan > kScanEvery) {
 		device.Scan(false, false);
@@ -293,6 +385,9 @@ public:
 								: status == B_PERMISSION_DENIED
 									? B_TRANSLATE("The password was not "
 										"accepted.")
+								: status == B_BUSY
+									? B_TRANSLATE("The PC is still connecting "
+										"to another network.")
 									: B_TRANSLATE("Could not join the "
 										"network."));
 						};
@@ -325,8 +420,21 @@ public:
 	{
 		fConnect = AddButton(B_TRANSLATE("Connect"), kMsgConnect);
 		fDisconnect = AddButton(B_TRANSLATE("Disconnect"), kMsgDisconnect);
+		fForget = AddButton(B_TRANSLATE("Forget"), kMsgForget);
 		fHidden = AddButton(B_TRANSLATE("Join by name" B_UTF8_ELLIPSIS),
 			kMsgHidden);
+		fShare = new BCheckBox("share",
+			B_TRANSLATE("Other accounts may use this network"),
+			new BMessage(kMsgShare));
+		fWhy = new BStringView("why", "");
+		AddBelow(fShare);
+		AddBelow(fWhy);
+	}
+
+	virtual void AttachedToWindow()
+	{
+		ListPane::AttachedToWindow();
+		fShare->SetTarget(this);
 	}
 
 	virtual void Refresh()
@@ -338,13 +446,33 @@ public:
 			entry.title = network.name;
 			entry.bars = network.bars;
 			entry.secure = network.secure;
+			auto saved = fState->saved.find(network.name);
 			if (network.name == fState->connected)
 				entry.detail << B_TRANSLATE("Connected") << ". ";
+			else if (saved != fState->saved.end()) {
+				entry.detail << (saved->second.own ? B_TRANSLATE("Saved")
+					: B_TRANSLATE("Saved by the administrator")) << ". ";
+			}
 			entry.detail << bars_in_words(network.bars) << ", ";
 			if (network.secure)
 				entry.detail << network.security;
 			else
 				entry.detail << B_TRANSLATE("open network, no password");
+			entries.push_back(entry);
+		}
+		// A saved network can be forgotten wherever the PC is.
+		for (const auto& saved : fState->saved) {
+			bool seen = false;
+			for (const Network& network : fState->networks)
+				seen = seen || network.name == saved.first;
+			if (seen || !saved.second.own)
+				continue;
+			Entry entry;
+			entry.key = saved.first;
+			entry.title = saved.first;
+			entry.bars = 0;
+			entry.secure = true;
+			entry.detail = B_TRANSLATE("Saved. Not in reach");
 			entries.push_back(entry);
 		}
 		SetEntries(entries, !fState->read
@@ -393,6 +521,32 @@ public:
 				});
 				break;
 			}
+			case kMsgForget:
+			{
+				if (selected == NULL)
+					break;
+				BString name(selected->key);
+				_RunAside(B_TRANSLATE("Forgotten."), [name]() {
+					return BNetworkRoster::Default().RemovePersistentNetwork(
+						name);
+				});
+				break;
+			}
+			case kMsgShare:
+			{
+				if (selected == NULL)
+					break;
+				BString name(selected->key);
+				bool on = fShare->Value() == B_CONTROL_ON;
+				// At once, so the next reading of an older state does not
+				// flip it back under the mouse.
+				fState->saved[name].shared = on;
+				_RunAside(on ? B_TRANSLATE("Other accounts may use it.")
+					: B_TRANSLATE("Only you can use it."), [name, on]() {
+					return set_policy("shared", on, name);
+				});
+				break;
+			}
 			case kMsgHidden:
 				(new HiddenNetworkWindow(fWindow, device))->Show();
 				break;
@@ -405,18 +559,62 @@ protected:
 	virtual void SelectionChanged()
 	{
 		const Entry* selected = Selected();
-		bool joined = !fState->connected.IsEmpty();
+		const Policy& policy = fState->policy;
+		auto saved = selected == NULL ? fState->saved.end()
+			: fState->saved.find(selected->key);
+		bool known = saved != fState->saved.end();
+		bool own = known && saved->second.own;
 		fConnect->SetEnabled(selected != NULL
-			&& selected->key != fState->connected);
-		fDisconnect->SetEnabled(joined);
-		fHidden->SetEnabled(!fState->device.IsEmpty());
+			&& selected->key != fState->connected
+			&& (known || policy.mayJoin));
+		fDisconnect->SetEnabled(!fState->connected.IsEmpty());
+		fForget->SetEnabled(own);
+		fHidden->SetEnabled(!fState->device.IsEmpty() && policy.mayJoin);
+
+		// Only the administrator's networks are handed down.
+		if (policy.admin == fShare->IsHidden(fShare))
+			policy.admin ? fShare->Show() : fShare->Hide();
+		fShare->SetEnabled(own);
+		fShare->SetValue(own && saved->second.shared ? B_CONTROL_ON
+			: B_CONTROL_OFF);
+
+		const char* why = "";
+		if (fState->read && !fState->device.IsEmpty()) {
+			if (!policy.known)
+				why = B_TRANSLATE("The saved networks can't be read now.");
+			else if (!policy.mayJoin) {
+				why = B_TRANSLATE("The administrator chose the networks for "
+					"this PC.");
+			} else if (own && saved->second.shared && !selected->secure) {
+				why = B_TRANSLATE("Anybody can set up an open network with "
+					"this name.");
+			}
+		}
+		if (strcmp(fWhy->Text(), why) != 0)
+			fWhy->SetText(why);
 	}
 
 private:
+	void _RunAside(const char* done, std::function<status_t()> work)
+	{
+		SettingsWindow* window = fWindow;
+		BString text(done);
+		window->RunAside([=]() -> Worker::Done {
+			status_t status = work();
+			return [=]() {
+				window->SetStatus(status == B_OK ? text.String()
+					: strerror(status));
+			};
+		});
+	}
+
 	std::shared_ptr<WifiState>	fState;
 	BButton*					fConnect;
 	BButton*					fDisconnect;
 	BButton*					fHidden;
+	BButton*					fForget;
+	BCheckBox*					fShare;
+	BStringView*				fWhy;
 };
 
 
@@ -654,10 +852,16 @@ make_network_page()
 			};
 
 		Setting& share = tab.Add(kCheck,
-			B_TRANSLATE("Other accounts may use the administrator's networks"),
-			kAdmin);
-		share.get = []() { return BString("on"); };
-		share.blocked = not_yet;
+			B_TRANSLATE("Share new networks with other accounts"),
+			kAdmin | kSlow);
+		share.get = [state]() {
+			return state->policy.known ? on_off(state->policy.shareNew)
+				: BString();
+		};
+		share.set = [state](const BString& value) -> status_t {
+			return set_policy("share_new", value == "on");
+		};
+		share.standard = "on";
 
 		Setting& tray = tab.Add(kCheck,
 			B_TRANSLATE("Show network status in Deskbar"));
@@ -791,11 +995,47 @@ make_network_page()
 		Tab& tab = page.Add("restrictions", B_TRANSLATE("Restrictions"));
 		Setting& lock = tab.Add(kCheck,
 			B_TRANSLATE("Other accounts can only use networks I approve"),
-			kAdmin);
-		lock.get = []() { return BString("off"); };
-		lock.blocked = not_yet;
-		tab.Note(B_TRANSLATE("Approved networks are the ones the administrator"
-			" saved and shares."));
+			kAdmin | kSlow);
+		std::shared_ptr<Policy> policy = std::make_shared<Policy>();
+		tab.refresh = 3000000;
+		tab.load = [policy]() -> std::function<void()> {
+			Policy now = read_policy();
+			return [policy, now]() { *policy = now; };
+		};
+		lock.get = [policy]() {
+			return policy->known ? on_off(policy->locked) : BString();
+		};
+		lock.set = [](const BString& value) -> status_t {
+			return set_policy("locked", value == "on");
+		};
+		lock.standard = "off";
+		tab.Note(B_TRANSLATE("Approved networks are the Wi-Fi networks the "
+			"administrator saved and shares, and the network ports of this "
+			"PC."));
+		tab.Note("").get = [policy]() {
+			if (!policy->locked || policy->waiting == 0)
+				return BString();
+			return BString(policy->waiting == 1
+				? B_TRANSLATE("One network adapter or phone that is plugged "
+					"in now is not approved.")
+				: B_TRANSLATE("Some network adapters or phones that are "
+					"plugged in now are not approved."));
+		};
+		Setting& approve = tab.Add(kButton, "", kAdmin);
+		approve.action = B_TRANSLATE("Approve what is plugged in now");
+		approve.visible = [policy]() {
+			return policy->locked && policy->waiting > 0;
+		};
+		approve.press = [](SettingsWindow* window) -> status_t {
+			window->RunAside([window]() -> Worker::Done {
+				status_t status = set_policy("approve", true);
+				return [=]() {
+					window->SetStatus(status == B_OK ? B_TRANSLATE("Approved.")
+						: strerror(status));
+				};
+			});
+			return B_OK;
+		};
 	}
 	return page;
 }

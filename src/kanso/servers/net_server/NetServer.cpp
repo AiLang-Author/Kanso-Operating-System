@@ -1,8 +1,10 @@
 #include "KansoNetServer.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -22,6 +24,7 @@
 #include <NetworkRoster.h>
 
 #include "AutoconfigLooper.h"
+#include "NetworkStore.h"
 #include "Supplicant.h"
 #include "linux/Netlink.h"
 #include "linux/ServiceAddress.h"
@@ -126,7 +129,9 @@ RemoveFamily(BNetworkInterface& interface, int family)
 static uid_t
 ReadActiveUid()
 {
-	FILE* file = fopen("/run/kanso/active-uid", "r");
+	const char* path = getenv("KANSO_ACTIVE_UID_FILE");
+	FILE* file = fopen(path != NULL && path[0] != '\0' ? path
+		: "/run/kanso/active-uid", "r");
 	if (file == NULL)
 		return 0;
 	char buf[32];
@@ -167,7 +172,7 @@ OnceArmed()
    network, so it reaches the abstract socket; it gets nothing here. A
    peer that cannot be read is refused. */
 static bool
-PeerAllowed(int client)
+PeerAllowed(int client, uid_t* from)
 {
 	struct ucred cred;
 	socklen_t length = sizeof(cred);
@@ -191,6 +196,7 @@ PeerAllowed(int client)
 	fclose(file);
 	if (!read)
 		return false;
+	*from = cred.uid;
 	return strstr(line, "/jail-") == NULL;
 }
 
@@ -218,7 +224,13 @@ NetServer::NetServer()
 	fMonitoring(false),
 	fPresenceKnown(false),
 	fSessionUp(false),
-	fSessionUid(0)
+	fSessionUid(0),
+	fRulesUid(0),
+	fRulesRetry(0),
+	fRulesDelay(2),
+	fImported(false),
+	fJoinBusy(false),
+	fJoinCancel(false)
 {
 }
 
@@ -297,6 +309,17 @@ NetServer::StopService()
 	}
 	if (fAcceptThread.joinable())
 		fAcceptThread.join();
+	CancelJoin();
+}
+
+
+static void
+SendReply(int client, const BMessage& reply)
+{
+	ssize_t size = reply.FlattenedSize();
+	std::vector<char> outgoing(size > 0 ? (size_t)size : 0);
+	if (size > 0 && reply.Flatten(&outgoing[0], size) == B_OK)
+		send(client, &outgoing[0], outgoing.size(), MSG_NOSIGNAL);
 }
 
 
@@ -313,32 +336,69 @@ NetServer::AcceptLoop()
 
 		std::vector<char> incoming(256 * 1024);
 		ssize_t got = recv(client, &incoming[0], incoming.size(), 0);
-		if (got > 0 && !PeerAllowed(client)) {
+		uid_t from = 0;
+		BMessage message;
+		if (got > 0 && !PeerAllowed(client, &from)) {
 			BMessage refused(B_REPLY);
 			refused.AddInt32("status", B_NOT_ALLOWED);
-			ssize_t flatSize = refused.FlattenedSize();
-			std::vector<char> outgoing(flatSize > 0 ? (size_t)flatSize : 0);
-			if (flatSize > 0
-				&& refused.Flatten(&outgoing[0], flatSize) == B_OK) {
-				send(client, &outgoing[0], outgoing.size(), MSG_NOSIGNAL);
+			SendReply(client, refused);
+		} else if (got > 0
+			&& message.Unflatten(&incoming[0], (size_t)got) == B_OK) {
+			if (message.what == kMsgJoinNetwork) {
+				StartJoin(client, message, from);
+				continue;
 			}
-		} else if (got > 0) {
-			BMessage message;
-			if (message.Unflatten(&incoming[0], (size_t)got) == B_OK) {
-				BMessage reply(B_REPLY);
-				Handle(message, &reply);
-				ssize_t flatSize = reply.FlattenedSize();
-				if (flatSize > 0) {
-					std::vector<char> outgoing((size_t)flatSize);
-					if (reply.Flatten(&outgoing[0], flatSize) == B_OK) {
-						send(client, &outgoing[0], outgoing.size(),
-							MSG_NOSIGNAL);
-					}
-				}
-			}
+			Answer(client, message, from);
 		}
 		close(client);
 	}
+}
+
+
+void
+NetServer::Answer(int client, BMessage& message, uid_t from)
+{
+	BMessage reply(B_REPLY);
+	Handle(message, &reply, from);
+	SendReply(client, reply);
+}
+
+
+/* Takes over the connection. */
+void
+NetServer::StartJoin(int client, const BMessage& message, uid_t from)
+{
+	std::lock_guard<std::mutex> guard(fJoinLock);
+	if (fJoinBusy.load() || fStopAccept) {
+		BMessage busy(B_REPLY);
+		busy.AddInt32("status", B_BUSY);
+		SendReply(client, busy);
+		close(client);
+		return;
+	}
+	if (fJoinThread.joinable())
+		fJoinThread.join();
+	fJoinCancel.store(false);
+	fJoinBusy.store(true);
+	fJoinThread = std::thread([this, client, message, from]() {
+		BMessage join(message);
+		Answer(client, join, from);
+		close(client);
+		fJoinBusy.store(false);
+	});
+}
+
+
+/* Ends a join that is waiting, within half a second. Call it without fLock:
+   the join takes that lock. */
+void
+NetServer::CancelJoin()
+{
+	std::lock_guard<std::mutex> guard(fJoinLock);
+	fJoinCancel.store(true);
+	if (fJoinThread.joinable())
+		fJoinThread.join();
+	fJoinCancel.store(false);
 }
 
 
@@ -347,6 +407,11 @@ NetServer::Run()
 {
 	if (!ConfigureAllowed())
 		return B_NOT_ALLOWED;
+
+	/* Before the first look at the links: a restart of this server must not
+	   take down what the rules allow. */
+	if (SessionAllowsNetwork())
+		ReadRules(ReadActiveUid());
 
 	status_t status = StartService();
 	if (status != B_OK)
@@ -855,72 +920,497 @@ NetServer::WriteResolver()
 }
 
 
-status_t
-NetServer::JoinNetwork(BMessage& message)
+/* The name of a Wi-Fi interface in a message, safe to use in a path. */
+static status_t
+WirelessDevice(const BMessage& message, std::string& device)
 {
-	const char* device = NULL;
-	if (message.FindString("device", &device) != B_OK)
-		return B_BAD_VALUE;
 	const char* name = NULL;
-	if (message.FindString("name", &name) != B_OK)
+	if (message.FindString("device", &name) != B_OK)
 		return B_BAD_VALUE;
-
-	// The password points into saved, which has to outlive the join.
-	BMessage saved;
-	const char* password = NULL;
-	if (message.FindString("password", &password) != B_OK) {
-		if (fSettings.GetNetwork(name, saved) == B_OK)
-			saved.FindString("password", &password);
+	char leaf[IF_NAMESIZE];
+	if (Leaf(name, leaf, sizeof(leaf)) == NULL || strcmp(leaf, ".") == 0
+		|| strcmp(leaf, "..") == 0) {
+		return B_BAD_VALUE;
 	}
-
-	BNetworkDevice wireless(device);
-	return wireless.JoinNetwork(name, password);
+	if (!kanso::IsWirelessName(leaf))
+		return B_NOT_SUPPORTED;
+	device = leaf;
+	return B_OK;
 }
 
 
+static const kanso::WifiNetwork*
+FindNetwork(const std::vector<kanso::WifiNetwork>& networks,
+	const std::string& ssid)
+{
+	for (size_t i = 0; i < networks.size(); i++) {
+		if (networks[i].ssid == ssid)
+			return &networks[i];
+	}
+	return NULL;
+}
+
+
+/* What the last scan says about a network: is it in reach, and does it want a
+   password? */
+static bool
+InReach(const std::string& device, const std::string& ssid, bool* secure)
+{
+	std::string text;
+	if (WirelessScanResults(device.c_str(), text) != B_OK)
+		return false;
+	size_t at = 0;
+	while (at < text.size()) {
+		size_t end = text.find('\n', at);
+		if (end == std::string::npos)
+			end = text.size();
+		std::string line = text.substr(at, end - at);
+		at = end + 1;
+		/* station, frequency, level, flags, name */
+		size_t tab = 0;
+		size_t flags = 0;
+		for (int i = 0; i < 4 && tab != std::string::npos; i++) {
+			flags = tab;
+			tab = line.find('\t', tab + (i > 0 ? 1 : 0));
+		}
+		if (tab == std::string::npos
+			|| kanso::WpaUnescape(line.substr(tab + 1)) != ssid) {
+			continue;
+		}
+		std::string kind = line.substr(flags, tab - flags);
+		*secure = kind.find("WPA") != std::string::npos
+			|| kind.find("WEP") != std::string::npos
+			|| kind.find("RSN") != std::string::npos
+			|| kind.find("SAE") != std::string::npos;
+		return true;
+	}
+	return false;
+}
+
+
+/* A copy of the rules, when the sender may act on them: the account they were
+   read for, or root. */
+bool
+NetServer::RulesFor(uid_t from, kanso::NetworkRules* rules)
+{
+	std::lock_guard<std::recursive_mutex> guard(fLock);
+	*rules = fRules;
+	return fRules.known && !fRules.account.empty()
+		&& (from == 0 || from == fRulesUid);
+}
+
+
+/* Runs without fLock: it waits for the radio and for the database. */
+status_t
+NetServer::JoinNetwork(BMessage& message, uid_t from, BMessage& reply)
+{
+	std::string device;
+	status_t status = WirelessDevice(message, device);
+	if (status != B_OK)
+		return status;
+	const char* name = NULL;
+	const char* password = NULL;
+	if (message.FindString("name", &name) != B_OK)
+		return B_BAD_VALUE;
+	if (message.FindString("password", &password) != B_OK)
+		password = "";
+
+	kanso::NetworkRules rules;
+	if (!RulesFor(from, &rules))
+		return B_NOT_ALLOWED;
+	kanso::WifiNetwork network;
+	network.owner = rules.account;
+	network.ssid = name;
+	network.password = password;
+	if (!kanso::ValidSsid(network.ssid))
+		return B_BAD_VALUE;
+	if (!kanso::ValidPassword(network.password))
+		return B_PERMISSION_DENIED;
+
+	std::vector<kanso::WifiNetwork> allowed = rules.Allowed();
+	const kanso::WifiNetwork* known = FindNetwork(allowed, network.ssid);
+	bool isNew = true;
+	if (known != NULL && (password[0] == '\0'
+			|| network.password == known->password || !rules.MayJoinNew())) {
+		/* An approved network is its name and its password. With the lock on
+		   a typed password counts for nothing. */
+		network = *known;
+		isNew = false;
+	} else if (!rules.MayJoinNew())
+		return B_NOT_ALLOWED;
+	else {
+		bool secure = false;
+		network.hidden = !InReach(device, network.ssid, &secure);
+		if (secure && network.password.empty())
+			return B_PERMISSION_DENIED;
+		network.shared = rules.Admin() && rules.shareNew;
+		if (known != NULL && known->owner == rules.account) {
+			network.shared = known->shared;
+			network.hidden = known->hidden;
+		}
+	}
+
+	status = kanso::WpaJoin(device.c_str(), network.ssid, network.password,
+		network.hidden, &fJoinCancel);
+	if (status != B_OK) {
+		/* The try took the PC off the network it was on. Not after a cancel:
+		   the next account is coming. */
+		if (!fJoinCancel.load())
+			ReloadWirelessConfig(device.c_str());
+		return status;
+	}
+	/* Another account's network stays as it is. An own one remembers that it
+	   was chosen: it is the first one to try from now on. */
+	if (network.owner != rules.account)
+		return B_OK;
+	network.chosen = time(NULL);
+
+	{
+		std::lock_guard<std::recursive_mutex> guard(fLock);
+		if (fJoinCancel.load() || fRules.account != network.owner)
+			return B_CANCELED;
+	}
+	bool saved = kanso::SaveNetwork(network);
+	if (isNew)
+		reply.AddBool("saved", saved);
+	if (!saved)
+		return B_OK;
+	{
+		std::lock_guard<std::recursive_mutex> guard(fLock);
+		if (fRules.account != network.owner)
+			return B_OK;
+		for (size_t i = 0; i < fRules.saved.size(); i++) {
+			if (fRules.saved[i].owner == network.owner
+				&& fRules.saved[i].ssid == network.ssid)
+				fRules.saved.erase(fRules.saved.begin() + i--);
+		}
+		fRules.saved.push_back(network);
+	}
+	ApplyRules(false);
+	return B_OK;
+}
+
+
+/* Off this network until somebody connects again or signs in. It stays
+   saved. */
 status_t
 NetServer::LeaveNetwork(BMessage& message)
 {
-	const char* device = NULL;
-	if (message.FindString("device", &device) != B_OK)
-		return B_BAD_VALUE;
-	const char* name = NULL;
-	message.FindString("name", &name);
-	BNetworkDevice wireless(device);
-	if (name != NULL)
-		return wireless.LeaveNetwork(name);
-
-	uint32 cookie = 0;
-	wireless_network network;
-	status_t status = wireless.GetNextAssociatedNetwork(cookie, network);
+	std::string device;
+	status_t status = WirelessDevice(message, device);
 	if (status != B_OK)
 		return status;
-	return wireless.LeaveNetwork(network.name);
+	const char* name = NULL;
+	if (message.FindString("name", &name) == B_OK) {
+		std::string text;
+		status = kanso::WpaCommand(device.c_str(), "STATUS", text);
+		if (status != B_OK)
+			return status;
+		size_t at = text.find("\nssid=");
+		if (at == std::string::npos || kanso::WpaUnescape(text.substr(at + 6,
+				text.find('\n', at + 6) - at - 6)) != name) {
+			return B_ENTRY_NOT_FOUND;
+		}
+	}
+	return kanso::WpaDisconnect(device.c_str());
+}
+
+
+/* Saves a network without joining it. */
+status_t
+NetServer::SavePassword(BMessage& message, uid_t from)
+{
+	const char* name = NULL;
+	const char* password = NULL;
+	if (message.FindString("name", &name) != B_OK)
+		return B_BAD_VALUE;
+	if (message.FindString("password", &password) != B_OK)
+		password = "";
+	kanso::NetworkRules rules;
+	if (!RulesFor(from, &rules) || !rules.MayJoinNew())
+		return B_NOT_ALLOWED;
+	kanso::WifiNetwork network;
+	network.owner = rules.account;
+	network.ssid = name;
+	network.password = password;
+	network.shared = rules.Admin() && rules.shareNew;
+	uint32 flags = 0;
+	message.FindUInt32("flags", &flags);
+	if (!kanso::ValidSsid(network.ssid)
+		|| !kanso::ValidPassword(network.password)
+		|| (network.password.empty() && (flags & B_NETWORK_IS_ENCRYPTED) != 0))
+		return B_BAD_VALUE;
+	if (!kanso::SaveNetwork(network))
+		return B_IO_ERROR;
+	{
+		std::lock_guard<std::recursive_mutex> guard(fLock);
+		if (fRules.account != network.owner)
+			return B_OK;
+		for (size_t i = 0; i < fRules.saved.size(); i++) {
+			if (fRules.saved[i].owner == network.owner
+				&& fRules.saved[i].ssid == network.ssid)
+				fRules.saved.erase(fRules.saved.begin() + i--);
+		}
+		fRules.saved.push_back(network);
+	}
+	ApplyRules(true);
+	return B_OK;
+}
+
+
+/* Deletes a network of the account itself. One that the administrator shares
+   is the administrator's to forget. */
+status_t
+NetServer::Forget(BMessage& message, uid_t from)
+{
+	const char* name = NULL;
+	if (message.FindString("name", &name) != B_OK)
+		return B_BAD_VALUE;
+	kanso::NetworkRules rules;
+	if (!RulesFor(from, &rules))
+		return B_NOT_ALLOWED;
+	kanso::WifiNetwork network;
+	bool found = false;
+	for (size_t i = 0; i < rules.saved.size(); i++) {
+		if (rules.saved[i].owner == rules.account
+			&& rules.saved[i].ssid == name) {
+			network = rules.saved[i];
+			found = true;
+		}
+	}
+	if (!found) {
+		return FindNetwork(rules.Allowed(), name) != NULL ? B_NOT_ALLOWED
+			: B_ENTRY_NOT_FOUND;
+	}
+	if (!kanso::ForgetNetwork(network))
+		return B_IO_ERROR;
+	bool again = false;
+	{
+		std::lock_guard<std::recursive_mutex> guard(fLock);
+		for (size_t i = 0; i < fRules.saved.size(); i++) {
+			if (fRules.saved[i].owner == network.owner
+				&& fRules.saved[i].ssid == network.ssid)
+				fRules.saved.erase(fRules.saved.begin() + i--);
+		}
+		again = FindNetwork(fRules.Allowed(), network.ssid) != NULL;
+	}
+	ForgetWirelessNetwork(network.ssid);
+	/* The administrator may share one of the same name. */
+	ApplyRules(again);
+	return B_OK;
 }
 
 
 status_t
-NetServer::AutoJoin(BMessage& message)
+NetServer::QueryWireless(BMessage& message, BMessage& reply)
 {
-	const char* device = NULL;
-	if (message.FindString("device", &device) != B_OK)
+	std::string device;
+	status_t status = WirelessDevice(message, device);
+	if (status != B_OK)
+		return status;
+	const char* command = NULL;
+	if (message.FindString("command", &command) != B_OK
+		|| (strcmp(command, "SCAN") != 0 && strcmp(command, "SCAN_RESULTS") != 0
+			&& strcmp(command, "STATUS") != 0)) {
 		return B_BAD_VALUE;
-
-	uint32 cookie = 0;
-	BMessage network;
-	while (fSettings.GetNextNetwork(cookie, network) == B_OK) {
-		const char* name = NULL;
-		if (network.FindString("name", &name) != B_OK || name[0] == '\0')
-			continue;
-		BMessage join(kMsgJoinNetwork);
-		join.AddString("device", device);
-		join.AddString("name", name);
-		const char* password = NULL;
-		if (network.FindString("password", &password) == B_OK)
-			join.AddString("password", password);
-		return JoinNetwork(join);
 	}
-	return B_ENTRY_NOT_FOUND;
+	std::string text;
+	if (strcmp(command, "SCAN_RESULTS") == 0)
+		status = WirelessScanResults(device.c_str(), text);
+	else
+		status = kanso::WpaCommand(device.c_str(), command, text);
+	reply.AddString("reply", text.c_str());
+	return status;
+}
+
+
+/* An adapter's address, or an empty string for what is not a way online: a
+   bridge, a tunnel, a jail's veth, and Wi-Fi, which has its own rules. */
+static std::string
+AdapterAddress(const char* name, bool* plugged)
+{
+	*plugged = false;
+	std::string path = std::string("/sys/class/net/") + name;
+	if (strchr(name, '/') != NULL || kanso::SysfsWireless(name))
+		return "";
+	char target[PATH_MAX];
+	bool real = realpath((path + "/device").c_str(), target) != NULL;
+	if (!real && !IsPhone(name))
+		return "";
+	*plugged = !real || strstr(target, "/usb") != NULL;
+	FILE* file = fopen((path + "/address").c_str(), "r");
+	char address[64] = "";
+	if (file != NULL) {
+		if (fgets(address, sizeof(address), file) == NULL)
+			address[0] = '\0';
+		fclose(file);
+	}
+	address[strcspn(address, "\n")] = '\0';
+	/* One without an address cannot be approved. */
+	return address[0] == '\0' ? "none" : address;
+}
+
+
+/* The lock covers every way online, not only Wi-Fi. */
+bool
+NetServer::AdapterWaits(const char* name)
+{
+	bool plugged = false;
+	std::string address = AdapterAddress(name, &plugged);
+	std::lock_guard<std::recursive_mutex> guard(fLock);
+	return !address.empty() && fRules.AdapterWaits(address);
+}
+
+
+status_t
+NetServer::SetPolicy(BMessage& message, uid_t from)
+{
+	kanso::NetworkRules rules;
+	if (!RulesFor(from, &rules) || (from != 0 && !rules.Admin()))
+		return B_NOT_ALLOWED;
+
+	const char* name = NULL;
+	bool on = false;
+	if (message.FindString("network", &name) == B_OK) {
+		if (message.FindBool("shared", &on) != B_OK)
+			return B_BAD_VALUE;
+		for (size_t i = 0; i < rules.saved.size(); i++) {
+			kanso::WifiNetwork& network = rules.saved[i];
+			if (network.owner != rules.account || network.ssid != name)
+				continue;
+			network.shared = on;
+			if (!kanso::SaveNetwork(network))
+				return B_IO_ERROR;
+			std::lock_guard<std::recursive_mutex> guard(fLock);
+			for (size_t k = 0; k < fRules.saved.size(); k++) {
+				if (fRules.saved[k].owner == network.owner
+					&& fRules.saved[k].ssid == network.ssid)
+					fRules.saved[k].shared = on;
+			}
+			return B_OK;
+		}
+		return B_ENTRY_NOT_FOUND;
+	}
+
+	if (message.FindBool("share_new", &on) == B_OK) {
+		if (!kanso::SaveShareNew(on))
+			return B_IO_ERROR;
+		std::lock_guard<std::recursive_mutex> guard(fLock);
+		fRules.shareNew = on;
+		return B_OK;
+	}
+
+	bool approve = false;
+	message.FindBool("approve", &approve);
+	kanso::NetworkLock lock = rules.lock;
+	bool locking = message.FindBool("locked", &on) == B_OK;
+	if (!locking && !approve)
+		return B_BAD_VALUE;
+	if (locking)
+		lock.on = on;
+	std::vector<kanso::LinkSnapshot> links;
+	kanso::ListLinks(links);
+	for (size_t i = 0; i < links.size(); i++) {
+		/* The PC's own ports are approved with the lock. What is plugged in
+		   needs a word of its own. */
+		bool plugged = false;
+		std::string address = AdapterAddress(links[i].name, &plugged);
+		if (address.empty() || address == "none" || !(approve
+				|| (locking && on && !plugged)))
+			continue;
+		bool have = false;
+		for (size_t k = 0; k < lock.adapters.size(); k++)
+			have = have || lock.adapters[k] == address;
+		if (!have)
+			lock.adapters.push_back(address);
+	}
+	if (!kanso::SaveLock(lock))
+		return B_IO_ERROR;
+	{
+		std::lock_guard<std::recursive_mutex> guard(fLock);
+		fRules.lock = lock;
+	}
+	ApplyRules(true);
+	RaiseLinks();
+	return B_OK;
+}
+
+
+void
+NetServer::AddPolicy(BMessage& reply)
+{
+	std::vector<kanso::LinkSnapshot> links;
+	kanso::ListLinks(links);
+	std::lock_guard<std::recursive_mutex> guard(fLock);
+	reply.AddBool("known", fRules.known);
+	reply.AddBool("admin", fRules.Admin());
+	reply.AddBool("locked", !fRules.known || fRules.lock.on);
+	reply.AddBool("share_new", fRules.shareNew);
+	reply.AddBool("may_join", fRules.MayJoinNew());
+	for (size_t i = 0; i < links.size(); i++) {
+		bool plugged = false;
+		std::string address = AdapterAddress(links[i].name, &plugged);
+		if (address.empty() || !fRules.lock.on)
+			continue;
+		bool have = false;
+		for (size_t k = 0; k < fRules.lock.adapters.size(); k++)
+			have = have || fRules.lock.adapters[k] == address;
+		if (!have)
+			reply.AddString("waiting", links[i].name);
+	}
+}
+
+
+/* Nobody's rules: what nothing may be done with. */
+void
+NetServer::ResetRules()
+{
+	std::lock_guard<std::recursive_mutex> guard(fLock);
+	fRules = kanso::NetworkRules();
+	fRulesUid = 0;
+	fRulesRetry = 0;
+	fRulesDelay = 2;
+}
+
+
+/* Reads the rules for the account on the screen. When the database does not
+   answer, everything stays as it is and FollowSession() asks again. */
+bool
+NetServer::ReadRules(uid_t uid)
+{
+	kanso::NetworkRules rules;
+	bool read = kanso::ReadNetworkRules(uid, &rules);
+	if (read && !fImported) {
+		fImported = true;
+		if (kanso::ImportSupplicantFiles(rules))
+			read = kanso::ReadNetworkRules(uid, &rules);
+	}
+	if (!read) {
+		fRulesRetry = time(NULL) + fRulesDelay;
+		fRulesDelay = fRulesDelay >= 16 ? 30 : fRulesDelay * 2;
+		return false;
+	}
+	{
+		std::lock_guard<std::recursive_mutex> guard(fLock);
+		fRules = rules;
+		fRulesUid = uid;
+	}
+	fRulesRetry = 0;
+	fRulesDelay = 2;
+	ApplyRules(true);
+	return true;
+}
+
+
+void
+NetServer::ApplyRules(bool reload)
+{
+	std::string text;
+	{
+		std::lock_guard<std::recursive_mutex> guard(fLock);
+		text = kanso::SupplicantConfig(fRules.Allowed());
+	}
+	SetWirelessConfig(text, reload);
 }
 
 
@@ -973,6 +1463,9 @@ NetServer::QuiesceAll()
 	std::vector<kanso::LinkSnapshot> links;
 	if (kanso::ListLinks(links) != B_OK)
 		return;
+	/* Wi-Fi first and at once: it may be a network that the next account is
+	   not allowed on, and every DHCP client takes a second to stop. */
+	StopAllWirelessSupplicants();
 	for (size_t i = 0; i < links.size(); i++) {
 		if (strcmp(links[i].name, "lo") == 0)
 			continue;
@@ -1024,7 +1517,7 @@ NetServer::RaiseWired(const char* name)
 		return;
 
 	std::lock_guard<std::recursive_mutex> guard(fLock);
-	if (!SessionAllowsNetwork())
+	if (!SessionAllowsNetwork() || AdapterWaits(name))
 		return;
 	BMessage settings;
 	bool disabled = false;
@@ -1047,7 +1540,7 @@ NetServer::RaiseLinks()
 	if (kanso::ListLinks(links) != B_OK)
 		return;
 	for (size_t i = 0; i < links.size(); i++) {
-		if (strcmp(links[i].name, "lo") != 0)
+		if (strcmp(links[i].name, "lo") != 0 && !AdapterWaits(links[i].name))
 			EnableAcceptRa(links[i].name);
 		RaiseWired(links[i].name);
 		Consider(links[i].name);
@@ -1060,35 +1553,52 @@ NetServer::FollowSession()
 {
 	uid_t uid = ReadActiveUid();
 	bool want = SessionAllowsNetwork();
+	bool first = !fPresenceKnown;
+	bool started = want && (first || !fSessionUp);
+	bool stopped = !want && (first || fSessionUp);
+	bool changed = first || uid != fSessionUid;
 	/* A real account replacing another real account drops the first
 	   account's links and leases, then brings the network up for the
 	   new one. Signing out, and the development image's first sign-in
 	   from nobody, do not bounce a network that stays allowed. */
-	bool switching = fPresenceKnown && want && fSessionUid != 0 && uid != 0
-		&& uid != fSessionUid;
-	if (switching) {
-		fSessionUid = uid;
-		fPresenceKnown = true;
-		fSessionUp = true;
-		ClearResolvers();
+	bool switching = !first && want && !started && changed && fSessionUid != 0
+		&& uid != 0;
+	fPresenceKnown = true;
+	fSessionUp = want;
+	fSessionUid = uid;
+
+	if (!want) {
+		if (stopped) {
+			ResetRules();
+			CancelJoin();
+			SetWirelessConfig(kanso::SupplicantConfig(
+				std::vector<kanso::WifiNetwork>()), false);
+			ClearResolvers();
+		}
 		QuiesceAll();
-		RaiseLinks();
 		return;
 	}
-	if (!fPresenceKnown || want != fSessionUp) {
-		fPresenceKnown = true;
-		fSessionUp = want;
-		fSessionUid = uid;
-		if (want) {
-			RaiseLinks();
-			return;
-		}
-		ClearResolvers();
-	} else {
-		fSessionUid = uid;
+
+	bool known;
+	{
+		std::lock_guard<std::recursive_mutex> guard(fLock);
+		known = fRules.known && fRulesUid == uid;
 	}
-	if (!fSessionUp)
+	if (switching) {
+		ResetRules();
+		CancelJoin();
+		SetWirelessConfig(kanso::SupplicantConfig(
+			std::vector<kanso::WifiNetwork>()), false);
+		ClearResolvers();
 		QuiesceAll();
+		known = false;
+	} else if (changed && !known)
+		CancelJoin();
+
+	if (!known && time(NULL) >= fRulesRetry && ReadRules(uid))
+		started = true;
+	if (started || switching)
+		RaiseLinks();
 }
 
 
@@ -1103,6 +1613,20 @@ NetServer::Consider(const char* name)
 		return;
 	}
 	if (!SessionAllowsNetwork()) {
+		Quiesce(name);
+		return;
+	}
+	bool known;
+	{
+		std::lock_guard<std::recursive_mutex> guard(fLock);
+		known = fRules.known;
+	}
+	/* Before the rules are read nothing starts and what is up stays up. Also
+	   during a switch: the links report that they go down, and a supplicant
+	   started then would find its card switched off right after. */
+	if (!known && (kanso::SysfsWireless(name) || AdapterWaits(name)))
+		return;
+	if (AdapterWaits(name)) {
 		Quiesce(name);
 		return;
 	}
@@ -1177,7 +1701,7 @@ NetServer::Consider(const char* name)
 
 
 status_t
-NetServer::Handle(BMessage& message, BMessage* reply)
+NetServer::Handle(BMessage& message, BMessage* reply, uid_t from)
 {
 	BMessage localReply(B_REPLY);
 	if (reply == NULL)
@@ -1193,6 +1717,17 @@ NetServer::Handle(BMessage& message, BMessage* reply)
 	bool start = false;
 	std::string stop;
 	std::string changed;
+
+	const char* target = NULL;
+	char leaf[IF_NAMESIZE];
+	if ((message.what == kMsgConfigureInterface
+			|| message.what == kMsgSetInterfaceSettings)
+		&& message.FindString("device", &target) == B_OK
+		&& Leaf(target, leaf, sizeof(leaf)) != NULL && AdapterWaits(leaf)) {
+		/* It would set the adapter up. */
+		reply->AddInt32("status", B_NOT_ALLOWED);
+		return B_NOT_ALLOWED;
+	}
 
 	switch (message.what) {
 		case kMsgConfigureInterface:
@@ -1226,61 +1761,80 @@ NetServer::Handle(BMessage& message, BMessage* reply)
 		}
 
 		case kMsgJoinNetwork:
-		{
-			std::lock_guard<std::recursive_mutex> guard(fLock);
-			status = JoinNetwork(message);
+			status = JoinNetwork(message, from, *reply);
 			break;
-		}
 
 		case kMsgLeaveNetwork:
-		{
-			std::lock_guard<std::recursive_mutex> guard(fLock);
 			status = LeaveNetwork(message);
 			break;
-		}
 
 		case kMsgAutoJoinNetwork:
 		{
-			std::lock_guard<std::recursive_mutex> guard(fLock);
-			status = AutoJoin(message);
+			/* wpa_supplicant picks one of the saved networks by itself. */
+			std::string device;
+			std::string answer;
+			status = WirelessDevice(message, device);
+			if (status == B_OK) {
+				status = kanso::WpaCommand(device.c_str(), "RECONNECT",
+					answer);
+			}
 			break;
 		}
 
+		case kMsgQueryWireless:
+			status = QueryWireless(message, *reply);
+			break;
+
+		case kMsgGetNetworkPolicy:
+			AddPolicy(*reply);
+			break;
+
+		case kMsgSetNetworkPolicy:
+			status = SetPolicy(message, from);
+			break;
+
 		case kMsgCountPersistentNetworks:
-			reply->AddInt32("count", fSettings.CountNetworks());
+		{
+			std::lock_guard<std::recursive_mutex> guard(fLock);
+			reply->AddInt32("count", (int32)fRules.Allowed().size());
 			return B_OK;
+		}
 
 		case kMsgGetPersistentNetwork:
 		{
-			uint32 index = 0;
-			status = message.FindInt32("index", (int32*)&index);
-			BMessage network;
-			if (status == B_OK) {
-				std::lock_guard<std::recursive_mutex> guard(fLock);
-				status = fSettings.GetNextNetwork(index, network);
+			/* What the account may use. Never a password. */
+			int32 index = 0;
+			status = message.FindInt32("index", &index);
+			if (status != B_OK)
+				break;
+			std::lock_guard<std::recursive_mutex> guard(fLock);
+			std::vector<kanso::WifiNetwork> allowed = fRules.Allowed();
+			if (index < 0 || (size_t)index >= allowed.size()) {
+				status = B_ENTRY_NOT_FOUND;
+				break;
 			}
-			if (status == B_OK)
-				reply->AddMessage("network", &network);
+			const kanso::WifiNetwork& saved = allowed[index];
+			BMessage network;
+			network.AddString("name", saved.ssid.c_str());
+			network.AddBool("own", saved.owner == fRules.account);
+			network.AddBool("shared", saved.shared);
+			if (!saved.password.empty()) {
+				network.AddUInt32("flags", B_NETWORK_IS_ENCRYPTED);
+				network.AddUInt32("authentication_mode",
+					B_NETWORK_AUTHENTICATION_WPA2);
+				network.AddUInt32("key_mode", B_KEY_MODE_PSK);
+			}
+			reply->AddMessage("network", &network);
 			break;
 		}
 
 		case kMsgAddPersistentNetwork:
-		{
-			std::lock_guard<std::recursive_mutex> guard(fLock);
-			status = fSettings.AddNetwork(message);
+			status = SavePassword(message, from);
 			break;
-		}
 
 		case kMsgRemovePersistentNetwork:
-		{
-			const char* name = NULL;
-			status = message.FindString("name", &name);
-			if (status == B_OK) {
-				std::lock_guard<std::recursive_mutex> guard(fLock);
-				status = fSettings.RemoveNetwork(name);
-			}
+			status = Forget(message, from);
 			break;
-		}
 
 		case kMsgIsServiceRunning:
 			/* PPP and the inetd services are deleted, not stubbed. */

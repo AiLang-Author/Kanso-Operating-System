@@ -51,6 +51,9 @@ foreach(_target kanso_network_tests kanso_network_netns_tests)
 		-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/libbe.versions)
 endforeach()
 
+target_compile_definitions(kanso_network_tests PRIVATE
+	KANSO_FAKE_SETTINGS_BIN="${KANSO_SOURCE_DIR}/servers/net_server/tests/fake-settings.py")
+
 # Network events go to their targets through ports, and NetnsTest receives
 # them. That takes the real libkanso, not the stand-ins in LoadStubs.cpp.
 target_link_libraries(kanso_network_netns_tests PRIVATE kanso)

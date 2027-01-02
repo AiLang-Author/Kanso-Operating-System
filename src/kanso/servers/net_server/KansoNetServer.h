@@ -6,6 +6,7 @@
 #ifndef KANSO_NET_SERVER_APP_H
 #define KANSO_NET_SERVER_APP_H
 
+#include <atomic>
 #include <map>
 #include <set>
 #include <mutex>
@@ -20,6 +21,7 @@
 #include <NetworkSettings.h>
 #include <SupportDefs.h>
 
+#include "WifiNetworks.h"
 #include "linux/NetworkSink.h"
 
 class AutoconfigLooper;
@@ -34,7 +36,9 @@ public:
 			status_t			StartService();
 			void				StopService();
 			status_t			Run();
-			status_t			Handle(BMessage& message, BMessage* reply);
+			// from is the account that sent it, root for this process.
+			status_t			Handle(BMessage& message, BMessage* reply,
+									uid_t from = 0);
 			void				FollowSession();
 
 	virtual	void				Deliver(const BMessage& event);
@@ -57,9 +61,26 @@ private:
 			void				AdoptResolver(const std::string& except);
 			status_t			WriteResolver();
 			void				DropResolver(const char* device);
-			status_t			JoinNetwork(BMessage& message);
+			status_t			JoinNetwork(BMessage& message, uid_t from,
+									BMessage& reply);
 			status_t			LeaveNetwork(BMessage& message);
-			status_t			AutoJoin(BMessage& message);
+			status_t			SavePassword(BMessage& message, uid_t from);
+			status_t			Forget(BMessage& message, uid_t from);
+			status_t			QueryWireless(BMessage& message,
+									BMessage& reply);
+			status_t			SetPolicy(BMessage& message, uid_t from);
+			void				AddPolicy(BMessage& reply);
+			bool				RulesFor(uid_t from,
+									kanso::NetworkRules* rules);
+			void				ResetRules();
+			bool				ReadRules(uid_t uid);
+			void				ApplyRules(bool reload);
+			bool				AdapterWaits(const char* name);
+			void				Answer(int client, BMessage& message,
+									uid_t from);
+			void				StartJoin(int client, const BMessage& message,
+									uid_t from);
+			void				CancelJoin();
 			status_t			AddLinkLocal(const char* device);
 			status_t			EnableAcceptRa(const char* device);
 			status_t			DisableAcceptRa(const char* device);
@@ -94,6 +115,22 @@ private:
 			bool				fSessionUp;
 			// The account that reading belonged to. 0 is nobody.
 			uid_t				fSessionUid;
+
+			// Under fLock: who may use which network, and for whom that was
+			// read.
+			kanso::NetworkRules	fRules;
+			uid_t				fRulesUid;
+			// FollowSession's alone: when to ask the database again.
+			time_t				fRulesRetry;
+			int					fRulesDelay;
+			bool				fImported;
+
+			// A join waits up to 12 seconds, so it has a thread. One at a
+			// time.
+			std::mutex			fJoinLock;
+			std::thread			fJoinThread;
+			std::atomic<bool>	fJoinBusy;
+			std::atomic<bool>	fJoinCancel;
 };
 
 #endif

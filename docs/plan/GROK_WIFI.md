@@ -1,5 +1,8 @@
 # Grok brief: Wi-Fi works from Network preferences
 
+The config file, its folder and the socket's owner described here have
+changed since. See "Wi-Fi networks" in SETTINGS.md.
+
 ## The problem
 
 On a PC with a Wi-Fi card, Network preferences shows the card, but the

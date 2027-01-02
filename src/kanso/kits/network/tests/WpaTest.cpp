@@ -42,7 +42,7 @@ Serve(int fd)
 				"02:00:00:00:00:01\t2412\t-40\t[WPA2-PSK-CCMP][ESS]\ttestnet\n";
 		} else if (strncmp(buffer, "STATUS", 6) == 0) {
 			reply = "bssid=02:00:00:00:00:01\nssid=testnet\n"
-				"wpa_state=COMPLETED\nkey_mgmt=WPA2-PSK\n"
+				"id=0\nwpa_state=COMPLETED\nkey_mgmt=WPA2-PSK\n"
 				"pairwise_cipher=CCMP\n";
 		} else if (strncmp(buffer, "LIST_NETWORKS", 13) == 0) {
 			reply = "network id / ssid / bssid / flags\n"
@@ -86,7 +86,7 @@ TEST(NET_Wpa, ScanAndJoinAgainstFakeSupplicant)
 	EXPECT_EQ(networks[0].signal_strength, 40);
 	EXPECT_NE(networks[0].flags & B_NETWORK_IS_ENCRYPTED, 0u);
 
-	EXPECT_EQ(device.JoinNetwork("testnet", "secret"), B_OK);
+	EXPECT_EQ(device.JoinNetwork("testnet", "secret12"), B_OK);
 
 	uint32 cookie = 0;
 	wireless_network associated;

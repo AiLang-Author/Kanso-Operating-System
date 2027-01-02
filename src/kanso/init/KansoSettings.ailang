@@ -6,6 +6,10 @@
 //   put \n owner \n app \n name \n 0|1 \n raw \n <length> \n <bytes>
 //   del \n owner \n app \n name \n
 //   list \n owner \n app \n
+//   accounts \n
+//
+// accounts answers as names, one "uid 0|1 name" per login account, 1 for the
+// administrator.
 //
 // stdout is one of: value, none, names, error. value and names carry a
 // length. none and error are different: a caller must not treat a database
@@ -303,6 +307,89 @@ Function.Set_Names {
     }
 }
 
+// Answers with the column "line" of every row.
+Function.Set_Lines {
+    Input: conn: Integer
+    Input: r: Address
+    Body: {
+        n = Array.Size(r)
+        Set_Write(1, "names\n", 6)
+        num = NumberToString(n)
+        Set_Write(1, num, StringLength(num))
+        Set_Write(1, "\n", 1)
+        i = 0
+        WhileLoop LessThan(i, n) {
+            row = Array.Get(r, i)
+            line = Hash.Get(row, "line")
+            Set_Write(1, line, StringLength(line))
+            Set_Write(1, "\n", 1)
+            i = Add(i, 1)
+        }
+        PG_DestroyResult(r)
+        PG_Disconnect(conn)
+        SystemCall(RkSys.SYS_EXIT, 0, 0, 0)
+    }
+}
+
+Function.Set_Accounts {
+    Input: conn: Integer
+    Body: {
+        r = PG_Query(conn, "SELECT unix_uid || ' ' || CASE WHEN is_admin THEN '1' ELSE '0' END || ' ' || username AS line FROM users WHERE unix_uid IS NOT NULL ORDER BY unix_uid")
+        IfCondition EqualTo(r, 0) ThenBlock: { Set_Fail("database error") }
+        Set_Lines(conn, r)
+    }
+}
+
+// The Wi-Fi networks an adapter saw last, one row each, for the time until it
+// has looked again. Only the system role reads them: they tell where the PC is.
+Function.Set_WifiSeenTable {
+    Input: conn: Integer
+    Body: {
+        r = PG_Query(conn, "SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = 'wifi_seen'")
+        IfCondition EqualTo(r, 0) ThenBlock: { Set_Fail("database error") }
+        n = Array.Size(r)
+        PG_DestroyResult(r)
+        IfCondition EqualTo(n, 0) ThenBlock: {
+            made = SettingsSchema_Exec(conn, "CREATE TABLE IF NOT EXISTS wifi_seen (adapter TEXT NOT NULL, station TEXT NOT NULL, name TEXT NOT NULL, channel INTEGER NOT NULL, signal INTEGER NOT NULL, security TEXT NOT NULL, seen_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (adapter, station))")
+            IfCondition EqualTo(made, 0) ThenBlock: { Set_Fail("database error") }
+            made = SettingsSchema_Exec(conn, "REVOKE ALL ON TABLE wifi_seen FROM PUBLIC")
+            IfCondition EqualTo(made, 0) ThenBlock: { Set_Fail("database error") }
+        }
+    }
+}
+
+Function.Set_WifiSeen {
+    Input: conn: Integer
+    Input: adapter: Address
+    Body: {
+        Set_WifiSeenTable(conn)
+        vals = Array.Create(1)
+        Array.Push(vals, adapter)
+        r = Set_Ask(conn, "SELECT concat_ws(chr(9), station, channel, signal, security, name) AS line FROM wifi_seen WHERE adapter = $1 ORDER BY signal DESC, station LIMIT 100", vals, 1)
+        IfCondition EqualTo(r, 0) ThenBlock: { Set_Fail("database error") }
+        Set_Lines(conn, r)
+    }
+}
+
+// The new list takes the place of the old one in one statement.
+Function.Set_WifiSaw {
+    Input: conn: Integer
+    Input: adapter: Address
+    Input: hex: Address
+    Body: {
+        Set_WifiSeenTable(conn)
+        vals = Array.Create(2)
+        Array.Push(vals, adapter)
+        Array.Push(vals, hex)
+        r = Set_Ask(conn, "WITH lines AS (SELECT string_to_array(line, chr(9)) AS f FROM regexp_split_to_table(convert_from(decode($2, 'hex'), 'UTF8'), chr(10)) AS line), new AS (SELECT DISTINCT ON (f[1]) f[1] AS station, f[2]::integer AS channel, f[3]::integer AS signal, f[4] AS security, f[5] AS name FROM lines WHERE array_length(f, 1) = 5 AND f[2] ~ '^[0-9]{1,6}$' AND f[3] ~ '^-?[0-9]{1,4}$'), gone AS (DELETE FROM wifi_seen w WHERE w.adapter = $1 AND NOT EXISTS (SELECT 1 FROM new WHERE new.station = w.station)) INSERT INTO wifi_seen (adapter, station, name, channel, signal, security) SELECT $1, station, name, channel, signal, security FROM new ON CONFLICT (adapter, station) DO UPDATE SET name = EXCLUDED.name, channel = EXCLUDED.channel, signal = EXCLUDED.signal, security = EXCLUDED.security, seen_at = now()", vals, 2)
+        IfCondition EqualTo(r, 0) ThenBlock: { Set_Fail("database error") }
+        PG_DestroyResult(r)
+        PG_Disconnect(conn)
+        Set_Write(1, "ok\n", 3)
+        SystemCall(RkSys.SYS_EXIT, 0, 0, 0)
+    }
+}
+
 Function.Set_Get {
     Input: conn: Integer
     Input: owner: Address
@@ -393,6 +480,33 @@ SubRoutine.Main {
     IfCondition NotEqual(uid, 0) ThenBlock: { Set_Fail("not root") }
     verb = Set_Line()
     IfCondition EqualTo(verb, 0) ThenBlock: { Set_Fail("bad request") }
+    is_accounts = Rk_StrEq(verb, "accounts")
+    IfCondition EqualTo(is_accounts, 1) ThenBlock: {
+        conn = Set_Connect()
+        IfCondition EqualTo(conn, 0) ThenBlock: { Set_Fail("database error") }
+        Set_Accounts(conn)
+    }
+    seen = Rk_StrEq(verb, "wifi-seen")
+    saw = Rk_StrEq(verb, "wifi-saw")
+    IfCondition EqualTo(BitwiseOr(seen, saw), 1) ThenBlock: {
+        adapter = Set_Line()
+        IfCondition EqualTo(Set_Token(adapter), 0) ThenBlock: { Set_Fail("bad request") }
+        hex = ""
+        IfCondition EqualTo(saw, 1) ThenBlock: {
+            n = Set_Number(Set_Line())
+            IfCondition LessThan(n, 0) ThenBlock: { Set_Fail("bad request") }
+            IfCondition GreaterThan(n, 16384) ThenBlock: { Set_Fail("too large") }
+            IfCondition GreaterThan(n, 0) ThenBlock: {
+                raw = Set_ReadN(n)
+                IfCondition EqualTo(raw, 0) ThenBlock: { Set_Fail("bad request") }
+                hex = Set_ToHex(raw, n)
+            }
+        }
+        conn = Set_Connect()
+        IfCondition EqualTo(conn, 0) ThenBlock: { Set_Fail("database error") }
+        IfCondition EqualTo(saw, 1) ThenBlock: { Set_WifiSaw(conn, adapter, hex) }
+        Set_WifiSeen(conn, adapter)
+    }
     owner = Set_Line()
     app = Set_Line()
     IfCondition EqualTo(Set_Token(owner), 0) ThenBlock: { Set_Fail("bad request") }

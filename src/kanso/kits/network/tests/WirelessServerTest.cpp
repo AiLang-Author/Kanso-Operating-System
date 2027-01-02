@@ -3,6 +3,8 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -57,7 +59,8 @@ Serve(int fd)
 		else if (strncmp(buffer, "LIST_NETWORKS", 13) == 0) {
 			reply = "network id / ssid / bssid / flags\n"
 				"0\ttestnet\tany\t[CURRENT]\n";
-		}
+		} else if (strncmp(buffer, "STATUS", 6) == 0)
+			reply = "bssid=02:00:00:00:00:01\nssid=testnet\nid=0\nwpa_state=COMPLETED\n";
 		sendto(fd, reply, strlen(reply), 0, (sockaddr*)&peer, peerLength);
 	}
 }
@@ -83,21 +86,30 @@ public:
 		if (mkdtemp(fPath) == NULL)
 			fPath[0] = '\0';
 		else
+		{
 			setenv("KANSO_SETTINGS_DIRECTORY", fPath, 1);
+			// The networks are in the database: here, in this folder. Whoever
+			// runs the test is the administrator and is at the screen.
+			std::string path(fPath);
+			setenv("KANSO_SETTINGS_BIN", KANSO_FAKE_SETTINGS_BIN, 1);
+			setenv("KANSO_FAKE_SETTINGS", fPath, 1);
+			setenv("KANSO_ACTIVE_UID_FILE", (path + "/active").c_str(), 1);
+			setenv("KANSO_WPA_OLD_DIR", (path + "/old").c_str(), 1);
+			std::ofstream(path + "/accounts") << getuid() << " 1 ada\n";
+			std::ofstream(path + "/active") << getuid() << "\n";
+		}
 	}
 
 	~SettingsDir()
 	{
-		unsetenv("KANSO_SETTINGS_DIRECTORY");
+		for (const char* name : {"KANSO_SETTINGS_DIRECTORY",
+				"KANSO_SETTINGS_BIN", "KANSO_FAKE_SETTINGS",
+				"KANSO_ACTIVE_UID_FILE", "KANSO_WPA_OLD_DIR"})
+			unsetenv(name);
 		if (fPath[0] == '\0')
 			return;
-		std::string network = std::string(fPath) + "/network";
-		unlink((network + "/interfaces").c_str());
-		unlink((network + "/wireless_networks").c_str());
-		unlink((network + "/services").c_str());
-		unlink((network + "/resolv.conf").c_str());
-		rmdir(network.c_str());
-		rmdir(fPath);
+		std::error_code ignored;
+		std::filesystem::remove_all(fPath, ignored);
 	}
 
 	bool OK() const { return fPath[0] != '\0'; }
@@ -134,10 +146,11 @@ TEST(NET_Server, SavedNetworkJoinsThroughWpa)
 
 	NetServer server;
 	ASSERT_EQ(server.StartService(), B_OK);
+	server.FollowSession();
 
 	BMessage add(kMsgAddPersistentNetwork);
 	add.AddString("name", "testnet");
-	add.AddString("password", "secret");
+	add.AddString("password", "secret12");
 	BMessage reply;
 	ASSERT_EQ(kanso::SendToNetServer(add, &reply), B_OK);
 	int32 status = B_ERROR;
@@ -152,10 +165,9 @@ TEST(NET_Server, SavedNetworkJoinsThroughWpa)
 	ASSERT_EQ(kanso::SendToNetServer(join, &reply), B_OK);
 	ASSERT_EQ(reply.FindInt32("status", &status), B_OK);
 	EXPECT_EQ(status, B_OK);
-	EXPECT_TRUE(SawCommand("ssid \"testnet\""));
-	EXPECT_TRUE(SawCommand("psk \"secret\""));
+	EXPECT_TRUE(SawCommand("ssid 746573746e6574"));
+	EXPECT_TRUE(SawCommand("psk \"secret12\""));
 	EXPECT_TRUE(SawCommand("ENABLE_NETWORK"));
-	EXPECT_TRUE(SawCommand("SAVE_CONFIG"));
 
 	BMessage leave(kMsgLeaveNetwork);
 	leave.AddString("device", "kanso-fake0");
@@ -164,8 +176,10 @@ TEST(NET_Server, SavedNetworkJoinsThroughWpa)
 	EXPECT_EQ(kanso::SendToNetServer(leave, &reply), B_OK);
 	ASSERT_EQ(reply.FindInt32("status", &status), B_OK);
 	EXPECT_EQ(status, B_OK);
-	EXPECT_TRUE(SawCommand("REMOVE_NETWORK"));
-	EXPECT_TRUE(SawCommand("SAVE_CONFIG"));
+	// Leaving is not forgetting, and no password goes to a file.
+	EXPECT_TRUE(SawCommand("DISCONNECT"));
+	EXPECT_EQ(BNetworkRoster::Default().CountPersistentNetworks(), 1);
+	EXPECT_FALSE(SawCommand("SAVE_CONFIG"));
 
 	BMessage running(kMsgIsServiceRunning);
 	running.AddString("name", "telnet");

@@ -12,7 +12,8 @@ class BMessage;
 
 namespace kanso {
 
-status_t	SendToNetServer(BMessage& message, BMessage* reply);
+status_t	SendToNetServer(BMessage& message, BMessage* reply,
+				int timeoutSeconds = 5);
 
 }
 

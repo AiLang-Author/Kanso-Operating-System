@@ -38,6 +38,18 @@ public:
 	static	SettingsAnswer		List(const char* owner, const char* app,
 									std::vector<std::string>* names,
 									std::string* error);
+	// The Wi-Fi networks an adapter saw last, as wpa_supplicant lists them:
+	// station, channel, signal, security and name, with tabs between. A new
+	// list takes the place of the old one.
+	static	SettingsAnswer		WifiSeen(const char* adapter,
+									std::vector<std::string>* lines,
+									std::string* error);
+	static	SettingsAnswer		SetWifiSeen(const char* adapter,
+									const std::string& lines,
+									std::string* error);
+	// One "uid 0|1 name" per login account, 1 for the administrator.
+	static	SettingsAnswer		Accounts(std::vector<std::string>* lines,
+									std::string* error);
 };
 
 }  // namespace kanso
