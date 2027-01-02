@@ -172,6 +172,7 @@ monitor_scales(const float* densities, const float* sizes, int32_t count,
 	const float kLeast = 0.5f;
 	const float kMost = 2.5f;
 	const float kSame = 1.1f;
+	const float kNearOne = 1.05f;
 
 	if (reference == 0) {
 		for (int32_t i = 0; i < count; i++)
@@ -184,7 +185,11 @@ monitor_scales(const float* densities, const float* sizes, int32_t count,
 		// Too little to see, but it would cost sharpness.
 		if (scale < kSame && scale > 1 / kSame)
 			scale = 1;
-		scales[i] = std::min(std::max(scale / sizes[i], kLeast), kMost);
+		scale /= sizes[i];
+		// The user's size can undo the scaling, all but a few pixels.
+		if (scale < kNearOne && scale > 1 / kNearOne)
+			scale = 1;
+		scales[i] = std::min(std::max(scale, kLeast), kMost);
 	}
 }
 
