@@ -17,9 +17,6 @@
 #include <LayoutUtils.h>
 #include <Window.h>
 
-#include <AppServerLink.h>
-#include <ServerProtocol.h>
-
 #include "Constants.h"
 
 
@@ -27,12 +24,13 @@
 #define B_TRANSLATION_CONTEXT "Screen"
 
 
-LayoutView::LayoutView(const char* name)
+LayoutView::LayoutView(const char* name, bool showsSelection)
 	:
 	BView(name, B_WILL_DRAW | B_FULL_UPDATE_ON_RESIZE),
 	fCount(0),
-	fHasOriginal(false),
+	fShowsSelection(showsSelection),
 	fSelected(0),
+	fHasOriginal(false),
 	fDragged(-1)
 {
 	for (int32 i = 0; i < kMaxCount; i++)
@@ -49,28 +47,20 @@ LayoutView::Update()
 	fDragged = -1;
 	fCount = 0;
 
-	BPrivate::AppServerLink link;
-	link.StartMessage(AS_GET_MONITOR_LAYOUT);
-	status_t status;
-	int32 count;
+	std::vector<MonitorInfo> monitors = get_monitors();
+	int32 count = std::min((int32)monitors.size(), kMaxCount);
 	BString ids;
-	if (link.FlushWithReply(status) != B_OK || status != B_OK
-		|| link.Read<int32>(&count) != B_OK || count > kMaxCount)
-		return;
-
 	for (int32 i = 0; i < count; i++) {
-		BRect frame;
-		if (link.ReadString(fIds[i]) != B_OK
-			|| link.ReadString(fLabels[i]) != B_OK
-			|| link.Read<BRect>(&frame) != B_OK
-			|| link.Read<int32>(&fPixels[i][0]) != B_OK
-			|| link.Read<int32>(&fPixels[i][1]) != B_OK
-			|| link.Read<float>(&fZooms[i]) != B_OK)
-			return;
-		fRects[i].x = (int32)frame.left;
-		fRects[i].y = (int32)frame.top;
-		fRects[i].width = frame.IntegerWidth() + 1;
-		fRects[i].height = frame.IntegerHeight() + 1;
+		const MonitorInfo& one = monitors[i];
+		fIds[i] = one.id;
+		fLabels[i] = one.label;
+		fRects[i].x = (int32)one.frame.left;
+		fRects[i].y = (int32)one.frame.top;
+		fRects[i].width = one.frame.IntegerWidth() + 1;
+		fRects[i].height = one.frame.IntegerHeight() + 1;
+		fPixels[i][0] = one.width;
+		fPixels[i][1] = one.height;
+		fZooms[i] = one.zoom;
 	}
 	fCount = count;
 	for (int32 i = 0; i < count; i++)
@@ -138,19 +128,23 @@ LayoutView::SetSelectedZoom(float zoom)
 void
 LayoutView::_Apply()
 {
-	BPrivate::AppServerLink link;
-	link.StartMessage(AS_SET_MONITOR_LAYOUT);
-	link.Attach<int32>(fCount);
+	std::vector<MonitorInfo> monitors(fCount);
 	for (int32 i = 0; i < fCount; i++) {
-		link.AttachString(fIds[i].String());
-		link.Attach<BPoint>(BPoint(fRects[i].x, fRects[i].y));
-		link.Attach<float>(fZooms[i]);
+		monitors[i].id = fIds[i];
+		monitors[i].frame.OffsetTo(BPoint(fRects[i].x, fRects[i].y));
+		monitors[i].zoom = fZooms[i];
 	}
-	status_t status;
-	link.FlushWithReply(status);
+	Apply(monitors);
 
 	// show what it is now, whether that worked or not
 	Update();
+}
+
+
+void
+LayoutView::Apply(const std::vector<MonitorInfo>& monitors)
+{
+	set_monitors(monitors);
 }
 
 
@@ -214,7 +208,7 @@ LayoutView::Draw(BRect updateRect)
 		FillRect(frame);
 		SetHighColor(tint_color(color, B_DARKEN_4_TINT));
 		StrokeRect(frame);
-		if (i == fSelected) {
+		if (fShowsSelection && i == fSelected) {
 			SetHighColor(ui_color(B_KEYBOARD_NAVIGATION_COLOR));
 			StrokeRect(frame);
 			StrokeRect(frame.InsetByCopy(1, 1));

@@ -40,6 +40,8 @@ Setting::IsShown(bool advanced) const
 BString
 Setting::Words(const BString& value) const
 {
+	if (words)
+		return words(value);
 	if (kind == kCheck)
 		return value == "on" ? B_TRANSLATE("On") : B_TRANSLATE("Off");
 	if (value.IsEmpty())
@@ -50,6 +52,8 @@ Setting::Words(const BString& value) const
 				return choice.label;
 		}
 	}
+	if (kind == kRange && !unit.IsEmpty())
+		return BString(value) << unit;
 	if (kind == kRange && max > min) {
 		// The slider's own numbers mean nothing to a reader.
 		int64 percent = ((int64)atoi(value.String()) - min) * 100

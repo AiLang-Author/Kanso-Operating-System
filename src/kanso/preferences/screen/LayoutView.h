@@ -10,11 +10,14 @@
 #include <View.h>
 
 #include "MonitorArrange.h"
+#include "MonitorLayout.h"
 
 
 class LayoutView : public BView {
 public:
-								LayoutView(const char* name);
+								// Without a selection a click only starts a drag.
+								LayoutView(const char* name,
+									bool showsSelection = true);
 
 	virtual	void				Draw(BRect updateRect);
 	virtual	void				MouseDown(BPoint where);
@@ -28,6 +31,7 @@ public:
 	// Asks app_server. A drag in progress ends.
 			void				Update();
 			int32				CountMonitors() const { return fCount; }
+			bool				IsDragging() const { return fDragged >= 0; }
 
 			// Of the selected monitor: 1 is as large as on the others.
 			float				SelectedZoom() const
@@ -37,6 +41,9 @@ public:
 
 			bool				IsChanged() const;
 			void				Revert();
+
+protected:
+	virtual	void				Apply(const std::vector<MonitorInfo>& monitors);
 
 private:
 			float				_Scale(BPoint& offset) const;
@@ -53,6 +60,7 @@ private:
 			int32				fPixels[kMaxCount][2];
 			float				fZooms[kMaxCount];
 			float				fOriginalZooms[kMaxCount];
+			bool				fShowsSelection;
 			int32				fSelected;
 			bool				fHasOriginal;
 			BString				fOriginalIds;

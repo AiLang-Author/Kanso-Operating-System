@@ -34,6 +34,35 @@ static const uint32 kMsgPicked = 'pick';
 static const uint32 kMsgInvoked = 'invk';
 
 
+// Says what it is set to, above its right end.
+class ValueSlider : public BSlider {
+public:
+	ValueSlider(const Setting& setting)
+		:
+		BSlider("range", NULL, new BMessage(kMsgInvoked),
+			setting.min / setting.step, setting.max / setting.step,
+			B_HORIZONTAL),
+		fStep(setting.step),
+		fUnit(setting.unit)
+	{
+	}
+
+	virtual const char* UpdateText() const
+	{
+		if (fUnit.IsEmpty())
+			return NULL;
+		fText = "";
+		fText << Value() * fStep << fUnit;
+		return fText.String();
+	}
+
+private:
+	int32			fStep;
+	BString			fUnit;
+	mutable BString	fText;
+};
+
+
 BString
 why_blocked(const Setting& setting, bool admin)
 {
@@ -93,9 +122,7 @@ RowView::RowView(const SettingRef& setting, SettingsWindow* window,
 		}
 		case kRange:
 		{
-			BSlider* slider = new BSlider("range", NULL,
-				new BMessage(kMsgInvoked), setting->min, setting->max,
-				B_HORIZONTAL);
+			BSlider* slider = new ValueSlider(*setting);
 			slider->SetHashMarks(B_HASH_MARKS_BOTTOM);
 			slider->SetHashMarkCount(7);
 			slider->SetLimitLabels(
@@ -170,7 +197,8 @@ RowView::MessageReceived(BMessage* message)
 						on_off(fControl->Value() == B_CONTROL_ON));
 					break;
 				default:
-					fWindow->Change(fSetting, number(fControl->Value()));
+					fWindow->Change(fSetting,
+						number(fControl->Value() * fSetting->step));
 					break;
 			}
 			break;
@@ -210,7 +238,7 @@ RowView::Update(bool force)
 			break;
 		case kRange:
 			if (!value.IsEmpty())
-				fControl->SetValue(atoi(value.String()));
+				fControl->SetValue(atoi(value.String()) / fSetting->step);
 			enabled = enabled && !value.IsEmpty();
 			break;
 		case kText:

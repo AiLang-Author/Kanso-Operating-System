@@ -36,7 +36,8 @@ enum {
 	kSelector = 0x04,	// picks what the tab shows, changes nothing
 	kGrouped = 0x08,	// values are "Group/Name": a menu per group
 	kSlow = 0x10,		// the service may take long: set it off the window
-	kSecondLine = 0x20	// a note in small type under the row before it
+	kSecondLine = 0x20,	// a note in small type under the row before it
+	kWhenThere = 0x40	// a search finds it only while it is visible
 };
 
 
@@ -56,6 +57,9 @@ struct Setting {
 	std::function<std::vector<Choice>()>			choices;
 	int32		min = 0;
 	int32		max = 100;
+	// A slider with a unit shows its value, such as "125%".
+	int32		step = 1;
+	BString		unit;
 	BString		minLabel;
 	BString		maxLabel;
 
@@ -70,6 +74,8 @@ struct Setting {
 	BString		action;
 	std::function<status_t(SettingsWindow*)>		press;
 	std::function<BView*(SettingsWindow*)>			make;
+	// What Words() says, for a value that is not for reading.
+	std::function<BString(const BString&)>			words;
 
 	// The value a new account has. A changed advanced setting stays visible.
 	BString		standard;
@@ -80,7 +86,7 @@ struct Setting {
 
 	bool HasValue() const
 		{ return kind == kPick || kind == kCheck || kind == kRange
-			|| kind == kText; }
+			|| kind == kText || (kind == kView && set); }
 	bool IsChange() const;
 	bool IsShown(bool advanced) const;
 	// The value in words, for the list of changes.

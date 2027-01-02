@@ -35,6 +35,8 @@ foreach(_target kanso_port_Settings Settings)
 			${KANSO_SOURCE_DIR}/preferences/input
 			${KANSO_SOURCE_DIR}/preferences/keymap
 			${KANSO_SOURCE_DIR}/preferences/media
+			${KANSO_SOURCE_DIR}/preferences/screen
+			${KANSO_SOURCE_DIR}/servers/app_server
 			${KANSO_SOURCE_DIR}/preferences/time
 			${KANSO_SOURCE_DIR}/preferences/users
 			${KANSO_SOURCE_DIR}/servers/input_server/include
@@ -55,6 +57,8 @@ foreach(_target kanso_port_Settings Settings)
 			${KANSO_SOURCE_DIR}/preferences/input/InputTouchpadPref.cpp
 			${KANSO_SOURCE_DIR}/preferences/keymap/Keymap.cpp
 			${KANSO_SOURCE_DIR}/preferences/media/PwDeviceList.cpp
+			${KANSO_SOURCE_DIR}/preferences/screen/LayoutView.cpp
+			${KANSO_SOURCE_DIR}/preferences/screen/MonitorLayout.cpp
 			${KANSO_SOURCE_DIR}/preferences/time/ClockGate.cpp
 			${KANSO_SOURCE_DIR}/preferences/users/AccountDialogs.cpp
 			${KANSO_SOURCE_DIR}/preferences/users/Accounts.cpp)

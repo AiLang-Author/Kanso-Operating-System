@@ -300,9 +300,13 @@ SettingsWindow::MessageReceived(BMessage* message)
 		{
 			// Going back to an automatic address makes the changes to the
 			// fixed one moot: ask again after each.
-			for (const SettingRef& setting : _Changes()) {
-				if (!setting->visible || setting->visible())
-					_Revert(setting);
+			// Twice: where a monitor stands depends on the zoom of the others,
+			// which goes back after it.
+			for (int pass = 0; pass < 2; pass++) {
+				for (const SettingRef& setting : _Changes()) {
+					if (!setting->visible || setting->visible())
+						_Revert(setting);
+				}
 			}
 			fReviewing = false;
 			_FillReview();
@@ -789,6 +793,9 @@ SettingsWindow::_Search()
 				const Tab& tab = fPages[i].tabs[j];
 				for (const SettingRef& setting : tab.settings) {
 					if (setting->kind == kNote || setting->label.IsEmpty())
+						continue;
+					if ((setting->flags & kWhenThere) != 0
+						&& setting->visible && !setting->visible())
 						continue;
 					bool own = setting->label.IFindFirst(wanted) >= 0;
 					BString place(fPages[i].name);
