@@ -441,6 +441,15 @@ add_keyboard_tab(Page& page)
 		return keymap.Use();
 	};
 
+	// Keeps what was typed while the window is open. Nothing is saved.
+	std::shared_ptr<BString> typed = std::make_shared<BString>();
+	Setting& test = tab.Add(kText, B_TRANSLATE("Try typing here"), kSelector);
+	test.get = [typed]() { return *typed; };
+	test.set = [typed](const BString& value) -> status_t {
+		*typed = value;
+		return B_OK;
+	};
+
 	Setting& login = tab.Add(kPick, B_TRANSLATE("Login screen layout"),
 		kAdmin);
 	login.choices = keymaps;
