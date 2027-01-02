@@ -33,6 +33,7 @@
 
 #include "jail_builtin.h"
 #include "jail_fence.h"
+#include "jail_gpu.h"
 #include "jail_nonet.h"
 #include "jail_share.h"
 #include "kanso-jaild-cli.h"
@@ -134,6 +135,7 @@ struct Plan {
 	std::string cgroup;    // the jail cgroup
 	std::string gate;      // host path of the gate's socket
 	std::vector<std::string> args;
+	kanso::jail::Gpu gpu;  // node is empty: no graphics card
 };
 
 void
@@ -722,6 +724,27 @@ BuildDev(const std::string& root)
 	return MountTmpfs(dev + "/shm", "mode=1777", MS_NOEXEC);
 }
 
+// The card's render node and the files Mesa looks it up with (jail_gpu.h).
+bool
+BuildGpu(const std::string& root, const kanso::jail::Gpu& gpu)
+{
+	const std::string node = "/dev/dri/" + gpu.node;
+	if (!MakeDirs(root + "/dev/dri", 0755) || !BindNode(node, root + node)
+		|| !MountTmpfs(root + "/sys", "mode=755", MS_NOEXEC)
+		|| !kanso::jail::BuildGpuSys(root, gpu)
+		|| mount(nullptr, (root + "/sys").c_str(), nullptr,
+			MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
+			nullptr) != 0)
+		return false;
+	// Card names and per-program workarounds: public, root-owned.
+	for (const char* dir : {"/usr/share/libdrm", "/usr/share/drirc.d"}) {
+		struct stat st;
+		if (stat(dir, &st) == 0 && !BindDir(dir, root + dir, true, true))
+			return false;
+	}
+	return true;
+}
+
 // The allowlist root, on a fresh tmpfs. Nothing of the host is visible
 // unless it is named here or in the catalog row.
 bool
@@ -790,6 +813,9 @@ BuildRoot(const Plan& plan, std::string* failed)
 	}
 	*failed = "/dev";
 	if (!BuildDev(root))
+		return false;
+	*failed = "graphics card";
+	if (!plan.gpu.node.empty() && !BuildGpu(root, plan.gpu))
 		return false;
 	*failed = "/proc";
 	if (!MakeDirs(root + "/proc", 0555)
@@ -932,6 +958,17 @@ InstallSeccomp()
 	return syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog) == 0;
 }
 
+// On top of InstallSeccomp, for a jail with the graphics card.
+bool
+InstallGpuFilter(const kanso::jail::Gpu& gpu)
+{
+	std::vector<sock_filter> f = kanso::jail::GpuFilter(gpu.driver);
+	if (f.empty())
+		return false;
+	struct sock_fprog prog = {static_cast<unsigned short>(f.size()), f.data()};
+	return syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog) == 0;
+}
+
 std::vector<std::string>
 ProgramEnv(const Plan& plan)
 {
@@ -990,6 +1027,8 @@ RunProgram(const Plan& plan, int report)
 	envp.push_back(nullptr);
 	if (!InstallSeccomp())
 		Fail(report, "seccomp");
+	if (!plan.gpu.node.empty() && !InstallGpuFilter(plan.gpu))
+		Fail(report, "graphics card filter");
 	execve(plan.row.binary.c_str(), argv.data(), envp.data());
 	Fail(report, "exec");
 }
@@ -1396,6 +1435,16 @@ Worker(int conn)
 	}
 	if (plan.row.no_net)
 		NoNetSupervise(conn, plan);
+	if (kanso::jail::JailWantsGpu(plan.row.id, plan.row.binary)
+		&& access(kanso::jail::kGpuOff, F_OK) != 0
+		&& kanso::jail::FindGpu("/sys", &plan.gpu)) {
+		// Without its node the jail starts as on a PC without a card.
+		if (access(("/dev/dri/" + plan.gpu.node).c_str(), F_OK) != 0)
+			plan.gpu = {};
+		else
+			Log("%s gets %s (%s)", plan.row.id.c_str(),
+				plan.gpu.node.c_str(), plan.gpu.driver.c_str());
+	}
 	if (!kanso::jail::FenceLoad(&why)) {
 		Log("%s not started: %s", plan.row.id.c_str(), why.c_str());
 		Refuse(conn, EIO, why);

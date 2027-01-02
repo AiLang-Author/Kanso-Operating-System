@@ -41,7 +41,7 @@ endif()
 # JAIL-001: the jail launcher, the hostile probe, and a load_image runner.
 # The launcher and the probe use glibc only.
 add_executable(kanso-jaild kanso-jaild.cpp kanso-jaild-cli.cpp jail_share.cpp
-	jail_nonet.cpp jail_fence.cpp jail_builtin.cpp)
+	jail_nonet.cpp jail_fence.cpp jail_builtin.cpp jail_gpu.cpp)
 target_compile_features(kanso-jaild PRIVATE cxx_std_17)
 target_compile_options(kanso-jaild PRIVATE -Wall -Wextra)
 target_include_directories(kanso-jaild PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -120,8 +120,8 @@ target_compile_options(kanso-net-once PRIVATE -Wall -Wextra)
 
 if(KANSO_BUILD_TESTS AND TARGET GTest::gtest_main)
 	add_executable(kanso_jail_fence_tests
-		tests/JailFenceTest.cpp tests/JailBuiltinTest.cpp jail_fence.cpp
-		jail_builtin.cpp)
+		tests/JailFenceTest.cpp tests/JailBuiltinTest.cpp
+		tests/JailGpuTest.cpp jail_fence.cpp jail_builtin.cpp jail_gpu.cpp)
 	target_include_directories(kanso_jail_fence_tests PRIVATE
 		${CMAKE_CURRENT_SOURCE_DIR})
 	target_compile_features(kanso_jail_fence_tests PRIVATE cxx_std_17)
