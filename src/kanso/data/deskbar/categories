@@ -41,7 +41,6 @@ media DRUMku
 media Icon-O-Matic
 media Kasen
 media Magnify
-media MediaConverter
 media MediaPlayer
 media MediaWerks
 media Melt
@@ -221,6 +220,7 @@ skip input_server
 skip KansoDepot
 skip media_presenter
 skip media_server
+skip MediaConverter
 skip mimeset
 skip mount_server
 skip net_server

@@ -93,6 +93,8 @@ way.
   package helper puts it right at the next start.
 - An update can retire a program of the image, as 2026.4.1 does with Pulse.
   Going back does not bring that program back.
+- 2027.1 takes the old settings programs out of the menu and leaves their
+  files, so going back to 2026.4 has them. A later 2027 update retires them.
 - An app the user removed is not brought back, and an app updated from the App
   Store keeps the store's version.
 
