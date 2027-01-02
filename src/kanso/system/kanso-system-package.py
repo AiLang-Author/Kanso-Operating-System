@@ -50,7 +50,18 @@ def library_facts(path):
     return soname.group(1) if soname else "", symbols
 
 
-def check_library(new, old, name):
+def check_search_path(path, name):
+    """A build leaves its own folders in a program. The image build takes them
+    out. Here they would let an account that can write there replace a library."""
+    dynamic = output(os.environ.get("READELF", "readelf"), "-dW", path)
+    for paths in re.findall(r"\((?:RPATH|RUNPATH)\).*\[(.*)\]", dynamic):
+        for one in paths.split(":"):
+            if not re.match(r"(\$ORIGIN|/usr/lib)(/|$)", one):
+                fail("%s looks for libraries in \"%s\"; use patchelf "
+                    "--remove-rpath" % (name, one))
+
+
+def check_library(new, old, name, same_year):
     new_name, new_symbols = library_facts(new)
     old_name, old_symbols = library_facts(old)
     if new_name != old_name:
@@ -58,8 +69,12 @@ def check_library(new, old, name):
     lost = sorted(s for s, _ in old_symbols - new_symbols
         if s.startswith("_ZTV") or s not in {n for n, _ in new_symbols})
     if lost:
-        fail("%s breaks the ABI: %d symbols gone or resized, such as %s"
-            % (name, len(lost), ", ".join(lost[:5])))
+        text = "%s: %d symbols gone or resized, such as %s" % (name, len(lost),
+            ", ".join(lost[:5]))
+        if same_year:
+            fail("this breaks the ABI within a year: " + text)
+        print("abi changed: " + text)
+        return
     print("abi ok: %s, %d symbols" % (name, len(old_symbols)))
 
 
@@ -91,6 +106,7 @@ def main():
     if not VERSION.fullmatch(options.version):
         fail("%s is not year.quarter or year.quarter.fix" % options.version)
     release = ".".join(options.version.split(".")[:2])
+    base, same_year = release, True
 
     with tempfile.TemporaryDirectory() as work:
         stage = os.path.join(work, "stage")
@@ -107,8 +123,19 @@ def main():
             with open(options.base + "/usr/lib/os-release",
                     encoding="utf-8") as f:
                 os_release = f.read()
-            if "VERSION_ID=%s\n" % release not in os_release:
-                fail("the base is not Kanso " + release)
+            found = re.search(r"(?m)^VERSION_ID=(20\d\d\.[1-4])$", os_release)
+            if not found or found.group(1) > release:
+                fail("the base is not Kanso %s or the release before it"
+                    % release)
+            base = found.group(1)
+            # A new quarter starts from the release before it. A new year may
+            # change the ABI, so it needs the list of apps that still run.
+            if base != release and options.version != release:
+                fail("fixes to %s need the files of %s as the base"
+                    % (release, release))
+            same_year = base[:4] == release[:4]
+            if not same_year and not options.tested:
+                fail("a new year needs --tested")
             write(stage + "/usr/share/kanso/base-provides", set_line(provides,
                 "kanso_base = ", "kanso_base = " + options.version))
             if options.tested:
@@ -117,6 +144,8 @@ def main():
                 "HEAD").strip()
             os_release = set_line(os_release, "VERSION=",
                 'VERSION="%s"' % options.version)
+            os_release = set_line(os_release, "VERSION_ID=",
+                "VERSION_ID=" + release)
             os_release = set_line(os_release, "PRETTY_NAME=",
                 'PRETTY_NAME="Kanso OS %s"' % options.version)
             write(stage + "/usr/lib/os-release",
@@ -136,18 +165,25 @@ def main():
                 mode = os.stat(old if os.path.isfile(old) else path).st_mode
                 run = elf or rel.startswith("usr/bin/") or mode & 0o100
                 os.chmod(path, 0o755 if run else 0o644)
+                if elf:
+                    check_search_path(path, rel)
                 if elf and ".so" in file and os.path.exists(old) \
                         and not rel.startswith(NOT_LIBRARIES):
-                    check_library(path, old, rel)
+                    check_library(path, old, rel, same_year)
         meta = os.path.join(work, "meta")
         write(meta, "name %s\nversion %s\narchitecture x86_64\nsummary %s\n"
             "provides %s = %s\nrequires kanso_base >= %s\n%snet yes\n"
-            % (name, options.version, summary, name, options.version, release,
+            % (name, options.version, summary, name, options.version, base,
                 "".join("replaces %s >= 0\n" % one for one in options.retire)))
         origin = os.environ.get("KPAC_ORIGIN", os.path.expanduser(
             "~/Kanso-App-Store/App-Store-Scripts-Tools-Packager/kpac-origin.py"))
         output(sys.executable, "-I", origin, "write", "--folder", HERE,
             "--stage", stage, "--append", meta)
+        with open(meta, encoding="utf-8") as f:
+            # kpac-origin.py writes its values in hex.
+            if "-dirty".encode().hex() in f.read():
+                fail("commit the source first: a package made from changes "
+                    "that are not committed cannot be signed")
         os.makedirs(options.out, exist_ok=True)
         package = os.path.join(options.out,
             "%s-%s-x86_64.kpac" % (name, options.version))
