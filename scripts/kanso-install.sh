@@ -32,6 +32,13 @@ ROOT=${KANSO_INSTALL_ROOT:-}
 TABLE=${KANSO_INSTALL_TABLE:-}
 CONFIRM=${KANSO_INSTALL_CONFIRM:-}
 
+# A step that failed ends the install: "installed" is printed only for a
+# disk that has everything on it.
+die() {
+	echo "kanso-install: $1" >&2
+	exit 1
+}
+
 usage() {
 	echo "usage: kanso-install [--check|--apply] DEVICE" >&2
 	echo "       kanso-install --list" >&2
@@ -419,6 +426,7 @@ start=2048, size=2048, type=21686148-6449-6E6F-744E-656564454649, uuid=$bios_uui
 start=4096, size=262144, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=$esp_uuid, name=esp
 start=266240, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=$root_uuid, name=root
 EOF
+[ $? -eq 0 ] || die "could not write the partition table on $dev"
 
 partx -u "$dev" || true
 i=0
@@ -432,13 +440,13 @@ done
 	exit 1
 }
 
-mkfs.vfat -F 32 -n KANSO "$esp"
-mkfs.ext4 -F -O ^64bit,ea_inode -L kanso "$rootp"
+mkfs.vfat -F 32 -n KANSO "$esp" || die "could not format $esp"
+mkfs.ext4 -F -O ^64bit,ea_inode -L kanso "$rootp" || die "could not format $rootp"
 
 work=/tmp/kanso-install-$$
 mkdir -p "$work/esp" "$work/root" "$work/src-esp"
-mount "$esp" "$work/esp"
-mount "$rootp" "$work/root"
+mount "$esp" "$work/esp" || die "could not open $esp"
+mount "$rootp" "$work/root" || die "could not open $rootp"
 
 cleanup() {
 	umount "$work/src-esp" 2>/dev/null || true
@@ -468,7 +476,7 @@ copy_root() {
 if [ "$kind" = live ] && [ -d /run/live/lower/bin ]; then
 	# The merged / is the overlay: RAM dirt and whiteouts. The disc's
 	# squashfs is the clean system. Accounts are copied after it.
-	copy_root /run/live/lower
+	copy_root /run/live/lower || die "could not copy the system"
 	for rel in var/lib/pgsql users data home etc/passwd etc/shadow etc/group etc/gshadow; do
 		[ -e "/$rel" ] || continue
 		rm -rf "$work/root/$rel"
@@ -492,7 +500,7 @@ if [ "$kind" = live ] && [ -d /run/live/lower/bin ]; then
 		fi
 	done
 else
-	copy_root /
+	copy_root / || die "could not copy the system"
 fi
 if [ ! -x "$work/root/bin/sh" ] || [ ! -f "$work/root/etc/kanso/image-kind" ]; then
 	echo "kanso-install: copy failed" >&2
@@ -587,11 +595,12 @@ done
 [ -n "$GRUB_DIR" ] || { echo "kanso-install: i386-pc GRUB modules missing" >&2; exit 1; }
 grub-mkimage -d "$GRUB_DIR" -O i386-pc -o "$work/core.img" \
 	-c "$work/embedded.cfg" -p /EFI/BOOT \
-	biosdisk part_gpt fat search search_fs_file linux vbe boot
-cp "$GRUB_DIR/boot.img" "$work/boot.img"
+	biosdisk part_gpt fat search search_fs_file linux vbe boot \
+	|| die "could not make the BIOS start program"
+cp "$GRUB_DIR/boot.img" "$work/boot.img" || die "could not copy the BIOS start program"
 embed=/usr/lib/kanso/kanso-grub-embed.sh
 [ -x "$embed" ] || { echo "kanso-install: $embed missing" >&2; exit 1; }
-"$embed" "$work/boot.img" "$work/core.img" 2048
+"$embed" "$work/boot.img" "$work/core.img" 2048 || die "could not prepare the BIOS start program"
 
 # The disk is not mounted for these writes. boot.img is the first sector,
 # below byte 440. core.img is the BIOS boot partition at 1 MiB.
@@ -600,13 +609,15 @@ umount "$work/esp"
 umount "$work/root"
 rmdir "$work/src-esp" "$work/esp" "$work/root" 2>/dev/null || true
 # First 440 bytes only. Bytes 440-511 are the protective MBR sfdisk wrote.
-dd if="$work/boot.img" of="$dev" bs=440 count=1 conv=notrunc status=none
+dd if="$work/boot.img" of="$dev" bs=440 count=1 conv=notrunc status=none \
+	|| die "could not write the BIOS start program to $dev"
 core_bytes=$(wc -c <"$work/core.img")
 if [ "$core_bytes" -gt 1048576 ]; then
 	echo "kanso-install: core.img does not fit the BIOS boot partition" >&2
 	exit 1
 fi
-dd if="$work/core.img" of="$dev" bs=512 seek=2048 conv=notrunc status=none
+dd if="$work/core.img" of="$dev" bs=512 seek=2048 conv=notrunc status=none \
+	|| die "could not write the BIOS start program to $dev"
 
 if [ -d /sys/firmware/efi ]; then
 	if [ ! -d /sys/firmware/efi/efivars ]; then
