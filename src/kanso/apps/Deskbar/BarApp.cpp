@@ -71,6 +71,7 @@ All rights reserved.
 #include "BarWindow.h"
 #include "DeskbarUtils.h"
 #include "FSUtils.h"
+#include "JailedApp.h"
 #include "PreferencesWindow.h"
 #include "ResourceSet.h"
 #include "StatusView.h"
@@ -984,6 +985,11 @@ TBarApp::AddTeam(team_id team, uint32 flags, const char* sig, entry_ref* ref)
 		return;
 	}
 
+	// A jailed window goes by the program the user opened.
+	const JailedApp* jailed = JailedAppForTeam(team);
+	if (jailed != NULL)
+		sig = jailed->signature;
+
 	BAutolock autolock(sSubscriberLock);
 	if (!autolock.IsLocked())
 		return;
@@ -1016,7 +1022,9 @@ TBarApp::AddTeam(team_id team, uint32 flags, const char* sig, entry_ref* ref)
 	}
 
 	BString name;
-	if (!gLocalizedNamePreferred
+	if (jailed != NULL)
+		name = jailed->name;
+	else if (!gLocalizedNamePreferred
 		|| BLocaleRoster::Default()->GetLocalizedFileName(name, *ref)
 			!= B_OK) {
 		name = ref->name;
@@ -1179,6 +1187,17 @@ TBarApp::_CacheTeamIcon(BarTeamInfo* barInfo, int32 size)
 	if (icon == NULL || icon->InitCheck() != B_OK || icon->Bits() == NULL) {
 		delete icon;
 		return B_NO_MEMORY;
+	}
+
+	// A jailed window has the icon of the program the user opened.
+	const JailedApp* jailed = JailedAppForSignature(barInfo->sig);
+	if (jailed != NULL) {
+		BFile file(jailed->program, B_READ_ONLY);
+		BAppFileInfo info(&file);
+		if (info.GetIcon(icon, (icon_size)size) == B_OK) {
+			barInfo->iconCache[index] = barInfo->icon = icon;
+			return B_OK;
+		}
 	}
 
 	// icon wasn't in cache, get it from be_roster and cache it
