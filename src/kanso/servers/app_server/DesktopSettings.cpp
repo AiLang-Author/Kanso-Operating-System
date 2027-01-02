@@ -145,6 +145,15 @@ DesktopSettingsPrivate::_Load()
 		}
 	}
 
+	// read where the monitors stand
+
+	path = basePath;
+	path.Append("monitors");
+
+	status = file.SetTo(path.Path(), B_READ_ONLY);
+	if (status == B_OK && fMonitorPlaces.Unflatten(&file) != B_OK)
+		fMonitorPlaces.MakeEmpty();
+
 	// read font settings
 
 	path = basePath;
@@ -368,6 +377,17 @@ DesktopSettingsPrivate::Save(uint32 mask)
 			if (status == B_OK) {
 				status = settings.Flatten(&file, NULL);
 			}
+		}
+	}
+
+	if (mask & kMonitorSettings) {
+		BPath path(basePath);
+		if (path.Append("monitors") == B_OK) {
+			BFile file;
+			status = file.SetTo(path.Path(), B_CREATE_FILE | B_ERASE_FILE
+				| B_READ_WRITE);
+			if (status == B_OK)
+				status = fMonitorPlaces.Flatten(&file, NULL);
 		}
 	}
 
@@ -663,6 +683,45 @@ DesktopSettingsPrivate::WorkspacesMessage(int32 index) const
 		return NULL;
 
 	return &fWorkspaceMessages[index];
+}
+
+
+bool
+DesktopSettingsPrivate::MonitorPlace(const char* id, BPoint& where) const
+{
+	return fMonitorPlaces.FindPoint(id, &where) == B_OK;
+}
+
+
+void
+DesktopSettingsPrivate::SetMonitorPlace(const char* id, BPoint where)
+{
+	fMonitorPlaces.RemoveName(id);
+	fMonitorPlaces.AddPoint(id, where);
+}
+
+
+float
+DesktopSettingsPrivate::MonitorSize(const char* id) const
+{
+	BString name("size:");
+	name << id;
+	float size;
+	if (fMonitorPlaces.FindFloat(name, &size) != B_OK || !(size >= 0.5f)
+		|| !(size <= 2))
+		return 1;
+	return size;
+}
+
+
+void
+DesktopSettingsPrivate::SetMonitorSize(const char* id, float size)
+{
+	BString name("size:");
+	name << id;
+	fMonitorPlaces.RemoveName(name);
+	if (size != 1)
+		fMonitorPlaces.AddFloat(name, size);
 }
 
 

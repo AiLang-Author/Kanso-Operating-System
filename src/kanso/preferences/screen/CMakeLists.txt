@@ -14,7 +14,9 @@ endif()
 foreach(_target ${_targets})
 	target_sources(${_target} PRIVATE ${_timing})
 	target_include_directories(${_target} PRIVATE
-		${HAIKU_SOURCE_DIR}/headers/private/graphics/common)
+		${HAIKU_SOURCE_DIR}/headers/private/graphics/common
+		# MonitorArrange.h, the rules app_server lays monitors out by
+		${CMAKE_CURRENT_SOURCE_DIR}/../../servers/app_server)
 endforeach()
 unset(_timing)
 unset(_target)

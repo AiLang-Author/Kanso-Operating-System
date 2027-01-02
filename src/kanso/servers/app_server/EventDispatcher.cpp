@@ -587,15 +587,25 @@ EventDispatcher::HasCursorThread()
 		\a interface is allowed to be NULL.
 */
 void
-EventDispatcher::SetHWInterface(HWInterface* interface)
+EventDispatcher::SetHWInterface(HWInterface* interface, HWInterface* dragFrom)
 {
 	BAutolock _(fCursorLock);
 
 	fHWInterface = interface;
+	if (dragFrom != NULL && dragFrom != interface)
+		interface->TakeDragBitmap(dragFrom);
 
 	// adopt the cursor position of the new HW interface
 	if (interface != NULL)
 		fLastCursorPosition = interface->CursorPosition();
+}
+
+
+void
+EventDispatcher::UpdateScreenBounds(BRect bounds)
+{
+	if (fStream != NULL)
+		fStream->UpdateScreenBounds(bounds);
 }
 
 
@@ -612,7 +622,10 @@ EventDispatcher::SetDragMessage(BMessage& message,
 		return;
 	}
 
-	fHWInterface->SetDragBitmap(bitmap, offsetFromCursor);
+	{
+		BAutolock cursorLocker(fCursorLock);
+		fHWInterface->SetDragBitmap(bitmap, offsetFromCursor);
+	}
 
 	fDragMessage = message;
 	fDraggingMessage = true;
@@ -761,6 +774,16 @@ EventDispatcher::_EventLoop()
 		bool pointerEvent = false;
 		bool keyboardEvent = false;
 		bool addedTokens = false;
+
+		// Devices report a place in the monitor layout. From here on it is
+		// one on the monitor the pointer is on.
+		BPoint layoutWhere;
+		if (fDesktop != NULL
+			&& event->FindPoint("where", &layoutWhere) == B_OK) {
+			BPoint onMonitor;
+			fDesktop->MovePointer(layoutWhere, onMonitor, event);
+			event->ReplacePoint("where", onMonitor);
+		}
 
 		switch (event->what) {
 			case kFakeMouseMoved:

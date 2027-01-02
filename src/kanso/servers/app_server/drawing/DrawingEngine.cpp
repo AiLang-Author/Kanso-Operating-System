@@ -1386,7 +1386,9 @@ DrawingEngine::ReadBitmap(ServerBitmap* bitmap, bool drawCursor, BRect bounds)
 {
 	ASSERT_EXCLUSIVE_LOCKED();
 
-	RenderingBuffer* buffer = fGraphicsCard->FrontBuffer();
+	// The front buffer of a scaled monitor has another size.
+	RenderingBuffer* buffer = fGraphicsCard->IsScaled()
+		? fGraphicsCard->DrawingBuffer() : fGraphicsCard->FrontBuffer();
 	if (buffer == NULL)
 		return B_ERROR;
 

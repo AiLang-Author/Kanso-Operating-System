@@ -20,6 +20,11 @@ class DrawingEngine;
 class HWInterface;
 
 
+// The first screen's own id is B_MAIN_SCREEN_ID, which programs also use for
+// the screen in use. This one only stands for the first.
+const int32 kFirstScreenID = 0x10000;
+
+
 class VirtualScreen {
 public:
 								VirtualScreen();

@@ -11,7 +11,8 @@
 // A jailed program has that uid too. It gets game controllers, for reading,
 // and nothing else: an open keyboard would show it every password.
 //
-// PID 1 keeps the display file it handed out. On Linux 6.6 only the
+// PID 1 keeps every display file it handed out, one per card: a desktop
+// with two GPUs holds two. On Linux 6.6 only the
 // opener or root may set or drop DRM master, so PID 1 drops master before
 // the lock takes the console and sets it again before the desktop's
 // console comes back. The session holds master only while it is on the
@@ -32,7 +33,7 @@ Import.Control
 Import.UsbSession
 
 FixedPool.DevRun {
-    "card":    Initialize=-1, CanChange=True
+    "cards":   Initialize=0, CanChange=True
     "inputs":  Initialize=0, CanChange=True
     "ninputs": Initialize=0, CanChange=True
     "events":  Initialize=-1, CanChange=True
@@ -41,6 +42,7 @@ FixedPool.DevRun {
 
 FixedPool.DevConst {
     "MAX_INPUTS":    Initialize=256
+    "MAX_CARDS":     Initialize=64
     "EVIOCREVOKE":   Initialize=1074021777
 }
 
@@ -78,74 +80,144 @@ Function.Dev_RevokeInputs {
     }
 }
 
-// Hand the kept display file to the session table. PID 1 holds no
-// display file for the active session until the next one is put back.
-Function.Dev_TakeCard {
+// The number in "/dev/dri/cardN", or -1. The kernel numbers primary nodes
+// 0 to 63.
+Function.Dev_CardNumber {
+    Input: node: Address
     Output: Integer
     Body: {
-        fd = DevRun.card
-        DevRun.card = -1
-        ReturnValue(fd)
+        ok = Dev_Numbered(node, "/dev/dri/card")
+        IfCondition EqualTo(ok, 0) ThenBlock: { ReturnValue(-1) }
+        // "/dev/dri/card" is 13 bytes.
+        n = 0
+        i = 13
+        ch = RDMEM_8(node, i)
+        WhileLoop NotEqual(ch, 0) {
+            n = Add(Multiply(n, 10), Subtract(ch, 48))
+            i = Add(i, 1)
+            ch = RDMEM_8(node, i)
+        }
+        IfCondition GreaterEqual(n, DevConst.MAX_CARDS) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(n)
     }
 }
 
-Function.Dev_PutCard {
+// The kept display file of card n, or -1. The table holds fd + 1, so an
+// empty entry is 0.
+Function.Dev_CardFd {
+    Input: n: Integer
+    Output: Integer
+    Body: {
+        IfCondition EqualTo(DevRun.cards, 0) ThenBlock: { ReturnValue(-1) }
+        IfCondition Or(LessThan(n, 0), GreaterEqual(n, DevConst.MAX_CARDS)) ThenBlock: { ReturnValue(-1) }
+        ReturnValue(Subtract(RDMEM_64(DevRun.cards, Multiply(n, 8)), 1))
+    }
+}
+
+// Keep fd as the display file of card n.
+Function.Dev_KeepCard {
+    Input: n: Integer
     Input: fd: Integer
     Body: {
-        DevRun.card = fd
+        IfCondition EqualTo(DevRun.cards, 0) ThenBlock: {
+            size = Multiply(DevConst.MAX_CARDS, 8)
+            DevRun.cards = Allocate(size)
+            MemorySet(DevRun.cards, 0, size)
+        }
+        WRMEM_64(DevRun.cards, Multiply(n, 8), Add(fd, 1))
     }
 }
 
-// DRM_IOCTL_DROP_MASTER on the kept display file.
+// Hand the kept display files to the session table, as one value. 0 when
+// there are none. PID 1 holds no display file for the active session until
+// they are put back.
+Function.Dev_TakeCards {
+    Output: Address
+    Body: {
+        cards = DevRun.cards
+        DevRun.cards = 0
+        ReturnValue(cards)
+    }
+}
+
+// Put back what Dev_TakeCards returned.
+Function.Dev_PutCards {
+    Input: cards: Address
+    Body: {
+        IfCondition NotEqual(DevRun.cards, 0) ThenBlock: { Dev_ReleaseCards() }
+        DevRun.cards = cards
+    }
+}
+
+// One master ioctl on card n. what names it in the log.
+Function.Dev_Master {
+    Input: n: Integer
+    Input: request: Integer
+    Input: what: Address
+    Body: {
+        fd = Dev_CardFd(n)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        rc = SystemCall(16, fd, request, 0)
+        IfCondition LessThan(rc, 0) ThenBlock: {
+            PrintMessage("[INIT] display ")
+            PrintNumber(n)
+            PrintMessage(what)
+            PrintNumber(rc)
+            PrintMessage("\n")
+        }
+    }
+}
+
+// DRM_IOCTL_DROP_MASTER on every kept display file.
 Function.Dev_DropMaster {
     Body: {
-        IfCondition LessThan(DevRun.card, 0) ThenBlock: { ReturnValue(0) }
-        rc = SystemCall(16, DevRun.card, 25631, 0)
-        IfCondition LessThan(rc, 0) ThenBlock: {
-            PrintMessage("[INIT] display drop master ")
-            PrintNumber(rc)
-            PrintMessage("\n")
+        i = 0
+        WhileLoop LessThan(i, DevConst.MAX_CARDS) {
+            Dev_Master(i, 25631, " drop master ")
+            i = Add(i, 1)
         }
     }
 }
 
-// DRM_IOCTL_SET_MASTER on the kept display file.
+// DRM_IOCTL_SET_MASTER on every kept display file.
 Function.Dev_SetMaster {
     Body: {
-        IfCondition LessThan(DevRun.card, 0) ThenBlock: { ReturnValue(0) }
-        rc = SystemCall(16, DevRun.card, 25630, 0)
-        IfCondition LessThan(rc, 0) ThenBlock: {
-            PrintMessage("[INIT] display set master ")
-            PrintNumber(rc)
-            PrintMessage("\n")
+        i = 0
+        WhileLoop LessThan(i, DevConst.MAX_CARDS) {
+            Dev_Master(i, 25630, " set master ")
+            i = Add(i, 1)
         }
     }
 }
 
-// Let go of the display file of a session that has ended. Its desktop
-// was killed, so nothing else gives up master. Master goes first, so
-// the login picture can claim the screen. Then the file closes, so the
-// ended session's framebuffers go with it and the next account opens a
-// fresh file.
+// Let go of the display file of card n. Master goes first, so the next
+// open of that card becomes master. The other cards are left alone.
 Function.Dev_ReleaseCard {
+    Input: n: Integer
     Body: {
-        IfCondition LessThan(DevRun.card, 0) ThenBlock: { ReturnValue(0) }
-        Dev_DropMaster()
-        SystemCall(RkSys.SYS_CLOSE, DevRun.card, 0, 0)
-        DevRun.card = -1
+        fd = Dev_CardFd(n)
+        IfCondition LessThan(fd, 0) ThenBlock: { ReturnValue(0) }
+        Dev_Master(n, 25631, " drop master ")
+        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        WRMEM_64(DevRun.cards, Multiply(n, 8), 0)
     }
 }
 
-// A new display file replaces the kept one. The old one gives up master
-// first, so the new open becomes master.
-Function.Dev_KeepCard {
-    Input: fd: Integer
+// Let go of every display file of a session that has ended. Its desktop
+// was killed, so nothing else gives up master. Master goes first, so
+// the login picture can claim the screens. Then the files close, so the
+// ended session's framebuffers go with them and the next account opens
+// fresh files.
+Function.Dev_ReleaseCards {
     Body: {
-        IfCondition GreaterEqual(DevRun.card, 0) ThenBlock: {
-            Dev_DropMaster()
-            SystemCall(RkSys.SYS_CLOSE, DevRun.card, 0, 0)
+        IfCondition EqualTo(DevRun.cards, 0) ThenBlock: { ReturnValue(0) }
+        i = 0
+        WhileLoop LessThan(i, DevConst.MAX_CARDS) {
+            Dev_ReleaseCard(i)
+            i = Add(i, 1)
         }
-        DevRun.card = fd
+        Deallocate(DevRun.cards, Multiply(DevConst.MAX_CARDS, 8))
+        DevRun.cards = 0
     }
 }
 
@@ -192,8 +264,8 @@ Function.Dev_PathFor {
     Input: vt: Integer
     Output: Address
     Body: {
-        card = Dev_Numbered(path, "/dev/dri/card")
-        IfCondition EqualTo(card, 1) ThenBlock: { ReturnValue(path) }
+        card = Dev_CardNumber(path)
+        IfCondition GreaterEqual(card, 0) ThenBlock: { ReturnValue(path) }
         fb = Dev_Numbered(path, "/dev/fb")
         IfCondition EqualTo(fb, 1) ThenBlock: { ReturnValue(path) }
         ev = Dev_Numbered(path, "/dev/input/event")
@@ -370,10 +442,9 @@ Function.Dev_Handle {
                 ReturnValue(0)
             }
         }
-        card = Dev_Numbered(node, "/dev/dri/card")
-        IfCondition And(EqualTo(card, 1), GreaterEqual(DevRun.card, 0)) ThenBlock: {
-            Dev_KeepCard(-1)
-        }
+        // A new file for a card replaces the kept one of that card only.
+        card = Dev_CardNumber(node)
+        Dev_ReleaseCard(card)
         // O_NOCTTY | O_CLOEXEC: PID 1 must never take a VT as its own.
         oflags = Add(flags, 256)
         oflags = Add(oflags, 524288)
@@ -384,8 +455,8 @@ Function.Dev_Handle {
         }
         IfCondition GreaterEqual(fd, 0) ThenBlock: {
             Dev_SendFd(client, fd)
-            IfCondition EqualTo(card, 1) ThenBlock: { DevRun.card = fd }
-            IfCondition EqualTo(card, 0) ThenBlock: {
+            IfCondition GreaterEqual(card, 0) ThenBlock: { Dev_KeepCard(card, fd) }
+            IfCondition LessThan(card, 0) ThenBlock: {
                 input = Dev_Numbered(node, "/dev/input/event")
                 IfCondition EqualTo(input, 1) ThenBlock: { Dev_KeepInput(fd) }
                 IfCondition EqualTo(input, 0) ThenBlock: {

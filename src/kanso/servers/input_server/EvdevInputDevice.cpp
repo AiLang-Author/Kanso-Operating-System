@@ -178,8 +178,11 @@ EvdevInputDevice::Loop()
 			break;
 		}
 		_TakeModifierKeys();
-		if (ready > 0)
-			fManager.Dispatch(&EvdevInputDevice::OnEvent, this);
+		if (ready <= 0)
+			continue;
+		if (gInputServer != NULL)
+			gInputServer->UpdateScreen();
+		fManager.Dispatch(&EvdevInputDevice::OnEvent, this);
 	}
 }
 

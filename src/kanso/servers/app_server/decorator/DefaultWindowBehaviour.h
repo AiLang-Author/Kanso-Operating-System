@@ -37,6 +37,7 @@ public:
 									int32 lastHitRegion, int32& clickCount,
 									int32& _hitRegion);
 	virtual	void				MouseUp(BMessage* message, BPoint where);
+	virtual	void				Jumped(BPoint offset);
 	virtual	void				MouseMoved(BMessage *message, BPoint where,
 									bool isFake);
 

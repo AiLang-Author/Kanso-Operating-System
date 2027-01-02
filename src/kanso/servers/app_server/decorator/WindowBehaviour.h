@@ -33,6 +33,9 @@ public:
 
 	virtual	void				ModifiersChanged(int32 modifiers);
 
+	// The window being dragged went to another monitor, offset away.
+	virtual	void				Jumped(BPoint offset) {}
+
 			bool				IsDragging() const { return fIsDragging; }
 			bool				IsResizing() const { return fIsResizing; }
 

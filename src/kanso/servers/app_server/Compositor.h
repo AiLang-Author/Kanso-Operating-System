@@ -27,6 +27,11 @@ public:
 			void				Composite(const BRegion& damage);
 			void				SceneChanged();
 
+			// Between these two, damage is only remembered. Filling the
+			// background would erase pixels that are still to be copied.
+			void				Hold();
+			void				Release();
+
 private:
 	struct SceneEntry {
 		Window*		window;
@@ -39,6 +44,9 @@ private:
 private:
 			Desktop*			fDesktop;
 			BLocker				fLock;
+
+			bool				fHeld;
+			BRegion				fHeldDamage;
 
 			std::vector<SceneEntry> fScene;
 

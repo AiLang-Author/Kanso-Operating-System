@@ -21,6 +21,7 @@
 
 #include "Desktop.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <syslog.h>
@@ -54,6 +55,7 @@
 #include "GlobalFontManager.h"
 #include "HWInterface.h"
 #include "InputManager.h"
+#include "MonitorArrange.h"
 #include "Screen.h"
 #include "ScreenManager.h"
 #include "ServerApp.h"
@@ -247,6 +249,17 @@ launch_screenshot(uint32 modifiers)
 	}
 	resume_thread(thread);
 }
+
+/*!	A dialog goes with its program, and that can be on several monitors. It
+	opens where the pointer is, and stays there.
+*/
+static bool
+follows_pointer(const Window* window)
+{
+	return window->IsModal() || (window->IsFloating()
+		&& window->Feel() != B_FLOATING_ALL_WINDOW_FEEL);
+}
+
 
 /*!	The workspace keys are Windows+F1..F12 and Windows+`. Where the keymap
 	makes Alt the shortcut key they are Alt+F1..F12 as well. Ctrl+F1..F12 is
@@ -529,8 +542,15 @@ Desktop::Desktop(uid_t userID, const char* targetScreen)
 	fScreenLock("screen lock"),
 	fDirectScreenLock("direct screen lock"),
 	fDirectScreenTeam(-1),
-	fCurrentWorkspace(0),
 	fPreviousWorkspace(0),
+	fSurfaceCount(0),
+	fSurface(0),
+	fCurrentWorkspace(0),
+	fPointerSurface(0),
+	fCursorVisible(true),
+	fPointerIsRelative(false),
+	fReferenceDensity(0),
+	fLeavingSurface(-1),
 	fAllWindows(kAllWindowList),
 	fSubsetWindows(kSubsetList),
 	fFocusList(kFocusList),
@@ -574,7 +594,8 @@ Desktop::Desktop(uid_t userID, const char* targetScreen)
 
 Desktop::~Desktop()
 {
-	delete fCompositor;
+	for (int32 i = 0; i < fSurfaceCount; i++)
+		delete fSurfaces[i].compositor;
 
 	delete_area(fSharedReadOnlyArea);
 	delete_port(fMessagePort);
@@ -637,8 +658,8 @@ Desktop::Init()
 
 	HWInterface()->SetDPMSMode(B_DPMS_ON);
 
-	if (HWInterface()->IsDoubleBuffered())
-		fCompositor = new(std::nothrow) Compositor(this);
+	_InitSurfaces();
+	_MatchSizes();
 	debug_printf("app_server: desktop is %scomposited\n",
 		fCompositor != NULL ? "" : "not ");
 
@@ -659,6 +680,7 @@ Desktop::Init()
 	if (fSettings->DefaultPlainFont() == *gFontManager->DefaultPlainFont()
 			&& !fSettings->DidLoadFontSettings()) {
 		float fontSize = fSettings->DefaultPlainFont().Size();
+		float factor = 1;
 		gScreenManager->Lock();
 		Screen* screen = gScreenManager->ScreenAt(0);
 		if (screen != NULL) {
@@ -666,11 +688,19 @@ Desktop::Init()
 			screen->GetMode(mode);
 
 			if (mode.virtual_width > 3840 && mode.virtual_height > 2160)
-				fontSize *= 2.0f;
+				factor = 2.0f;
 			else if (mode.virtual_width > 1920 && mode.virtual_height > 1080)
-				fontSize *= 1.5f;
+				factor = 1.5f;
 		}
 		gScreenManager->Unlock();
+
+		// The densest monitor sets the size. Text must not get too small on
+		// the others.
+		for (int32 i = 0; i < fSurfaceCount; i++) {
+			float scale = fSurfaces[i].screen->HWInterface()->ViewScale();
+			factor = max_c(factor, roundf(scale * 4) / 4);
+		}
+		fontSize *= factor;
 
 		// modify settings without saving them
 		const_cast<ServerFont&>(fSettings->DefaultPlainFont()).SetSize(fontSize);
@@ -692,9 +722,10 @@ Desktop::Init()
 
 	fCursorManager.InitializeCursors(fSettings->DefaultBoldFont().Size() / 12.0f);
 
-	fVirtualScreen.HWInterface()->MoveCursorTo(
-		fVirtualScreen.Frame().Width() / 2,
-		fVirtualScreen.Frame().Height() / 2);
+	BPoint center(floorf(fVirtualScreen.Frame().Width() / 2),
+		floorf(fVirtualScreen.Frame().Height() / 2));
+	fVirtualScreen.HWInterface()->MoveCursorTo(center.x, center.y);
+	fLastMousePosition = center;
 
 #if TEST_MODE
 	gInputManager->AddStream(new InputServerStream);
@@ -714,18 +745,23 @@ Desktop::Init()
 	fEventDispatcher.SetMouseFilter(new MouseFilter(this));
 	fEventDispatcher.SetKeyboardFilter(new KeyboardFilter(this));
 
+	_LayOutSurfaces();
+	if (fSurfaceCount > 1)
+		_WarpPointer(0);
+
 	// draw the background
 
-	fScreenRegion = fVirtualScreen.Frame();
-
-	BRegion stillAvailableOnScreen;
-	_RebuildClippingForAllWindows(stillAvailableOnScreen);
-	_SetBackground(stillAvailableOnScreen);
+	for (int32 i = 0; i < fSurfaceCount; i++) {
+		SurfaceScope scope(this, i);
+		BRegion stillAvailableOnScreen;
+		_RebuildClippingForAllWindows(stillAvailableOnScreen);
+		_SetBackground(stillAvailableOnScreen);
+	}
 
 	SetCursor(NULL);
 		// this will set the default cursor
 
-	fVirtualScreen.HWInterface()->SetCursorVisible(true);
+	SetCursorVisible(true);
 
 	return B_OK;
 }
@@ -840,7 +876,8 @@ Desktop::SetCursor(ServerCursor* newCursor)
 	fCursor.SetTo(newCursor, false);
 
 	if (!fManagementCursor.IsSet())
-		HWInterface()->SetCursor(newCursor);
+		for (int32 i = 0; i < fSurfaceCount; i++)
+			fSurfaces[i].screen->HWInterface()->SetCursor(newCursor);
 }
 
 
@@ -861,7 +898,8 @@ Desktop::SetManagementCursor(ServerCursor* newCursor)
 
 	fManagementCursor.SetTo(newCursor, false);
 
-	HWInterface()->SetCursor(newCursor != NULL ? newCursor : fCursor.Get());
+	for (int32 i = 0; i < fSurfaceCount; i++)
+		fSurfaces[i].screen->HWInterface()->SetCursor(newCursor != NULL ? newCursor : fCursor.Get());
 }
 
 
@@ -892,15 +930,43 @@ Desktop::GetLastMouseState(BPoint* position, int32* buttons) const
 //	#pragma mark - Screen methods
 
 
+/*!	The current workspace is the one that the given screen shows. When \a id is
+	only an alias for the first screen, it becomes the real one, unless that
+	would make it stand for the screen in use.
+*/
+int32
+Desktop::_ResolveWorkspace(int32 workspace, int32& id) const
+{
+	if (workspace == B_CURRENT_WORKSPACE_INDEX) {
+		workspace = fCurrentWorkspace;
+		if (id != B_MAIN_SCREEN_ID.id) {
+			int32 surface = _SurfaceOf(fVirtualScreen.ScreenByID(id));
+			if (surface >= 0)
+				workspace = fSurfaces[surface].workspace;
+		}
+	}
+	if (id == kFirstScreenID && _SurfaceShowing(workspace) <= 0)
+		id = B_MAIN_SCREEN_ID.id;
+	return workspace;
+}
+
+
+int32
+Desktop::ScreenIDFor(const ::Screen* screen) const
+{
+	if (fSurfaceCount > 1 && screen == fSurfaces[0].screen)
+		return kFirstScreenID;
+	return screen->ID();
+}
+
+
 status_t
 Desktop::SetScreenMode(int32 workspace, int32 id, const display_mode& mode,
 	bool makeDefault)
 {
 	AutoWriteLocker _(fWindowLock);
 
-	if (workspace == B_CURRENT_WORKSPACE_INDEX)
-		workspace = fCurrentWorkspace;
-
+	workspace = _ResolveWorkspace(workspace, id);
 	if (workspace < 0 || workspace >= kMaxWorkspaces)
 		return B_BAD_VALUE;
 
@@ -908,9 +974,14 @@ Desktop::SetScreenMode(int32 workspace, int32 id, const display_mode& mode,
 	if (screen == NULL)
 		return B_NAME_NOT_FOUND;
 
+	// The other monitors keep the mode they came up with.
+	if (_SurfaceShowing(workspace) > 0)
+		return B_NOT_SUPPORTED;
+
 	// Check if the mode has actually changed
 
-	if (workspace == fCurrentWorkspace) {
+	bool showing = _SurfaceShowing(workspace) >= 0;
+	if (showing) {
 		// retrieve from current screen
 		display_mode oldMode;
 		screen->GetMode(oldMode);
@@ -954,8 +1025,16 @@ Desktop::SetScreenMode(int32 workspace, int32 id, const display_mode& mode,
 		StoreWorkspaceConfiguration(workspace);
 	}
 
+	// Another mode has larger or smaller pixels, and that is what it is for.
+	if (showing)
+		fReferenceDensity = 0;
+	uint32 changed = showing ? _MatchSizes() : 0;
 	_ScreenChanged(screen);
-	if (workspace == fCurrentWorkspace)
+	for (int32 i = 0; i < fSurfaceCount; i++) {
+		if ((changed & (1 << i)) != 0 && fSurfaces[i].screen != screen)
+			_ScreenChanged(fSurfaces[i].screen);
+	}
+	if (showing)
 		_ResumeDirectFrameBufferAccess();
 
 	return B_OK;
@@ -967,15 +1046,16 @@ Desktop::GetScreenMode(int32 workspace, int32 id, display_mode& mode)
 {
 	AutoReadLocker _(fScreenLock);
 
-	if (workspace == B_CURRENT_WORKSPACE_INDEX)
-		workspace = fCurrentWorkspace;
-
+	workspace = _ResolveWorkspace(workspace, id);
 	if (workspace < 0 || workspace >= kMaxWorkspaces)
 		return B_BAD_VALUE;
 
 	Screen* screen = fVirtualScreen.ScreenByID(id);
 
-	if (workspace == fCurrentWorkspace) {
+	int32 surface = _SurfaceShowing(workspace);
+	if (surface > 0)
+		screen = fSurfaces[surface].screen;
+	if (surface >= 0) {
 		// retrieve from current screen
 		if (screen == NULL)
 			return B_NAME_NOT_FOUND;
@@ -1007,15 +1087,16 @@ Desktop::GetScreenFrame(int32 workspace, int32 id, BRect& frame)
 {
 	AutoReadLocker _(fScreenLock);
 
-	if (workspace == B_CURRENT_WORKSPACE_INDEX)
-		workspace = fCurrentWorkspace;
-
+	workspace = _ResolveWorkspace(workspace, id);
 	if (workspace < 0 || workspace >= kMaxWorkspaces)
 		return B_BAD_VALUE;
 
 	Screen* screen = fVirtualScreen.ScreenByID(id);
 
-	if (workspace == fCurrentWorkspace) {
+	int32 surface = _SurfaceShowing(workspace);
+	if (surface > 0)
+		screen = fSurfaces[surface].screen;
+	if (surface >= 0) {
 		// retrieve from current screen
 		if (screen == NULL)
 			return B_NAME_NOT_FOUND;
@@ -1038,7 +1119,20 @@ Desktop::GetScreenFrame(int32 workspace, int32 id, BRect& frame)
 		return B_NAME_NOT_FOUND;
 
 	frame = configuration->frame;
+	if (screen != NULL && screen->HWInterface()->IsScaled()) {
+		float scale = screen->HWInterface()->ViewScale();
+		frame.Set(0, 0, roundf(configuration->mode.virtual_width * scale) - 1,
+			roundf(configuration->mode.virtual_height * scale) - 1);
+	}
 	return B_OK;
+}
+
+
+bool
+Desktop::IsValidScreen(int32 id)
+{
+	AutoReadLocker _(fScreenLock);
+	return fVirtualScreen.ScreenByID(id) != NULL;
 }
 
 
@@ -1059,7 +1153,7 @@ Desktop::RevertScreenModes(uint32 workspaces)
 		// TODO: ideally, we would know which screens to revert - this way, too
 		// many of them could be reverted
 
-		for (int32 index = 0; index < fVirtualScreen.CountScreens(); index++) {
+		for (int32 index = 0; index < min_c(fVirtualScreen.CountScreens(), 1); index++) {
 			Screen* screen = fVirtualScreen.ScreenAt(index);
 			monitor_info info;
 			bool hasInfo = (screen->GetMonitorInfo(info) == B_OK);
@@ -1081,7 +1175,8 @@ Desktop::RevertScreenModes(uint32 workspaces)
 				fWorkspaces[workspace].CurrentScreenConfiguration()
 					.Remove(current);
 
-				if (workspace == fCurrentWorkspace) {
+				if (workspace == fSurfaces[0].workspace) {
+					SurfaceScope scope(this, 0);
 					_SuspendDirectFrameBufferAccess();
 					_SetCurrentWorkspaceConfiguration();
 					_ResumeDirectFrameBufferAccess();
@@ -1173,7 +1268,27 @@ Desktop::SetWorkspace(int32 index, bool moveFocusWindow)
 		return;
 	}
 
-	_SetWorkspace(index, moveFocusWindow);
+	int32 showing = _SurfaceShowing(index);
+	if (showing >= 0) {
+		// Another monitor has it. Go there, with the window if asked to.
+		Window* moved = NULL;
+		if (moveFocusWindow) {
+			moved = fMouseEventWindow != NULL
+				? fMouseEventWindow : FocusWindow();
+		}
+		if (moved != NULL && moved->IsNormal()) {
+			if (moved == fMouseEventWindow)
+				_DragToSurface(moved, showing, fLastMousePosition,
+					fSurfaces[showing].screen->Frame().LeftTop()
+						+ BPoint(60, 60));
+			else
+				SetWindowWorkspaces(moved, workspace_to_workspaces(index));
+		}
+		_WarpPointer(showing);
+		SetFocusWindow(moved != NULL ? moved : fLastWorkspaceFocus[index]);
+		_WindowChanged(NULL);
+	} else
+		_SetWorkspace(index, moveFocusWindow);
 	UnlockAllWindows();
 
 	_SendFakeMouseMoved();
@@ -1184,7 +1299,7 @@ status_t
 Desktop::SetWorkspacesLayout(int32 newColumns, int32 newRows)
 {
 	int32 newCount = newColumns * newRows;
-	if (newCount < 1 || newCount > kMaxWorkspaces)
+	if (newCount < max_c(1, fSurfaceCount) || newCount > kMaxWorkspaces)
 		return B_BAD_VALUE;
 
 	if (!LockAllWindows())
@@ -1195,10 +1310,21 @@ Desktop::SetWorkspacesLayout(int32 newColumns, int32 newRows)
 	// either update the workspaces window, or switch to
 	// the last available workspace - which will update
 	// the workspaces window automatically
-	bool workspaceChanged = CurrentWorkspace() >= newCount;
-	if (workspaceChanged)
-		_SetWorkspace(newCount - 1);
-	else
+	bool workspaceChanged = false;
+	for (int32 i = 0; i < fSurfaceCount; i++) {
+		if (fSurfaces[i].workspace < newCount)
+			continue;
+		// the last one that no other monitor shows
+		int32 index = newCount - 1;
+		while (index >= 0 && _SurfaceShowing(index) >= 0)
+			index--;
+		if (index < 0)
+			continue;
+		SurfaceScope scope(this, i);
+		_SetWorkspace(index);
+		workspaceChanged = true;
+	}
+	if (!workspaceChanged)
 		_WindowChanged(NULL);
 
 	UnlockAllWindows();
@@ -1216,8 +1342,9 @@ BRect
 Desktop::WorkspaceFrame(int32 index) const
 {
 	BRect frame;
-	if (index == fCurrentWorkspace)
-		frame = fVirtualScreen.Frame();
+	int32 surface = _SurfaceShowing(index);
+	if (surface >= 0)
+		frame = fSurfaces[surface].screen->Frame();
 	else if (index >= 0 && index < fSettings->WorkspacesCount()) {
 		BMessage screenData;
 		if (fSettings->WorkspacesMessage(index)->FindMessage("screen",
@@ -1315,6 +1442,8 @@ Desktop::ActivateWindow(Window* window)
 	AutoWriteLocker allWindowLocker(fWindowLock);
 
 	NotifyWindowActivated(window);
+
+	SurfaceScope scope(this, _SurfaceOf(window));
 
 	bool windowOnOtherWorkspace = !window->InWorkspace(fCurrentWorkspace);
 	if (windowOnOtherWorkspace
@@ -1415,6 +1544,7 @@ Desktop::ActivateWindow(Window* window)
 	if ((window->Flags() & B_AVOID_FOCUS) == 0)
 		SetFocusWindow(window);
 
+	scope.Restore();
 	bool sendFakeMouseMoved = _CheckSendFakeMouseMoved(lastWindowUnderMouse);
 
 	allWindowLocker.Unlock();
@@ -1435,11 +1565,14 @@ Desktop::SendWindowBehind(Window* window, Window* behindOf, bool sendStack)
 	if (sendStack && stack != NULL)
 		window = stack->TopLayerWindow();
 
+	SurfaceScope scope(this, _SurfaceOf(window));
+
 	// TODO: should the "not in current workspace" be handled anyway?
 	//	(the code below would have to be changed then, though)
 	if (window == BackWindow()
 		|| !window->InWorkspace(fCurrentWorkspace)
 		|| (behindOf != NULL && !behindOf->InWorkspace(fCurrentWorkspace))) {
+		scope.Restore();
 		UnlockAllWindows();
 		return;
 	}
@@ -1471,9 +1604,10 @@ Desktop::SendWindowBehind(Window* window, Window* behindOf, bool sendStack)
 	}
 
 	_UpdateFronts();
-	if (fSettings->FocusFollowsMouse())
+	if (fSettings->FocusFollowsMouse()) {
+		scope.Restore();
 		SetFocusWindow(WindowAt(fLastMousePosition));
-	else if (fSettings->NormalMouse())
+	} else if (fSettings->NormalMouse())
 		SetFocusWindow(NULL);
 
 	_WindowChanged(window);
@@ -1487,6 +1621,7 @@ Desktop::SendWindowBehind(Window* window, Window* behindOf, bool sendStack)
 		}
 	}
 
+	scope.Restore();
 	bool sendFakeMouseMoved = _CheckSendFakeMouseMoved(lastWindowUnderMouse);
 	NotifyWindowSentBehind(orgWindow, behindOf);
 
@@ -1505,12 +1640,18 @@ Desktop::ShowWindow(Window* window)
 
 	AutoWriteLocker locker(fWindowLock);
 
+	// The pointer may have gone to another monitor since it was made.
+	if (fSurfaceCount > 1 && follows_pointer(window)
+		&& _SurfaceOf(window) >= 0)
+		_MoveBetweenSurfaces(window);
+
 	window->SetHidden(false);
 	fFocusList.AddWindow(window);
 
 	// If the window is on the current workspace, we'll show it. Special
 	// handling for floating windows, as they can only be shown if their
 	// subset is.
+	SurfaceScope scope(this, _SurfaceOf(window));
 	if (window->InWorkspace(fCurrentWorkspace)
 		|| (window->IsFloating() && _LastFocusSubsetWindow(window) != NULL)) {
 		_ShowWindow(window, true);
@@ -1532,7 +1673,8 @@ Desktop::ShowWindow(Window* window)
 	// we'll send a fake mouse moved message to the window, so that
 	// it knows the mouse is over it.
 
-	_SendFakeMouseMoved(window);
+	scope.Restore();
+	_SendFakeMouseMoved(_SurfaceOf(window) == fSurface ? window : NULL);
 }
 
 
@@ -1562,12 +1704,15 @@ Desktop::HideWindow(Window* window, bool fromMinimize)
 		fLockedFocusWindow = NULL;
 	}
 
-	if (window->InWorkspace(fCurrentWorkspace)) {
-		_UpdateSubsetWorkspaces(window);
-		_HideWindow(window);
-		_UpdateFronts();
-	} else
-		_WindowChanged(window);
+	{
+		SurfaceScope scope(this, _SurfaceOf(window));
+		if (window->InWorkspace(fCurrentWorkspace)) {
+			_UpdateSubsetWorkspaces(window);
+			_HideWindow(window);
+			_UpdateFronts();
+		} else
+			_WindowChanged(window);
+	}
 
 	if (FocusWindow() == window)
 		SetFocusWindow();
@@ -1627,6 +1772,8 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
 	if (topWindow != NULL)
 		window = topWindow;
 
+	SurfaceScope scope(this, _SurfaceOf(window));
+
 	if (workspace == -1)
 		workspace = fCurrentWorkspace;
 	if (!window->IsVisible() || workspace != fCurrentWorkspace) {
@@ -1667,6 +1814,9 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
 
 	window->MoveBy((int32)x, (int32)y);
 
+	if (fCompositor != NULL)
+		fCompositor->Hold();
+
 	BRegion background;
 	_RebuildClippingForAllWindows(background);
 
@@ -1687,6 +1837,9 @@ Desktop::MoveWindowBy(Window* window, float x, float y, int32 workspace)
 		GetDrawingEngine()->CopyRegion(&copyRegion, (int32)x, (int32)y);
 		GetDrawingEngine()->UnlockParallelAccess();
 	}
+
+	if (fCompositor != NULL)
+		fCompositor->Release();
 
 	// in the dirty region, exclude the parts that we
 	// could move by blitting
@@ -1720,6 +1873,8 @@ Desktop::ResizeWindowBy(Window* window, float x, float y)
 	Window* topWindow = window->TopLayerStackWindow();
 	if (topWindow)
 		window = topWindow;
+
+	SurfaceScope scope(this, _SurfaceOf(window));
 
 	if (!window->IsVisible()) {
 		window->ResizeBy((int32)x, (int32)y, NULL);
@@ -1794,6 +1949,8 @@ Desktop::SetWindowOutlinesDelta(Window* window, BPoint delta)
 
 	if (!window->IsVisible())
 		return;
+
+	SurfaceScope scope(this, _SurfaceOf(window));
 
 	BRegion newDirtyRegion;
 	window->SetOutlinesDelta(delta, &newDirtyRegion);
@@ -1901,6 +2058,13 @@ Desktop::RemoveWindow(Window *window)
 		fSubsetWindows.RemoveWindow(window);
 
 	_ChangeWindowWorkspaces(window, window->Workspaces(), 0);
+
+	for (int32 i = 0; i < fSurfaceCount; i++) {
+		if (fSurfaces[i].front == window)
+			fSurfaces[i].front = NULL;
+		if (fSurfaces[i].back == window)
+			fSurfaces[i].back = NULL;
+	}
 
 	NotifyWindowRemoved(window);
 
@@ -2024,9 +2188,14 @@ Desktop::SetWindowFeel(Window* window, window_feel newFeel)
 		if (!workspace_in_workspaces(i, window->Workspaces()))
 			continue;
 
+		int32 surface = _SurfaceShowing(i);
+		if (surface != _SurfaceOf(window))
+			surface = -1;
+		SurfaceScope scope(this, surface);
+
 		bool changed = false;
 		BRegion visibleBefore;
-		if (i == fCurrentWorkspace && window->IsVisible())
+		if (surface >= 0 && window->IsVisible())
 			visibleBefore = window->VisibleRegion();
 
 		Window* backmost = window->Backmost(_Windows(i).LastWindow(), i);
@@ -2067,7 +2236,7 @@ Desktop::SetWindowFeel(Window* window, window_feel newFeel)
 			}
 		}
 
-		if (i == fCurrentWorkspace && changed) {
+		if (surface >= 0 && changed) {
 			BRegion dummy;
 			_RebuildClippingForAllWindows(dummy);
 
@@ -2083,7 +2252,10 @@ Desktop::SetWindowFeel(Window* window, window_feel newFeel)
 		}
 	}
 
-	_UpdateFronts();
+	{
+		SurfaceScope scope(this, _SurfaceOf(window));
+		_UpdateFronts();
+	}
 
 	if (window == FocusWindow() && !window->IsVisible())
 		SetFocusWindow();
@@ -2131,7 +2303,8 @@ Desktop::WindowAt(BPoint where)
 {
 	for (Window* window = CurrentWindows().LastWindow(); window;
 			window = window->PreviousWindow(fCurrentWorkspace)) {
-		if (window->IsVisible() && window->VisibleRegion().Contains(where))
+		if (IsOnSurface(window) && window->IsVisible()
+			&& window->VisibleRegion().Contains(where))
 			return window->StackedWindowAt(where);
 	}
 
@@ -2174,7 +2347,8 @@ Desktop::KeyboardEventTarget()
 {
 	// Get the top most non-hidden window
 	Window* window = CurrentWindows().LastWindow();
-	while (window != NULL && window->IsHidden()) {
+	while (window != NULL
+		&& (window->IsHidden() || !IsOnSurface(window))) {
 		window = window->PreviousWindow(fCurrentWorkspace);
 	}
 
@@ -2210,6 +2384,8 @@ Desktop::SetFocusWindow(Window* nextFocus)
 		return;
 	}
 
+	SurfaceScope scope(this, _SurfaceOf(nextFocus));
+
 	bool hasModal = _WindowHasModal(nextFocus);
 	bool hasWindowScreen = false;
 
@@ -2230,6 +2406,7 @@ Desktop::SetFocusWindow(Window* nextFocus)
 		&& (nextFocus->Flags() & B_AVOID_FOCUS) == 0
 		&& !hasModal && !hasWindowScreen) {
 		// the window that is supposed to get focus already has focus
+		scope.Restore();
 		UnlockAllWindows();
 		return;
 	}
@@ -2262,6 +2439,7 @@ Desktop::SetFocusWindow(Window* nextFocus)
 
 	if (fFocus == nextFocus) {
 		// turns out the window that is supposed to get focus now already has it
+		scope.Restore();
 		UnlockAllWindows();
 		return;
 	}
@@ -2270,13 +2448,18 @@ Desktop::SetFocusWindow(Window* nextFocus)
 	team_id newActiveApp = -1;
 
 	if (fFocus != NULL) {
-		fFocus->SetFocus(false);
+		{
+			// its tab is redrawn, and that may be on another monitor
+			SurfaceScope focusScope(this, _SurfaceOf(fFocus));
+			fFocus->SetFocus(false);
+		}
 		oldActiveApp = fFocus->ServerWindow()->App()->ClientTeam();
 	}
 
 	fFocus = nextFocus;
 
 	if (fFocus != NULL) {
+		SurfaceScope focusScope(this, _SurfaceOf(fFocus));
 		fFocus->SetFocus(true);
 		newActiveApp = fFocus->ServerWindow()->App()->ClientTeam();
 
@@ -2287,9 +2470,10 @@ Desktop::SetFocusWindow(Window* nextFocus)
 
 	if (newActiveApp == -1) {
 		// make sure the cursor is visible
-		HWInterface()->SetCursorVisible(true);
+		SetCursorVisible(true);
 	}
 
+	scope.Restore();
 	UnlockAllWindows();
 
 	// change the "active" app if appropriate
@@ -2372,8 +2556,13 @@ Desktop::MarkDirty(BRegion& dirtyRegion, BRegion& exposeRegion)
 void
 Desktop::Redraw()
 {
-	BRegion dirty(fVirtualScreen.Frame());
-	MarkDirty(dirty);
+	LockAllWindows();
+	for (int32 i = 0; i < fSurfaceCount; i++) {
+		SurfaceScope scope(this, i);
+		BRegion dirty(fScreenRegion);
+		MarkDirty(dirty);
+	}
+	UnlockAllWindows();
 }
 
 
@@ -2384,31 +2573,34 @@ Desktop::RedrawBackground()
 {
 	LockAllWindows();
 
-	BRegion redraw;
+	for (int32 i = 0; i < fSurfaceCount; i++) {
+		SurfaceScope scope(this, i);
+		BRegion redraw;
 
-	Window* window = CurrentWindows().FirstWindow();
-	if (window != NULL && window->Feel() == kDesktopWindowFeel) {
-		redraw = window->VisibleContentRegion();
+		Window* window = CurrentWindows().FirstWindow();
+		if (window != NULL && IsOnSurface(window) && window->Feel() == kDesktopWindowFeel) {
+			redraw = window->VisibleContentRegion();
 
-		// look for desktop background view, and update its background color
-		// TODO: is there a better way to do this?
-		View* view = window->TopView();
-		if (view != NULL)
-			view = view->FirstChild();
+			// look for desktop background view, and update its background color
+			// TODO: is there a better way to do this?
+			View* view = window->TopView();
+			if (view != NULL)
+				view = view->FirstChild();
 
-		while (view != NULL) {
-			if (view->IsDesktopBackground()) {
-				view->SetViewColor(fWorkspaces[fCurrentWorkspace].Color());
-				break;
+			while (view != NULL) {
+				if (view->IsDesktopBackground()) {
+					view->SetViewColor(fWorkspaces[fCurrentWorkspace].Color());
+					break;
+				}
+				view = view->NextSibling();
 			}
-			view = view->NextSibling();
-		}
 
-		window->ProcessDirtyRegion(redraw);
-	} else {
-		redraw = BackgroundRegion();
-		fBackgroundRegion.MakeEmpty();
-		_SetBackground(redraw);
+			window->ProcessDirtyRegion(redraw);
+		} else {
+			redraw = BackgroundRegion();
+			fBackgroundRegion.MakeEmpty();
+			_SetBackground(redraw);
+		}
 	}
 
 	_WindowChanged(NULL);
@@ -3173,6 +3365,11 @@ Desktop::_UpdateFloating(int32 previousWorkspace, int32 nextWorkspace,
 			&& floating->Feel() != B_FLOATING_APP_WINDOW_FEEL)
 			continue;
 
+		// another monitor shows it, next to its own front window
+		int32 surface = _SurfaceOf(floating);
+		if (surface >= 0 && surface != fSurface)
+			continue;
+
 		if (fFront != NULL && fFront->IsNormal()
 			&& floating->HasInSubset(fFront)) {
 			// is now visible
@@ -3189,7 +3386,7 @@ Desktop::_UpdateFloating(int32 previousWorkspace, int32 nextWorkspace,
 				_Windows(nextWorkspace).AddWindow(floating,
 					floating->Frontmost(_Windows(nextWorkspace).FirstWindow(),
 					nextWorkspace));
-				floating->SetCurrentWorkspace(nextWorkspace);
+				_PlaceOnSurface(floating, fSurface);
 				if (mouseEventWindow != fFront)
 					_ShowWindow(floating);
 
@@ -3221,7 +3418,8 @@ Desktop::_UpdateBack()
 
 	for (Window* window = CurrentWindows().FirstWindow(); window != NULL;
 			window = window->NextWindow(fCurrentWorkspace)) {
-		if (window->IsHidden() || window->Feel() == kDesktopWindowFeel)
+		if (window->IsHidden() || !IsOnSurface(window)
+			|| window->Feel() == kDesktopWindowFeel)
 			continue;
 
 		fBack = window;
@@ -3244,7 +3442,8 @@ Desktop::_UpdateFront(bool updateFloating)
 
 	for (Window* window = CurrentWindows().LastWindow(); window != NULL;
 			window = window->PreviousWindow(fCurrentWorkspace)) {
-		if (window->IsHidden() || window->IsFloating()
+		if (window->IsHidden() || !IsOnSurface(window)
+			|| window->IsFloating()
 			|| !window->SupportsFront())
 			continue;
 
@@ -3292,6 +3491,7 @@ Desktop::_WindowCanHaveFocus(Window* window) const
 {
 	return window != NULL
 		&& window->InWorkspace(fCurrentWorkspace)
+		&& (IsOnSurface(window) || _SurfaceOf(window) < 0)
 		&& (window->Flags() & B_AVOID_FOCUS) == 0
 		&& !_WindowHasModal(window)
 		&& !window->IsHidden();
@@ -3444,42 +3644,19 @@ Desktop::_ChangeWindowWorkspaces(Window* window, uint32 oldWorkspaces,
 	// the workspace programmatically.
 
 	for (int32 i = 0; i < kMaxWorkspaces; i++) {
-		if (workspace_in_workspaces(i, oldWorkspaces)) {
-			// window is on this workspace, is it anymore?
-			if (!workspace_in_workspaces(i, newWorkspaces)) {
-				_Windows(i).RemoveWindow(window);
-				if (fLastWorkspaceFocus[i] == window)
-					fLastWorkspaceFocus[i] = NULL;
-
-				if (i == CurrentWorkspace()) {
-					// remove its appearance from the current workspace
-					window->SetCurrentWorkspace(-1);
-
-					if (!window->IsHidden())
-						_HideWindow(window);
-				}
-			}
-		} else {
-			// window was not on this workspace, is it now?
-			if (workspace_in_workspaces(i, newWorkspaces)) {
-				_Windows(i).AddWindow(window,
-					window->Frontmost(_Windows(i).FirstWindow(), i));
-
-				if (i == CurrentWorkspace()) {
-					// make the window visible in current workspace
-					window->SetCurrentWorkspace(fCurrentWorkspace);
-
-					if (!window->IsHidden()) {
-						// This only affects other windows if this window has
-						// floating or modal windows that need to be shown as
-						// well
-						// TODO: take care of this
-						_ShowWindow(window, FrontWindow() == window);
-					}
-				}
-			}
+		bool before = workspace_in_workspaces(i, oldWorkspaces);
+		bool after = workspace_in_workspaces(i, newWorkspaces);
+		if (before && !after) {
+			_Windows(i).RemoveWindow(window);
+			if (fLastWorkspaceFocus[i] == window)
+				fLastWorkspaceFocus[i] = NULL;
+		} else if (!before && after) {
+			_Windows(i).AddWindow(window,
+				window->Frontmost(_Windows(i).FirstWindow(), i));
 		}
 	}
+
+	_MoveBetweenSurfaces(window);
 
 	// If the window is visible only on one workspace, we set it's current
 	// position in that workspace (so that WorkspacesView will find us).
@@ -3626,8 +3803,7 @@ Desktop::_DetermineScreenFor(BRect frame)
 {
 	AutoReadLocker _(fScreenLock);
 
-	// TODO: choose the screen depending on where most of the area is
-	return fVirtualScreen.ScreenAt(0);
+	return fSurfaces[fSurface].screen;
 }
 
 
@@ -3643,7 +3819,7 @@ Desktop::_RebuildClippingForAllWindows(BRegion& stillAvailableOnScreen)
 	// set clipping of each window
 	for (Window* window = CurrentWindows().LastWindow(); window != NULL;
 			window = window->PreviousWindow(fCurrentWorkspace)) {
-		if (!window->IsHidden()) {
+		if (!window->IsHidden() && IsOnSurface(window)) {
 			window->SetClipping(&stillAvailableOnScreen);
 			window->SetScreen(_DetermineScreenFor(window->Frame()));
 
@@ -3668,7 +3844,7 @@ Desktop::_TriggerWindowRedrawing(BRegion& dirtyRegion, BRegion& exposeRegion)
 	// send redraw messages to all windows intersecting the dirty region
 	for (Window* window = CurrentWindows().LastWindow(); window != NULL;
 			window = window->PreviousWindow(fCurrentWorkspace)) {
-		if (!window->IsHidden()
+		if (!window->IsHidden() && IsOnSurface(window)
 			&& dirtyRegion.Intersects(window->VisibleRegion().Frame()))
 			window->ProcessDirtyRegion(dirtyRegion, exposeRegion);
 	}
@@ -3711,6 +3887,8 @@ Desktop::RebuildAndRedrawAfterWindowChange(Window* changedWindow,
 	if (!changedWindow->IsVisible() || dirty.CountRects() == 0)
 		return;
 
+	SurfaceScope scope(this, _SurfaceOf(changedWindow));
+
 	// The following loop is pretty much a copy of
 	// _RebuildClippingForAllWindows(), but will also
 	// take care about restricting our dirty region.
@@ -3721,7 +3899,7 @@ Desktop::RebuildAndRedrawAfterWindowChange(Window* changedWindow,
 	// set clipping of each window
 	for (Window* window = CurrentWindows().LastWindow(); window != NULL;
 			window = window->PreviousWindow(fCurrentWorkspace)) {
-		if (!window->IsHidden()) {
+		if (!window->IsHidden() && IsOnSurface(window)) {
 			if (window == changedWindow)
 				dirty.IntersectWith(&stillAvailableOnScreen);
 
@@ -3774,7 +3952,7 @@ Desktop::_ResumeDirectFrameBufferAccess()
 
 	for (Window* window = fAllWindows.FirstWindow(); window != NULL;
 			window = window->NextWindow(kAllWindowList)) {
-		if (window->IsHidden() || !window->InWorkspace(fCurrentWorkspace))
+		if (window->IsHidden() || _SurfaceOf(window) < 0)
 			continue;
 
 		if (window->ServerWindow()->HasDirectFrameBufferAccess()) {
@@ -3803,13 +3981,18 @@ Desktop::_ScreenChanged(Screen* screen)
 {
 	ASSERT_MULTI_WRITE_LOCKED(fWindowLock);
 
+	int32 surface = _SurfaceOf(screen);
+	if (surface < 0)
+		return;
+	SurfaceScope scope(this, surface);
+
 	// the entire screen is dirty, because we're actually
 	// operating on an all new buffer in memory
 	BRegion dirty(screen->Frame());
 
 	// update our cached screen region
 	fScreenRegion.Set(screen->Frame());
-	gInputManager->UpdateScreenBounds(screen->Frame());
+	_LayOutSurfaces();
 
 	BRegion background;
 	_RebuildClippingForAllWindows(background);
@@ -3849,7 +4032,7 @@ Desktop::_ActivateApp(team_id team)
 
 	for (Window* window = CurrentWindows().LastWindow(); window != NULL;
 			window = window->PreviousWindow(fCurrentWorkspace)) {
-		if (!window->IsHidden() && window->IsNormal()
+		if (!window->IsHidden() && IsOnSurface(window) && window->IsNormal()
 			&& window->ServerWindow()->ClientTeam() == team) {
 			ActivateWindow(window);
 			return B_OK;
@@ -3881,6 +4064,10 @@ void
 Desktop::_SetCurrentWorkspaceConfiguration()
 {
 	ASSERT_MULTI_WRITE_LOCKED(fWindowLock);
+
+	// A workspace stores the first monitor's mode only.
+	if (fSurface != 0)
+		return;
 
 	status_t status = fDirectScreenLock.LockWithTimeout(1000000L);
 	if (status != B_OK) {
@@ -3979,6 +4166,9 @@ Desktop::_SetWorkspace(int32 index, bool moveFocusWindow)
 
 	for (Window* window = CurrentWindows().FirstWindow();
 			window != NULL; window = window->NextWindow(previousIndex)) {
+		if (!IsOnSurface(window))
+			continue;
+
 		// store current position in Workspace anchor
 		window->Anchor(previousIndex).position = window->Frame().LeftTop();
 
@@ -4001,6 +4191,7 @@ Desktop::_SetWorkspace(int32 index, bool moveFocusWindow)
 
 	fPreviousWorkspace = fCurrentWorkspace;
 	fCurrentWorkspace = index;
+	fSurfaces[fSurface].workspace = index;
 
 	// Change the display modes, if needed
 	_SetCurrentWorkspaceConfiguration();
@@ -4015,7 +4206,10 @@ Desktop::_SetWorkspace(int32 index, bool moveFocusWindow)
 			window != NULL; window = window->NextWindow(index)) {
 		BPoint position = window->Anchor(index).position;
 
-		window->SetCurrentWorkspace(index);
+		if (_SurfaceFor(window) != fSurface
+			&& !window->IsFloating())
+			continue;
+		_PlaceOnSurface(window, fSurface);
 
 		if (window->IsHidden())
 			continue;
@@ -4065,6 +4259,9 @@ Desktop::_SetWorkspace(int32 index, bool moveFocusWindow)
 
 	for (Window* window = _Windows(index).FirstWindow(); window != NULL;
 			window = window->NextWindow(index)) {
+		if (!IsOnSurface(window))
+			continue;
+
 		// send B_WORKSPACE_ACTIVATED message
 		window->WorkspaceActivated(index, true);
 
@@ -4106,6 +4303,15 @@ Desktop::_SetWorkspace(int32 index, bool moveFocusWindow)
 	_WindowChanged(NULL);
 	MarkDirty(dirty);
 
+	// A window on several workspaces may have to change monitors now.
+	if (fSurfaceCount > 1) {
+		for (Window* window = fAllWindows.FirstWindow(); window != NULL;
+				window = window->NextWindow(kAllWindowList)) {
+			if (!window->IsFloating())
+				_MoveBetweenSurfaces(window);
+		}
+	}
+
 #if 0
 	// Show the dirty regions of this workspace switch
 	if (GetDrawingEngine()->LockParallelAccess()) {
@@ -4117,4 +4323,692 @@ Desktop::_SetWorkspace(int32 index, bool moveFocusWindow)
 
 	if (previousColor != fWorkspaces[fCurrentWorkspace].Color())
 		RedrawBackground();
+}
+
+
+// #pragma mark - Surfaces
+
+
+/*!	One surface per monitor. The first shows workspace 0, the next ones the
+	workspaces after it.
+*/
+void
+Desktop::_InitSurfaces()
+{
+	fSurfaceCount = 0;
+	for (int32 i = 0; i < fVirtualScreen.CountScreens(); i++)
+		_AddSurface(fVirtualScreen.ScreenAt(i));
+
+	fSurface = 0;
+	fCurrentWorkspace = fSurfaces[0].workspace;
+	fScreenRegion = fSurfaces[0].screenRegion;
+	fCompositor = fSurfaces[0].compositor;
+}
+
+
+/*!	It shows the first workspace that no other monitor shows. */
+bool
+Desktop::_AddSurface(::Screen* screen)
+{
+	if (fSurfaceCount == kMaxSurfaces)
+		return false;
+
+	int32 workspace = 0;
+	while (_SurfaceShowing(workspace) >= 0)
+		workspace++;
+
+	Surface& surface = fSurfaces[fSurfaceCount];
+	surface.screen = screen;
+	surface.workspace = workspace;
+	surface.origin = B_ORIGIN;
+	surface.screenRegion.Set(screen->Frame());
+	surface.backgroundRegion.MakeEmpty();
+	surface.front = NULL;
+	surface.back = NULL;
+	surface.compositor = NULL;
+	if (screen->HWInterface()->IsDoubleBuffered())
+		surface.compositor = new(std::nothrow) Compositor(this);
+
+	if (!screen->HWInterface()->GetMonitorName(surface.id, surface.label)) {
+		surface.id.SetToFormat("Screen-%d", (int)fSurfaceCount + 1);
+		surface.label.SetToFormat("Screen %d", (int)fSurfaceCount + 1);
+	}
+	// Two of the same model may not have serial numbers.
+	BString id(surface.id);
+	for (int32 i = 0, copy = 2; i < fSurfaceCount; i++) {
+		if (fSurfaces[i].id == surface.id) {
+			surface.id.SetToFormat("%s#%d", id.String(), (int)copy++);
+			i = -1;
+		}
+	}
+	fSurfaceCount++;
+
+	if (fSettings->WorkspacesCount() < fSurfaceCount)
+		fSettings->SetWorkspacesLayout(fSurfaceCount, 1);
+	return true;
+}
+
+
+/*!	Its windows stay on their workspace, which any other monitor can show. All
+	windows must be locked.
+*/
+void
+Desktop::_RemoveSurface(int32 index)
+{
+	ASSERT_MULTI_WRITE_LOCKED(fWindowLock);
+
+	if (fPointerSurface == index) {
+		BRect frame = fSurfaces[0].screen->Frame();
+		_SetPointerSurface(0, BPoint(floorf(frame.Width() / 2),
+			floorf(frame.Height() / 2)));
+	}
+	_LoadSurface(fPointerSurface);
+
+	fLeavingSurface = index;
+	for (Window* window = fAllWindows.FirstWindow(); window != NULL;
+			window = window->NextWindow(kAllWindowList)) {
+		if (_SurfaceOf(window) == index)
+			_MoveBetweenSurfaces(window);
+	}
+	fLeavingSurface = -1;
+
+	delete fSurfaces[index].compositor;
+	for (int32 i = index; i < fSurfaceCount - 1; i++)
+		fSurfaces[i] = fSurfaces[i + 1];
+	fSurfaceCount--;
+	if (fSurface > index)
+		fSurface--;
+	if (fPointerSurface > index)
+		fPointerSurface--;
+}
+
+
+/*!	Called by the screen manager when a monitor was plugged in or pulled. */
+void
+Desktop::MonitorsChanged()
+{
+	ScreenList screens(4);
+	gScreenManager->AttachedScreens(this, screens);
+
+	if (!LockAllWindows())
+		return;
+	_SuspendDirectFrameBufferAccess();
+
+	for (int32 i = fSurfaceCount - 1; i > 0; i--) {
+		if (!screens.HasItem(fSurfaces[i].screen)) {
+			debug_printf("app_server: %s is gone\n", fSurfaces[i].id.String());
+			_RemoveSurface(i);
+		}
+	}
+	for (int32 i = 0; i < screens.CountItems(); i++) {
+		::Screen* screen = screens.ItemAt(i);
+		if (_SurfaceOf(screen) >= 0)
+			continue;
+		if (fVirtualScreen.ScreenByID(screen->ID()) == NULL) {
+			fVirtualScreen.AddScreen(screen,
+				fWorkspaces[0].StoredScreenConfiguration(),
+				fWorkspaces[0].CurrentScreenConfiguration());
+		}
+		if (!_AddSurface(screen))
+			break;
+		debug_printf("app_server: %s is new\n",
+			fSurfaces[fSurfaceCount - 1].id.String());
+		screen->HWInterface()->SetCursor(fCursor.Get());
+		screen->HWInterface()->SetCursorVisible(false);
+	}
+
+	_MatchSizes();
+	for (Window* window = fAllWindows.FirstWindow(); window != NULL;
+			window = window->NextWindow(kAllWindowList)) {
+		_MoveBetweenSurfaces(window);
+	}
+	for (int32 i = 0; i < fSurfaceCount; i++)
+		_ScreenChanged(fSurfaces[i].screen);
+	_LayOutSurfaces();
+	fLastMousePosition.ConstrainTo(fSurfaces[fPointerSurface].screen->Frame());
+	fPointerPosition = fSurfaces[fPointerSurface].origin + fLastMousePosition;
+	fPointerIsRelative = true;
+
+	_ResumeDirectFrameBufferAccess();
+	if (_SurfaceOf(FocusWindow()) < 0)
+		SetFocusWindow(NULL);
+	_WindowChanged(NULL);
+	UnlockAllWindows();
+
+	_SendFakeMouseMoved();
+}
+
+
+/*!	Gives each monitor a desktop that makes text and icons as large as on the
+	others. Returns a bit for each surface that changed: unless the desktop is
+	just starting, those need _ScreenChanged().
+*/
+uint32
+Desktop::_MatchSizes()
+{
+	float densities[kMaxSurfaces];
+	float sizes[kMaxSurfaces];
+	float scales[kMaxSurfaces];
+	for (int32 i = 0; i < fSurfaceCount; i++) {
+		::HWInterface* interface = fSurfaces[i].screen->HWInterface();
+		display_mode mode;
+		interface->GetMode(&mode);
+		float width;
+		float height;
+		densities[i] = interface->GetPhysicalSize(width, height)
+			? BPrivate::monitor_density(mode.virtual_width,
+				mode.virtual_height, width, height) : 0;
+		// It only says how this one compares to the others.
+		sizes[i] = fSurfaceCount > 1
+			? fSettings->MonitorSize(fSurfaces[i].id) : 1;
+	}
+	BPrivate::monitor_scales(densities, sizes, fSurfaceCount,
+		fReferenceDensity, scales);
+
+	uint32 changed = 0;
+	for (int32 i = 0; i < fSurfaceCount; i++) {
+		::HWInterface* interface = fSurfaces[i].screen->HWInterface();
+		// Settings must still fit, to be able to change it back.
+		display_mode mode;
+		interface->GetMode(&mode);
+		if (scales[i] < 1) {
+			float least = max_c(800.0f / mode.virtual_width,
+				600.0f / mode.virtual_height);
+			scales[i] = min_c(max_c(scales[i], least), 1.0f);
+		}
+		if (fabsf(interface->ViewScale() - scales[i]) < 0.005f)
+			continue;
+		AutoWriteLocker _(fScreenLock);
+		if (!interface->LockExclusiveAccess())
+			continue;
+		status_t status = interface->SetViewScale(scales[i]);
+		interface->UnlockExclusiveAccess();
+		if (status != B_OK) {
+			debug_printf("app_server: %s: no scaling by %g: %s\n",
+				fSurfaces[i].id.String(), scales[i], strerror(status));
+			continue;
+		}
+		changed |= 1 << i;
+		BRect frame = fSurfaces[i].screen->Frame();
+		fSurfaces[i].screenRegion.Set(frame);
+		if (i == fSurface)
+			fScreenRegion.Set(frame);
+		debug_printf("app_server: %s: %g pixels per inch, desktop %dx%d\n",
+			fSurfaces[i].id.String(), densities[i],
+			(int)frame.IntegerWidth() + 1, (int)frame.IntegerHeight() + 1);
+	}
+	if (changed != 0)
+		fVirtualScreen.UpdateFrame();
+	return changed;
+}
+
+
+/*!	Where the settings say, or else left to right with the tops aligned. */
+void
+Desktop::_LayOutSurfaces()
+{
+	if (fSurfaceCount == 0)
+		return;
+
+	MonitorRect rects[kMaxSurfaces];
+	bool known[kMaxSurfaces];
+	int32 right = 0;
+	for (int32 i = 0; i < fSurfaceCount; i++) {
+		BRect frame = fSurfaces[i].screen->Frame();
+		rects[i].width = frame.IntegerWidth() + 1;
+		rects[i].height = frame.IntegerHeight() + 1;
+		BPoint where;
+		known[i] = fSettings->MonitorPlace(fSurfaces[i].id, where);
+		if (known[i]) {
+			rects[i].x = (int32)where.x;
+			rects[i].y = (int32)where.y;
+			right = max_c(right, rects[i].x + rects[i].width);
+		}
+	}
+	for (int32 i = 0; i < fSurfaceCount; i++) {
+		if (known[i])
+			continue;
+		rects[i].x = right;
+		rects[i].y = 0;
+		right += rects[i].width;
+	}
+
+	// A monitor may be missing, or have another resolution than it had.
+	BPrivate::arrange_monitors(rects, fSurfaceCount);
+
+	BRect bounds;
+	for (int32 i = 0; i < fSurfaceCount; i++) {
+		fSurfaces[i].origin.Set(rects[i].x, rects[i].y);
+		BRect frame = fSurfaces[i].screen->Frame();
+		frame.OffsetTo(fSurfaces[i].origin);
+		bounds = i == 0 ? frame : bounds | frame;
+	}
+	gInputManager->UpdateScreenBounds(bounds);
+	fEventDispatcher.UpdateScreenBounds(bounds);
+}
+
+
+int32
+Desktop::GetMonitorLayout(MonitorPlace* places)
+{
+	AutoReadLocker _(fWindowLock);
+	for (int32 i = 0; i < fSurfaceCount; i++) {
+		places[i].id = fSurfaces[i].id;
+		places[i].label = fSurfaces[i].label;
+		places[i].frame = fSurfaces[i].screen->Frame();
+		places[i].frame.OffsetTo(fSurfaces[i].origin);
+		display_mode mode;
+		fSurfaces[i].screen->GetMode(mode);
+		places[i].width = mode.virtual_width;
+		places[i].height = mode.virtual_height;
+		places[i].size = fSettings->MonitorSize(fSurfaces[i].id);
+	}
+	return fSurfaceCount;
+}
+
+
+/*!	Takes the left top of each frame. What does not fit is moved until it
+	does, so ask for the layout afterwards.
+*/
+status_t
+Desktop::SetMonitorLayout(const MonitorPlace* places, int32 count)
+{
+	AutoWriteLocker _(fWindowLock);
+	if (count != fSurfaceCount)
+		return B_BAD_VALUE;
+	for (int32 i = 0; i < count; i++) {
+		if (places[i].id != fSurfaces[i].id)
+			return B_BAD_VALUE;
+	}
+
+	BRect before[kMaxSurfaces];
+	for (int32 i = 0; i < count; i++) {
+		before[i] = fSurfaces[i].screen->Frame();
+		fSettings->SetMonitorSize(fSurfaces[i].id, places[i].size);
+	}
+	_SuspendDirectFrameBufferAccess();
+	uint32 changed = _MatchSizes();
+
+	// Make room for the one that grew most. The gaps close by themselves.
+	float growth = 1;
+	for (int32 i = 0; i < count; i++) {
+		BRect now = fSurfaces[i].screen->Frame();
+		growth = max_c(growth, (now.Width() + 1) / (before[i].Width() + 1));
+	}
+	for (int32 i = 0; i < count; i++) {
+		BPoint where = places[i].frame.LeftTop();
+		fSettings->SetMonitorPlace(places[i].id,
+			BPoint(roundf(where.x * growth), roundf(where.y * growth)));
+	}
+	_LayOutSurfaces();
+	for (int32 i = 0; i < count; i++) {
+		if ((changed & (1 << i)) != 0)
+			_ScreenChanged(fSurfaces[i].screen);
+	}
+	_ResumeDirectFrameBufferAccess();
+	for (int32 i = 0; i < count; i++)
+		fSettings->SetMonitorPlace(fSurfaces[i].id, fSurfaces[i].origin);
+
+	// the pointer stays where it is on its monitor
+	fLastMousePosition.ConstrainTo(fSurfaces[fPointerSurface].screen->Frame());
+	fPointerPosition = fSurfaces[fPointerSurface].origin + fLastMousePosition;
+	fPointerIsRelative = true;
+
+	return fSettings->Save(kMonitorSettings);
+}
+
+
+void
+Desktop::_LoadSurface(int32 index)
+{
+	if (index == fSurface)
+		return;
+
+	Surface& old = fSurfaces[fSurface];
+	old.workspace = fCurrentWorkspace;
+	old.screenRegion = fScreenRegion;
+	old.backgroundRegion = fBackgroundRegion;
+	old.front = fFront;
+	old.back = fBack;
+
+	const Surface& surface = fSurfaces[index];
+	fSurface = index;
+	fCurrentWorkspace = surface.workspace;
+	fScreenRegion = surface.screenRegion;
+	fBackgroundRegion = surface.backgroundRegion;
+	fFront = surface.front;
+	fBack = surface.back;
+	fCompositor = surface.compositor;
+}
+
+
+DrawingEngine*
+Desktop::GetDrawingEngine() const
+{
+	return fSurfaces[fSurface].screen->GetDrawingEngine();
+}
+
+
+::HWInterface*
+Desktop::SurfaceHWInterface() const
+{
+	return fSurfaces[fSurface].screen->HWInterface();
+}
+
+
+bool
+Desktop::IsOnSurface(const Window* window) const
+{
+	return window->CurrentWorkspace() == fCurrentWorkspace;
+}
+
+
+int32
+Desktop::_SurfaceShowing(int32 workspace) const
+{
+	for (int32 i = 0; i < fSurfaceCount; i++) {
+		if (fSurfaces[i].workspace == workspace)
+			return i;
+	}
+	return -1;
+}
+
+
+/*!	The surface the window's workspaces call for. The first monitor wins, so
+	windows on all workspaces are there. Dialogs are the exception.
+*/
+int32
+Desktop::_SurfaceFor(const Window* window) const
+{
+	uint32 workspaces = window->Workspaces();
+	if (follows_pointer(window)) {
+		int32 index = window->IsHidden() ? -1 : _SurfaceOf(window);
+		if (index < 0 || index == fLeavingSurface)
+			index = fPointerSurface;
+		if (index < fSurfaceCount
+			&& workspace_in_workspaces(fSurfaces[index].workspace, workspaces))
+			return index;
+	}
+
+	for (int32 i = 0; i < fSurfaceCount; i++) {
+		if (i != fLeavingSurface
+			&& workspace_in_workspaces(fSurfaces[i].workspace, workspaces))
+			return i;
+	}
+	return -1;
+}
+
+
+int32
+Desktop::_SurfaceOf(const Window* window) const
+{
+	if (window == NULL || window->CurrentWorkspace() < 0)
+		return -1;
+	return _SurfaceShowing(window->CurrentWorkspace());
+}
+
+
+int32
+Desktop::_SurfaceOf(const ::Screen* screen) const
+{
+	for (int32 i = 0; i < fSurfaceCount; i++) {
+		if (fSurfaces[i].screen == screen)
+			return i;
+	}
+	return -1;
+}
+
+
+/*!	Lets the window draw on this surface's monitor. Its drawing engine stays
+	the same object, so the view states and the decorator keep theirs.
+*/
+void
+Desktop::_PlaceOnSurface(Window* window, int32 index)
+{
+	ASSERT_MULTI_WRITE_LOCKED(fWindowLock);
+
+	if (index < 0) {
+		window->SetCurrentWorkspace(-1);
+		return;
+	}
+	const Surface& surface = fSurfaces[index];
+	window->SetCurrentWorkspace(surface.workspace);
+	if (window->GetDrawingEngine() != NULL)
+		window->GetDrawingEngine()->SetHWInterface(
+			surface.screen->HWInterface());
+	window->SetScreen(surface.screen);
+}
+
+
+/*!	Puts the window on the surface its workspaces call for. */
+void
+Desktop::_MoveBetweenSurfaces(Window* window)
+{
+	int32 from = _SurfaceOf(window);
+	int32 to = _SurfaceFor(window);
+	if (from == to)
+		return;
+
+	if (from >= 0) {
+		SurfaceScope scope(this, from);
+		_PlaceOnSurface(window, -1);
+		if (!window->IsHidden())
+			_HideWindow(window);
+		if (fFront == window || fBack == window)
+			_UpdateFronts();
+	}
+
+	if (to < 0)
+		return;
+
+	SurfaceScope scope(this, to);
+	_PlaceOnSurface(window, to);
+	if (from >= 0)
+		_KeepReachable(window);
+	if (!window->IsHidden()) {
+		// This only affects other windows if this window has
+		// floating or modal windows that need to be shown as
+		// well
+		// TODO: take care of this
+		_ShowWindow(window, FrontWindow() == window);
+		if (from >= 0) {
+			_UpdateFronts();
+			_TellScreenChanged(window);
+		}
+	}
+}
+
+
+/*!	Moves a window that came from another monitor so that its tab can be
+	grabbed here.
+*/
+void
+Desktop::_KeepReachable(Window* window)
+{
+	if (window->Feel() == kDesktopWindowFeel)
+		return;
+	const float kReachable = 48;
+	BRect screen = fSurfaces[fSurface].screen->Frame();
+	BRect frame = window->Frame();
+	BPoint offset(0, 0);
+	if (frame.left > screen.right - kReachable)
+		offset.x = screen.right - kReachable - frame.left;
+	else if (frame.right < screen.left + kReachable)
+		offset.x = screen.left + kReachable - frame.right;
+	if (frame.top > screen.bottom - kReachable)
+		offset.y = screen.bottom - kReachable - frame.top;
+	else if (frame.top < screen.top)
+		offset.y = screen.top - frame.top;
+	if (offset.x != 0 || offset.y != 0)
+		window->MoveBy((int32)offset.x, (int32)offset.y);
+}
+
+
+void
+Desktop::_TellScreenChanged(Window* window)
+{
+	const ::Screen* screen = window->Screen();
+	if (screen == NULL)
+		return;
+	BMessage update(B_SCREEN_CHANGED);
+	update.AddInt64("when", real_time_clock_usecs());
+	update.AddRect("frame", screen->Frame());
+	update.AddInt32("mode", screen->ColorSpace());
+	window->ServerWindow()->ScreenChanged(&update);
+}
+
+
+// Only the monitor with the pointer on it shows a cursor.
+void
+Desktop::SetCursorVisible(bool visible)
+{
+	AutoReadLocker _(fWindowLock);
+	fCursorVisible = visible;
+	fSurfaces[fPointerSurface].screen->HWInterface()
+		->SetCursorVisible(visible);
+}
+
+
+void
+Desktop::ObscureCursor()
+{
+	AutoReadLocker _(fWindowLock);
+	fSurfaces[fPointerSurface].screen->HWInterface()->ObscureCursor();
+}
+
+
+//!	All windows must be locked, and fSurface must be the pointer's.
+void
+Desktop::_SetPointerSurface(int32 index, BPoint where)
+{
+	ASSERT_MULTI_WRITE_LOCKED(fWindowLock);
+
+	::HWInterface* from = fSurfaces[fPointerSurface].screen->HWInterface();
+	_LoadSurface(index);
+	fPointerSurface = index;
+	::HWInterface* to = SurfaceHWInterface();
+	fLastMousePosition = where;
+	to->MoveCursorTo(where.x, where.y);
+	fEventDispatcher.SetHWInterface(to, from);
+	if (from != to) {
+		from->SetCursorVisible(false);
+		to->SetCursorVisible(fCursorVisible);
+	}
+}
+
+
+/*!	Puts the pointer in the middle of a monitor. The event thread tells the
+	input devices before it reads the next position.
+*/
+void
+Desktop::_WarpPointer(int32 index)
+{
+	BRect frame = fSurfaces[index].screen->Frame();
+	BPoint where(floorf(frame.Width() / 2), floorf(frame.Height() / 2));
+	_SetPointerSurface(index, where);
+	fPointerPosition = fSurfaces[index].origin + where;
+	fPointerIsRelative = true;
+}
+
+
+/*!	Where an event is on the monitor the pointer is on. The input server only
+	knows one big screen, so with several monitors the movements of a mouse are
+	added up here: there can be gaps in the layout, and the pointer can be put
+	on another monitor.
+*/
+void
+Desktop::MovePointer(BPoint layoutWhere, BPoint& where, const BMessage* event)
+{
+	AutoWriteLocker _(fWindowLock);
+	if (fSurfaceCount < 2) {
+		where = layoutWhere;
+		return;
+	}
+
+	if (event->what == B_MOUSE_MOVED) {
+		BPoint delta((float)event->GetInt32("be:delta_x", 0),
+			(float)event->GetInt32("be:delta_y", 0));
+		fPointerIsRelative = delta != B_ORIGIN;
+		if (fPointerIsRelative)
+			layoutWhere = fPointerPosition + delta;
+	} else if (fPointerIsRelative)
+		layoutWhere = fPointerPosition;
+
+	int32 target = -1;
+	for (int32 i = 0; i < fSurfaceCount; i++) {
+		BRect frame = fSurfaces[i].screen->Frame();
+		frame.OffsetBy(fSurfaces[i].origin);
+		if (frame.Contains(layoutWhere))
+			target = i;
+	}
+
+	// A menu, a scroll bar or a resize keeps the pointer on its monitor.
+	Window* window = fMouseEventWindow;
+	bool dragging = window != NULL && window->IsDragging();
+	if (target >= 0 && target != fSurface && window != NULL && !dragging)
+		target = -1;
+
+	if (target < 0) {
+		// Nothing is there. Stay at the edge of this monitor.
+		BRect frame = fSurfaces[fSurface].screen->Frame();
+		frame.OffsetBy(fSurfaces[fSurface].origin);
+		layoutWhere.ConstrainTo(frame);
+		target = fSurface;
+	}
+	fPointerPosition = layoutWhere;
+
+	where = layoutWhere - fSurfaces[target].origin;
+	if (target != fSurface) {
+		BPoint from = fLastMousePosition;
+		if (dragging)
+			_DragToSurface(window, target, from, where);
+		_SetPointerSurface(target, where);
+		_WindowChanged(NULL);
+	}
+}
+
+
+/*!	A window dragged past the edge of its monitor. All of it goes to the next
+	one, and the pointer keeps its place on the tab.
+*/
+void
+Desktop::_DragToSurface(Window* window, int32 index, BPoint from, BPoint to)
+{
+	if (!window->IsNormal() || (window->Flags() & B_NOT_MOVABLE) != 0)
+		return;
+
+	uint32 workspaces = workspace_to_workspaces(fSurfaces[index].workspace);
+	// Deskbar and the like belong to the first monitor.
+	if (window->Workspaces() == B_ALL_WORKSPACES)
+		return;
+
+	BPoint offset = to - from;
+	WindowStack* stack = window->GetWindowStack();
+	int32 count = stack != NULL ? stack->CountWindows() : 1;
+	for (int32 i = 0; i < count; i++) {
+		Window* moved = stack != NULL ? stack->WindowAt(i) : window;
+		int32 surface = _SurfaceOf(moved);
+		{
+			// it is gone from here before it moves
+			SurfaceScope scope(this, surface);
+			_PlaceOnSurface(moved, -1);
+			_HideWindow(moved);
+		}
+	}
+	// takes the other windows of its stack along
+	window->MoveBy((int32)offset.x, (int32)offset.y);
+	window->Jumped(offset);
+	SetWindowWorkspaces(window, workspaces);
+	{
+		SurfaceScope scope(this, index);
+		_UpdateFronts();
+		for (int32 i = 0; i < count; i++)
+			_TellScreenChanged(stack != NULL ? stack->WindowAt(i) : window);
+	}
+	{
+		SurfaceScope scope(this, fSurface);
+		_UpdateFronts();
+	}
+	NotifyWindowMoved(window);
+	SetFocusWindow(window);
 }

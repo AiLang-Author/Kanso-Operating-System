@@ -23,6 +23,7 @@
 
 #include "ServerApp.h"
 
+#include <math.h>
 #include <new>
 #include <stdint.h>
 #include <stdio.h>
@@ -305,7 +306,7 @@ ServerApp::Activate(bool value)
 			// Set the cursor to the application cursor, if any
 			fDesktop->SetCursor(CurrentCursor());
 		}
-		fDesktop->HWInterface()->SetCursorVisible(fCursorHideLevel == 0);
+		fDesktop->SetCursorVisible(fCursorHideLevel == 0);
 	}
 }
 
@@ -1030,6 +1031,58 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			break;
 		}
 
+		case AS_GET_MONITOR_LAYOUT:
+		{
+			Desktop::MonitorPlace places[Desktop::kMaxSurfaces];
+			int32 count = fDesktop->GetMonitorLayout(places);
+			fLink.StartMessage(B_OK);
+			fLink.Attach<int32>(count);
+			for (int32 i = 0; i < count; i++) {
+				fLink.AttachString(places[i].id.String());
+				fLink.AttachString(places[i].label.String());
+				fLink.Attach<BRect>(places[i].frame);
+				fLink.Attach<int32>(places[i].width);
+				fLink.Attach<int32>(places[i].height);
+				fLink.Attach<float>(places[i].size);
+			}
+			fLink.Flush();
+			break;
+		}
+
+		case AS_SET_MONITOR_LAYOUT:
+		{
+			// Attached data
+			// 1) int32 number of monitors
+			// 2) for each: string id, BPoint left top, float size
+
+			Desktop::MonitorPlace places[Desktop::kMaxSurfaces];
+			int32 count;
+			status_t status = link.Read<int32>(&count);
+			if (status == B_OK && (count < 1 || count > Desktop::kMaxSurfaces))
+				status = B_BAD_VALUE;
+			for (int32 i = 0; status == B_OK && i < count; i++) {
+				BPoint where;
+				status = link.ReadString(places[i].id);
+				if (status == B_OK)
+					status = link.Read<BPoint>(&where);
+				if (status == B_OK)
+					status = link.Read<float>(&places[i].size);
+				if (status == B_OK && !(places[i].size >= 0.5f
+						&& places[i].size <= 2))
+					status = B_BAD_VALUE;
+				// also turns away what is not a number
+				if (status == B_OK && !(fabsf(where.x) <= 1000000
+						&& fabsf(where.y) <= 1000000))
+					status = B_BAD_VALUE;
+				places[i].frame.OffsetTo(where);
+			}
+			if (status == B_OK)
+				status = fDesktop->SetMonitorLayout(places, count);
+			fLink.StartMessage(status);
+			fLink.Flush();
+			break;
+		}
+
 		case AS_GET_WORKSPACE_LAYOUT:
 		{
 			if (fDesktop->LockSingleWindow()) {
@@ -1061,7 +1114,7 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 			fCursorHideLevel--;
 			if (fCursorHideLevel < 0)
 				fCursorHideLevel = 0;
-			fDesktop->HWInterface()->SetCursorVisible(fCursorHideLevel == 0);
+			fDesktop->SetCursorVisible(fCursorHideLevel == 0);
 			break;
 		}
 
@@ -1069,14 +1122,14 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 		{
 			STRACE(("ServerApp %s: Hide Cursor\n", Signature()));
 			fCursorHideLevel++;
-			fDesktop->HWInterface()->SetCursorVisible(fCursorHideLevel == 0);
+			fDesktop->SetCursorVisible(fCursorHideLevel == 0);
 			break;
 		}
 
 		case AS_OBSCURE_CURSOR:
 		{
 			STRACE(("ServerApp %s: Obscure Cursor\n", Signature()));
-			fDesktop->HWInterface()->ObscureCursor();
+			fDesktop->ObscureCursor();
 			break;
 		}
 
@@ -3006,7 +3059,7 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 
 			int32 id;
 			if (link.Read<int32>(&id) == B_OK
-				&& id == B_MAIN_SCREEN_ID.id)
+				&& fDesktop->IsValidScreen(id))
 				fLink.StartMessage(B_OK);
 			else
 				fLink.StartMessage(B_ERROR);
@@ -3061,7 +3114,7 @@ ServerApp::_DispatchMessage(int32 code, BPrivate::LinkReceiver& link)
 						}
 
 						fLink.StartMessage(B_OK);
-						fLink.Attach<int32>(screen->ID());
+						fLink.Attach<int32>(fDesktop->ScreenIDFor(screen));
 						status = B_OK;
 						break;
 					}

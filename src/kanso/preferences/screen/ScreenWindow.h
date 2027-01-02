@@ -26,6 +26,7 @@ class BSpinner;
 class BStringView;
 
 class RefreshWindow;
+class LayoutView;
 class MonitorView;
 class ScreenSettings;
 
@@ -69,6 +70,11 @@ private:
 			BBox*			fScreenBox;
 			BStringView*	fDeviceInfo;
 			MonitorView*	fMonitorView;
+			LayoutView*		fLayoutView;
+			BMenuField*		fSizeField;
+			BBox*			fLayoutBox;
+			int32			fShownWorkspace;
+			void			_UpdateSizeField();
 			BMenuItem*		fAllWorkspacesItem;
 
 			BSpinner*		fColumnsControl;

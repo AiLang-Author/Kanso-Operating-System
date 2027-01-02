@@ -22,6 +22,7 @@ Compositor::Compositor(Desktop* desktop)
 	:
 	fDesktop(desktop),
 	fLock("compositor"),
+	fHeld(false),
 	fSceneBits(NULL),
 	fSceneWidth(0),
 	fSceneHeight(0)
@@ -42,7 +43,12 @@ Compositor::Composite(const BRegion& damage)
 
 	BAutolock _(fLock);
 
-	::HWInterface* interface = fDesktop->HWInterface();
+	if (fHeld) {
+		fHeldDamage.Include(&damage);
+		return;
+	}
+
+	::HWInterface* interface = fDesktop->SurfaceHWInterface();
 	if (!interface->LockParallelAccess())
 		return;
 
@@ -65,7 +71,7 @@ Compositor::Composite(const BRegion& damage)
 	int32 workspace = fDesktop->CurrentWorkspace();
 	for (Window* window = windows.LastWindow(); window != NULL;
 			window = window->PreviousWindow(workspace)) {
-		if (window->IsHidden())
+		if (window->IsHidden() || !fDesktop->IsOnSurface(window))
 			continue;
 		uncovered.Exclude(&window->VisibleRegion());
 	}
@@ -79,6 +85,25 @@ Compositor::Composite(const BRegion& damage)
 
 
 void
+Compositor::Hold()
+{
+	BAutolock _(fLock);
+	fHeld = true;
+}
+
+
+void
+Compositor::Release()
+{
+	BAutolock _(fLock);
+	fHeld = false;
+	BRegion damage(fHeldDamage);
+	fHeldDamage.MakeEmpty();
+	Composite(damage);
+}
+
+
+void
 Compositor::SceneChanged()
 {
 	std::vector<SceneEntry> scene;
@@ -87,7 +112,7 @@ Compositor::SceneChanged()
 	int32 workspace = fDesktop->CurrentWorkspace();
 	for (Window* window = windows.LastWindow(); window != NULL;
 			window = window->PreviousWindow(workspace)) {
-		if (window->IsHidden())
+		if (window->IsHidden() || !fDesktop->IsOnSurface(window))
 			continue;
 
 		BRegion full;
@@ -98,7 +123,7 @@ Compositor::SceneChanged()
 
 	BRegion damage;
 
-	RenderingBuffer* target = fDesktop->HWInterface()->DrawingBuffer();
+	RenderingBuffer* target = fDesktop->SurfaceHWInterface()->DrawingBuffer();
 	if (target->Bits() != fSceneBits || target->Width() != fSceneWidth
 		|| target->Height() != fSceneHeight) {
 		fSceneBits = target->Bits();
