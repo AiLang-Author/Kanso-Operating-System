@@ -569,9 +569,11 @@ Function.VFS_Schema_SeedData {
         PrintMessage("[SCHEMA]   filesystem seeded\n")
 
         // --- Factory admin (admin / password), then its VFS home ---
-        r = PG_Query(conn, "INSERT INTO users (username, password_hash, display_name, is_admin, created_at) VALUES ('admin', crypt('password', gen_salt('bf', 12)), 'Admin', true, 0) ON CONFLICT (username) DO NOTHING")
+        // Only until setup is finished. Every new Init runs this again, and an
+        // account the owner removed must not return with a known password.
+        r = PG_Query(conn, "INSERT INTO users (username, password_hash, display_name, is_admin, created_at) SELECT 'admin', crypt('password', gen_salt('bf', 12)), 'Admin', true, 0 WHERE NOT EXISTS (SELECT 1 FROM settings WHERE app_id='system' AND key='setup_complete' AND value='true') ON CONFLICT (username) DO NOTHING")
         VFS_Schema_Note(r)
-        VFS_Schema_CreateUser(conn, "admin")
+        VFS_Schema_SeedHome(conn, "admin")
         PrintMessage("[SCHEMA]   factory admin seeded\n")
 
         VFS_Schema_CreateSandbox(conn, "chrome", "chrome")
@@ -637,9 +639,9 @@ Function.VFS_Schema_SeedData {
 
         // guest is not an admin. admin holds the chair only while it is empty.
         // First boot claims the one admin. A later bootstrap leaves that chair.
-        r = PG_Query(conn, "INSERT INTO users (username, password_hash, display_name, is_admin, created_at) VALUES ('guest', crypt('guest', gen_salt('bf', 12)), 'Guest', false, 0) ON CONFLICT (username) DO NOTHING")
+        r = PG_Query(conn, "INSERT INTO users (username, password_hash, display_name, is_admin, created_at) SELECT 'guest', crypt('guest', gen_salt('bf', 12)), 'Guest', false, 0 WHERE NOT EXISTS (SELECT 1 FROM settings WHERE app_id='system' AND key='setup_complete' AND value='true') ON CONFLICT (username) DO NOTHING")
         VFS_Schema_Note(r)
-        VFS_Schema_CreateUser(conn, "guest")
+        VFS_Schema_SeedHome(conn, "guest")
         r = PG_Query(conn, "UPDATE users SET is_admin = false WHERE username = 'guest' AND EXISTS (SELECT 1 FROM users a WHERE a.is_admin = true AND a.username <> 'guest')")
         VFS_Schema_Note(r)
         r = PG_Query(conn, "UPDATE users SET is_admin = true WHERE username = 'admin' AND NOT EXISTS (SELECT 1 FROM users a WHERE a.is_admin = true)")
@@ -647,6 +649,20 @@ Function.VFS_Schema_SeedData {
         PrintMessage("[SCHEMA]   guest user seeded\n")
         VFS_Schema_HomeFolders(conn)
         VFS_Schema_ActivatePending(conn)
+    }
+}
+
+// The home of a factory account, while there is such an account.
+Function.VFS_Schema_SeedHome {
+    Input: conn: Integer
+    Input: name: Integer
+    Body: {
+        r = FT_Text1(conn, "SELECT 1 AS here FROM users WHERE username=$1", name)
+        IfCondition EqualTo(r, 0) ThenBlock: { ReturnValue(0) }
+        n = Array.Size(r)
+        PG_DestroyResult(r)
+        IfCondition GreaterThan(n, 0) ThenBlock: { VFS_Schema_CreateUser(conn, name) }
+        ReturnValue(0)
     }
 }
 
