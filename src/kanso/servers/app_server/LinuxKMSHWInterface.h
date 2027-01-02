@@ -17,9 +17,17 @@
 #include <pthread.h>
 
 
+class LinuxKMSOutput;
+
+
 class LinuxKMSHWInterface : public HWInterface {
 public:
+	// With no argument: the card behind fb0, which also owns the console.
+	// Otherwise another card, which follows primary through VT switches
+	// and DPMS. Every card watches for sleep itself.
 								LinuxKMSHWInterface();
+								LinuxKMSHWInterface(
+									LinuxKMSHWInterface* primary, int card);
 	virtual						~LinuxKMSHWInterface();
 
 	virtual	status_t			Initialize();
@@ -30,6 +38,15 @@ public:
 	virtual	status_t			SetMode(const display_mode& mode);
 	virtual	void				GetMode(display_mode* mode);
 	virtual	status_t			GetDeviceInfo(accelerant_device_info* info);
+	virtual	bool				GetMonitorName(BString& id, BString& label);
+	virtual	bool				GetPhysicalSize(float& width, float& height);
+	virtual	status_t			SetViewScale(float scale);
+	virtual	bool				IsMonitorConnected();
+	virtual	status_t			MonitorPluggedIn();
+	virtual	bool				CanChangeMonitors();
+			// for LinuxKMSOutput, which must not hold its own locks
+			// for drawing while it calls this
+			status_t			RelightOutput(int index);
 	virtual	status_t			GetModeList(display_mode** _modeList,
 									uint32* _count);
 	virtual	status_t			GetPixelClockLimits(display_mode* mode,
@@ -52,7 +69,14 @@ public:
 	virtual	status_t			SetBrightness(float brightness);
 	virtual	status_t			GetBrightness(float* brightness);
 
-	virtual	void				SetOtherScreensColor(const rgb_color& color);
+	// The other monitors: this card's own, and for the primary also every
+	// other card with a monitor. They are not initialized yet.
+	virtual	void				CreateOtherScreens(
+									BObjectList<HWInterface>& list);
+			void				ForgetOutput(LinuxKMSOutput* output);
+
+	static	void				FillTiming(display_mode* mode,
+									const kanso::DRMDisplayMode& source);
 
 	virtual	int					DupFramebufferFd() const;
 	virtual	int32				FramebufferStride() const;
@@ -82,16 +106,20 @@ private:
 	// Last close lets the fbdev helper take the CRTC, then KD_TEXT.
 			kanso::ConsoleGuard	fConsole;
 			kanso::DRMDevice	fDevice;
-			// The other GPUs with a monitor. Each shows fOtherColor. They
-			// follow fDevice through VT switches, sleep and DPMS, under
-			// the same locks.
-	static	const int			kMaxOtherDevices = 7;
-			kanso::DRMDevice	fOthers[kMaxOtherDevices];
-			int					fOtherCount;
-			uint32				fOtherColor;
+	static	const int			kMaxOthers = 7;
+			// NULL for the primary itself.
+			LinuxKMSHWInterface* fPrimary;
+			int					fCardNumber;
+			// Screens own these. Each one removes itself when it goes.
+			// Locks are taken from the primary to a card to an output.
+			LinuxKMSHWInterface* fCards[kMaxOthers];
+			LinuxKMSOutput*		fOutputs[kMaxOthers];
 			ExternalBuffer*		fFront;
 			ExternalBuffer*		fBack;
 			void*				fBackBits;
+			int					fBackWidth;
+			int					fBackHeight;
+			int					fBackStride;
 			display_mode		fMode;
 			BRegion				fPrev;
 			BRegion				fPending;
@@ -113,8 +141,6 @@ private:
 
 			status_t			Fail(int rc, const char* step);
 			bool				AllocateBack();
-			void				OpenOthers(const char* drmSysfs, int primary);
-			void				FillOthers();
 			void				AdoptBuffers();
 			void				FillMode(const kanso::DRMDisplayMode& mode);
 			void				PointFront();
@@ -132,6 +158,8 @@ private:
 			// repaint, then confirm. Both run on the flip thread.
 			void				ReleaseDisplay();
 			void				ReclaimDisplay();
+			void				ReleaseCard();
+			void				ReclaimCard();
 			void				HandleSwitch();
 			status_t			StartFlipThread();
 			void				StopFlipThread();

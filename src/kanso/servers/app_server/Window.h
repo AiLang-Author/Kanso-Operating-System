@@ -236,6 +236,7 @@ public:
 									{ return fPriorWorkspace; }
 
 			bool				IsDragging() const;
+			void				Jumped(BPoint offset);
 			bool				IsResizing() const;
 
 			void				SetSizeLimits(int32 minWidth, int32 maxWidth,

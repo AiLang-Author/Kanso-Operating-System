@@ -121,7 +121,12 @@ VirtualScreen::AddScreen(Screen* screen, const ScreenConfigurations& configurati
 
 	status_t status = B_ERROR;
 	display_mode mode;
-	if (_GetMode(screen, configurations, mode) == B_OK) {
+	if (fScreenList.CountItems() > 0) {
+		// Workspaces store one mode, and it belongs to the first monitor.
+		// The others keep the mode they came up with.
+		screen->GetMode(mode);
+		status = B_OK;
+	} else if (_GetMode(screen, configurations, mode) == B_OK) {
 		// we found settings for this screen, and try to apply them now
 		status = screen->SetMode(mode);
 	}
@@ -150,11 +155,14 @@ VirtualScreen::AddScreen(Screen* screen, const ScreenConfigurations& configurati
 	bool hasInfo = screen->GetMonitorInfo(info) == B_OK;
 	currentConfigurations.Set(screen->ID(), hasInfo ? &info : NULL, screen->Frame(), mode);
 
-	// TODO: this works only for single screen configurations
-	fDrawingEngine = screen->GetDrawingEngine();
-	fHWInterface = screen->HWInterface();
-	fFrame = screen->Frame();
-	item->frame = fFrame;
+	// Each monitor has coordinates of its own, from 0,0. The first is the
+	// one these stand for.
+	if (fScreenList.CountItems() == 0) {
+		fDrawingEngine = screen->GetDrawingEngine();
+		fHWInterface = screen->HWInterface();
+		fFrame = screen->Frame();
+	}
+	item->frame = screen->Frame();
 
 	fScreenList.AddItem(item);
 
@@ -173,26 +181,16 @@ VirtualScreen::RemoveScreen(Screen* screen)
 void
 VirtualScreen::UpdateFrame()
 {
-	int32 virtualWidth = 0, virtualHeight = 0;
-
 	for (int32 i = 0; i < fScreenList.CountItems(); i++) {
-		Screen* screen = fScreenList.ItemAt(i)->screen;
-
-		uint16 width, height;
-		uint32 colorSpace;
-		float frequency;
-		screen->GetMode(width, height, colorSpace, frequency);
-
-		// TODO: compute virtual size depending on the actual screen position!
-		virtualWidth += width;
-		virtualHeight = max_c(virtualHeight, height);
+		screen_item* item = fScreenList.ItemAt(i);
+		item->frame = item->screen->Frame();
+		if (i == 0)
+			fFrame = item->frame;
 	}
-
-	fFrame.Set(0, 0, virtualWidth - 1, virtualHeight - 1);
 }
 
 
-/*!	Returns the smallest frame that spans over all screens
+/*!	Returns the frame of the first screen
 */
 BRect
 VirtualScreen::Frame() const
@@ -215,10 +213,13 @@ VirtualScreen::ScreenAt(int32 index) const
 Screen*
 VirtualScreen::ScreenByID(int32 id) const
 {
+	if (id == B_MAIN_SCREEN_ID.id || id == kFirstScreenID)
+		return ScreenAt(0);
+
 	for (int32 i = fScreenList.CountItems(); i-- > 0;) {
 		screen_item* item = fScreenList.ItemAt(i);
 
-		if (item->screen->ID() == id || id == B_MAIN_SCREEN_ID.id)
+		if (item->screen->ID() == id)
 			return item->screen;
 	}
 

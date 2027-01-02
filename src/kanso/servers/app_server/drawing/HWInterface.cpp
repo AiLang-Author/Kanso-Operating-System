@@ -51,6 +51,7 @@ HWInterface::HWInterface()
 	fCursorObscured(false),
 	fHardwareCursorEnabled(false),
 	fCursorLocation(0, 0),
+	fViewScale(1),
 	fVGADevice(-1),
 	fListeners(20)
 {
@@ -98,9 +99,9 @@ HWInterface::GetDriverPath(BString &path)
 
 
 void
-HWInterface::SetOtherScreensColor(const rgb_color& color)
+HWInterface::CreateOtherScreens(BObjectList<HWInterface>& list)
 {
-	(void)color;
+	(void)list;
 }
 
 
@@ -363,6 +364,22 @@ HWInterface::SetDragBitmap(const ServerBitmap* bitmap,
 }
 
 
+void
+HWInterface::TakeDragBitmap(HWInterface* from)
+{
+	if (!from->fFloatingOverlaysLock.Lock())
+		return;
+	BReference<ServerBitmap> bitmap(from->fDragBitmap);
+	BPoint offset = from->fDragBitmapOffset;
+	from->fFloatingOverlaysLock.Unlock();
+
+	if (bitmap.Get() == NULL)
+		return;
+	from->SetDragBitmap(NULL, B_ORIGIN);
+	SetDragBitmap(bitmap.Get(), offset);
+}
+
+
 // #pragma mark -
 
 
@@ -429,6 +446,13 @@ HWInterface::CopyBackToFront(const BRect& frame)
 		// cursor update is delivered on the next frame.
 		bool cursorLocked = fFloatingOverlaysLock.LockWithTimeout(0) == B_OK;
 
+		if (IsScaled()) {
+			_CopyScaled(area, cursorLocked);
+			if (cursorLocked)
+				fFloatingOverlaysLock.Unlock();
+			return B_OK;
+		}
+
 		BRegion region((BRect)area);
 		if (cursorLocked && IsDoubleBuffered())
 			region.Exclude((clipping_rect)_CursorFrame());
@@ -443,6 +467,103 @@ HWInterface::CopyBackToFront(const BRect& frame)
 		return B_OK;
 	}
 	return B_BAD_VALUE;
+}
+
+
+bool
+HWInterface::IsScaled()
+{
+	RenderingBuffer* front = FrontBuffer();
+	RenderingBuffer* back = BackBuffer();
+	return front != NULL && back != NULL && (front->Width() != back->Width()
+		|| front->Height() != back->Height());
+}
+
+
+BRect
+HWInterface::ViewFrame()
+{
+	RenderingBuffer* back = BackBuffer();
+	if (fViewScale != 1 && back != NULL)
+		return (BRect)back->Bounds();
+
+	display_mode mode;
+	GetMode(&mode);
+	return BRect(0, 0, mode.virtual_width - 1, mode.virtual_height - 1);
+}
+
+
+void
+HWInterface::_UpdateScaling()
+{
+	fScaleX.SetTo(BackBuffer()->Width(), FrontBuffer()->Width());
+	fScaleY.SetTo(BackBuffer()->Height(), FrontBuffer()->Height());
+}
+
+
+BRect
+HWInterface::_FrontFrame(const BRect& frame)
+{
+	if (!IsScaled())
+		return frame;
+	_UpdateScaling();
+	int32 left = (int32)frame.left;
+	int32 top = (int32)frame.top;
+	int32 right = (int32)frame.right;
+	int32 bottom = (int32)frame.bottom;
+	fScaleX.Affected(left, right);
+	fScaleY.Affected(top, bottom);
+	return BRect(left, top, right, bottom);
+}
+
+
+/*!	A pixel of the front buffer shows several of the back buffer, the pointer
+	included, so the pointer is put into the rows before they are scaled.
+	Only for 32 bit front buffers. The caller makes sure that there is one
+	thread at a time.
+*/
+void
+HWInterface::_CopyScaled(const IntRect& area, bool drawCursor)
+{
+	RenderingBuffer* front = FrontBuffer();
+	RenderingBuffer* back = BackBuffer();
+	_UpdateScaling();
+
+	const uint8* bits = (const uint8*)back->Bits();
+	const uint32 bytesPerRow = back->BytesPerRow();
+	const int32 width = back->Width();
+
+	const IntRect cursorFrame = _CursorFrame();
+	const IntRect cursor = back->Bounds() & cursorFrame;
+	const bool hasCursor = drawCursor && cursorFrame.IsValid()
+		&& cursor.IsValid();
+	std::vector<uint32> merged(hasCursor ? width : 0);
+
+	BRect target = _FrontFrame((BRect)area);
+	BPrivate::area_scale(fScaleX, fScaleY,
+		[&](int32 y) -> const void* {
+			const uint8* row = bits + y * bytesPerRow;
+			if (!hasCursor || y < cursor.top || y > cursor.bottom)
+				return row;
+
+			memcpy(&merged[0], row, width * 4);
+			const uint8* c = (const uint8*)fCursorAndDragBitmap->Bits()
+				+ (y - cursorFrame.top) * fCursorAndDragBitmap->BytesPerRow()
+				+ (cursor.left - cursorFrame.left) * 4;
+			uint8* d = (uint8*)&merged[cursor.left];
+			for (int32 x = cursor.left; x <= cursor.right; x++) {
+				// the pointer's colors are multiplied already
+				int a = 255 - c[3];
+				d[0] = ((d[0] * a + 255) >> 8) + c[0];
+				d[1] = ((d[1] * a + 255) >> 8) + c[1];
+				d[2] = ((d[2] * a + 255) >> 8) + c[2];
+				c += 4;
+				d += 4;
+			}
+			return &merged[0];
+		},
+		(uint8*)front->Bits(), front->BytesPerRow(), (int32)target.left,
+		(int32)target.top, (int32)target.right, (int32)target.bottom);
 }
 
 
@@ -546,6 +667,10 @@ HWInterface::_DrawCursor(IntRect area) const
 {
 	RenderingBuffer* backBuffer = DrawingBuffer();
 	if (!backBuffer || !area.IsValid())
+		return;
+
+	// _CopyScaled() draws it then, and whoever calls this invalidates next.
+	if (const_cast<HWInterface*>(this)->IsScaled())
 		return;
 
 	IntRect cf = _CursorFrame();
@@ -1084,6 +1209,19 @@ HWInterface::_NotifyScreenChanged()
 		HWInterfaceListener* listener
 			= (HWInterfaceListener*)listeners.ItemAtFast(i);
 		listener->ScreenChanged(this);
+	}
+}
+
+
+void
+HWInterface::_NotifyMonitorsChanged()
+{
+	BList listeners(fListeners);
+	int32 count = listeners.CountItems();
+	for (int32 i = 0; i < count; i++) {
+		HWInterfaceListener* listener
+			= (HWInterfaceListener*)listeners.ItemAtFast(i);
+		listener->MonitorsChanged(this);
 	}
 }
 

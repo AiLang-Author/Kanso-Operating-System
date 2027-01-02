@@ -51,6 +51,7 @@
 #include "AlertWindow.h"
 #include "Constants.h"
 #include "RefreshWindow.h"
+#include "LayoutView.h"
 #include "MonitorView.h"
 #include "ScreenSettings.h"
 #include "Utility.h"
@@ -155,6 +156,7 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
 	_UpdateOriginal();
 	_BuildSupportedColorSpaces();
 	fActive = fSelected = fOriginal;
+	fShownWorkspace = current_workspace();
 
 	fSettings = settings;
 
@@ -473,7 +475,38 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
 		new BMessage(BUTTON_REVERT_MSG));
 	fRevertButton->SetEnabled(false);
 
+	// box on top, when there is more than one monitor
+
+	fLayoutBox = new BBox("layout box");
+	fLayoutBox->SetLabel(B_TRANSLATE("Monitors"));
+	fLayoutView = new LayoutView("layout");
+	fLayoutView->SetToolTip(B_TRANSLATE("Drag a monitor to where it stands"));
+	BGroupView* layoutGroup = new BGroupView(B_VERTICAL);
+	layoutGroup->GroupLayout()->SetInsets(B_USE_SMALL_SPACING);
+	layoutGroup->AddChild(fLayoutView);
+
+	BPopUpMenu* sizeMenu = new BPopUpMenu("size");
+	const int32 kSizes[] = {75, 100, 125, 150, 200};
+	for (int32 percent : kSizes) {
+		BString label;
+		if (percent == 100)
+			label = B_TRANSLATE("Same as on the others");
+		else
+			label.SetToFormat("%d%%", (int)percent);
+		BMessage* message = new BMessage(kMsgMonitorSize);
+		message->AddFloat("size", percent / 100.0f);
+		sizeMenu->AddItem(new BMenuItem(label, message));
+	}
+	fSizeField = new BMenuField("size", "", sizeMenu);
+	BGroupView* sizeGroup = new BGroupView(B_HORIZONTAL);
+	sizeGroup->AddChild(fSizeField);
+	sizeGroup->GroupLayout()->AddItem(BSpaceLayoutItem::CreateGlue());
+	layoutGroup->AddChild(sizeGroup);
+	_UpdateSizeField();
+	fLayoutBox->AddChild(layoutGroup);
+
 	BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_DEFAULT_SPACING)
+		.Add(fLayoutBox)
 		.AddGroup(B_HORIZONTAL)
 			.AddGroup(B_VERTICAL, 0, 1)
 				.AddStrut(floorf(controlsBox->TopBorderOffset()
@@ -490,6 +523,15 @@ ScreenWindow::ScreenWindow(ScreenSettings* settings)
 			.AddGlue()
 			.End()
 		.SetInsets(B_USE_WINDOW_SPACING);
+
+	if (fLayoutView->CountMonitors() < 2)
+		fLayoutBox->Hide();
+	else {
+		// Each monitor shows a workspace of its own. This window is about the
+		// one it is on.
+		SetWorkspaces(B_CURRENT_WORKSPACE);
+		item->SetMarked(true);
+	}
 
 	_UpdateControls();
 	_UpdateMonitor();
@@ -835,6 +877,26 @@ ScreenWindow::_UpdateWorkspaceButtons()
 }
 
 
+/*!	The menu is about the monitor that is selected in the picture. */
+void
+ScreenWindow::_UpdateSizeField()
+{
+	BString label(B_TRANSLATE("Text and icons on monitor %number%:"));
+	BString number;
+	number << fLayoutView->Selected() + 1;
+	label.ReplaceFirst("%number%", number);
+	fSizeField->SetLabel(label);
+
+	BMenu* menu = fSizeField->Menu();
+	for (int32 i = 0; i < menu->CountItems(); i++) {
+		BMenuItem* item = menu->ItemAt(i);
+		float size;
+		if (item->Message()->FindFloat("size", &size) == B_OK)
+			item->SetMarked(size == fLayoutView->SelectedSize());
+	}
+}
+
+
 void
 ScreenWindow::ScreenChanged(BRect frame, color_space mode)
 {
@@ -843,6 +905,23 @@ ScreenWindow::ScreenChanged(BRect frame, color_space mode)
 		&& frame.bottom <= Frame().bottom) {
 		MoveTo((frame.Width() - Frame().Width()) / 2,
 			(frame.Height() - Frame().Height()) / 2);
+	}
+	fLayoutView->Update();
+	_UpdateSizeField();
+	// a monitor may have come or gone
+	bool several = fLayoutView->CountMonitors() > 1;
+	if (several && fLayoutBox->IsHidden(fLayoutBox))
+		fLayoutBox->Show();
+	else if (!several && !fLayoutBox->IsHidden(fLayoutBox))
+		fLayoutBox->Hide();
+	if (several) {
+		// it may have been dragged to another monitor
+		int32 workspace = current_workspace();
+		if (workspace != fShownWorkspace) {
+			fShownWorkspace = workspace;
+			fScreenMode.Get(fOriginal, workspace);
+		}
+		_UpdateActiveMode();
 	}
 }
 
@@ -1027,6 +1106,8 @@ ScreenWindow::MessageReceived(BMessage* message)
 			BPrivate::set_workspaces_layout(fOriginalWorkspacesColumns,
 				fOriginalWorkspacesRows);
 			_UpdateWorkspaceButtons();
+			fLayoutView->Revert();
+			_UpdateSizeField();
 
 			fScreenMode.Revert();
 
@@ -1051,6 +1132,25 @@ ScreenWindow::MessageReceived(BMessage* message)
 		case UPDATE_DESKTOP_COLOR_MSG:
 			PostMessage(message, fMonitorView);
 			break;
+
+		case kMsgMonitorLayoutChanged:
+			_CheckApplyEnabled();
+			break;
+
+		case kMsgMonitorSelected:
+			_UpdateSizeField();
+			break;
+
+		case kMsgMonitorSize:
+		{
+			float size;
+			if (message->FindFloat("size", &size) == B_OK) {
+				fLayoutView->SetSelectedSize(size);
+				_UpdateSizeField();
+				_CheckApplyEnabled();
+			}
+			break;
+		}
 
 		case SLIDER_BRIGHTNESS_MSG:
 		{
@@ -1115,6 +1215,7 @@ ScreenWindow::_CheckApplyEnabled()
 	fRevertButton->SetEnabled(columns != fOriginalWorkspacesColumns
 		|| rows != fOriginalWorkspacesRows
 		|| brightness != fOriginalBrightness
+		|| fLayoutView->IsChanged()
 		|| fSelected != fOriginal);
 }
 

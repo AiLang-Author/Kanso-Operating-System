@@ -83,7 +83,7 @@ Workspace::Workspace(Desktop& desktop, int32 index, bool readOnly)
 	:
 	fWorkspace(desktop.WorkspaceAt(index)),
 	fDesktop(desktop),
-	fCurrentWorkspace(index == desktop.CurrentWorkspace())
+	fCurrentWorkspace(desktop.IsWorkspaceShowing(index))
 {
 	ASSERT(desktop.WindowLocker().IsWriteLocked()
 		|| ( readOnly && desktop.WindowLocker().IsReadLocked()));

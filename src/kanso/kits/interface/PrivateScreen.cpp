@@ -734,7 +734,8 @@ BPrivateScreen::_RetraceSemaphore()
 BPrivateScreen::BPrivateScreen(int32 id)
 	:
 	fID(id),
-	fReferenceCount(0),
+	fReferenceCount(1),
+		// whoever asked for it
 	fRetraceSem(-1),
 	fRetraceSemValid(false),
 	fFrame(0, 0, 0, 0),

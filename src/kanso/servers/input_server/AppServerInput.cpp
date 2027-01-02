@@ -16,17 +16,59 @@ AppServerInput::AppServerInput(void (*onScreen)(int width, int height,
 	fUser(user),
 	fFd(-1)
 {
+	pthread_mutex_init(&fLock, NULL);
 }
 
 
 AppServerInput::~AppServerInput()
 {
 	Close();
+	pthread_mutex_destroy(&fLock);
 }
 
 
 status_t
 AppServerInput::Connect()
+{
+	pthread_mutex_lock(&fLock);
+	status_t status = _Connect();
+	pthread_mutex_unlock(&fLock);
+	return status;
+}
+
+
+void
+AppServerInput::Close()
+{
+	pthread_mutex_lock(&fLock);
+	_Close();
+	pthread_mutex_unlock(&fLock);
+}
+
+
+status_t
+AppServerInput::Send(const kanso_input_event* events, int count)
+{
+	pthread_mutex_lock(&fLock);
+	status_t status = _Send(events, count);
+	pthread_mutex_unlock(&fLock);
+	return status;
+}
+
+
+void
+AppServerInput::UpdateScreen()
+{
+	// Send() looks for a new size itself, so there is no need to wait for it.
+	if (pthread_mutex_trylock(&fLock) != 0)
+		return;
+	DrainScreen();
+	pthread_mutex_unlock(&fLock);
+}
+
+
+status_t
+AppServerInput::_Connect()
 {
 	if (fFd >= 0)
 		return B_OK;
@@ -50,7 +92,7 @@ AppServerInput::Connect()
 
 
 void
-AppServerInput::Close()
+AppServerInput::_Close()
 {
 	if (fFd >= 0) {
 		close(fFd);
@@ -72,11 +114,11 @@ AppServerInput::DrainScreen()
 			if (errno == EAGAIN || errno == EWOULDBLOCK)
 				return B_OK;
 			int err = errno;
-			Close();
+			_Close();
 			return B_FROM_POSIX_ERROR(err);
 		}
 		if (n == 0) {
-			Close();
+			_Close();
 			return B_ERROR;
 		}
 		if (n == (ssize_t)sizeof(screen)
@@ -91,14 +133,14 @@ AppServerInput::DrainScreen()
 
 
 status_t
-AppServerInput::Send(const kanso_input_event* events, int count)
+AppServerInput::_Send(const kanso_input_event* events, int count)
 {
 	if (count < 0)
 		return B_BAD_VALUE;
 	if (count == 0)
 		return B_OK;
 
-	status_t status = Connect();
+	status_t status = _Connect();
 	if (status != B_OK)
 		return status;
 	status = DrainScreen();
@@ -149,7 +191,7 @@ AppServerInput::Send(const kanso_input_event* events, int count)
 			if (wrote < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
 				return B_TIMED_OUT;
 			int err = errno;
-			Close();
+			_Close();
 			if (wrote < 0)
 				return B_FROM_POSIX_ERROR(err);
 			return B_ERROR;

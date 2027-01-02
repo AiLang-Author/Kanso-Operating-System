@@ -4490,6 +4490,11 @@ ServerWindow::HandleDirectConnection(int32 bufferState, int32 driverState)
 	if (!fDirectWindowInfo.IsSet())
 		return;
 
+	// What such a window draws is not scaled. It draws the usual way then.
+	if (fDesktop->HWInterface()->IsScaled()
+		&& (bufferState & B_DIRECT_MODE_MASK) != B_DIRECT_STOP)
+		return;
+
 	STRACE(("HandleDirectConnection(bufferState = %" B_PRId32 ", driverState = "
 		"%" B_PRId32 ")\n", bufferState, driverState));
 
@@ -4644,7 +4649,8 @@ ServerWindow::_EnableDirectWindowMode()
 		return B_ERROR;
 	}
 
-	if (fDesktop->HWInterface()->FrontBuffer() == NULL) {
+	if (fDesktop->HWInterface()->FrontBuffer() == NULL
+		|| fDesktop->HWInterface()->IsScaled()) {
 		// direct window mode not supported
 		return B_UNSUPPORTED;
 	}
@@ -4670,7 +4676,7 @@ ServerWindow::_DirectWindowSetFullScreen(bool enable)
 	window_feel feel = kWindowScreenFeel;
 
 	if (enable) {
-		fDesktop->HWInterface()->SetCursorVisible(false);
+		fDesktop->SetCursorVisible(false);
 
 		fDirectWindowInfo->EnableFullScreen(fWindow->Frame(), fWindow->Feel());
 		_ResizeToFullScreen();
@@ -4687,7 +4693,7 @@ ServerWindow::_DirectWindowSetFullScreen(bool enable)
 			originalFrame.Width() - fWindow->Frame().Width(),
 			originalFrame.Height() - fWindow->Frame().Height());
 
-		fDesktop->HWInterface()->SetCursorVisible(true);
+		fDesktop->SetCursorVisible(true);
 	}
 
 	fDesktop->SetWindowFeel(fWindow.Get(), feel);

@@ -31,6 +31,8 @@ class ScreenOwner {
 		virtual void	ScreenRemoved(Screen* screen) = 0;
 		virtual void	ScreenAdded(Screen* screen) = 0;
 		virtual void	ScreenChanged(Screen* screen) = 0;
+		// Ask AttachedScreens() which ones there are now.
+		virtual void	MonitorsChanged() {}
 
 		virtual bool	ReleaseScreen(Screen* screen) = 0;
 };
@@ -51,20 +53,36 @@ class ScreenManager : public BLooper {
 
 		void			ScreenChanged(Screen* screen);
 
+		// Looks for monitors that came or went, soon and in another thread.
+		void			CheckMonitors();
+		// The first one is always there. Screens are never deleted, so one
+		// whose monitor is gone stays valid.
+		void			AttachedScreens(ScreenOwner* owner,
+							ScreenList& list);
+
 		virtual void	MessageReceived(BMessage* message);
 
 	private:
 		struct screen_item {
 			ObjectDeleter<Screen>	screen;
 			ScreenOwner*			owner;
+			bool					attached;
 			ObjectDeleter<HWInterfaceListener>
 									listener;
 		};
 
 		void			_ScanDrivers();
 		screen_item*	_AddHWInterface(HWInterface* interface);
+		void			_AddOtherScreens(HWInterface* interface);
+
+		void			_StartWatching();
+		static int32	_WatchEntry(void* self);
+		void			_Watch();
+		void			_Rescan();
 
 		BObjectList<screen_item, true>	fScreenList;
+		int				fEvents;
+		int				fWake;
 };
 
 extern ScreenManager *gScreenManager;

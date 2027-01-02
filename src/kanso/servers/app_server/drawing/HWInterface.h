@@ -12,12 +12,15 @@
 #include <AutoDeleter.h>
 #include <Accelerant.h>
 #include <List.h>
+#include <ObjectList.h>
 #include <Locker.h>
 #include <OS.h>
 #include <Region.h>
+#include <String.h>
 
 #include <new>
 
+#include "AreaScale.h"
 #include "IntRect.h"
 #include "MultiLocker.h"
 #include "ServerCursor.h"
@@ -36,6 +39,8 @@ public:
 	virtual						~HWInterfaceListener();
 
 	virtual	void				FrameBufferChanged() {};
+			// A monitor may have been plugged in or pulled.
+	virtual	void				MonitorsChanged(HWInterface* interface) {}
 		// Informs a downstream DrawingEngine of a changed framebuffer.
 
 	virtual	void				ScreenChanged(HWInterface* interface) {};
@@ -77,6 +82,23 @@ public:
 	virtual	void				GetMode(display_mode* mode) = 0;
 
 	virtual status_t			GetDeviceInfo(accelerant_device_info* info) = 0;
+	// What the monitor is called in settings, and what people see.
+	virtual	bool				GetMonitorName(BString& id, BString& label)
+									{ return false; }
+	// The size of the picture area. False when the monitor does not say.
+	virtual	bool				GetPhysicalSize(float& width, float& height)
+									{ return false; }
+
+	// The desktop on this monitor can be larger than what the monitor shows
+	// pixel by pixel. Text and icons get smaller by that factor. Needs the
+	// exclusive lock, and then whatever a new mode needs.
+	virtual	status_t			SetViewScale(float scale)
+									{ return B_NOT_SUPPORTED; }
+			float				ViewScale() const { return fViewScale; }
+			bool				IsScaled();
+			// the desktop on this monitor, as large as the drawing buffer
+	virtual	BRect				ViewFrame();
+
 	virtual status_t			GetModeList(display_mode** _modeList,
 									uint32* _count) = 0;
 	virtual status_t			GetPixelClockLimits(display_mode* mode,
@@ -100,8 +122,16 @@ public:
 	virtual status_t			SetBrightness(float) = 0;
 	virtual status_t			GetBrightness(float*) = 0;
 
-	// Monitors without a desktop of their own show this color.
-	virtual	void				SetOtherScreensColor(const rgb_color& color);
+	// Interfaces for the other monitors, when this one knows of any. The
+	// caller owns and initializes them.
+	virtual	void				CreateOtherScreens(
+									BObjectList<HWInterface>& list);
+	// Called again later, it makes only the ones that are new since then.
+	// For a monitor that was there before:
+	virtual	bool				IsMonitorConnected() { return true; }
+	virtual	status_t			MonitorPluggedIn() { return B_OK; }
+			// false while another console has the screen
+	virtual	bool				CanChangeMonitors() { return false; }
 
 	virtual status_t			GetAccelerantPath(BString& path);
 	virtual status_t			GetDriverPath(BString& path);
@@ -122,6 +152,8 @@ public:
 
 	virtual	void				SetDragBitmap(const ServerBitmap* bitmap,
 									const BPoint& offsetFromCursor);
+			// The pointer left the other monitor with something on it.
+			void				TakeDragBitmap(HWInterface* from);
 
 	// frame buffer access (you need to ReadLock!)
 			RenderingBuffer*	DrawingBuffer() const;
@@ -170,11 +202,17 @@ protected:
 									int32 y, int32 right, int32 bottom) const;
 
 			IntRect				_CursorFrame() const;
+			// the front buffer's part that shows this part of the back buffer
+			BRect				_FrontFrame(const BRect& frame);
+			void				_CopyScaled(const IntRect& area,
+									bool drawCursor);
+			void				_UpdateScaling();
 			void				_RestoreCursorArea() const;
 			void				_AdoptDragBitmap();
 
 			void				_NotifyFrameBufferChanged();
 			void				_NotifyScreenChanged();
+			void				_NotifyMonitorsChanged();
 
 	static	bool				_IsValidMode(const display_mode& mode);
 
@@ -228,6 +266,10 @@ protected:
 			BPoint				fCursorLocation;
 
 			BRect				fTrackingRect;
+
+			float				fViewScale;
+			BPrivate::AreaScaleAxis fScaleX;
+			BPrivate::AreaScaleAxis fScaleY;
 
 			int					fVGADevice;
 

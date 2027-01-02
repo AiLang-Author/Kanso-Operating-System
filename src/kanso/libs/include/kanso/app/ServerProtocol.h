@@ -368,6 +368,10 @@ enum {
 	AS_VIEW_CLIP_TO_RECT,
 	AS_VIEW_CLIP_TO_SHAPE,
 
+	// where the monitors stand next to each other
+	AS_GET_MONITOR_LAYOUT,
+	AS_SET_MONITOR_LAYOUT,
+
 	AS_LAST_CODE
 };
 

@@ -19,6 +19,14 @@
 
 #include <Autolock.h>
 
+#include <errno.h>
+#include <linux/netlink.h>
+#include <poll.h>
+#include <stdio.h>
+#include <sys/eventfd.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -36,6 +44,7 @@ public:
 
 private:
 virtual	void					ScreenChanged(HWInterface* interface);
+virtual	void					MonitorsChanged(HWInterface* interface);
 
 			ScreenManager&		fManager;
 			Screen*				fScreen;
@@ -58,12 +67,22 @@ ScreenChangeListener::ScreenChanged(HWInterface* interface)
 }
 
 
+void
+ScreenChangeListener::MonitorsChanged(HWInterface* interface)
+{
+	fManager.CheckMonitors();
+}
+
+
 ScreenManager::ScreenManager()
 	:
 	BLooper("screen manager"),
-	fScreenList(4)
+	fScreenList(4),
+	fEvents(-1),
+	fWake(-1)
 {
 	_ScanDrivers();
+	_StartWatching();
 }
 
 
@@ -165,10 +184,26 @@ ScreenManager::_ScanDrivers()
 	const char* hw = getenv("KANSO_HW");
 	if (hw == NULL || strcmp(hw, "fbdev") != 0) {
 		HWInterface* kms = new(nothrow) LinuxKMSHWInterface();
-		if (kms != NULL && _AddHWInterface(kms) != NULL)
+		if (kms != NULL && _AddHWInterface(kms) != NULL) {
+			_AddOtherScreens(kms);
 			return;
+		}
 	}
 	_AddHWInterface(new(nothrow) LinuxFBHWInterface());
+}
+
+
+// A monitor that does not come up is left out. The desktop runs on the rest.
+void
+ScreenManager::_AddOtherScreens(HWInterface* interface)
+{
+	BObjectList<HWInterface> others(4);
+	interface->CreateOtherScreens(others);
+	for (int32 i = 0; i < others.CountItems(); i++) {
+		HWInterface* other = others.ItemAt(i);
+		if (_AddHWInterface(other) != NULL)
+			_AddOtherScreens(other);
+	}
 }
 
 
@@ -192,6 +227,7 @@ ScreenManager::_AddHWInterface(HWInterface* interface)
 		if (item != NULL) {
 			item->screen.SetTo(screen.Detach());
 			item->owner = NULL;
+			item->attached = true;
 			item->listener.SetTo(
 				new(nothrow) ScreenChangeListener(*this, item->screen.Get()));
 			if (item->listener.IsSet()
@@ -210,6 +246,158 @@ ScreenManager::_AddHWInterface(HWInterface* interface)
 
 	interface->UnlockExclusiveAccess();
 	return NULL;
+}
+
+
+void
+ScreenManager::AttachedScreens(ScreenOwner* owner, ScreenList& list)
+{
+	BAutolock locker(this);
+	for (int32 i = 0; i < fScreenList.CountItems(); i++) {
+		screen_item* item = fScreenList.ItemAt(i);
+		if (item->owner == NULL)
+			item->owner = owner;
+		if (item->owner == owner && item->attached)
+			list.AddItem(item->screen.Get());
+	}
+}
+
+
+void
+ScreenManager::CheckMonitors()
+{
+	uint64_t one = 1;
+	if (fWake >= 0 && write(fWake, &one, sizeof(one)) < 0)
+		fprintf(stderr, "app_server: monitor watch: %s\n", strerror(errno));
+}
+
+
+/*!	The kernel tells when a monitor is plugged in or pulled. */
+void
+ScreenManager::_StartWatching()
+{
+	if (fScreenList.CountItems() == 0
+		|| !fScreenList.ItemAt(0)->screen->HWInterface()->CanChangeMonitors())
+		return;
+
+	fEvents = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
+		NETLINK_KOBJECT_UEVENT);
+	if (fEvents >= 0) {
+		sockaddr_nl address;
+		memset(&address, 0, sizeof(address));
+		address.nl_family = AF_NETLINK;
+		address.nl_groups = 1;
+		if (bind(fEvents, (sockaddr*)&address, sizeof(address)) != 0) {
+			close(fEvents);
+			fEvents = -1;
+		}
+	}
+	fWake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+	if (fWake < 0)
+		return;
+	thread_id thread = spawn_thread(_WatchEntry, "monitor watch",
+		B_NORMAL_PRIORITY, this);
+	if (thread >= B_OK)
+		resume_thread(thread);
+}
+
+
+int32
+ScreenManager::_WatchEntry(void* self)
+{
+	static_cast<ScreenManager*>(self)->_Watch();
+	return B_OK;
+}
+
+
+void
+ScreenManager::_Watch()
+{
+	// A cable that is being plugged in makes several events. Wait until it
+	// has been quiet for a moment.
+	const int kQuiet = 400;
+	bool check = false;
+	while (true) {
+		pollfd fds[2] = {{fWake, POLLIN, 0}, {fEvents, POLLIN, 0}};
+		int ready = poll(fds, 2, check ? kQuiet : -1);
+		if (ready < 0 && errno != EINTR)
+			return;
+		if (ready == 0) {
+			check = false;
+			_Rescan();
+			continue;
+		}
+		uint64_t count;
+		if ((fds[0].revents & POLLIN) != 0
+			&& read(fWake, &count, sizeof(count)) > 0)
+			check = true;
+		if ((fds[1].revents & POLLIN) == 0)
+			continue;
+
+		char buffer[4096];
+		sockaddr_nl sender;
+		socklen_t length = sizeof(sender);
+		ssize_t size;
+		while ((size = recvfrom(fEvents, buffer, sizeof(buffer) - 1, 0,
+				(sockaddr*)&sender, &length)) > 0) {
+			length = sizeof(sender);
+			// only the kernel has this number
+			if (sender.nl_pid != 0)
+				continue;
+			buffer[size] = '\0';
+			for (char* line = buffer; line < buffer + size;
+					line += strlen(line) + 1) {
+				if (strcmp(line, "SUBSYSTEM=drm") == 0)
+					check = true;
+			}
+		}
+		if (size < 0 && errno == ENOBUFS)
+			check = true;
+	}
+}
+
+
+void
+ScreenManager::_Rescan()
+{
+	ScreenOwner* owner = NULL;
+	bool changed = false;
+	{
+		BAutolock locker(this);
+		if (fScreenList.CountItems() == 0)
+			return;
+		owner = fScreenList.ItemAt(0)->owner;
+		// The screen comes back with another check.
+		if (owner == NULL || !fScreenList.ItemAt(0)->screen->HWInterface()
+				->CanChangeMonitors())
+			return;
+
+		int32 count = fScreenList.CountItems();
+		// The first one has the Deskbar and the input. It stays.
+		for (int32 i = 1; i < count; i++) {
+			screen_item* item = fScreenList.ItemAt(i);
+			HWInterface* interface = item->screen->HWInterface();
+			bool connected = interface->IsMonitorConnected();
+			if (connected == item->attached)
+				continue;
+			if (connected) {
+				status_t status = interface->MonitorPluggedIn();
+				if (status != B_OK) {
+					fprintf(stderr, "app_server: monitor %d: %s\n",
+						(int)i + 1, strerror(status));
+					continue;
+				}
+			}
+			item->attached = connected;
+			changed = true;
+		}
+		for (int32 i = 0; i < count; i++)
+			_AddOtherScreens(fScreenList.ItemAt(i)->screen->HWInterface());
+		changed |= fScreenList.CountItems() != count;
+	}
+	// without the lock: a desktop locks its windows first
+	if (changed)
+		owner->MonitorsChanged();
 }
 
 
