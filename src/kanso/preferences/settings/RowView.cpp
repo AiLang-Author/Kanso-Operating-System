@@ -83,7 +83,9 @@ RowView::RowView(const SettingRef& setting, SettingsWindow* window,
 	switch (setting->kind) {
 		case kPick:
 		{
-			BPopUpMenu* menu = new BPopUpMenu("choices");
+			// _BuildMenu() marks and names the choice. The menu itself would
+			// take the name of a group that was clicked.
+			BPopUpMenu* menu = new BPopUpMenu("choices", false, false);
 			fMenuField = new BMenuField("choice", NULL, menu);
 			fMenuField->SetExplicitMinSize(BSize(em * 18, B_SIZE_UNSET));
 			layout->AddView(fMenuField);

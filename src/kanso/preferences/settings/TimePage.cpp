@@ -11,6 +11,7 @@
 #include <time.h>
 
 #include <Catalog.h>
+#include <DateFormat.h>
 #include <Entry.h>
 #include <File.h>
 #include <FindDirectory.h>
@@ -20,7 +21,9 @@
 #include <LocaleRoster.h>
 #include <Messenger.h>
 #include <MutableLocaleRoster.h>
+#include <NumberFormat.h>
 #include <Path.h>
+#include <TimeFormat.h>
 #include <TimeZone.h>
 
 #include "Accounts.h"
@@ -189,6 +192,8 @@ struct NetworkClock {
 	bool		known = false;
 	bool		sync = false;
 	bool		imported = false;
+	// With commas between them. Empty: the ones that come with Kanso.
+	BString		servers;
 };
 
 
@@ -248,12 +253,42 @@ read_network_time(NetworkClock& clock)
 		std::lock_guard<std::mutex> guard(clock.lock);
 		clock.known = known;
 		clock.sync = reply.GetBool("sync", false);
+		clock.servers = "";
+		const char* server = NULL;
+		for (int32 i = 0; reply.FindString("server", i, &server) == B_OK;
+				i++) {
+			clock.servers << (i > 0 ? ", " : "") << server;
+		}
 		import = known && !clock.imported;
 		if (known)
 			clock.imported = true;
 	}
 	if (import)
 		import_time_servers(reply);
+}
+
+
+static status_t
+store_time_servers(const BString& value)
+{
+	BMessage message(kMsgSetNetworkTime);
+	int32 count = 0;
+	std::string text(value.String());
+	for (size_t at = 0; at < text.size();) {
+		size_t start = text.find_first_not_of(", \t", at);
+		if (start == std::string::npos)
+			break;
+		at = text.find_first_of(", \t", start);
+		if (at == std::string::npos)
+			at = text.size();
+		message.AddString("server", text.substr(start, at - start).c_str());
+		count++;
+	}
+	// One empty name takes the list away.
+	if (count == 0)
+		message.AddString("server", "");
+	BMessage reply;
+	return ask_net_server(message, reply);
 }
 
 
@@ -275,6 +310,60 @@ ask_for_time(BString& error)
 		}
 	}
 	return status == B_OK ? B_TIMED_OUT : status;
+}
+
+
+/*!	The languages in the order programs try them. */
+static std::vector<BString>
+preferred_languages()
+{
+	std::vector<BString> list;
+	BMessage preferred;
+	BString id;
+	BLocaleRoster::Default()->GetPreferredLanguages(&preferred);
+	for (int32 i = 0; preferred.FindString("language", i, &id) == B_OK; i++)
+		list.push_back(id);
+	return list;
+}
+
+
+/*!	Changes one thing about how dates and times are written. */
+static status_t
+change_format(const std::function<void(BFormattingConventions&)>& edit)
+{
+	BFormattingConventions now;
+	status_t status = BLocale::Default()->GetFormattingConventions(&now);
+	if (status != B_OK)
+		return status;
+	edit(now);
+	return MutableLocaleRoster::Default()->SetDefaultFormattingConventions(
+		now);
+}
+
+
+/*!	This moment and a number, the way programs write them now. */
+static BString
+format_example()
+{
+	// New ones every time: they keep the format they were made with.
+	BDateFormat date;
+	BTimeFormat clock;
+	BNumberFormat numbers;
+	time_t now = time(NULL);
+	BString text(B_TRANSLATE("Example: %long%, %short%, %time%, %number%"));
+	BString part;
+	date.Format(part, now, B_LONG_DATE_FORMAT);
+	text.ReplaceFirst("%long%", part);
+	part = "";
+	date.Format(part, now, B_SHORT_DATE_FORMAT);
+	text.ReplaceFirst("%short%", part);
+	part = "";
+	clock.Format(part, now, B_SHORT_TIME_FORMAT);
+	text.ReplaceFirst("%time%", part);
+	part = "";
+	numbers.Format(part, 1234.56);
+	text.ReplaceFirst("%number%", part);
+	return text;
 }
 
 
@@ -343,6 +432,55 @@ make_time_page()
 		tab.Note(B_TRANSLATE("Programs use it from the next time they start."))
 			.flags = kSecondLine;
 
+		Setting& second = tab.Add(kPick, B_TRANSLATE("Second language"),
+			kGrouped | kAdvanced);
+		second.choices = []() {
+			std::vector<Choice> list = languages();
+			Choice none;
+			none.value = "none";
+			none.label = B_TRANSLATE("None");
+			list.insert(list.begin(), none);
+			return list;
+		};
+		second.standard = "none";
+		second.get = []() {
+			std::vector<BString> list = preferred_languages();
+			return list.size() > 1 ? list[1] : BString("none");
+		};
+		second.set = [](const BString& value) -> status_t {
+			std::vector<BString> before = preferred_languages();
+			BString first(before.empty() ? BString("en") : before[0]);
+			if (value == first)
+				return B_BAD_VALUE;
+			BMessage after;
+			after.AddString("language", first);
+			if (value != "none") {
+				after.AddString("language", value);
+				// What came behind the second one stays behind it.
+				for (size_t i = 2; i < before.size(); i++) {
+					if (before[i] != value)
+						after.AddString("language", before[i]);
+				}
+			}
+			return MutableLocaleRoster::Default()->SetPreferredLanguages(
+				&after);
+		};
+		tab.Note(B_TRANSLATE("For programs that are not translated into the "
+			"preferred language.")).flags = kSecondLine | kAdvanced;
+
+		Setting& names = tab.Add(kCheck,
+			B_TRANSLATE("Translate application and folder names"));
+		names.get = []() {
+			return on_off(BLocaleRoster::Default()
+				->IsFilesystemTranslationPreferred());
+		};
+		names.set = [](const BString& value) {
+			return MutableLocaleRoster::Default()
+				->SetFilesystemTranslationPreferred(value == "on");
+		};
+		tab.Note(B_TRANSLATE("The desktop uses it from the next time you "
+			"sign in.")).flags = kSecondLine;
+
 		Setting& format = tab.Add(kPick, B_TRANSLATE("Formatting"), kGrouped);
 		format.choices = conventions;
 		format.get = []() {
@@ -351,12 +489,44 @@ make_time_page()
 			return BString(now.ID());
 		};
 		format.set = [](const BString& value) -> status_t {
+			// The clock is the country's own again. The language of the
+			// names is not about the country.
+			BFormattingConventions before;
+			BLocale::Default()->GetFormattingConventions(&before);
+			BFormattingConventions after(value);
+			after.SetUseStringsFromPreferredLanguage(
+				before.UseStringsFromPreferredLanguage());
 			return MutableLocaleRoster::Default()
-				->SetDefaultFormattingConventions(
-					BFormattingConventions(value));
+				->SetDefaultFormattingConventions(after);
 		};
-		tab.Note(B_TRANSLATE("How dates, times and numbers are written."))
-			.flags = kSecondLine;
+		Setting& example = tab.Note("");
+		example.flags = kSecondLine;
+		example.get = format_example;
+
+		Setting& hours = tab.Add(kCheck, B_TRANSLATE("24-hour clock"));
+		hours.get = []() {
+			BFormattingConventions now;
+			BLocale::Default()->GetFormattingConventions(&now);
+			return on_off(now.Use24HourClock());
+		};
+		hours.set = [](const BString& value) {
+			return change_format([&](BFormattingConventions& now) {
+				now.SetExplicitUse24HourClock(value == "on");
+			});
+		};
+
+		Setting& words = tab.Add(kCheck, B_TRANSLATE(
+			"Month and day names in the preferred language"));
+		words.get = []() {
+			BFormattingConventions now;
+			BLocale::Default()->GetFormattingConventions(&now);
+			return on_off(now.UseStringsFromPreferredLanguage());
+		};
+		words.set = [](const BString& value) {
+			return change_format([&](BFormattingConventions& now) {
+				now.SetUseStringsFromPreferredLanguage(value == "on");
+			});
+		};
 	}
 
 	{
@@ -403,6 +573,27 @@ make_time_page()
 			return status;
 		};
 		boot.standard = "on";
+
+		Setting& servers = tab.Add(kText, B_TRANSLATE("Time servers"),
+			kAdmin | kSlow | kAdvanced);
+		servers.get = [network]() {
+			std::lock_guard<std::mutex> guard(network->lock);
+			return network->servers;
+		};
+		servers.blocked = [network]() {
+			std::lock_guard<std::mutex> guard(network->lock);
+			return BString(network->known ? ""
+				: B_TRANSLATE("The network service does not answer"));
+		};
+		servers.set = [network](const BString& value) -> status_t {
+			status_t status = store_time_servers(value);
+			// What was saved, not what was typed.
+			if (status == B_OK)
+				read_network_time(*network);
+			return status;
+		};
+		tab.Note(B_TRANSLATE("Up to ten, with commas between them. Empty: the "
+			"ones that come with Kanso.")).flags = kSecondLine | kAdvanced;
 
 		Setting& now = tab.Add(kButton, B_TRANSLATE("Network time"), kAdmin);
 		now.action = B_TRANSLATE("Set the clock now");

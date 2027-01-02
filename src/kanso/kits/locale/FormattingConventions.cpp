@@ -133,7 +133,10 @@ CoerceFormatTo24HourClock(BString& format)
 				}
 				break;
 			default:
-				if (!inQuote && BUnicodeChar::IsWhitespace(ch)) {
+				// ICU puts a narrow no-break space before the marker, which
+				// does not count as whitespace.
+				if (!inQuote && (BUnicodeChar::IsWhitespace(ch)
+						|| BUnicodeChar::IsSpace(ch))) {
 					if (!lastWasWhitespace) {
 						lastWhitespaceStart = previousPos;
 						lastWasWhitespace = true;
