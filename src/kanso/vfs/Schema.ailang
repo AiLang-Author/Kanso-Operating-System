@@ -144,6 +144,16 @@ Function.VFS_Schema_Bootstrap {
 
         r = PG_Query(conn, "CREATE INDEX IF NOT EXISTS idx_files_parent ON files(parent_id)")
         VFS_Schema_Note(r)
+        // A new row is created and modified now. ADD COLUMN does nothing on
+        // an existing database, so the default is set on its own.
+        r = PG_Query(conn, "ALTER TABLE files ALTER COLUMN created_at SET DEFAULT EXTRACT(EPOCH FROM NOW())::bigint, ALTER COLUMN modified_at SET DEFAULT EXTRACT(EPOCH FROM NOW())::bigint")
+        VFS_Schema_Note(r)
+        // Rows from before that default hold 0, which shows as 1970. A node
+        // with no blob takes its newest dated child's time, else now. A file
+        // with a blob keeps 0: its readers use the blob's own time.
+        r = PG_Query(conn, "UPDATE files f SET modified_at = COALESCE((SELECT MAX(c.modified_at) FROM files c WHERE c.parent_id = f.id AND c.modified_at > 0), EXTRACT(EPOCH FROM NOW())::bigint) WHERE COALESCE(f.modified_at, 0) = 0 AND COALESCE(f.blob_uuid, '') = ''")
+        VFS_Schema_Note(r)
+
         r = PG_Query(conn, "CREATE INDEX IF NOT EXISTS idx_files_parent_name ON files(parent_id, name)")
         VFS_Schema_Note(r)
         r = PG_Query(conn, "CREATE INDEX IF NOT EXISTS idx_files_blob ON files(blob_uuid)")

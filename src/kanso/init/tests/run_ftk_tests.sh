@@ -454,7 +454,7 @@ PY
         pass "one gate: the socket refuses another mount namespace"
     fi
     $T python3 -I - "${SOCKNAME#@}" <<'PY' || fail "socket links"
-import socket, sys
+import socket, sys, time
 name = b"\0" + sys.argv[1].encode()
 def ask(line, body=b""):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -476,7 +476,16 @@ d = int(r.split()[1])
 r = ask("SYMLINK %d 9 lnk" % d, b"hello.txt"); need(r.startswith("ID ") and r != "ID 0\n", "symlink: %r" % r)
 l = int(r.split()[1])
 r = ask("SYMLINK %d 12 docs" % d, b"../Documents"); need(r.startswith("ID ") and r != "ID 0\n", "symlink dir: %r" % r)
-need(ask("STAT %d" % l) == "STAT link 9 %d\n" % d, "stat link")
+# STAT kind size parent modified created: a new node carries the current
+# time, not 0, which a client shows as 1970.
+def need_dated(node, head, what):
+    r = ask("STAT %d" % node)
+    need(r.startswith(head), "%s: %r" % (what, r))
+    for t in r.split()[4:6]:
+        need(abs(int(t) - time.time()) < 600, "%s has the current time: %r" % (what, r))
+    need(len(r.split()) == 6, "%s has both times: %r" % (what, r))
+need_dated(l, "STAT link 9 %d " % d, "stat link")
+need_dated(d, "STAT dir ", "stat folder")
 need(("ENT link %d lnk\n" % l) in ask("LIST %d" % d), "list shows link")
 need(ask("WALK 0 %s/lnk" % desk) == "ID %d\n" % l, "walk stops at a last link")
 need(ask("WALK 1 %s/lnk" % desk) == "LINK %d hello.txt\n" % len(desk + "/lnk"), "walk follows a last link")
