@@ -57,6 +57,7 @@ All rights reserved.
 #include "StatusView.h"
 #include "CalendarMenuWindow.h"
 #include "StatusView.h"
+#include "DeskbarUtils.h"
 
 
 static const float kHMargin = 2.0;
@@ -213,12 +214,7 @@ TTimeView::MessageReceived(BMessage* message)
 	switch (message->what) {
 		case kChangeTime:
 		{
-			// launch the time prefs app
-			be_roster->Launch("application/x-vnd.Kanso-Time");
-			// tell Time preflet to switch to the clock tab
-			BMessenger messenger("application/x-vnd.Kanso-Time");
-			BMessage switchToClock('SlCk');
-			messenger.SendMessage(&switchToClock);
+			OpenSettings("time/clock");
 			break;
 		}
 
@@ -491,7 +487,7 @@ TTimeView::ShowTimeOptions(BPoint point)
 	menu->SetFont(be_plain_font);
 	BMenuItem* item;
 
-	item = new BMenuItem(B_TRANSLATE("Time preferences" B_UTF8_ELLIPSIS),
+	item = new BMenuItem(B_TRANSLATE("Time settings" B_UTF8_ELLIPSIS),
 		new BMessage(kChangeTime));
 	menu->AddItem(item);
 

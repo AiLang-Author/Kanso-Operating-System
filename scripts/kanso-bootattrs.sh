@@ -190,7 +190,7 @@ fi
 mkdir -p "$MENU/Internet & Networking" "$MENU/Graphics & Media" \
 	"$MENU/Productivity" "$MENU/Development" "$MENU/Games" \
 	"$MENU/Utilities" "$MENU/System" \
-	"$MENU/Desktop applets" "$MENU/Preferences" "$MENU/Demos" \
+	"$MENU/Desktop applets" "$MENU/Demos" \
 	/usr/share/kanso/apps /usr/share/kanso/preferences
 
 apply() {
@@ -201,7 +201,6 @@ apply() {
 
 if [ -d "$ATTR" ]; then
 	apply "$ATTR/deskbar-applets.rsrc" "$MENU/Desktop applets"
-	apply "$ATTR/deskbar-preferences.rsrc" "$MENU/Preferences"
 	apply "$ATTR/deskbar-demos.rsrc" "$MENU/Demos"
 	apply "$ATTR/system-apps.rsrc" /usr/share/kanso/apps
 	apply "$ATTR/system-preferences.rsrc" /usr/share/kanso/preferences

@@ -47,6 +47,11 @@ class BMessage;
 extern const char* const kDeskbarMenuEntriesFileName;
 
 
+// "tab" (string, may be missing): what OpenSettings() gets.
+const uint32 kOpenSettings = 'OpSt';
+
+// Opens the Settings window, at a tab such as "time/clock" or where it was.
+void OpenSettings(const char* tab = NULL);
 void AddRefsToDeskbarMenu(const BMessage* m, entry_ref* subdirectory);
 
 status_t GetDeskbarSettingsDirectory(BPath& _path, bool create = false);

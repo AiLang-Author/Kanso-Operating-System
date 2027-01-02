@@ -416,7 +416,7 @@ function(_kanso_deskbar_section cat binary out)
 endfunction()
 
 # Deskbar category file: category, binary, then the menu name.
-# section is empty when the binary is not listed. skip is TRUE for skip.
+# section is empty when the binary is not listed. skip is TRUE for skip and hidden.
 function(_kanso_deskbar_lookup binary out_section out_menu out_skip)
 	set(section "")
 	set(menu "")
@@ -445,7 +445,8 @@ function(_kanso_deskbar_lookup binary out_section out_menu out_skip)
 			else()
 				set(menu "${bin}")
 			endif()
-			if(cat STREQUAL "skip")
+			# A hidden program is part of the system, not an app of its own.
+			if(cat STREQUAL "skip" OR cat STREQUAL "hidden")
 				set(skip TRUE)
 			else()
 				_kanso_deskbar_section("${cat}" "${binary}" section)

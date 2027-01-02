@@ -49,7 +49,9 @@ All rights reserved.
 #include "BarApp.h"
 #include "BarView.h"
 #include "DeskbarUtils.h"
+#include "icons.h"
 #include "IconMenuItem.h"
+#include "MenuButton.h"
 #include "MountMenu.h"
 #include "RecentItems.h"
 #include "StatusView.h"
@@ -76,6 +78,38 @@ namespace BPrivate {
 }
 
 using namespace BPrivate;
+
+
+// The pages of Settings. A click on a page opens Settings there.
+static BMenu*
+SettingsMenu()
+{
+	static const struct {
+		const char*	tab;
+		const char*	name;
+		int32		icon;
+	} kPages[] = {
+		{"personalization", B_TRANSLATE_MARK("Personalization"),
+			R_MenuPersonalizationIcon},
+		{"display", B_TRANSLATE_MARK("Display"), R_MenuDisplayIcon},
+		{"devices", B_TRANSLATE_MARK("Devices & Input"), R_MenuInputIcon},
+		{"sound", B_TRANSLATE_MARK("Sound & Video"), R_MenuSoundIcon},
+		{"network", B_TRANSLATE_MARK("Network"), R_MenuNetworkIcon},
+		{"power", B_TRANSLATE_MARK("Power"), R_MenuPowerPageIcon},
+		{"users", B_TRANSLATE_MARK("Users & Security"), R_MenuUsersIcon},
+		{"time", B_TRANSLATE_MARK("Language & Time"), R_MenuLanguageIcon},
+	};
+
+	BMenu* menu = new BMenu(B_TRANSLATE("Settings"));
+	for (const auto& page : kPages) {
+		BMessage* open = new BMessage(kOpenSettings);
+		open->AddString("tab", page.tab);
+		menu->AddItem(new MenuButton(B_TRANSLATE_NOCOLLECT(page.name), open,
+			page.icon));
+	}
+	menu->SetTargetForItems(be_app);
+	return menu;
+}
 
 
 //	#pragma mark - TDeskbarMenu
@@ -153,6 +187,7 @@ TDeskbarMenu::DoneBuildingItemList()
 		AddItem(item);
 	} else
 		BNavMenu::DoneBuildingItemList();
+	AddShutdownMenu();
 }
 
 
@@ -165,9 +200,11 @@ TDeskbarMenu::AddNextItem()
 	TrackingHookData* data = fBarView->GetTrackingHookData();
 	if (fAddState == kAddingRecents) {
 		static const char* recentTitle[] = {
-			B_TRANSLATE_MARK("Recent documents"),
-			B_TRANSLATE_MARK("Recent folders"),
-			B_TRANSLATE_MARK("Recent applications")};
+			B_TRANSLATE_MARK("Documents"),
+			B_TRANSLATE_MARK("Folders"),
+			B_TRANSLATE_MARK("Programs")};
+		static const int32 recentIcon[] = {R_MenuRecentDocumentsIcon,
+			R_MenuRecentFoldersIcon, R_MenuRecentProgramsIcon};
 		const int recentType[] = {kRecentDocuments, kRecentFolders,
 			kRecentApplications};
 		const int recentTypes = 3;
@@ -184,23 +221,27 @@ TDeskbarMenu::AddNextItem()
 				enabled |= recentItem[i]->RecentsEnabled();
 		}
 		if (enabled) {
-			AddSeparatorItem();
+			BMenu* recent = new BMenu(B_TRANSLATE("Recent"));
 
 			for (int i = 0; i < recentTypes; i++) {
 				if (!recentItem[i])
 					continue;
 
-				if (recentItem[i]->RecentsEnabled()) {
-					recentItem[i]->SetTypesList(TypesList());
-					recentItem[i]->SetTarget(Target());
-					AddItem(recentItem[i]);
+				if (!recentItem[i]->RecentsEnabled()) {
+					delete recentItem[i];
+					continue;
 				}
+				recentItem[i]->SetTypesList(TypesList());
+				recentItem[i]->SetTarget(Target());
+				recent->AddItem(new MenuButton(recentItem[i], NULL,
+					recentIcon[i]));
 
 				if (data && fBarView && fBarView->Dragging()) {
 					recentItem[i]->InitTrackingHook(data->fTrackingHook,
 						&data->fTarget, data->fDragMessage);
 				}
 			}
+			AddItem(new MenuButton(recent, NULL, R_MenuRecentIcon));
 		} else {
 			for (int i = 0; i < recentTypes; i++)
 				delete recentItem[i];
@@ -215,6 +256,7 @@ TDeskbarMenu::AddNextItem()
 		// The program sections from one FileTree answer. A drag needs the
 		// folder menus: they take what is dropped on them.
 		if (!fBarView->Dragging() && AddAppListSections(this, Target())) {
+			AddShutdownMenu();
 			fAppList = true;
 			fAddState = kDone;
 			return false;
@@ -244,6 +286,58 @@ TDeskbarMenu::AddNextItem()
 }
 
 
+void
+TDeskbarMenu::AddShutdownMenu()
+{
+	bool dragging = fBarView != NULL && fBarView->Dragging();
+	BMenuItem* item;
+
+	AddSeparatorItem();
+
+	BMenu* shutdownMenu = new BMenu(B_TRANSLATE("Shutdown"));
+
+	item = new MenuButton(B_TRANSLATE("Power off"),
+		new BMessage(kShutdownSystem), R_MenuPowerIcon);
+	item->SetEnabled(!dragging);
+	shutdownMenu->AddItem(item);
+
+	item = new MenuButton(B_TRANSLATE("Restart system"),
+		new BMessage(kRebootSystem), R_MenuRestartIcon);
+	item->SetEnabled(!dragging);
+	shutdownMenu->AddItem(item);
+
+	shutdownMenu->AddSeparatorItem();
+
+	item = new MenuButton(B_TRANSLATE("Switch user"),
+		new BMessage(kSwitchUser), R_MenuUsersIcon);
+	item->SetEnabled(!dragging);
+	shutdownMenu->AddItem(item);
+
+	item = new MenuButton(B_TRANSLATE("Sign out"),
+		new BMessage(kSignOut), R_MenuSignOutIcon);
+	item->SetEnabled(!dragging);
+	shutdownMenu->AddItem(item);
+
+	item = new MenuButton(B_TRANSLATE("Suspend"),
+		new BMessage(kSuspendSystem), R_MenuRecentIcon);
+	item->SetEnabled(!dragging);
+	shutdownMenu->AddItem(item);
+
+	item = new MenuButton(B_TRANSLATE("Hibernate"),
+		new BMessage(kHibernateSystem), R_MenuPowerPageIcon);
+	item->SetEnabled(!dragging);
+	shutdownMenu->AddItem(item);
+
+	shutdownMenu->SetTargetForItems(be_app);
+
+	BMessage* message = new BMessage(kShutdownSystem);
+	message->AddBool("confirm", true);
+	item = new MenuButton(shutdownMenu, message, R_MenuPowerIcon);
+	item->SetTarget(be_app);
+	AddItem(item);
+}
+
+
 bool
 TDeskbarMenu::AddStandardDeskbarMenuItems()
 {
@@ -255,87 +349,26 @@ TDeskbarMenu::AddStandardDeskbarMenuItems()
 
 	B_TRANSLATE_MARK_VOID("About Kanso")
 
-	item = new BMenuItem(B_TRANSLATE_NOCOLLECT("About Kanso"),
-		new BMessage(kShowSplash));
+	item = new MenuButton(B_TRANSLATE_NOCOLLECT("About Kanso"),
+		new BMessage(kShowSplash), R_MenuAboutIcon);
 	item->SetEnabled(!dragging);
 	AddItem(item);
 
-	static const char* kFindMenuItemStr
-		= B_TRANSLATE_MARK("Find" B_UTF8_ELLIPSIS);
-
-#ifdef SHOW_RECENT_FIND_ITEMS
-	item = new BMenuItem(
-		TrackerBuildRecentFindItemsMenu(kFindMenuItemStr),
-		new BMessage(kFindButton));
-#else
-	item = new BMenuItem(B_TRANSLATE_NOCOLLECT(kFindMenuItemStr),
-		new BMessage(kFindButton));
-#endif
+	item = new MenuButton(SettingsMenu(), new BMessage(kOpenSettings),
+		R_MenuSettingsIcon);
 	item->SetEnabled(!dragging);
 	AddItem(item);
 
-	item = new BMenuItem(B_TRANSLATE("Show replicants"),
-		new BMessage(kToggleDraggers));
+	item = new MenuButton(B_TRANSLATE("Find" B_UTF8_ELLIPSIS),
+		new BMessage(kFindButton), R_MenuFindIcon);
 	item->SetEnabled(!dragging);
-	item->SetMarked(BDragger::AreDraggersDrawn());
 	AddItem(item);
-
-	static const char* kMountMenuStr = B_TRANSLATE_MARK("Mount");
 
 #ifdef MOUNT_MENU_IN_DESKBAR
-	DeskbarMountMenu* mountMenu = new DeskbarMountMenu(
-		B_TRANSLATE_NOCOLLECT(kMountMenuStr));
+	DeskbarMountMenu* mountMenu = new DeskbarMountMenu(B_TRANSLATE("Disks"));
 	mountMenu->SetEnabled(!dragging);
-	AddItem(mountMenu);
+	AddItem(new MenuButton(mountMenu, NULL, R_MenuDisksIcon));
 #endif
-
-	BString menuLabel(B_TRANSLATE("%appname% preferences" B_UTF8_ELLIPSIS));
-	menuLabel.ReplaceFirst("%appname%", B_TRANSLATE_SYSTEM_NAME("Deskbar"));
-	item = new BMenuItem(menuLabel, new BMessage(kConfigShow));
-	item->SetTarget(be_app);
-	AddItem(item);
-
-	AddSeparatorItem();
-
-	BMenu* shutdownMenu = new BMenu(B_TRANSLATE("Shutdown" B_UTF8_ELLIPSIS));
-
-	item = new BMenuItem(B_TRANSLATE("Power off"),
-		new BMessage(kShutdownSystem));
-	item->SetEnabled(!dragging);
-	shutdownMenu->AddItem(item);
-
-	item = new BMenuItem(B_TRANSLATE("Restart system"),
-		new BMessage(kRebootSystem));
-	item->SetEnabled(!dragging);
-	shutdownMenu->AddItem(item);
-
-	shutdownMenu->AddSeparatorItem();
-
-	item = new BMenuItem(B_TRANSLATE("Switch user"),
-		new BMessage(kSwitchUser));
-	item->SetEnabled(!dragging);
-	shutdownMenu->AddItem(item);
-
-	item = new BMenuItem(B_TRANSLATE("Sign out"),
-		new BMessage(kSignOut));
-	item->SetEnabled(!dragging);
-	shutdownMenu->AddItem(item);
-
-	item = new BMenuItem(B_TRANSLATE("Suspend"),
-		new BMessage(kSuspendSystem));
-	item->SetEnabled(!dragging);
-	shutdownMenu->AddItem(item);
-
-	item = new BMenuItem(B_TRANSLATE("Hibernate"),
-		new BMessage(kHibernateSystem));
-	item->SetEnabled(!dragging);
-	shutdownMenu->AddItem(item);
-
-	shutdownMenu->SetTargetForItems(be_app);
-
-	BMessage* message = new BMessage(kShutdownSystem);
-	message->AddBool("confirm", true);
-	AddItem(new BMenuItem(shutdownMenu, message));
 
 	fAddState = kAddingRecents;
 
@@ -384,7 +417,7 @@ TDeskbarMenu::ResetTargets()
 
 				case kShowSplash:
 				case kToggleDraggers:
-				case kConfigShow:
+				case kOpenSettings:
 				case kConfigQuit:
 				case kAlwaysTop:
 				case kExpandNewTeams:

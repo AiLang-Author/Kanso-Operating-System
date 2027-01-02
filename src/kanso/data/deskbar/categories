@@ -136,7 +136,6 @@ utilities TrackRunner
 utilities TraX
 
 # System
-system AboutSystem
 system ActivityMonitor
 system KansoTask
 system Depot App Store
@@ -144,7 +143,6 @@ system Devices
 system DriveSetup
 system Installer
 system ServicesWatcher
-system SystemInfo
 system TaskManager
 system Terminal
 system FileManager File Manager
@@ -167,33 +165,30 @@ applets Weather
 applets WordClock
 applets Workspaces
 
-# Preferences. Two binaries keep Kanso's menu names.
+# The menu has one entry for Settings, and Deskbar adds that itself. These
+# are windows Settings opens, and About, which is at the top of the menu.
+# "hidden" keeps them where programs are looked up, and out of the menu.
+hidden AboutSystem
+hidden Appearance
+hidden Backgrounds
+hidden Bluetooth
+hidden DataTranslations
+hidden FileTypes
+hidden JoystickSetup Joystick Setup
+hidden Keymap
+hidden Media
+hidden Notifications
+hidden Screen
+hidden Settings
+hidden Shortcuts
+hidden Sounds
+
+# Store apps that used to be under Preferences.
 # Universal Scroller installs its binary as Preferences.
-preferences Appearance
-preferences Backgrounds
-preferences Bluetooth
-preferences DataTranslations
-preferences DeskbarPreferences Deskbar
-preferences FileTypes
-preferences Input
-preferences JoystickSetup Joystick Setup
-preferences KeyCursor
-preferences Keymap
-preferences Locale
-preferences Media
-preferences Network
-preferences NightAndDay
-preferences Notifications
-preferences Preferences
-preferences Printers
-preferences Screen
-preferences Settings
-preferences Shortcuts
-preferences Sounds
-preferences SuperPrefs
-preferences Time
-preferences TrackerPreferences File Manager
-preferences Users
+utilities KeyCursor
+utilities NightAndDay
+utilities Preferences Universal Scroller
+utilities SuperPrefs
 
 # Demos
 demos Ai4

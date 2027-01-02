@@ -45,7 +45,6 @@
 static const char* kDeskbarItemName = "workspaces";
 static const char* kSignature = "application/x-vnd.Be-WORK";
 static const char* kDeskbarSignature = "application/x-vnd.Be-TSKB";
-static const char* kScreenPrefletSignature = "application/x-vnd.Kanso-Screen";
 static const char* kOldSettingFile = "Workspace_data";
 static const char* kSettingsFile = "Workspaces_settings";
 
@@ -544,8 +543,11 @@ WorkspacesView::MessageReceived(BMessage* message)
 		}
 
 		case kMsgChangeCount:
-			be_roster->Launch(kScreenPrefletSignature);
+		{
+			const char* tab = "display/workspaces";
+			be_roster->Launch("application/x-vnd.Kanso-Settings", 1, &tab);
 			break;
+		}
 
 		case kMsgToggleLiveInDeskbar:
 		{

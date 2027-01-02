@@ -48,6 +48,7 @@ All rights reserved.
 #include <List.h>
 #include <Mime.h>
 #include <NodeInfo.h>
+#include <Roster.h>
 #include <Screen.h>
 #include <SymLink.h>
 #include <Window.h>
@@ -58,6 +59,14 @@ All rights reserved.
 const char* const kDeskbarMenuEntriesFileName = "menu_entries";
 
 static const char* const kDeskbarDirectoryName = "deskbar";
+
+
+void
+OpenSettings(const char* tab)
+{
+	be_roster->Launch("application/x-vnd.Kanso-Settings", tab == NULL ? 0 : 1,
+		&tab);
+}
 
 
 void

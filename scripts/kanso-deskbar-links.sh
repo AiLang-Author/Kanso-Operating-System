@@ -12,7 +12,7 @@
 #
 # It also writes $SHARE/deskbar/applications.tab, one line per menu entry:
 #   <section>\t<menu name>\t/usr/bin/<binary>
-# section is the menu folder (Productivity, Preferences, ...). AOS Init
+# section is the menu folder (Productivity, Games, ...). AOS Init
 # loads it into PG's applications table at boot, with each binary's
 # signature and icon, and Deskbar builds those menus from one FileTree
 # request (APPS) instead of reading every entry.
@@ -40,13 +40,13 @@ SYS="$MENU/System"
 
 mkdir -p "$APPS" "$PREFS" "$DEMOS" \
 	"$INET" "$MEDIA" "$PROD" "$DEV" "$GAMES" "$UTIL" "$SYS" \
-	"$MENU/Desktop applets" "$MENU/Preferences" "$MENU/Demos"
+	"$MENU/Desktop applets" "$MENU/Demos"
 
 # The links are generated. Drop the previous run's, so a program that
 # left the menu (or the image) leaves no stale entry.
 find "$APPS" "$PREFS" "$DEMOS" \
 	"$INET" "$MEDIA" "$PROD" "$DEV" "$GAMES" "$UTIL" "$SYS" \
-	"$MENU/Desktop applets" "$MENU/Preferences" "$MENU/Demos" \
+	"$MENU/Desktop applets" "$MENU/Demos" \
 	-mindepth 1 -maxdepth 1 -type l -delete
 
 map=$(mktemp)
@@ -78,7 +78,7 @@ lookup() {
 
 link_one() {
 	# $1 directory of the canonical link, $2 menu directory,
-	# $3 canonical relative prefix (apps, preferences, demos),
+	# $3 canonical relative prefix (apps, demos),
 	# $4 binary name, $5 menu name
 	ln -sfn "../../../bin/$4" "$1/$5"
 	ln -sfn "../../../$3/$5" "$2/$5"
@@ -122,8 +122,8 @@ for path in "$BIN"/*; do
 			link_one "$APPS" "$SYS" apps "$bin" "$menu" ;;
 		applets)
 			link_one "$APPS" "$MENU/Desktop applets" apps "$bin" "$menu" ;;
-		preferences)
-			link_one "$PREFS" "$MENU/Preferences" preferences "$bin" "$menu" ;;
+		hidden)
+			ln -sfn "../../../bin/$bin" "$PREFS/$menu" ;;
 		demos)
 			link_one "$DEMOS" "$MENU/Demos" demos "$bin" "$menu" ;;
 		*)

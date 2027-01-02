@@ -3,60 +3,56 @@
 #include "AppListMenu.h"
 
 #include <Bitmap.h>
-#include <ControlLook.h>
 #include <Entry.h>
-#include <FindDirectory.h>
-#include <IconUtils.h>
 #include <Menu.h>
 #include <Message.h>
 #include <MimeType.h>
-#include <Node.h>
-#include <NodeInfo.h>
-#include <Path.h>
 
-#include <memory>
+#include <algorithm>
+#include <map>
 #include <string>
 #include <vector>
 
-#include "IconMenuItem.h"
+#include <string.h>
+#include <strings.h>
+
+#include "MenuButton.h"
 #include "app_list.h"
+#include "icons.h"
 
 
 namespace {
 
-// The icon of a program with neither its own icon nor a signature.
-const char* kProgramType = "application/x-vnd.Be-elfexecutable";
-const char* kFolderType = "application/x-vnd.Be-directory";
+const struct {
+	const char* section;
+	int32 icon;
+} kGroupIcons[] = {
+	{"Demos", R_MenuDemosIcon},
+	{"Desktop applets", R_MenuAppletsIcon},
+	{"Development", R_MenuDevelopmentIcon},
+	{"Games", R_MenuGamesIcon},
+	{"Graphics & Media", R_MenuMediaIcon},
+	{"Internet & Networking", R_MenuInternetIcon},
+	{"Productivity", R_MenuProductivityIcon},
+	{"System", R_MenuSystemIcon},
+	{"Utilities", R_MenuUtilitiesIcon},
+};
 
 
-BRect
-MenuIconFrame()
+typedef std::vector<const kanso::fs::AppListEntry*> Group;
+
+
+// A new group from a store app shows the picture of its first program.
+MenuButton*
+GroupItem(BMenu* submenu, const Group& group)
 {
-	return BRect(BPoint(0, 0), be_control_look->ComposeIconSize(B_MINI_ICON));
-}
-
-
-// The section folder's own icon, the one Deskbar's directory attributes
-// give it (data/directory_attrs), or NULL.
-BBitmap*
-SectionIcon(const std::string& section)
-{
-	BPath path;
-	if (find_directory(B_SYSTEM_DATA_DIRECTORY, &path) != B_OK
-		|| path.Append("deskbar/menu") != B_OK
-		|| path.Append(section.c_str()) != B_OK) {
-		return NULL;
+	for (const auto& known : kGroupIcons) {
+		if (strcmp(submenu->Name(), known.section) == 0)
+			return new MenuButton(submenu, NULL, known.icon);
 	}
-	BNode node(path.Path());
-	BNodeInfo info(&node);
-	if (node.InitCheck() != B_OK || info.InitCheck() != B_OK)
-		return NULL;
-	BBitmap* icon = new BBitmap(MenuIconFrame(), B_RGBA32);
-	if (info.GetTrackerIcon(icon, B_MINI_ICON) != B_OK) {
-		delete icon;
-		return NULL;
-	}
-	return icon;
+	const std::vector<uint8_t>& icon = group.front()->icon;
+	return new MenuButton(submenu, NULL,
+		MenuButton::MakeIcon(icon.data(), icon.size()));
 }
 
 
@@ -72,27 +68,20 @@ ProgramItem(const kanso::fs::AppListEntry& entry, const BMessenger& target)
 	BMessage* message = new BMessage(B_REFS_RECEIVED);
 	message->AddRef("refs", &ref);
 
-	IconMenuItem* item = NULL;
-	if (!entry.icon.empty()) {
-		BBitmap icon(MenuIconFrame(), B_RGBA32);
-		if (BIconUtils::GetVectorIcon(entry.icon.data(), entry.icon.size(),
-				&icon) == B_OK) {
-			item = new IconMenuItem(entry.name.c_str(), message, &icon);
+	BBitmap* icon = MenuButton::MakeIcon(entry.icon.data(),
+		entry.icon.size());
+	if (icon == NULL && !entry.signature.empty()) {
+		uint8* data = NULL;
+		size_t size = 0;
+		if (BMimeType(entry.signature.c_str()).GetIcon(&data, &size) == B_OK) {
+			icon = MenuButton::MakeIcon(data, size);
+			delete[] data;
 		}
 	}
-	if (item == NULL) {
-		// The signature's type often has no icon of its own (Iceweasel,
-		// the media servers): then the generic program icon, as the
-		// folder menu shows, not the type's supertype.
-		const char* type = kProgramType;
-		if (!entry.signature.empty()) {
-			BMimeType mime(entry.signature.c_str());
-			BBitmap probe(MenuIconFrame(), B_RGBA32);
-			if (mime.GetIcon(&probe, B_MINI_ICON) == B_OK)
-				type = entry.signature.c_str();
-		}
-		item = new IconMenuItem(entry.name.c_str(), message, type);
-	}
+	BMenuItem* item = icon != NULL
+		? new MenuButton(entry.name.c_str(), message, icon)
+		: new MenuButton(entry.name.c_str(), message,
+			(int32)R_MenuRecentProgramsIcon);
 	item->SetTarget(target);
 	return item;
 }
@@ -107,21 +96,26 @@ AddAppListSections(BMenu* menu, const BMessenger& target)
 	if (kanso::fs::app_list(&entries) != B_OK || entries.empty())
 		return false;
 
-	// Entries come grouped by section.
-	size_t at = 0;
-	while (at < entries.size()) {
-		const std::string section = entries[at].section;
-		BMenu* submenu = new BMenu(section.c_str());
-		for (; at < entries.size() && entries[at].section == section; at++) {
-			BMenuItem* item = ProgramItem(entries[at], target);
+	// Settings is one entry of the menu, not a group. A store app that was
+	// made for the old Preferences group is with the utilities.
+	std::map<std::string, Group> groups;
+	for (const kanso::fs::AppListEntry& entry : entries) {
+		groups[entry.section == "Preferences" ? "Utilities" : entry.section]
+			.push_back(&entry);
+	}
+	for (auto& group : groups) {
+		std::stable_sort(group.second.begin(), group.second.end(),
+			[](const kanso::fs::AppListEntry* a,
+					const kanso::fs::AppListEntry* b) {
+				return strcasecmp(a->name.c_str(), b->name.c_str()) < 0;
+			});
+		BMenu* submenu = new BMenu(group.first.c_str());
+		for (const kanso::fs::AppListEntry* entry : group.second) {
+			BMenuItem* item = ProgramItem(*entry, target);
 			if (item != NULL)
 				submenu->AddItem(item);
 		}
-		std::unique_ptr<BBitmap> icon(SectionIcon(section));
-		if (icon)
-			menu->AddItem(new IconMenuItem(submenu, NULL, icon.get()));
-		else
-			menu->AddItem(new IconMenuItem(submenu, NULL, kFolderType));
+		menu->AddItem(GroupItem(submenu, group.second));
 	}
 	return true;
 }

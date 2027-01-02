@@ -182,7 +182,7 @@ TEST(MENU_Stage, UnknownAppLandsInUtilities)
 
 	const char* bins[] = {
 		"DeskCalc", "MysteryApp", "app_server", "kanso-fbtest",
-		"DeskbarPreferences", "Clock", "Ai4", "NetworkStatus", "Deskbar", NULL
+		"Screen", "Clock", "Ai4", "NetworkStatus", "Deskbar", NULL
 	};
 	// A ported program carries a .kanso.rsrc section; the script only
 	// greps for that name. A CLI tool without it never reaches the menu.
@@ -215,8 +215,9 @@ TEST(MENU_Stage, UnknownAppLandsInUtilities)
 	EXPECT_EQ(read_link(menu + "/Utilities/cli-tool"), "");
 	EXPECT_EQ(read_link(apps + "/cli-tool"), "");
 	EXPECT_FALSE(contains(errText.str(), "cli-tool"));
-	EXPECT_EQ(read_link(prefs + "/Deskbar"), "../../../bin/DeskbarPreferences");
-	EXPECT_EQ(read_link(menu + "/Preferences/Deskbar"), "../../../preferences/Deskbar");
+	// Settings opens these; the menu does not show them.
+	EXPECT_EQ(read_link(prefs + "/Screen"), "../../../bin/Screen");
+	EXPECT_NE(access((menu + "/Preferences").c_str(), F_OK), 0);
 	EXPECT_EQ(read_link(menu + "/Desktop applets/NetworkStatus"),
 		"../../../apps/NetworkStatus");
 	EXPECT_EQ(read_link(menu + "/Desktop applets/Clock"), "../../../apps/Clock");
@@ -228,8 +229,8 @@ TEST(MENU_Stage, UnknownAppLandsInUtilities)
 	EXPECT_EQ(std::string(resolved), bin + "/DeskCalc");
 	ASSERT_NE(realpath((menu + "/Utilities/DeskCalc").c_str(), resolved), nullptr);
 	EXPECT_EQ(std::string(resolved), bin + "/DeskCalc");
-	ASSERT_NE(realpath((menu + "/Preferences/Deskbar").c_str(), resolved), nullptr);
-	EXPECT_EQ(std::string(resolved), bin + "/DeskbarPreferences");
+	ASSERT_NE(realpath((prefs + "/Screen").c_str(), resolved), nullptr);
+	EXPECT_EQ(std::string(resolved), bin + "/Screen");
 
 	EXPECT_EQ(access((apps + "/NetworkStatus").c_str(), F_OK), 0);
 	EXPECT_NE(access((menu + "/System/NetworkStatus").c_str(), F_OK), 0);

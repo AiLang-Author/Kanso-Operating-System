@@ -16,6 +16,7 @@
 #include <Entry.h>
 #include <File.h>
 #include <FindDirectory.h>
+#include <Dragger.h>
 #include <Font.h>
 #include <fs_attr.h>
 #include <InterfaceDefs.h>
@@ -416,6 +417,16 @@ add_desktop_tab(Page& page)
 		return change_background([&](BMessage& info) {
 			info.ReplaceInt32(B_BACKGROUND_MODE, atoi(value.String()));
 		});
+	};
+
+	Setting& handles = tab.Add(kCheck, B_TRANSLATE("Show replicant handles"),
+		kAdvanced);
+	handles.get = []() {
+		return on_off(BDragger::AreDraggersDrawn());
+	};
+	handles.set = [](const BString& value) {
+		return value == "on" ? BDragger::ShowAllDraggers()
+			: BDragger::HideAllDraggers();
 	};
 
 	Setting& outline = tab.Add(kCheck, B_TRANSLATE("Icon label outline"),

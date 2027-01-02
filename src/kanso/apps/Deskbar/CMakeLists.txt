@@ -42,5 +42,5 @@ if(KANSO_LINK_PROGRAMS)
 		_SHOW_CALENDAR_MENU_WINDOW=1
 	)
 	kanso_configure_kit(Deskbar)
-	kanso_add_resources(Deskbar Deskbar.rdef icons.rdef)
+	kanso_add_resources(Deskbar Deskbar.rdef icons.rdef MenuIcons.rdef)
 endif()

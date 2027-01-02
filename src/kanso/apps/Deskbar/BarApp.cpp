@@ -524,6 +524,10 @@ TBarApp::MessageReceived(BMessage* message)
 			fBarWindow->PostMessage(message);
 			break;
 
+		case kOpenSettings:
+			OpenSettings(message->GetString("tab", NULL));
+			break;
+
 		case kConfigShow:
 			ShowPreferencesWindow();
 			break;

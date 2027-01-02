@@ -17,6 +17,7 @@
 #include <Window.h>
 
 #include "BarApp.h"
+#include "DeskbarUtils.h"
 
 
 static const float kHMargin = 4.0;
@@ -108,14 +109,14 @@ TUserView::MouseDown(BPoint where)
 	item->SetTarget(be_app);
 	menu->AddItem(item);
 
-	menu->AddItem(new BMenuItem("Users" B_UTF8_ELLIPSIS,
+	menu->AddItem(new BMenuItem("Account settings" B_UTF8_ELLIPSIS,
 		new BMessage(kOpenUsers)));
 
 	BPoint at = ConvertToScreen(BPoint(0, Bounds().bottom + 1));
 	BMenuItem* chosen = menu->Go(at, false, true);
 	if (chosen != NULL && chosen->Message() != NULL) {
 		if (chosen->Message()->what == kOpenUsers)
-			be_roster->Launch("application/x-vnd.Kanso-Users");
+			OpenSettings("users/me");
 		else
 			be_app->PostMessage(chosen->Message());
 	}

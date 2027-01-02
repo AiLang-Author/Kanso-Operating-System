@@ -562,10 +562,12 @@ NetworkStatusView::_Update(bool force)
 void
 NetworkStatusView::_OpenNetworksPreferences()
 {
-	status_t status = be_roster->Launch("application/x-vnd.Kanso-Network");
+	const char* tab = "network/wifi";
+	status_t status = be_roster->Launch("application/x-vnd.Kanso-Settings", 1,
+		&tab);
 	if (status != B_OK && status != B_ALREADY_RUNNING) {
-		BString errorMessage(B_TRANSLATE("Launching the network preflet "
-			"failed.\n\nError: "));
+		BString errorMessage(B_TRANSLATE("Settings did not "
+			"open.\n\nError: "));
 		errorMessage << strerror(status);
 		BAlert* alert = new BAlert("launch error", errorMessage.String(),
 			B_TRANSLATE("OK"));

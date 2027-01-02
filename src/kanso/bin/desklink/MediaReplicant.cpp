@@ -240,7 +240,7 @@ MediaReplicant::MouseDown(BPoint where)
 		BPopUpMenu* menu = new BPopUpMenu("", false, false);
 		menu->SetFont(be_plain_font);
 
-		menu->AddItem(new BMenuItem(B_TRANSLATE("Media preferences" B_UTF8_ELLIPSIS),
+		menu->AddItem(new BMenuItem(B_TRANSLATE("Sound settings" B_UTF8_ELLIPSIS),
 			new BMessage(kMsgOpenMediaSettings)));
 
 		menu->AddSeparatorItem();
@@ -284,9 +284,11 @@ MediaReplicant::MessageReceived(BMessage* message)
 {
 	switch (message->what) {
 		case kMsgOpenMediaSettings:
-			_Launch("Media Preferences", "application/x-vnd.Kanso-Media",
-				B_SYSTEM_PREFERENCES_DIRECTORY, "Media");
+		{
+			const char* tab = "sound/sound";
+			be_roster->Launch("application/x-vnd.Kanso-Settings", 1, &tab);
 			break;
+		}
 
 		case kMsgToggleBeep:
 		{
