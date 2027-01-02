@@ -417,6 +417,7 @@ Function.Rk_PgHost {
     }
 }
 
+// 1 only when every byte is in the file.
 Function.Rk_WriteFile {
     Input: path: Address
     Input: text: Address
@@ -429,9 +430,19 @@ Function.Rk_WriteFile {
             ReturnValue(0)
         }
         n = StringLength(text)
-        SystemCall(RkSys.SYS_WRITE, fd, text, n)
-        SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
-        ReturnValue(1)
+        done = 0
+        bad = 0
+        WhileLoop And(LessThan(done, n), EqualTo(bad, 0)) {
+            wr = SystemCall(RkSys.SYS_WRITE, fd, Add(text, done), Subtract(n, done))
+            IfCondition LessEqual(wr, 0) ThenBlock: {
+                // EINTR only: try again.
+                IfCondition NotEqual(wr, -4) ThenBlock: { bad = 1 }
+            }
+            IfCondition GreaterThan(wr, 0) ThenBlock: { done = Add(done, wr) }
+        }
+        rc = SystemCall(RkSys.SYS_CLOSE, fd, 0, 0)
+        IfCondition LessThan(rc, 0) ThenBlock: { bad = 1 }
+        ReturnValue(Subtract(1, bad))
     }
 }
 

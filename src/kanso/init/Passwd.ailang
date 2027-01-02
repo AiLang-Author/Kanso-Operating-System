@@ -428,8 +428,21 @@ Function.Pw_PgIdent {
             PrintMessage("[INIT] database map write failed\n")
             ReturnValue(0)
         }
-        q = PG_Query(conn, "SELECT pg_reload_conf()")
-        IfCondition NotEqual(q, 0) ThenBlock: { PG_DestroyResult(q) }
+        q = PG_Query(conn, "SELECT pg_reload_conf() AS ok")
+        took = 0
+        IfCondition NotEqual(q, 0) ThenBlock: {
+            n = Array.Size(q)
+            IfCondition GreaterThan(n, 0) ThenBlock: {
+                row = Array.Get(q, 0)
+                ok = Hash.Get(row, "ok")
+                IfCondition NotEqual(ok, 0) ThenBlock: { took = Rk_StrEq(ok, "t") }
+            }
+            PG_DestroyResult(q)
+        }
+        IfCondition EqualTo(took, 0) ThenBlock: {
+            PrintMessage("[INIT] database map not taken over\n")
+            ReturnValue(0)
+        }
         // The postmaster rereads the map on SIGHUP; give it a moment
         // before the session connection opens.
         Rk_SleepMs(300)
