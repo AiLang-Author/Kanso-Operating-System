@@ -52,6 +52,8 @@ public:
 	virtual	status_t			SetBrightness(float brightness);
 	virtual	status_t			GetBrightness(float* brightness);
 
+	virtual	void				SetOtherScreensColor(const rgb_color& color);
+
 	virtual	int					DupFramebufferFd() const;
 	virtual	int32				FramebufferStride() const;
 	virtual	int32				FramebufferMapLength() const;
@@ -80,6 +82,13 @@ private:
 	// Last close lets the fbdev helper take the CRTC, then KD_TEXT.
 			kanso::ConsoleGuard	fConsole;
 			kanso::DRMDevice	fDevice;
+			// The other GPUs with a monitor. Each shows fOtherColor. They
+			// follow fDevice through VT switches, sleep and DPMS, under
+			// the same locks.
+	static	const int			kMaxOtherDevices = 7;
+			kanso::DRMDevice	fOthers[kMaxOtherDevices];
+			int					fOtherCount;
+			uint32				fOtherColor;
 			ExternalBuffer*		fFront;
 			ExternalBuffer*		fBack;
 			void*				fBackBits;
@@ -104,6 +113,8 @@ private:
 
 			status_t			Fail(int rc, const char* step);
 			bool				AllocateBack();
+			void				OpenOthers(const char* drmSysfs, int primary);
+			void				FillOthers();
 			void				AdoptBuffers();
 			void				FillMode(const kanso::DRMDisplayMode& mode);
 			void				PointFront();

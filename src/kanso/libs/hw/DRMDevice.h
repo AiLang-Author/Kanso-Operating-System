@@ -53,6 +53,15 @@ public:
 	// Program the CRTC that is already driving a connected output, or the
 	// first connected connector's preferred mode. Keeps that mode.
 	int Modeset();
+	// Light every other connected output of this card with one plain XRGB8888
+	// color, at the mode it is running or else its preferred mode. Call after Modeset, as master. An
+	// output that does not come up is skipped. Returns how many are lit.
+	int LightOthers(uint32_t color);
+	// Change the color of the outputs LightOthers lit.
+	void FillOthers(uint32_t color);
+	int OtherCount() const { return otherCount_; }
+	// Fill both buffers of this device's own output with one color.
+	void FillOwn(uint32_t color);
 	// A listed mode. On failure the previous CRTC programming stays.
 	int SetMode(uint16_t width, uint16_t height, uint32_t clockKhz);
 
@@ -135,6 +144,17 @@ private:
 		uint32_t pitch;
 	};
 
+	// An output that shows one color. It never flips.
+	struct Other {
+		uint32_t conn;
+		uint32_t crtc;
+		uint32_t dpmsProp;
+		DRMDisplayMode mode;
+		Buf buf;
+	};
+
+	static constexpr int kOtherCount = 7;
+
 	// A flip completion swaps the dumb buffers only for kFlipDumb.
 	enum FlipKind {
 		kFlipNone = 0,
@@ -147,6 +167,11 @@ private:
 
 	int ApplyMode(const DRMDisplayMode& mode, bool probeFlip);
 	void DestroyBuffers();
+	int CreateBuffer(uint32_t width, uint32_t height, Buf* out);
+	void DestroyBuffer(Buf* buf);
+	void FillBuffer(const Buf& buf, int width, int height, uint32_t color);
+	int ShowOther(const Other& other);
+	void DestroyOthers();
 	int CreateBuffers(uint32_t width, uint32_t height);
 	void ReleaseImports();
 	bool HandleInUse(uint32_t handle) const;
@@ -188,6 +213,8 @@ private:
 	char driver_[32];
 	Buf buf_[2];
 	Import import_[kImportCount];
+	Other other_[kOtherCount];
+	int otherCount_;
 	uint32_t crtcIds_[16];
 	int crtcIdCount_;
 	DRMDisplayMode current_;

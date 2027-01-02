@@ -721,6 +721,7 @@ Desktop::Init()
 	BRegion stillAvailableOnScreen;
 	_RebuildClippingForAllWindows(stillAvailableOnScreen);
 	_SetBackground(stillAvailableOnScreen);
+	HWInterface()->SetOtherScreensColor(CurrentBackgroundColor());
 
 	SetCursor(NULL);
 		// this will set the default cursor
@@ -2383,6 +2384,8 @@ void
 Desktop::RedrawBackground()
 {
 	LockAllWindows();
+
+	HWInterface()->SetOtherScreensColor(CurrentBackgroundColor());
 
 	BRegion redraw;
 

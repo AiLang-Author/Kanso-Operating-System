@@ -97,6 +97,13 @@ HWInterface::GetDriverPath(BString &path)
 }
 
 
+void
+HWInterface::SetOtherScreensColor(const rgb_color& color)
+{
+	(void)color;
+}
+
+
 int
 HWInterface::DupFramebufferFd() const
 {

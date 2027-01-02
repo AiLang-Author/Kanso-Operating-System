@@ -19,6 +19,7 @@ if(EXISTS "${AILANG_COMPILER}")
     set(KANSO_FTPROBE_CHECK_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-ftprobe-check")
     set(KANSO_USB_CHECK_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-usb-session-check")
     set(KANSO_PAD_CHECK_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-dev-pad-check")
+    set(KANSO_CARDS_CHECK_BIN "${CMAKE_CURRENT_BINARY_DIR}/kanso-dev-cards-check")
 
     add_custom_command(
         OUTPUT "${KANSO_STUB_BIN}"
@@ -87,6 +88,7 @@ if(EXISTS "${AILANG_COMPILER}")
         WORKING_DIRECTORY "${KANSO_INIT_DIR}"
         DEPENDS
             BootSplash.ailang
+            ScreenMirror.ailang
             Util.ailang
         VERBATIM
     )
@@ -96,6 +98,7 @@ if(EXISTS "${AILANG_COMPILER}")
         WORKING_DIRECTORY "${KANSO_INIT_DIR}"
         DEPENDS
             LoginScreen.ailang
+            ScreenMirror.ailang
             Util.ailang
         VERBATIM
     )
@@ -188,6 +191,20 @@ if(EXISTS "${AILANG_COMPILER}")
         VERBATIM
     )
     add_custom_command(
+        OUTPUT "${KANSO_CARDS_CHECK_BIN}"
+        COMMAND /bin/sh "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" tests/dev_cards_check.ailang -o "${KANSO_CARDS_CHECK_BIN}"
+        WORKING_DIRECTORY "${KANSO_INIT_DIR}"
+        DEPENDS
+            tests/dev_cards_check.ailang
+            DeviceBroker.ailang
+            Control.ailang
+            FileTreeGate.ailang
+            UsbSession.ailang
+            Util.ailang
+            Syscalls.ailang
+        VERBATIM
+    )
+    add_custom_command(
         OUTPUT "${KANSO_FTPROBE_CHECK_BIN}"
         COMMAND /bin/sh "${KANSO_INIT_DIR}/ailangc.sh" "${AILANG_COMPILER}" tests/ftprobe_check.ailang -o "${KANSO_FTPROBE_CHECK_BIN}"
         WORKING_DIRECTORY "${KANSO_INIT_DIR}"
@@ -199,7 +216,7 @@ if(EXISTS "${AILANG_COMPILER}")
         VERBATIM
     )
     add_custom_target(kanso_init_bins ALL DEPENDS
-        "${KANSO_INIT_BIN}" "${KANSO_SVC_BIN}" "${KANSO_STUB_BIN}" "${KANSO_BOOTSPLASH_BIN}" "${KANSO_LOGIN_BIN}" "${KANSO_ACCOUNTS_BIN}" "${KANSO_FTK_SERVE_BIN}" "${KANSO_FTSRV_SERVE_BIN}" "${KANSO_FTPROBE_CHECK_BIN}" "${KANSO_USB_CHECK_BIN}" "${KANSO_PAD_CHECK_BIN}")
+        "${KANSO_INIT_BIN}" "${KANSO_SVC_BIN}" "${KANSO_STUB_BIN}" "${KANSO_BOOTSPLASH_BIN}" "${KANSO_LOGIN_BIN}" "${KANSO_ACCOUNTS_BIN}" "${KANSO_FTK_SERVE_BIN}" "${KANSO_FTSRV_SERVE_BIN}" "${KANSO_FTPROBE_CHECK_BIN}" "${KANSO_USB_CHECK_BIN}" "${KANSO_PAD_CHECK_BIN}" "${KANSO_CARDS_CHECK_BIN}")
 
     if(KANSO_BUILD_TESTS)
         add_test(
@@ -234,6 +251,10 @@ if(EXISTS "${AILANG_COMPILER}")
         set_tests_properties(init_device_pads PROPERTIES
             TIMEOUT 30
             REQUIRED_FILES "${KANSO_PAD_CHECK_BIN}")
+        add_test(NAME init_device_cards COMMAND "${KANSO_CARDS_CHECK_BIN}")
+        set_tests_properties(init_device_cards PROPERTIES
+            TIMEOUT 30
+            REQUIRED_FILES "${KANSO_CARDS_CHECK_BIN}")
     endif()
 else()
     message(STATUS "ailang.x not found at ${AILANG_COMPILER}; skipping Kanso init")

@@ -110,6 +110,17 @@ void ReadConnected(const char* drmDir, Card* card) {
 
 }  // namespace
 
+bool DRMCardConnected(const char* drmSysfsDir, int index) {
+	if (drmSysfsDir == nullptr || index < 0 || index > 31)
+		return false;
+	Card card;
+	std::memset(&card, 0, sizeof(card));
+	card.index = index;
+	ReadDriver(drmSysfsDir, &card);
+	ReadConnected(drmSysfsDir, &card);
+	return card.connected && !IsSimple(card);
+}
+
 int PickDRMCard(const char* drmSysfsDir, const char* fbDevicePath,
 	DRMCardChoice* out) {
 	if (drmSysfsDir == nullptr || drmSysfsDir[0] == '\0' || out == nullptr)

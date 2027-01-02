@@ -93,6 +93,8 @@ private:
 
 LinuxKMSHWInterface::LinuxKMSHWInterface()
 	:
+	fOtherCount(0),
+	fOtherColor(0),
 	fFront(NULL),
 	fBack(NULL),
 	fBackBits(NULL),
@@ -140,6 +142,48 @@ LinuxKMSHWInterface::AllocateBack()
 	free(fBackBits);
 	fBackBits = bits;
 	return true;
+}
+
+
+// Every GPU but the primary, and every output but the first of each. One
+// that fails is left dark: the desktop is already up on the primary.
+void
+LinuxKMSHWInterface::OpenOthers(const char* drmSysfs, int primary)
+{
+	fDevice.LightOthers(fOtherColor);
+	for (int card = 0; card < 32 && fOtherCount < kMaxOtherDevices; card++) {
+		if (card == primary || !kanso::DRMCardConnected(drmSysfs, card))
+			continue;
+		char path[32];
+		snprintf(path, sizeof(path), "/dev/dri/card%d", card);
+		kanso::DRMDevice& device = fOthers[fOtherCount];
+		int rc = device.Open(path);
+		if (rc == 0)
+			rc = device.SetMaster();
+		if (rc == 0)
+			rc = device.Modeset();
+		if (rc != 0) {
+			fprintf(stderr, "kms: %s: %s\n", path, strerror(-rc));
+			device.Close();
+			continue;
+		}
+		device.FillOwn(fOtherColor);
+		device.LightOthers(fOtherColor);
+		fprintf(stderr, "kms: %s %s %dx%d\n", path, device.Driver(),
+			device.Width(), device.Height());
+		fOtherCount++;
+	}
+}
+
+
+void
+LinuxKMSHWInterface::FillOthers()
+{
+	fDevice.FillOthers(fOtherColor);
+	for (int i = 0; i < fOtherCount; i++) {
+		fOthers[i].FillOwn(fOtherColor);
+		fOthers[i].FillOthers(fOtherColor);
+	}
 }
 
 
@@ -226,6 +270,8 @@ LinuxKMSHWInterface::Initialize()
 		return B_NO_MEMORY;
 	}
 
+	OpenOthers(drmSys, choice.index);
+
 	fInitStatus = B_OK;
 	fPrev.MakeEmpty();
 	fPending.MakeEmpty();
@@ -259,6 +305,9 @@ LinuxKMSHWInterface::Shutdown()
 	pthread_mutex_lock(&fPresentLock);
 	// Drop the card first. Last close hands the CRTC back to the fbdev
 	// helper, and only then is the VT returned to text.
+	for (int i = 0; i < fOtherCount; i++)
+		fOthers[i].Close();
+	fOtherCount = 0;
 	fDevice.Close();
 	fConsole.Restore();
 	fSwitchRead = -1;
@@ -493,6 +542,8 @@ LinuxKMSHWInterface::SetDPMSMode(uint32 state)
 {
 	if (fInitStatus != B_OK)
 		return fInitStatus;
+	for (int i = 0; i < fOtherCount; i++)
+		fOthers[i].SetDPMS(state);
 	int rc = fDevice.SetDPMS(state);
 	if (rc == 0)
 		return B_OK;
@@ -529,6 +580,21 @@ LinuxKMSHWInterface::GetBrightness(float* brightness)
 {
 	(void)brightness;
 	return B_NOT_SUPPORTED;
+}
+
+
+void
+LinuxKMSHWInterface::SetOtherScreensColor(const rgb_color& color)
+{
+	uint32 pixel = ((uint32)color.red << 16) | ((uint32)color.green << 8)
+		| (uint32)color.blue;
+	pthread_mutex_lock(&fPresentLock);
+	if (pixel != fOtherColor) {
+		fOtherColor = pixel;
+		if (fInitStatus == B_OK)
+			FillOthers();
+	}
+	pthread_mutex_unlock(&fPresentLock);
 }
 
 
@@ -632,6 +698,8 @@ LinuxKMSHWInterface::RepaintAfterResume()
 	int height = fDevice.Height();
 	if (width <= 0 || height <= 0)
 		return;
+
+	FillOthers();
 
 	BRegion all;
 	all.Include(BRect(0, 0, width - 1, height - 1));
@@ -872,6 +940,13 @@ LinuxKMSHWInterface::ReleaseDisplay()
 		int rc = fDevice.DropMaster();
 		if (rc != 0)
 			fprintf(stderr, "kms: drop master: %s\n", strerror(-rc));
+		for (int i = 0; i < fOtherCount; i++) {
+			rc = fOthers[i].DropMaster();
+			if (rc != 0) {
+				fprintf(stderr, "kms: screen %d: drop master: %s\n", i + 2,
+					strerror(-rc));
+			}
+		}
 		pthread_mutex_unlock(&fPresentLock);
 		UnlockExclusiveAccess();
 	}
@@ -893,6 +968,15 @@ LinuxKMSHWInterface::ReclaimDisplay()
 			rc = fDevice.Reclaim();
 		if (rc != 0)
 			fprintf(stderr, "kms: reclaim: %s\n", strerror(-rc));
+		for (int i = 0; i < fOtherCount; i++) {
+			rc = fOthers[i].SetMaster();
+			if (rc == 0)
+				rc = fOthers[i].Reclaim();
+			if (rc != 0) {
+				fprintf(stderr, "kms: screen %d: reclaim: %s\n", i + 2,
+					strerror(-rc));
+			}
+		}
 		fReleased = false;
 		RepaintAfterResume();
 		pthread_mutex_unlock(&fPresentLock);

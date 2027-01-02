@@ -19,6 +19,7 @@ LibraryImport.Display.Render.Fonts
 LibraryImport.Display.Render.VIF
 
 Import.Util
+Import.ScreenMirror
 Import.ScreenKeys
 
 Function.DebugLog_Push {
@@ -308,6 +309,7 @@ Function.Login_Present {
             SystemCall(16, FB.fd, 17926, FBInfo.struct_ptr)
             Login.panned = 1
         }
+        Mirror_Present(surf)
     }
 }
 
@@ -2068,6 +2070,7 @@ Function.Login_FlushSlot {
         }
         IfCondition NotEqual(surf, 0) ThenBlock: {
             RenderFB_FlushRect(surf, dx, dy, dw, dh)
+            Mirror_Rect(surf, dx, dy, dw, dh)
         }
         ReturnValue(0)
     }

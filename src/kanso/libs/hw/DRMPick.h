@@ -19,4 +19,7 @@ struct DRMCardChoice {
 int PickDRMCard(const char* drmSysfsDir, const char* fbDevicePath,
 	DRMCardChoice* out);
 
+// True when cardN exists, is not simpledrm and has a connected output.
+bool DRMCardConnected(const char* drmSysfsDir, int index);
+
 }

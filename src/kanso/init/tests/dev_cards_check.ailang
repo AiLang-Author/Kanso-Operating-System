@@ -1,0 +1,76 @@
+// The display file table of DeviceBroker: two cards at once, one card
+// opened again, set aside and put back. Uses /dev/null for the files, so
+// the master ioctls fail and only log. Exit status 0 when every answer is
+// right, else the number of the first wrong one.
+LibraryImport.Arena
+Import.DeviceBroker
+
+Function.Card_Want {
+    Input: n: Integer
+    Input: got: Integer
+    Input: want: Integer
+    Body: {
+        IfCondition NotEqual(got, want) ThenBlock: {
+            PrintMessage("dev_cards_check: wrong answer in case ")
+            PrintNumber(n)
+            PrintMessage("\n")
+            SystemCall(60, n, 0, 0)
+        }
+    }
+}
+
+// 1 when fd is open.
+Function.Card_Open {
+    Input: fd: Integer
+    Output: Integer
+    Body: {
+        rc = SystemCall(72, fd, 1, 0)
+        ReturnValue(GreaterEqual(rc, 0))
+    }
+}
+
+SubRoutine.Main {
+    Arena_Init()
+    Card_Want(1, Dev_CardNumber("/dev/dri/card0"), 0)
+    Card_Want(2, Dev_CardNumber("/dev/dri/card12"), 12)
+    Card_Want(3, Dev_CardNumber("/dev/dri/card64"), -1)
+    Card_Want(4, Dev_CardNumber("/dev/dri/card1x"), -1)
+    Card_Want(5, Dev_CardNumber("/dev/dri/renderD128"), -1)
+    Card_Want(6, Dev_CardFd(0), -1)
+    a = SystemCall(2, "/dev/null", 2, 0)
+    b = SystemCall(2, "/dev/null", 2, 0)
+    Dev_KeepCard(0, a)
+    Dev_KeepCard(1, b)
+    Card_Want(7, Dev_CardFd(0), a)
+    Card_Want(8, Dev_CardFd(1), b)
+    // Opening card 1 again lets go of card 1 only.
+    Dev_ReleaseCard(1)
+    Card_Want(9, Card_Open(b), 0)
+    Card_Want(10, Card_Open(a), 1)
+    Card_Want(11, Dev_CardFd(1), -1)
+    c = SystemCall(2, "/dev/null", 2, 0)
+    Dev_KeepCard(1, c)
+    // Set aside: the files stay open, and the next session starts empty.
+    cards = Dev_TakeCards()
+    Card_Want(12, Dev_CardFd(0), -1)
+    Card_Want(13, Card_Open(a), 1)
+    d = SystemCall(2, "/dev/null", 2, 0)
+    Dev_KeepCard(0, d)
+    Dev_ReleaseCards()
+    Card_Want(14, Card_Open(d), 0)
+    Card_Want(15, Card_Open(c), 1)
+    // Back on the glass with both.
+    Dev_PutCards(cards)
+    Card_Want(16, Dev_CardFd(0), a)
+    Card_Want(17, Dev_CardFd(1), c)
+    Dev_ReleaseCards()
+    Card_Want(18, Card_Open(a), 0)
+    Card_Want(19, Card_Open(c), 0)
+    // A request that is not a card changes nothing, with or without cards.
+    Dev_ReleaseCard(-1)
+    Dev_DropMaster()
+    PrintMessage("dev_cards_check: ok\n")
+    SystemCall(60, 0, 0, 0)
+}
+
+RunTask(Main)

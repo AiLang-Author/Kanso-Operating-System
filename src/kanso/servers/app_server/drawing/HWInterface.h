@@ -100,6 +100,9 @@ public:
 	virtual status_t			SetBrightness(float) = 0;
 	virtual status_t			GetBrightness(float*) = 0;
 
+	// Monitors without a desktop of their own show this color.
+	virtual	void				SetOtherScreensColor(const rgb_color& color);
+
 	virtual status_t			GetAccelerantPath(BString& path);
 	virtual status_t			GetDriverPath(BString& path);
 
